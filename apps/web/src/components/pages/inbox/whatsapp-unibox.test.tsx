@@ -97,6 +97,7 @@ describe('WhatsApp Unibox', () => {
 
     await screen.findByText('WhatsApp Buyer')
     expect((screen.getByPlaceholderText(/输入回复/) as HTMLTextAreaElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: /执笔 Agent 建议回复/ }))
     expect((screen.getByRole('button', { name: '重新生成' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: '采用并发送' }) as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByRole('button', { name: '编辑后发送' }) as HTMLButtonElement).disabled).toBe(true)

@@ -143,6 +143,7 @@ describe("inbound email API", () => {
         customerName: "Postmaster",
         customerCompany: "SZYQAI",
         customerHandle: "postmaster@szyqai.com",
+        leadId: "lead-1",
         intent: "要资料",
         language: "English",
         preview: "Please send the catalog.",
@@ -167,10 +168,49 @@ describe("inbound email API", () => {
         status: "open",
         canReply: true,
         intent: "要资料",
+        leadId: "lead-1",
       }],
     })
     expect(JSON.stringify(body)).not.toContain("encryptedSecret")
     expect(JSON.stringify(body)).not.toContain("OPENAI_API_KEY")
+  })
+
+  it("normalizes missing identity sentinels before returning the public DTO", async () => {
+    const context = contextWith({
+      listConversations: async () => [{
+        id: "conversation-sentinel",
+        externalThreadId: "thread-sentinel",
+        channel: "whatsapp",
+        status: "open",
+        channelAccountId: "account-1",
+        ownerUserId: null,
+        canReply: true,
+        subject: "",
+        customerName: "待补全联系人",
+        customerCompany: "  ",
+        customerHandle: "+447700900123",
+        intent: "一般沟通",
+        language: "未知",
+        preview: "Hello",
+        unread: 1,
+        confidence: 0,
+        leadId: null,
+        lastMessageAt: "2026-09-03T08:00:00.000Z",
+        messages: [],
+      }],
+    })
+
+    const response = await handleInboundEmailApiRequest(request("/api/v1/conversations"), context)
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      conversations: [{
+        customerName: null,
+        customerCompany: null,
+        customerHandle: "+447700900123",
+        leadId: null,
+      }],
+    })
   })
 
   it("returns a stable sanitized failure response", async () => {

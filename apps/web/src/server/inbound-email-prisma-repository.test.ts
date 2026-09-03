@@ -2261,13 +2261,49 @@ describe("Prisma inbound email repository", () => {
 
   it("maps LinkedIn-channel message attachments into the live conversation DTO", async () => {
     const repository = createPrismaInboundEmailRepository(prisma)
+    await prisma.company.create({
+      data: {
+        id: "linkedin-attachment-company",
+        tenantId: "default",
+        dedupKey: "linkedin-attachment-company",
+        name: "CRM LinkedIn Company",
+        normalizedName: "crm linkedin company",
+        sourceIds: [],
+      },
+    })
+    await prisma.contact.create({
+      data: {
+        id: "linkedin-attachment-contact",
+        tenantId: "default",
+        dedupKey: "linkedin-attachment-contact",
+        companyId: "linkedin-attachment-company",
+        fullName: "Morgan CRM",
+        title: "Buyer",
+        linkedinUrl: "https://www.linkedin.com/in/morgan-chen",
+        sourceIds: [],
+      },
+    })
+    await prisma.lead.create({
+      data: {
+        id: "linkedin-attachment-lead",
+        tenantId: "default",
+        dedupKey: "linkedin-attachment-lead",
+        companyId: "linkedin-attachment-company",
+        contactId: "linkedin-attachment-contact",
+        sourceIds: [],
+        evidenceIds: [],
+        scores: {},
+      },
+    })
     const conversation = await prisma.conversation.create({
       data: {
         id: "linkedin-attachment-conversation",
         tenantId: "default",
+        leadId: "linkedin-attachment-lead",
         channel: "linkedin",
         externalThreadId: "linkedin-thread-attachments",
-        customerName: "Morgan Chen",
+        customerName: "待补全联系人",
+        customerCompany: "Stale LinkedIn Company",
         customerHandle: "https://www.linkedin.com/in/morgan-chen",
         subject: "LinkedIn 会话",
       },
@@ -2297,7 +2333,13 @@ describe("Prisma inbound email repository", () => {
     })
 
     const record = await repository.findLiveConversation("default", conversation.id)
-    expect(record?.channel).toBe("linkedin")
+    expect(record).toMatchObject({
+      channel: "linkedin",
+      leadId: "linkedin-attachment-lead",
+      customerName: "Morgan CRM",
+      customerCompany: "CRM LinkedIn Company",
+      customerHandle: "https://www.linkedin.com/in/morgan-chen",
+    })
     expect(record?.messages).toHaveLength(1)
     expect(record?.messages[0]?.attachment).toEqual({
       name: "linkedin-photo.png",

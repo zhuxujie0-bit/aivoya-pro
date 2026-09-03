@@ -50,11 +50,18 @@ export interface AiDraft {
 export type InboxCustomer = Omit<Customer, 'scores'> & { scores: TrioScores }
 
 export interface Conversation {
-  /** 与 mock.ts CUSTOMERS id 对应 */
-  customerId: string
+  /** 持久化会话 id，用于回复、轮询与本地 UI 状态。 */
+  conversationId: string
+  /** 同租户 CRM 线索 id；未关联时必须为 null。 */
+  leadId: string | null
+  /** 渠道原生身份：邮箱、号码或 LinkedIn profile 标识。 */
+  customerHandle: string
+  /** 已按统一回退规则计算的界面显示名。 */
+  displayName: string
+  /** CRM/DTO/邮箱域名推断得到的公司名。 */
+  companyName: string | null
   customer?: InboxCustomer
   subject?: string
-  customerHandle?: string
   externalThreadId?: string
   /** 服务端基于当前角色与归属计算的回复权限 */
   canReply?: boolean
@@ -87,8 +94,8 @@ export interface Conversation {
 
 export function customerOf(conv: Conversation): InboxCustomer {
   if (conv.customer) return conv.customer
-  const c = CUSTOMERS.find((x) => x.id === conv.customerId)
-  if (!c) throw new Error(`unknown customer ${conv.customerId}`)
+  const c = CUSTOMERS.find((x) => x.id === conv.leadId)
+  if (!c) throw new Error(`unknown customer for conversation ${conv.conversationId}`)
   return c
 }
 
@@ -129,7 +136,11 @@ const EVIDENCE_LOGISTICS: readonly EvidenceItem[] = [
 
 export const CONVERSATIONS: readonly Conversation[] = [
   {
-    customerId: 'bayern',
+    conversationId: 'bayern',
+    leadId: 'bayern',
+    customerHandle: 'stefan.wagner@bayern-sitzsysteme.de',
+    displayName: 'Stefan Wagner',
+    companyName: 'Bayern Sitzsysteme GmbH',
     channel: 'email',
     intent: '询盘',
     unread: 2,
@@ -178,7 +189,11 @@ export const CONVERSATIONS: readonly Conversation[] = [
     dealProbability: 34,
   },
   {
-    customerId: 'aurora',
+    conversationId: 'aurora',
+    leadId: 'aurora',
+    customerHandle: '+5511999990001',
+    displayName: 'Marina Costa',
+    companyName: 'Aurora Casa Ltda',
     channel: 'whatsapp',
     intent: '约会议',
     unread: 1,
@@ -213,7 +228,11 @@ export const CONVERSATIONS: readonly Conversation[] = [
     dealProbability: 31,
   },
   {
-    customerId: 'meridian',
+    conversationId: 'meridian',
+    leadId: 'meridian',
+    customerHandle: 'https://www.linkedin.com/in/karen-doyle',
+    displayName: 'Karen Doyle',
+    companyName: 'Meridian Automotive Interiors',
     channel: 'linkedin',
     intent: '要资料',
     unread: 3,
@@ -264,7 +283,11 @@ export const CONVERSATIONS: readonly Conversation[] = [
     dealProbability: 29,
   },
   {
-    customerId: 'norteno',
+    conversationId: 'norteno',
+    leadId: 'norteno',
+    customerHandle: '+5281999990002',
+    displayName: 'Diego Fernández',
+    companyName: 'Grupo Norteño Autopartes',
     channel: 'whatsapp',
     intent: '砍价',
     unread: 0,
@@ -301,7 +324,11 @@ export const CONVERSATIONS: readonly Conversation[] = [
     dealProbability: 22,
   },
   {
-    customerId: 'rheinland',
+    conversationId: 'rheinland',
+    leadId: 'rheinland',
+    customerHandle: 'jonas.weber@rheinland-werkzeugbau.de',
+    displayName: 'Jonas Weber',
+    companyName: 'Rheinland Werkzeugbau AG',
     channel: 'email',
     intent: '询盘',
     unread: 0,
@@ -346,7 +373,11 @@ export const CONVERSATIONS: readonly Conversation[] = [
     dealProbability: 27,
   },
   {
-    customerId: 'gulf',
+    conversationId: 'gulf',
+    leadId: 'gulf',
+    customerHandle: 'omar@gulf-crescent.example',
+    displayName: 'Omar Al-Rashid',
+    companyName: 'Gulf Crescent Auto Parts LLC',
     channel: 'email',
     intent: '要资料',
     unread: 0,
@@ -389,7 +420,11 @@ export const CONVERSATIONS: readonly Conversation[] = [
     dealProbability: 12,
   },
   {
-    customerId: 'polauto',
+    conversationId: 'polauto',
+    leadId: 'polauto',
+    customerHandle: 'https://www.linkedin.com/in/anna-kowalska',
+    displayName: 'Anna Kowalska',
+    companyName: 'PolAuto Distribution Sp. z o.o.',
     channel: 'linkedin',
     intent: '询盘',
     unread: 0,
@@ -422,7 +457,11 @@ export const CONVERSATIONS: readonly Conversation[] = [
     dealProbability: 15,
   },
   {
-    customerId: 'mekong',
+    conversationId: 'mekong',
+    leadId: 'mekong',
+    customerHandle: 'thanh@mekong-precision.example',
+    displayName: 'Nguyen Van Thanh',
+    companyName: 'Mekong Precision Industries',
     channel: 'email',
     intent: '一般沟通',
     unread: 0,

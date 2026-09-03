@@ -8,13 +8,16 @@ describe("live Unibox data adapter", () => {
     const conversation = mapLiveConversation(dto())
 
     expect(conversation).toMatchObject({
-      customerId: "conversation-1",
+      conversationId: "conversation-1",
+      leadId: "lead-1",
       channel: "email",
       intent: "要资料",
       unread: 1,
       language: "English",
       subject: "Catalog request",
       customerHandle: "postmaster@szyqai.com",
+      displayName: "Postmaster",
+      companyName: "SZYQAI",
       customer: {
         company: "SZYQAI",
         contact: { name: "Postmaster", title: "Administrator" },
@@ -38,11 +41,11 @@ describe("live Unibox data adapter", () => {
     })
   })
 
-  it("creates neutral customer details for an unknown sender", () => {
+  it("uses the company fallback when the contact name is missing", () => {
     const conversation = mapLiveConversation(dto({
       customer: undefined,
       customerCompany: "",
-      customerName: "",
+      customerName: null,
       credibilityScore: null,
       maturityScore: null,
       priorityScore: null,
@@ -51,11 +54,32 @@ describe("live Unibox data adapter", () => {
     expect(conversation.customer).toMatchObject({
       company: "szyqai.com",
       country: "未知",
-      contact: { name: "postmaster@szyqai.com", title: "邮箱联系人" },
+      contact: { name: "未识别联系人 · szyqai.com", title: "邮箱联系人" },
       scores: { credibility: null, maturity: null, priority: null },
     })
+    expect(conversation.displayName).toBe("未识别联系人 · szyqai.com")
     expect(conversation.dealProbability).toBeNull()
   })
+
+  it.each([null, "", "   ", "待补全联系人"])(
+    "treats the contact sentinel %j as missing without discarding the company",
+    (customerName) => {
+      const conversation = mapLiveConversation(dto({
+        customer: undefined,
+        customerName,
+        customerCompany: "Buyer Manufacturing",
+      }))
+
+      expect(conversation).toMatchObject({
+        displayName: "未识别联系人 · Buyer Manufacturing",
+        companyName: "Buyer Manufacturing",
+        customer: {
+          company: "Buyer Manufacturing",
+          contact: { name: "未识别联系人 · Buyer Manufacturing" },
+        },
+      })
+    },
+  )
 
   it("maps only persisted lead scores and calibrated conversion probability", () => {
     const conversation = mapLiveConversation(dto({
@@ -120,7 +144,7 @@ describe("live Unibox data adapter", () => {
     }))
 
     expect(conversation.customer).toMatchObject({
-      company: "Sender Display",
+      company: "szyqai.com",
       country: "未知",
       contact: { name: "Sender Display", title: "邮箱联系人" },
       scores: { credibility: null, maturity: null, priority: null },

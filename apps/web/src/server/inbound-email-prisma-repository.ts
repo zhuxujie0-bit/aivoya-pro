@@ -221,7 +221,7 @@ export interface LiveConversationRecord {
   canReply: boolean
   subject: string
   customerName: string
-  customerCompany?: string
+  customerCompany?: string | null
   customerHandle: string
   intent: InboxIntent
   language: string
@@ -251,7 +251,7 @@ export interface LiveConversationRecord {
     attachments?: Array<{ name: string; mimeType: string; size: number; url?: string }>
   }>
   customer?: {
-    company: string
+    company: string | null
     country: string
     city: string
     contactName: string
@@ -1233,6 +1233,8 @@ export function createPrismaInboundEmailRepository(
               where: { tenantId, id: row.leadId },
               select: {
                 id: true,
+                companyId: true,
+                contactId: true,
                 currentCredibilityScore: true,
                 currentMaturityScore: true,
                 currentPriorityScore: true,
@@ -1244,6 +1246,15 @@ export function createPrismaInboundEmailRepository(
               },
             })
           : null
+        const linkedIdentity = linkedLead
+          ? await loadLeadIdentity(client, tenantId, linkedLead.companyId, linkedLead.contactId)
+          : null
+        const customerName = normalizedIdentityText(linkedIdentity?.contact?.fullName)
+          ?? normalizedIdentityText(context?.contact?.fullName)
+          ?? normalizedIdentityText(row.customerName)
+        const customerCompany = normalizedIdentityText(linkedIdentity?.company?.name)
+          ?? normalizedIdentityText(context?.company?.name)
+          ?? normalizedIdentityText(row.customerCompany)
         const draft = uncertain ? undefined : readDraft(row.aiDraft)
         const conversionState = linkedLead?.conversionState === "calibrated"
           ? "calibrated"
@@ -1270,7 +1281,7 @@ export function createPrismaInboundEmailRepository(
           ownerUserId: row.ownerUserId,
           canReply: true,
           subject: row.subject,
-          customerName: row.customerName,
+          customerName: customerName ?? "",
           customerHandle: row.customerHandle,
           intent: inboxIntent(row.intent),
           language: row.language,
@@ -1294,7 +1305,7 @@ export function createPrismaInboundEmailRepository(
             })),
           })),
           ...(!uncertain ? {
-            customerCompany: context?.company?.name ?? row.customerCompany,
+            customerCompany,
             aiNote: row.aiNote,
             leadId: linkedLead?.id ?? null,
             credibilityScore: linkedLead?.currentCredibilityScore ?? null,
@@ -1307,15 +1318,15 @@ export function createPrismaInboundEmailRepository(
             conversionEstimate,
             scoreUpdatedAt: linkedLead?.scoreUpdatedAt?.toISOString() ?? null,
             draft,
-            ...(context?.contact ? {
+            ...(linkedIdentity?.contact || context?.contact ? {
               customer: {
-                company: context.company?.name ?? row.customerCompany,
-                country: context.company?.country ?? "",
-                city: context.company?.city ?? "",
-                contactName: context.contact.fullName,
-                contactTitle: context.contact.title,
-                stage: context.lead?.stage ?? "new",
-                scores: context.lead?.scores ?? {},
+                company: customerCompany,
+                country: linkedIdentity?.company?.country ?? context?.company?.country ?? "",
+                city: linkedIdentity?.company?.city ?? context?.company?.city ?? "",
+                contactName: customerName ?? "",
+                contactTitle: linkedIdentity?.contact?.title ?? context?.contact?.title ?? "",
+                stage: linkedLead?.stage ?? context?.lead?.stage ?? "new",
+                scores: context?.lead?.scores ?? {},
               },
             } : {}),
           } : {}),
@@ -1603,6 +1614,27 @@ async function listNonEmailConversations(
       attachmentsByMessage.set(attachment.messageId, items)
     }
     const context = await loadEvidence(client, tenantId, row.customerHandle)
+    const linkedLead = row.leadId
+      ? await client.lead.findFirst({
+          where: { tenantId, id: row.leadId },
+          select: {
+            id: true,
+            companyId: true,
+            contactId: true,
+            stage: true,
+            scores: true,
+          },
+        })
+      : null
+    const linkedIdentity = linkedLead
+      ? await loadLeadIdentity(client, tenantId, linkedLead.companyId, linkedLead.contactId)
+      : null
+    const customerName = normalizedIdentityText(linkedIdentity?.contact?.fullName)
+      ?? normalizedIdentityText(context.contact?.fullName)
+      ?? normalizedIdentityText(row.customerName)
+    const customerCompany = normalizedIdentityText(linkedIdentity?.company?.name)
+      ?? normalizedIdentityText(context.company?.name)
+      ?? normalizedIdentityText(row.customerCompany)
     result.push({
       id: row.id,
       externalThreadId: row.externalThreadId,
@@ -1612,8 +1644,8 @@ async function listNonEmailConversations(
       ownerUserId: row.ownerUserId,
       canReply: typeof actor === "string" || actor.role === "sales",
       subject: row.subject,
-      customerName: row.customerName,
-      customerCompany: context.company?.name ?? row.customerCompany,
+      customerName: customerName ?? "",
+      customerCompany,
       customerHandle: row.customerHandle,
       intent: inboxIntent(row.intent),
       language: row.language,
@@ -1623,6 +1655,7 @@ async function listNonEmailConversations(
       confidence: row.classificationConfidence,
       salesCategory: "customer_buyer",
       salesClassificationConfidence: row.salesCategoryConfidence,
+      leadId: linkedLead?.id ?? null,
       lastMessageAt: row.lastMessageAt.toISOString(),
       draft: readDraft(row.aiDraft),
       messages: messages.map((message) => ({
@@ -1646,15 +1679,15 @@ async function listNonEmailConversations(
           url: `/api/v1/attachments/${encodeURIComponent(attachment.id)}/content`,
         })),
       })),
-      ...(context.contact ? {
+      ...(linkedIdentity?.contact || context.contact ? {
         customer: {
-          company: context.company?.name ?? row.customerCompany,
-          country: context.company?.country ?? "",
-          city: context.company?.city ?? "",
-          contactName: context.contact.fullName,
-          contactTitle: context.contact.title,
-          stage: context.lead?.stage ?? "new",
-          scores: context.lead?.scores ?? {},
+          company: customerCompany,
+          country: linkedIdentity?.company?.country ?? context.company?.country ?? "",
+          city: linkedIdentity?.company?.city ?? context.company?.city ?? "",
+          contactName: customerName ?? "",
+          contactTitle: linkedIdentity?.contact?.title ?? context.contact?.title ?? "",
+          stage: linkedLead?.stage ?? context.lead?.stage ?? "new",
+          scores: linkedLead?.scores ?? context.lead?.scores ?? {},
         },
       } : {}),
     })
@@ -1963,6 +1996,32 @@ async function loadEvidence(
       providerId: item.providerId,
     })),
   }
+}
+
+async function loadLeadIdentity(
+  client: PrismaClient,
+  tenantId: string,
+  companyId: string,
+  contactId: string | null,
+) {
+  const [company, contact] = await Promise.all([
+    client.company.findFirst({
+      where: { tenantId, id: companyId },
+      select: { name: true, country: true, city: true },
+    }),
+    contactId
+      ? client.contact.findFirst({
+          where: { tenantId, id: contactId, companyId },
+          select: { fullName: true, title: true },
+        })
+      : null,
+  ])
+  return { company, contact }
+}
+
+function normalizedIdentityText(value: string | null | undefined): string | null {
+  const normalized = value?.trim() ?? ""
+  return normalized && normalized !== "待补全联系人" ? normalized : null
 }
 
 function inboxIntent(value: string): InboxIntent {
