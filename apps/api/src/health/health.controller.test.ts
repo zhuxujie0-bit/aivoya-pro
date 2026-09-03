@@ -52,6 +52,9 @@ describe('public health routes', () => {
     const response = await request(app.getHttpServer()).get('/health/ready').expect(503)
 
     expect(response.body.status).toBe('unavailable')
+    expect(response.body.storage).toEqual({
+      internalEndpoint: 'not-configured', publicEndpoint: 'not-configured',
+    })
     expect(JSON.stringify(response.body)).not.toContain('postgresql://secret@internal')
   })
 
