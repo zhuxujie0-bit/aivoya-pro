@@ -827,13 +827,23 @@ test('lifecycle parser accepts exact plain or top-level safe JSON codes only, so
     '{"error":{"code":"PROCESS_UNCAUGHT_EXCEPTION"}}',
     '{"code":"WORKER_TERMINAL_FAILURE","message":"WORKER_STARTUP_FAILURE"}',
     '{"safeCode":"PROCESS_UNHANDLED_REJECTION","message":"opaque-token"}',
+    '{"event":"worker.startup.failed","stage":"postgres","safeCode":"WORKER_POSTGRES_UNAVAILABLE"}',
+    '{"event":"worker.startup.failed","stage":"bullmq","safeCode":"WORKER_BULLMQ_STARTUP_FAILED"}',
+    '{"event":"worker.startup.failed","stage":"config","safeCode":"WORKER_CONFIG_INVALID"}',
+    '{"event":"worker.startup.failed","stage":"roles","safeCode":"WORKER_ROLES_STARTUP_FAILED"}',
+    '{"event":"worker.startup.failed","stage":"workload","safeCode":"WORKER_WORKLOAD_STARTUP_FAILED"}',
     '{"code":"UNKNOWN_CODE"}',
     'not-json',
   ].join('\n')
   assert.deepEqual(parseLifecycleCodes(Buffer.from(journal)), [
     { code: 'PROCESS_UNHANDLED_REJECTION', count: 1 },
+    { code: 'WORKER_BULLMQ_STARTUP_FAILED', count: 1 },
+    { code: 'WORKER_CONFIG_INVALID', count: 1 },
+    { code: 'WORKER_POSTGRES_UNAVAILABLE', count: 1 },
+    { code: 'WORKER_ROLES_STARTUP_FAILED', count: 1 },
     { code: 'WORKER_STARTUP_FAILURE', count: 1 },
     { code: 'WORKER_TERMINAL_FAILURE', count: 1 },
+    { code: 'WORKER_WORKLOAD_STARTUP_FAILED', count: 1 },
   ])
 
   const bounded = Array.from({ length: 150 }, () => 'WORKER_STARTUP_FAILURE').join('\n')

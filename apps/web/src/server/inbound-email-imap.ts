@@ -57,17 +57,18 @@ export function createImapTransport(options: {
       // 'error' with no listener, which is an uncaught exception that takes the whole Web runtime
       // down. Swallow post-connect socket errors (the sync loop reports failures per account).
       client.on?.("error", () => undefined)
+      let lock: { release(): void }
       try {
         await client.connect()
+        lock = await client.getMailboxLock("INBOX")
+        if (!client.mailbox) {
+          lock.release()
+          await client.logout().catch(() => undefined)
+          throw new Error("INBOX mailbox is unavailable")
+        }
       } catch (error) {
         client.close?.()
         throw error
-      }
-      const lock = await client.getMailboxLock("INBOX")
-      if (!client.mailbox) {
-        lock.release()
-        await client.logout().catch(() => undefined)
-        throw new Error("INBOX mailbox is unavailable")
       }
       const uidValidity = client.mailbox.uidValidity.toString()
       let closed = false
