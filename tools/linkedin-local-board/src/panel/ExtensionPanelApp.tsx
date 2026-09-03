@@ -242,38 +242,38 @@ export function ExtensionPanelApp({
       >
         <ArrowLeftToLine size={14} />
       </button>}
-      {/* 折叠入口：窄条删除后唯一的收起按钮，挂在面板头部。折叠时这块整体连同
-          headerSlot 一起进 .panel-detail，会被 aria-hidden/inert 摘掉，
-          展开靠下面的小把手（.panel-handle）——两个按钮各管一个方向，
-          标签沿用旧版窄条的措辞，测试断言不用跟着改。 */}
-      <button
-        type="button"
-        className="panel-collapse-button"
-        onClick={toggleDetailCollapsed}
-        title="折叠详情面板"
-        aria-label="折叠详情面板"
-        aria-expanded={!detailCollapsed}
-      >
-        <PanelLeftClose size={14} />
-      </button>
+      {!detailCollapsed && <button
+          type="button"
+          className="panel-collapse-button"
+          onClick={toggleDetailCollapsed}
+          title="折叠详情面板"
+          aria-label="折叠详情面板"
+          aria-expanded={!detailCollapsed}
+        >
+          <PanelLeftClose size={14} />
+        </button>}
     </div>
   </div>
 
   return <div className="panel-shell">
+    {/* 顶栏放在 panel-detail 外面：折叠详情时白色延伸区仍然贯穿面板，品牌和弹出
+        按钮不消失；折叠态只把详情内容收起，下面的小把手负责重新展开。 */}
+    <div className="panel-topbar">{header}</div>
     {/* 真机截图确认过：14px 图标贴在把手正中，白底衬托下视觉存在感约等于零，
         用户会以为面板整个消失了。放大图标 + 加一行竖排小字，两者都是可点区域
         的一部分（父按钮本身就是点击目标，不需要分别绑事件）。 */}
-    {detailCollapsed && <button
-      type="button"
-      className="panel-handle"
-      onClick={toggleDetailCollapsed}
-      title="展开详情面板"
-      aria-label="展开详情面板"
-    >
-      <PanelLeftOpen size={18} />
-      <span className="panel-handle-label" aria-hidden="true">展<br />开</span>
-    </button>}
-    <div className={`panel-detail${detailCollapsed ? ' is-collapsed' : ''}`} aria-hidden={detailCollapsed} inert={detailCollapsed}>
+    <div className="panel-content-row">
+      {detailCollapsed && <button
+        type="button"
+        className="panel-handle"
+        onClick={toggleDetailCollapsed}
+        title="展开详情面板"
+        aria-label="展开详情面板"
+      >
+        <PanelLeftOpen size={18} />
+        <span className="panel-handle-label" aria-hidden="true">展<br />开</span>
+      </button>}
+      <div className={`panel-detail${detailCollapsed ? ' is-collapsed' : ''}`} aria-hidden={detailCollapsed} inert={detailCollapsed}>
       {observation.status === 'AUTHENTICATED'
         ? <CollectorPanel
           state={state}
@@ -283,7 +283,6 @@ export function ExtensionPanelApp({
           liveLog={collectorState.log}
           statusLabelOverride={client ? collectorStatusLabel(collectorState.status) : null}
           eyebrow="领英 · 浏览器扩展"
-          headerSlot={header}
           showFocusControls={false}
           roundSearchLabel={roundSearchLabel}
           readonlyNote="采集控制器尚未接入；当前面板只读取本页公开信息，不执行任何操作。"
@@ -295,9 +294,9 @@ export function ExtensionPanelApp({
           copy={ASSISTANT_COPY[observation.status] ?? ASSISTANT_COPY.UNKNOWN!}
           statusLabel={ASSISTANT_STATUS_LABEL[observation.status]}
           eyebrow="领英 · 浏览器扩展"
-          headerSlot={header}
           unavailableNote="扩展不会代替你输入账号、点击登录或处理验证码。"
         />}
+      </div>
     </div>
   </div>
 }

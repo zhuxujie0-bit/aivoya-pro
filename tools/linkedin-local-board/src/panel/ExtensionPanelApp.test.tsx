@@ -331,6 +331,18 @@ describe('扩展面板载体', () => {
     expect(onPopout).toHaveBeenCalledTimes(1)
   })
 
+  it('品牌与弹出/折叠按钮位于白色顶栏延伸区，标题和状态位于其下方米白区', () => {
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} onPopout={vi.fn()} />)
+
+    const topbar = document.querySelector('.panel-topbar')
+    expect(topbar).not.toBeNull()
+    expect(topbar?.querySelector('.panel-brand')).not.toBeNull()
+    expect(topbar?.querySelector('[aria-label="弹出到独立窗口"]')).not.toBeNull()
+    expect(topbar?.querySelector('[aria-label="折叠详情面板"]')).not.toBeNull()
+    expect(topbar?.querySelector('h1')).toBeNull()
+    expect(document.querySelector('.panel-header h1')).not.toBeNull()
+  })
+
   it('传了 onRetract 时头部渲染「收回到页面」按钮，点击触发回调；不传 onPopout 时弹出按钮不出现', async () => {
     const user = userEvent.setup()
     const onRetract = vi.fn()

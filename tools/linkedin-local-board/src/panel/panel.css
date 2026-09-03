@@ -64,7 +64,13 @@ img { max-width: 100%; }
 /* 扩展外框：单块详情框，窄条已删除（铭哥反馈「窄条多余」后的修正）。
    背景用 LinkedIn 页面底色，不再用阴影或右描边把自己标成浮层——
    融合度靠卡片本身的白底细边框，不是靠面板整体的浮层视觉语言。 */
-.panel-shell { display: flex; flex-direction: row; width: 100%; height: 100%; overflow: hidden; background: var(--sand-50); }
+.panel-shell { display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden; background: var(--sand-50); }
+
+/* LinkedIn 顶栏的白色横带在面板处继续贯穿：高度由 panel-mount.ts 量真实 header/nav，
+   没量到时通过 :host 的 52px 默认值兜底。顶栏固定在面板顶边，米白内容区从其下方开始。 */
+.panel-topbar { flex: 0 0 var(--aivoya-linkedin-topbar-height, 52px); display: flex; align-items: center; min-height: var(--aivoya-linkedin-topbar-height, 52px); padding: 0 16px; border-bottom: 1px solid rgba(0, 0, 0, .08); background: #fff; }
+.panel-topbar:empty { display: none; }
+.panel-content-row { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; }
 
 /* 折叠后贴内容区左缘的小把手（不超过 32px，与 panel-mount.ts 的 RAIL_WIDTH 常量一致）。
    取代旧版常驻 56px 窄条——折叠态现在只是一个纯展开入口，不再兼放控制按钮/状态圆点，
@@ -89,7 +95,7 @@ img { max-width: 100%; }
 /* 400px 面板放不下「标题 + 品牌 + 布局选择 + 收起」一整行，改两行：
    第一行是品牌区（越占地方的东西都在这），第二行才是标题和状态徽标。
    之前把它们硬塞一行，标题在挤压下逐字换行竖排，是真实布局故障，不是空间富余时才出现。 */
-.panel-header { display: flex; flex-direction: column; gap: 10px; padding: 16px 24px 16px; border-bottom: 1px solid var(--sand-200); }
+.panel-header { display: flex; flex-direction: column; gap: 10px; padding: 16px 24px 16px; border-bottom: 1px solid var(--sand-200); background: var(--sand-50); }
 .panel-header-title-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; min-width: 0; }
 .panel-header-title-row > div { min-width: 0; overflow: hidden; }
 .eyebrow { display: block; overflow: hidden; color: var(--sand-600); font: 600 10px var(--font-mono); letter-spacing: .12em; text-overflow: ellipsis; white-space: nowrap; }

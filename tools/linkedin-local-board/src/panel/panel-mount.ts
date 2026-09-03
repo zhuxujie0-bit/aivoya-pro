@@ -9,6 +9,10 @@ export const RAIL_WIDTH = 32
 /** @deprecated 旧的「收起成浮标」宽度，浮标已被常驻窄条取代。仅为兼容旧引用保留，值等于 RAIL_WIDTH。 */
 export const COLLAPSED_WIDTH = RAIL_WIDTH
 
+/** LinkedIn 顶栏实测高度；没有可量到的全宽 header/nav 时的稳定回退。 */
+export const LINKEDIN_TOPBAR_FALLBACK_HEIGHT_PX = 52
+export const PANEL_TOPBAR_HEIGHT_VAR = '--aivoya-linkedin-topbar-height'
+
 /** 高于 LinkedIn 自身所有浮层，但仍低于浏览器 UI 上限，避免遮挡扩展弹窗。 */
 const PANEL_Z_INDEX = '2147483000'
 
@@ -24,6 +28,8 @@ export interface PanelHost {
   setWidth(width: number): void
   /** OVERLAY 模式下的锚定定位用这个：一次性设定 left 与 width。 */
   setLayout(layout: PanelLayout): void
+  /** 同步面板内延伸的 LinkedIn 顶栏高度。 */
+  setTopbarHeight(height: number): void
   /** 整体显隐（不同于详情面板折叠）：隐藏时面板完全不可见；
    *  React 挂载点、host 元素本身都保留在文档里（不等价于 detach()），
    *  切回可见时状态原样恢复，不丢用户已经填在表单里的内容。 */
@@ -73,6 +79,8 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
 
   let currentWidth = width
   let currentLeft = 0
+  let currentTopbarHeight = measureLinkedInTopbarHeight(doc)
+  host.style.setProperty(PANEL_TOPBAR_HEIGHT_VAR, `${currentTopbarHeight}px`)
   const panel: PanelHost = {
     host,
     shadowRoot,
@@ -80,11 +88,18 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
     setWidth(next) {
       currentWidth = next
       applyHostLayout(host, currentLeft, next)
+      host.style.setProperty(PANEL_TOPBAR_HEIGHT_VAR, `${currentTopbarHeight}px`)
     },
     setLayout({ left, width: next }) {
       currentLeft = left
       currentWidth = next
       applyHostLayout(host, left, next)
+      host.style.setProperty(PANEL_TOPBAR_HEIGHT_VAR, `${currentTopbarHeight}px`)
+    },
+    setTopbarHeight(height) {
+      if (!Number.isFinite(height) || height <= 0) return
+      currentTopbarHeight = Math.round(height)
+      host.style.setProperty(PANEL_TOPBAR_HEIGHT_VAR, `${currentTopbarHeight}px`)
     },
     setVisible(visible) {
       if (visible) { host.style.removeProperty('display'); return }
@@ -101,6 +116,33 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
   host.__aivoyaPanel = panel
   place()
   return panel
+}
+
+/**
+ * 找 LinkedIn 顶栏：只接受贴近视口顶部、横向贯穿视口的 header/nav，避免把正文里的
+ * 局部导航误当成顶栏。选择最靠上的候选；真实页面的 sticky nav 与仿真页都满足这个
+ * 几何条件，读不到几何信息时由调用方使用 52px 回退。
+ */
+export function findLinkedInTopbar(doc: Document): HTMLElement | null {
+  const viewportWidth = doc.documentElement.clientWidth || doc.defaultView?.innerWidth || 0
+  if (viewportWidth <= 0) return null
+  const candidates = [...doc.querySelectorAll<HTMLElement>('header, nav')]
+    .map((element) => ({ element, rect: element.getBoundingClientRect() }))
+    .filter(({ rect }) => (
+      rect.height > 0
+      && rect.width >= viewportWidth * 0.9
+      && rect.left <= 10
+      && rect.right >= viewportWidth - 10
+      && rect.top <= 2
+    ))
+    .sort((a, b) => a.rect.top - b.rect.top)
+  return candidates[0]?.element ?? null
+}
+
+/** 读取顶栏真实高度；找不到或读到非法几何值时固定回退 52px。 */
+export function measureLinkedInTopbarHeight(doc: Document): number {
+  const height = findLinkedInTopbar(doc)?.getBoundingClientRect().height ?? 0
+  return Number.isFinite(height) && height > 0 ? Math.round(height) : LINKEDIN_TOPBAR_FALLBACK_HEIGHT_PX
 }
 
 function applyHostLayout(host: HTMLElement, left: number, width: number) {
@@ -353,6 +395,7 @@ export function startAnchoredOverlay(doc: Document, panel: PanelHost, options: A
 
   function applyLayout() {
     if (stopped) return
+    panel.setTopbarHeight(measureLinkedInTopbarHeight(doc))
     const container = findContentContainer(doc)
     if (!container) {
       panel.setLayout({ left: 0, width: panelMaxWidth })

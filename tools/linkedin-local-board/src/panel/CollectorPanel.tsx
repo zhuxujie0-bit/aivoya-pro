@@ -113,7 +113,6 @@ export function CollectorPanel({
   onFocusLogin,
   onExitFocus,
   eyebrow = '领英 · 本地采集',
-  headerSlot,
   avatarSrc = localAvatarSrc,
   readonlyNote = '仅桌面应用可执行采集；当前为本机只读预览。',
   showFocusControls = true,
@@ -198,7 +197,6 @@ export function CollectorPanel({
 
   return <aside className="guided-panel" aria-label="采集任务面板">
     <header className="panel-header collection-header">
-      {headerSlot}
       <div className="panel-header-title-row">
         <div><span className="eyebrow">{eyebrow}</span><h1>领英采集工作台</h1><h2 className="sr-only">AI 实时采集</h2></div>
         <div className="header-actions">
@@ -388,12 +386,11 @@ export interface LoginAssistantPanelProps {
  */
 export function LoginAssistantPanel({
   bridge, copy, onBeginLogin, onFocusBrowser, disabled = false,
-  unavailableNote, eyebrow = '领英 · 系统浏览器', headerSlot, statusLabel,
+  unavailableNote, eyebrow = '领英 · 系统浏览器', statusLabel,
 }: LoginAssistantPanelProps) {
   const status = stringValue(bridge.status) ?? 'UNPAIRED'
   return <aside className="guided-panel" aria-label="采集任务面板">
     <header className="panel-header collection-header">
-      {headerSlot}
       <div className="panel-header-title-row">
         <div><span className="eyebrow">{eyebrow}</span><h1>领英采集工作台</h1></div>
         <div className="header-actions"><span className="collection-status">{statusLabel ?? bridgeStatusLabel(status)}</span></div>

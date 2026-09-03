@@ -694,9 +694,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   } else if (message?.type === 'AIVOYA_LINKEDIN_PAGE_READY' && sender.tab?.id) {
     void observeTab(sender.tab.id);
   } else if (message?.type === 'AIVOYA_PANEL_POPOUT') {
-    void handlePanelPopout();
+    void trace('PANEL_POPOUT_MESSAGE_RECEIVED', { tabId: sender?.tab?.id });
+    void handlePanelPopout().catch((error) => trace('PANEL_POPOUT_FAILED', { errorCode: error?.name ?? 'Error' }));
   } else if (message?.type === 'AIVOYA_PANEL_RETRACT') {
-    void handlePanelRetract();
+    void trace('PANEL_RETRACT_MESSAGE_RECEIVED');
+    void handlePanelRetract().catch((error) => trace('PANEL_RETRACT_FAILED', { errorCode: error?.name ?? 'Error' }));
   } else if (TASK_MESSAGES.has(message?.type)) {
     handleTaskMessage(message, sender).then(sendResponse, (error) => sendResponse({ ok: false, errorCode: error?.name ?? 'Error' }));
     return true;
@@ -724,44 +726,126 @@ async function readPopupWindowSize() {
   };
 }
 
+/** 上次记住的弹窗位置（拖拽后由 rememberPopupWindowSize 一并存）；没记过时两个字段都是 undefined。 */
+async function readPopupWindowPosition() {
+  const stored = await chrome.storage.local.get(POPUP_WINDOW_SIZE_KEY).catch(() => ({}));
+  const size = stored?.[POPUP_WINDOW_SIZE_KEY];
+  const left = Number(size?.left);
+  const top = Number(size?.top);
+  return {
+    left: Number.isFinite(left) ? Math.round(left) : undefined,
+    top: Number.isFinite(top) ? Math.round(top) : undefined,
+  };
+}
+
 async function rememberPopupWindowSize(win) {
   if (!win || typeof win.width !== 'number' || typeof win.height !== 'number') return;
   if (win.width <= 0 || win.height <= 0) return;
-  await chrome.storage.local.set({ [POPUP_WINDOW_SIZE_KEY]: { width: win.width, height: win.height } }).catch(() => undefined);
+  const stored = await chrome.storage.local.get(POPUP_WINDOW_SIZE_KEY).catch(() => ({}));
+  const previous = stored?.[POPUP_WINDOW_SIZE_KEY];
+  const next = { width: win.width, height: win.height };
+  // 位置一并记（铭哥追加需求）：拖拽事件没带 left/top 时不覆盖已经记住的值。
+  if (typeof win.left === 'number') next.left = win.left;
+  else if (typeof previous?.left === 'number') next.left = previous.left;
+  if (typeof win.top === 'number') next.top = win.top;
+  else if (typeof previous?.top === 'number') next.top = previous.top;
+  await chrome.storage.local.set({ [POPUP_WINDOW_SIZE_KEY]: next }).catch(() => undefined);
 }
 
-/** 打开弹窗；已经开着的就聚焦它，不叠出第二个。用记住的尺寸，没记过就用默认值。 */
-async function openOrFocusPopupWindow() {
-  const stored = await chrome.storage.session.get(POPUP_WINDOW_ID_KEY).catch(() => ({}));
-  const existingId = stored?.[POPUP_WINDOW_ID_KEY];
-  if (typeof existingId === 'number') {
-    const existing = await chrome.windows.get(existingId).catch(() => null);
-    if (existing) {
-      await chrome.windows.update(existingId, { focused: true }).catch(() => undefined);
-      return existingId;
-    }
-  }
+/** 弹窗贴当前浏览器窗口内右侧、往下偏移一点再打开，不弹到屏幕另一边（铭哥反馈+实测数据）。 */
+const POPUP_DOCK_RIGHT_MARGIN_PX = 24;
+const POPUP_DOCK_TOP_OFFSET_PX = 80;
+
+/**
+ * 算新建弹窗的位置：有用户拖拽记忆时优先沿用记忆；首次打开才取当前浏览器窗口的
+ * 几何信息现算（left = 当前窗口 left + width − 弹窗宽 − 24，top = 当前窗口 top + 80）。
+ * chrome.windows.getCurrent() 拿不到且没有位置记忆时不传 left/top，交给浏览器自己决定——
+ * 不能因为这个非核心的视觉细节让弹窗打不开。
+ */
+async function computePopupWindowBounds() {
   const { width, height } = await readPopupWindowSize();
-  const created = await chrome.windows.create({
-    url: chrome.runtime.getURL('sidepanel.html'),
-    type: 'popup',
-    width,
-    height,
-  }).catch(() => null);
-  if (typeof created?.id === 'number') {
-    await chrome.storage.session.set({ [POPUP_WINDOW_ID_KEY]: created.id }).catch(() => undefined);
-    return created.id;
+  const remembered = await readPopupWindowPosition();
+  if (typeof remembered.left === 'number' && typeof remembered.top === 'number') {
+    return { width, height, left: remembered.left, top: remembered.top };
   }
-  return null;
+  const current = await chrome.windows.getCurrent().catch(() => null);
+  if (current && typeof current.left === 'number' && typeof current.top === 'number' && typeof current.width === 'number') {
+    return {
+      width, height,
+      left: Math.round(current.left + current.width - width - POPUP_DOCK_RIGHT_MARGIN_PX),
+      top: Math.round(current.top + POPUP_DOCK_TOP_OFFSET_PX),
+    };
+  }
+  return { width, height, ...remembered };
+}
+
+let popupOpenPromise = null;
+
+/** 打开弹窗；已经开着的就聚焦它，不叠出第二个。用记住的尺寸，没记过就用默认值。 */
+function openOrFocusPopupWindow() {
+  if (popupOpenPromise) return popupOpenPromise;
+  popupOpenPromise = (async () => {
+    await trace('POPUP_WINDOW_OPEN_STARTED');
+    const stored = await chrome.storage.session.get(POPUP_WINDOW_ID_KEY).catch(() => ({}));
+    const existingId = stored?.[POPUP_WINDOW_ID_KEY];
+    if (typeof existingId === 'number') {
+      const existing = await chrome.windows.get(existingId).catch(() => null);
+      if (existing) {
+        await chrome.windows.update(existingId, { focused: true }).catch(() => undefined);
+        await trace('POPUP_WINDOW_FOCUSED_EXISTING', { windowId: existingId });
+        await trace('POPUP_WINDOW_OPEN_FINISHED', { windowId: existingId });
+        return existingId;
+      }
+      await chrome.storage.session.set({ [POPUP_WINDOW_ID_KEY]: null }).catch(() => undefined);
+    }
+
+    const bounds = await computePopupWindowBounds();
+    const created = await chrome.windows.create({
+      url: chrome.runtime.getURL('sidepanel.html'),
+      type: 'popup',
+      ...bounds,
+    }).catch(() => null);
+    if (typeof created?.id === 'number') {
+      await chrome.storage.session.set({ [POPUP_WINDOW_ID_KEY]: created.id }).catch(() => undefined);
+      await trace('POPUP_WINDOW_CREATED', { windowId: created.id });
+      await trace('POPUP_WINDOW_OPEN_FINISHED', { windowId: created.id });
+      return created.id;
+    }
+    await trace('POPUP_WINDOW_CREATE_FAILED');
+    return null;
+  })();
+  popupOpenPromise = popupOpenPromise.finally(() => { popupOpenPromise = null; });
+  return popupOpenPromise;
+}
+
+async function writePanelHostState(host, visible, reason) {
+  const details = { host, visible, ...(reason ? { reason } : {}) };
+  await trace('PANEL_STATE_WRITE_STARTED', details);
+  try {
+    await chrome.storage.local.set({ [PANEL_HOST_KEY]: host, [PANEL_VISIBLE_KEY]: visible });
+    await trace('PANEL_STATE_WRITE_FINISHED', details);
+  } catch (error) {
+    await trace('PANEL_STATE_WRITE_FAILED', { errorCode: error?.name ?? 'Error' });
+    throw error;
+  }
 }
 
 /**
  * 页面内面板头部点「弹出到独立窗口」：开/聚焦弹窗，同时把页面内面板标记为隐藏——
- * 面板从此只挂在弹窗里，不会两处同时显示同一份 UI。
+ * 面板从此只挂在弹窗里，不会两处同时显示同一份 UI。每一步都打 trace，真机排查
+ * 「弹出了窗口但状态没写」这类问题时不用再猜是哪一段——铭哥反馈过这个真机 bug，
+ * 有 trace 才能定位是消息没送达、openOrFocusPopupWindow 卡住，还是写 storage 那步出的问题。
  */
 async function handlePanelPopout() {
-  await openOrFocusPopupWindow();
-  await chrome.storage.local.set({ [PANEL_HOST_KEY]: 'popup', [PANEL_VISIBLE_KEY]: false }).catch(() => undefined);
+  await trace('PANEL_POPOUT_REQUESTED');
+  const windowId = await openOrFocusPopupWindow();
+  await trace('PANEL_POPOUT_WINDOW_RESOLVED', { windowId: windowId ?? null });
+  if (typeof windowId !== 'number') {
+    await trace('PANEL_POPOUT_STATE_SKIPPED');
+    return null;
+  }
+  await writePanelHostState('popup', false, 'popout');
+  return windowId;
 }
 
 /**
@@ -770,29 +854,39 @@ async function handlePanelPopout() {
  * 没记到窗口 id（弹窗可能已经不存在）时直接兜底收尾，不留死状态。
  */
 async function handlePanelRetract() {
+  await trace('PANEL_RETRACT_REQUESTED');
   const stored = await chrome.storage.session.get(POPUP_WINDOW_ID_KEY).catch(() => ({}));
   const windowId = stored?.[POPUP_WINDOW_ID_KEY];
   if (typeof windowId === 'number') {
     await chrome.windows.remove(windowId).catch(() => undefined);
+    await retractToPage();
     return;
   }
+  await trace('PANEL_RETRACT_NO_WINDOW_ID_FALLBACK');
   await retractToPage();
 }
 
 /** 把面板状态收回页面宿主：LinkedIn 页面内面板据此（storage.onChanged）自动重新显示。 */
 async function retractToPage() {
-  await chrome.storage.local.set({ [PANEL_HOST_KEY]: 'page', [PANEL_VISIBLE_KEY]: true }).catch(() => undefined);
+  await writePanelHostState('page', true, 'retract');
 }
 
 /**
- * 点击工具栏图标的统一入口，行为矩阵只有两行：
- * - 当前标签页是 LinkedIn：向页面发 AIVOYA_PANEL_TOGGLE，切换页面内面板的显隐
- *   （显隐状态由内容脚本自己持久化到 storage.local，刷新页面/重开浏览器都保持）。
+ * 点击工具栏图标的统一入口，行为矩阵三行：
+ * - 面板当前挂在弹窗里（aivoyaPanelHost === 'popup'）：聚焦/重开那个弹窗——铭哥追加
+ *   需求：用户关掉弹窗后光靠页面内面板没法回去，图标要能接回来，不止页面面板一个入口。
+ * - 其余情况下，当前标签页是 LinkedIn：向页面发 AIVOYA_PANEL_TOGGLE，切换页面内面板
+ *   的显隐（显隐状态由内容脚本自己持久化到 storage.local，刷新页面/重开浏览器都保持）。
  * - 当前标签页不是 LinkedIn：直接打开一个新的 LinkedIn 标签页，而不是对着无关页面发消息。
- * 不再有任何路径打开原生侧边栏或独立弹窗——独立弹窗只能通过面板头部的
- * 「弹出到独立窗口」按钮触达（见 handlePanelPopout）。
+ * 不再有任何路径打开原生侧边栏；独立弹窗的另一个入口是面板头部的「弹出到独立窗口」
+ * 按钮（见 handlePanelPopout）。
  */
 async function handleActionClick(tab) {
+  const stored = await chrome.storage.local.get(PANEL_HOST_KEY).catch(() => ({}));
+  if (stored?.[PANEL_HOST_KEY] === 'popup') {
+    await openOrFocusPopupWindow();
+    return;
+  }
   if (isLinkedInUrl(tab?.url) && typeof tab?.id === 'number') {
     await chrome.tabs.sendMessage(tab.id, { type: 'AIVOYA_PANEL_TOGGLE' }).catch(() => undefined);
     return;
@@ -805,8 +899,10 @@ globalThis.AivoyaScheduler = {
   MAX_TASK_TARGET, DAILY_PROFILE_QUOTA, SOFT_THROTTLE_STREAK,
   resolveLinkedInTabId, sanitizeKeyword, buildSearchUrl, navigateToSearchThenRun,
   openOrFocusPopupWindow, handleActionClick, readPopupWindowSize, rememberPopupWindowSize,
+  readPopupWindowPosition, computePopupWindowBounds,
   handlePanelPopout, handlePanelRetract, retractToPage,
   POPUP_WINDOW_ID_KEY, POPUP_WINDOW_SIZE_KEY, DEFAULT_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT,
+  POPUP_DOCK_RIGHT_MARGIN_PX, POPUP_DOCK_TOP_OFFSET_PX,
   PANEL_VISIBLE_KEY, PANEL_HOST_KEY, SEARCH_URL_PREFIX, MAX_KEYWORD_LENGTH,
 };
 
@@ -838,11 +934,18 @@ chrome.windows?.onBoundsChanged?.addListener?.((win) => {
  * 是同一个事件，因此天然等价，不需要分别处理。
  */
 chrome.windows?.onRemoved?.addListener?.((windowId) => {
-  void chrome.storage.session.get(POPUP_WINDOW_ID_KEY).then((stored) => {
-    if (stored?.[POPUP_WINDOW_ID_KEY] !== windowId) return;
-    void chrome.storage.session.set({ [POPUP_WINDOW_ID_KEY]: null }).catch(() => undefined);
-    void retractToPage();
-  });
+  void (async () => {
+    const stored = await chrome.storage.session.get(POPUP_WINDOW_ID_KEY).catch(() => ({}));
+    if (stored?.[POPUP_WINDOW_ID_KEY] !== windowId) {
+      // 关掉的不是我们跟踪的那个弹窗（比如用户别的普通浏览器窗口）：如实记一笔再跳过，
+      // 排查「弹窗被误判成已关闭」时能看出这条分支有没有被错误命中。
+      await trace('WINDOW_REMOVED_IGNORED', { windowId });
+      return;
+    }
+    await chrome.storage.session.set({ [POPUP_WINDOW_ID_KEY]: null }).catch(() => undefined);
+    await trace('POPUP_WINDOW_REMOVED', { windowId });
+    await retractToPage();
+  })().catch((error) => { void trace('POPUP_WINDOW_REMOVE_HANDLING_FAILED', { errorCode: error?.name ?? 'Error' }); });
 });
 
 async function pair(message, sender) {
@@ -914,14 +1017,20 @@ async function observeTab(tabId) {
   return false;
 }
 
-async function trace(stage, details = {}) {
+let traceChain = Promise.resolve();
+
+function trace(stage, details = {}) {
   const allowed = {};
-  for (const key of ['tabId', 'statusCode', 'authStatus', 'accountPresent', 'errorCode']) if (Object.hasOwn(details, key)) allowed[key] = details[key];
+  for (const key of ['tabId', 'statusCode', 'authStatus', 'accountPresent', 'errorCode', 'windowId', 'host', 'visible', 'reason']) if (Object.hasOwn(details, key)) allowed[key] = details[key];
   const entry = { stage, observedAt: new Date().toISOString(), ...allowed };
-  const stored = await chrome.storage.session.get('aivoyaDiagnostics').catch(() => ({}));
-  const diagnostics = [...(Array.isArray(stored.aivoyaDiagnostics) ? stored.aivoyaDiagnostics : []), entry].slice(-40);
-  await chrome.storage.session.set({ aivoyaDiagnostics: diagnostics }).catch(() => undefined);
-  console.info('[Aivoya bridge]', entry);
+  const run = traceChain.then(async () => {
+    const stored = await chrome.storage.session.get('aivoyaDiagnostics').catch(() => ({}));
+    const diagnostics = [...(Array.isArray(stored.aivoyaDiagnostics) ? stored.aivoyaDiagnostics : []), entry].slice(-40);
+    await chrome.storage.session.set({ aivoyaDiagnostics: diagnostics }).catch(() => undefined);
+    console.info('[Aivoya bridge]', entry);
+  });
+  traceChain = run.catch(() => undefined);
+  return run;
 }
 
 function isLinkedInUrl(value) { try { const url = new URL(value); return url.protocol === 'https:' && url.hostname === 'www.linkedin.com'; } catch { return false; } }

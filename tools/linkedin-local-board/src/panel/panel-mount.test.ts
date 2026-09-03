@@ -2,17 +2,50 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   ANCHOR_DETAIL_MIN_GAP_PX, attachPanelHost, computeAnchoredLayout, findContentContainer,
-  findRightRailContainer, observeRouteChanges, PANEL_HOST_ID, PANEL_WIDTH, RAIL_WIDTH, startAnchoredOverlay,
-  watchHostAttachment,
+  findLinkedInTopbar, findRightRailContainer, LINKEDIN_TOPBAR_FALLBACK_HEIGHT_PX,
+  measureLinkedInTopbarHeight, observeRouteChanges, PANEL_HOST_ID, PANEL_TOPBAR_HEIGHT_VAR,
+  PANEL_WIDTH, RAIL_WIDTH, startAnchoredOverlay, watchHostAttachment,
 } from './panel-mount'
 
 afterEach(() => {
   document.querySelectorAll(`#${PANEL_HOST_ID}`).forEach((node) => node.remove())
+  document.querySelectorAll('header, nav').forEach((node) => node.remove())
   document.documentElement.removeAttribute('style')
   document.documentElement.classList.remove('aivoya-panel-open')
+  Reflect.deleteProperty(document.documentElement, 'clientWidth')
 })
 
 describe('扩展面板宿主', () => {
+  it('顶栏延伸区高度跟随页面中贯穿视口的 header/nav 实测高度', () => {
+    Object.defineProperty(document.documentElement, 'clientWidth', { value: 1400, configurable: true })
+    const nav = document.createElement('nav')
+    nav.getBoundingClientRect = () => ({
+      width: 1400, left: 0, top: 0, right: 1400, bottom: 64, height: 64, x: 0, y: 0, toJSON: () => ({}),
+    })
+    document.body.appendChild(nav)
+
+    expect(findLinkedInTopbar(document)).toBe(nav)
+    expect(measureLinkedInTopbarHeight(document)).toBe(64)
+    const host = attachPanelHost()
+    expect(host.host.style.getPropertyValue(PANEL_TOPBAR_HEIGHT_VAR)).toBe('64px')
+    host.detach()
+  })
+
+  it('找不到贯穿全宽的 header/nav 时回退 52px', () => {
+    Object.defineProperty(document.documentElement, 'clientWidth', { value: 1400, configurable: true })
+    const localNav = document.createElement('nav')
+    localNav.getBoundingClientRect = () => ({
+      width: 280, left: 20, top: 0, right: 300, bottom: 40, height: 40, x: 20, y: 0, toJSON: () => ({}),
+    })
+    document.body.appendChild(localNav)
+
+    expect(findLinkedInTopbar(document)).toBeNull()
+    expect(measureLinkedInTopbarHeight(document)).toBe(LINKEDIN_TOPBAR_FALLBACK_HEIGHT_PX)
+    const host = attachPanelHost()
+    expect(host.host.style.getPropertyValue(PANEL_TOPBAR_HEIGHT_VAR)).toBe('52px')
+    host.detach()
+  })
+
   it('把面板挂在 Shadow Root 里，页面样式不会互相穿透', () => {
     const host = attachPanelHost({ width: 476 })
     expect(host.host.id).toBe(PANEL_HOST_ID)
