@@ -20,6 +20,7 @@ import {
   rejectCampaignReview,
   type ReviewItemDto,
 } from '@/lib/campaigns/client'
+import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -61,6 +62,8 @@ export default function Agents() {
     xiwei: false, guanlan: false, lieying: false, zhiyin: false,
     zhibi: false, shouheng: false, feishu: false, fupan: false,
   })
+  // 真实 Agent 运行数据：/agent-runs/summary（状态卡/8 张运行卡）+ /agent-runs 近期列表（任务流），30s 轮询。
+  const agentRuns = useAgentRunsPolling({ includeRecent: true, recentLimit: 20 })
   const [realItems, setRealItems] = useState<ReviewItem[]>([])
   const realItemIds = useMemo(() => new Set(realItems.map((i) => i.id)), [realItems])
   const [reviewStates, setReviewStates] = useState<Record<string, ReviewState>>(() => ({}))
@@ -150,7 +153,11 @@ export default function Agents() {
       />
 
       <div className="flex flex-col gap-4">
-        <StatusBar pendingCount={pendingCount} onGoReview={scrollToReview} />
+        <StatusBar
+          runningCount={agentRuns.summary?.statusCounts.RUNNING ?? 0}
+          pendingCount={pendingCount}
+          onGoReview={scrollToReview}
+        />
 
         <motion.div
           initial={{ opacity: 0, y: 12 }}
@@ -160,7 +167,12 @@ export default function Agents() {
           <OrchestrationCanvas onSelect={setDrawerAgent} takeover={takeover} pendingCount={pendingCount} />
         </motion.div>
 
-        <AgentGrid onSelect={setDrawerAgent} takeover={takeover} />
+        <AgentGrid
+          onSelect={setDrawerAgent}
+          takeover={takeover}
+          byKind={agentRuns.summary?.byKind ?? []}
+          recent={agentRuns.recent}
+        />
 
         <motion.div
           initial={{ opacity: 0, y: 12 }}
@@ -168,7 +180,13 @@ export default function Agents() {
           viewport={{ once: true, amount: 0.15 }}
           transition={{ duration: 0.5, ease: EASE }}
         >
-          <TaskLog onGoReview={scrollToReview} />
+          <TaskLog
+            items={agentRuns.recent}
+            loading={agentRuns.loading}
+            error={agentRuns.error}
+            stale={agentRuns.stale}
+            onGoReview={scrollToReview}
+          />
         </motion.div>
 
         <motion.div

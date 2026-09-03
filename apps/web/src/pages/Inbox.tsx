@@ -21,7 +21,13 @@ import { MessageThread } from '@/components/pages/inbox/MessageThread'
 import { CustomerPanel } from '@/components/pages/inbox/CustomerPanel'
 import { SendConfirmDialog } from '@/components/pages/inbox/SendConfirmDialog'
 import { sendConversationReply } from '@/lib/email/client'
-import { generateConversationDraft, listLiveConversations } from '@/lib/email/inbox-client'
+import {
+  generateConversationDraft,
+  listLiveConversations,
+  setConversationState,
+  translateConversationMessage,
+  type ConversationUserStateDto,
+} from '@/lib/email/inbox-client'
 import { mapLiveConversation, preserveSelectedConversation } from '@/components/pages/inbox/live-data'
 import { formatAttachmentSize, selectComposerAttachments } from '@/components/pages/inbox/attachment-selection'
 import type { Tone } from '@/components/pages/inbox/AiSuggestionCard'
@@ -31,6 +37,7 @@ const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 const leaveCrmMutationUnwired = () => undefined
 
 type SugState = 'visible' | 'collapsed' | 'sent'
+type TranslationState = 'original' | 'loading' | 'translated' | 'error'
 
 function nowTime(): string {
   const d = new Date()
@@ -49,10 +56,7 @@ export default function Inbox() {
   const [intent, setIntent] = useState<Intent | 'all'>('all')
   const [channelFilter, setChannelFilter] = useState<'all' | ChannelKey>('all')
   const [unreadOnly, setUnreadOnly] = useState(false)
-  const [readIds, setReadIds] = useState<ReadonlySet<string>>(new Set())
-  const [starred, setStarred] = useState<ReadonlySet<string>>(new Set(['bayern']))
-  const [hiddenIds, setHiddenIds] = useState<ReadonlySet<string>>(new Set())
-  const [showTranslated, setShowTranslated] = useState(false)
+  const [translationStates, setTranslationStates] = useState<Record<string, TranslationState>>({})
   const [aiMode, setAiMode] = useState(true)
   const [threads, setThreads] = useState<Record<string, ChatMessage[]>>({})
   const [sugStates, setSugStates] = useState<Record<string, SugState>>({})
@@ -72,7 +76,10 @@ export default function Inbox() {
     const live = result.conversations.map(mapLiveConversation)
     setConversations(live)
     setThreads(Object.fromEntries(live.map((conversation) => [conversation.conversationId, [...conversation.messages]])))
-    setSelectedId((current) => preserveSelectedConversation(current, live))
+    setSelectedId((current) => preserveSelectedConversation(
+      current,
+      live.filter((conversation) => !conversation.archived),
+    ))
   }, [])
 
   useEffect(() => {
@@ -84,22 +91,27 @@ export default function Inbox() {
   }, [refreshConversations])
 
   const selectedConv = useMemo(
-    () => conversations.find((c) => c.conversationId === selectedId && !hiddenIds.has(c.conversationId)) ?? null,
-    [conversations, selectedId, hiddenIds],
+    () => conversations.find((c) => c.conversationId === selectedId && !c.archived) ?? null,
+    [conversations, selectedId],
+  )
+
+  const readIds = useMemo(
+    () => new Set(conversations.filter((conversation) => conversation.read).map((conversation) => conversation.conversationId)),
+    [conversations],
   )
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return conversations.filter((c) => {
-      if (hiddenIds.has(c.conversationId)) return false
+      if (c.archived) return false
       const customer = customerOf(c)
       if (q && !`${customer.contact.name} ${customer.company} ${c.preview}`.toLowerCase().includes(q)) return false
       if (intent !== 'all' && c.intent !== intent) return false
       if (channelFilter !== 'all' && c.channel !== channelFilter) return false
-      if (unreadOnly && (c.unread === 0 || readIds.has(c.conversationId))) return false
+      if (unreadOnly && (c.unread === 0 || c.read)) return false
       return true
     })
-  }, [conversations, search, intent, channelFilter, unreadOnly, readIds, hiddenIds])
+  }, [conversations, search, intent, channelFilter, unreadOnly])
 
   /* '/' 聚焦搜索（inbox.md §交互补充） */
   useEffect(() => {
@@ -117,7 +129,36 @@ export default function Inbox() {
   const selectConversation = (conv: Conversation) => {
     if (conv.conversationId !== selectedId) setPendingAttachments([])
     setSelectedId(conv.conversationId)
-    setReadIds((prev) => new Set(prev).add(conv.conversationId))
+    if (!conv.read) void persistConversationState(conv.conversationId, { read: true })
+  }
+
+  const persistConversationState = async (
+    conversationId: string,
+    patch: Partial<ConversationUserStateDto>,
+  ): Promise<boolean> => {
+    const previous = conversations.find((conversation) => conversation.conversationId === conversationId)
+    setConversations((items) => items.map((item) => item.conversationId === conversationId
+      ? { ...item, ...patch }
+      : item))
+    const result = await setConversationState(conversationId, patch)
+    if (!result.ok || !result.state) {
+      if (previous) {
+        setConversations((items) => items.map((item) => item.conversationId === conversationId
+          ? {
+              ...item,
+              ...(patch.starred !== undefined ? { starred: previous.starred } : {}),
+              ...(patch.read !== undefined ? { read: previous.read } : {}),
+              ...(patch.archived !== undefined ? { archived: previous.archived } : {}),
+            }
+          : item))
+      }
+      toast.error('会话状态未保存', { description: result.error?.message ?? '请稍后重试。' })
+      return false
+    }
+    setConversations((items) => items.map((item) => item.conversationId === conversationId
+      ? { ...item, ...result.state }
+      : item))
+    return true
   }
 
   /* ---------------- 发送流（AI 辅助开启 → 先人工授权） ---------------- */
@@ -127,10 +168,6 @@ export default function Inbox() {
 
     const customer = customerOf(selectedConv)
     const recipientEmail = selectedConv.customerHandle
-    if (selectedConv.channel === 'email' && !recipientEmail?.includes('@')) {
-      toast.error('无法发送真实邮件', { description: '该会话缺少可发送邮箱，请先在线索池补全邮箱。' })
-      return
-    }
 
     setSendingReply(true)
     const result = await sendConversationReply({
@@ -161,7 +198,7 @@ export default function Inbox() {
         : selectedConv.channel === 'linkedin'
           ? '请先在系统设置中连接 LinkedIn 账号。'
           : '请检查 WhatsApp 商务账号连接状态。'
-      toast.error(failureTitle, {
+      toast.error(result.error?.code === 'conversation_recipient_missing' ? '该会话没有可用邮箱' : failureTitle, {
         description: result.error?.message ?? fallbackMessage,
       })
       return
@@ -171,7 +208,7 @@ export default function Inbox() {
     setPendingAttachments([])
     setSugStates((s) => ({ ...s, [selectedConv.conversationId]: 'sent' }))
     setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.conversationId]: false }))
-    setReadIds((prev) => new Set(prev).add(selectedConv.conversationId))
+    void persistConversationState(selectedConv.conversationId, { read: true })
     setConfirmText(null)
     if (selectedConv.channel !== 'whatsapp') {
       const msg: ChatMessage = {
@@ -221,6 +258,49 @@ export default function Inbox() {
   const suggestionExpanded = selectedConv ? (suggestionExpandedByConversation[selectedConv.conversationId] ?? false) : false
   const tone: Tone = selectedConv ? (tones[selectedConv.conversationId] ?? '正式') : '正式'
   const nonce = selectedConv ? (nonces[selectedConv.conversationId] ?? 0) : 0
+  const translationState = selectedConv ? (translationStates[selectedConv.conversationId] ?? 'original') : 'original'
+
+  const toggleTranslation = async () => {
+    if (!selectedConv || translationState === 'loading') return
+    if (translationState === 'translated') {
+      setTranslationStates((states) => ({ ...states, [selectedConv.conversationId]: 'original' }))
+      return
+    }
+    const conversationId = selectedConv.conversationId
+    const incoming = (threads[conversationId] ?? []).filter((message) => message.from === 'customer')
+    const pending = incoming.filter((message) => !message.translated || message.translatedLanguage !== 'zh-CN')
+    if (pending.length === 0 && incoming.length > 0) {
+      setTranslationStates((states) => ({ ...states, [conversationId]: 'translated' }))
+      return
+    }
+    setTranslationStates((states) => ({ ...states, [conversationId]: 'loading' }))
+    const results = await Promise.all(pending.map(async (message) => ({
+      message,
+      result: await translateConversationMessage(conversationId, message.id, 'zh-CN'),
+    })))
+    const successful = results.filter((item) => item.result.ok && item.result.translation)
+    if (successful.length) {
+      const byMessage = new Map(successful.map((item) => [item.message.id, item.result.translation!]))
+      setThreads((current) => ({
+        ...current,
+        [conversationId]: (current[conversationId] ?? []).map((message) => {
+          const translation = byMessage.get(message.id)
+          return translation
+            ? { ...message, translated: translation.translatedText, translatedLanguage: translation.translatedLanguage }
+            : message
+        }),
+      }))
+    }
+    const failure = results.find((item) => !item.result.ok || !item.result.translation)
+    if (failure || incoming.length === 0) {
+      setTranslationStates((states) => ({ ...states, [conversationId]: 'error' }))
+      toast.error('翻译失败', {
+        description: failure?.result.error?.message ?? '该会话暂无可翻译的客户消息。',
+      })
+      return
+    }
+    setTranslationStates((states) => ({ ...states, [conversationId]: 'translated' }))
+  }
 
   const generateSuggestion = async (force: boolean) => {
     if (!selectedConv || regenerating) return
@@ -394,40 +474,31 @@ export default function Inbox() {
             <MessageThread
               conv={selectedConv}
               messages={threads[selectedConv.conversationId] ?? []}
-              showTranslated={showTranslated}
-              onToggleTranslate={() => setShowTranslated((v) => !v)}
-              starred={starred.has(selectedConv.conversationId)}
-              onToggleStar={() =>
-                setStarred((prev) => {
-                  const next = new Set(prev)
-                  if (next.has(selectedConv.conversationId)) next.delete(selectedConv.conversationId)
-                  else next.add(selectedConv.conversationId)
-                  return next
-                })
-              }
+              showTranslated={translationState === 'translated'}
+              translationStatus={translationState === 'loading' ? 'loading' : translationState === 'error' ? 'error' : 'idle'}
+              onToggleTranslate={() => void toggleTranslation()}
+              starred={Boolean(selectedConv.starred)}
+              onToggleStar={() => void persistConversationState(selectedConv.conversationId, {
+                starred: !selectedConv.starred,
+              })}
               onAssign={leaveCrmMutationUnwired}
               onMarkUnread={() => {
-                setReadIds((prev) => {
-                  const next = new Set(prev)
-                  next.delete(selectedConv.conversationId)
-                  return next
+                void persistConversationState(selectedConv.conversationId, { read: false }).then((saved) => {
+                  if (saved) toast.info('已标为未读')
                 })
-                toast.info('已标为未读')
               }}
               onArchive={() => {
-                setHiddenIds((prev) => new Set(prev).add(selectedConv.conversationId))
-                setSelectedId(null)
-                setPendingAttachments([])
-                toast.success('会话已归档', {
-                  action: {
-                    label: '撤销',
-                    onClick: () =>
-                      setHiddenIds((prev) => {
-                        const next = new Set(prev)
-                        next.delete(selectedConv.conversationId)
-                        return next
-                      }),
-                  },
+                const conversationId = selectedConv.conversationId
+                void persistConversationState(conversationId, { archived: true }).then((saved) => {
+                  if (!saved) return
+                  setSelectedId(null)
+                  setPendingAttachments([])
+                  toast.success('会话已归档', {
+                    action: {
+                      label: '撤销',
+                      onClick: () => void persistConversationState(conversationId, { archived: false }),
+                    },
+                  })
                 })
               }}
               onView360={() => selectedConv.leadId && navigate(`/leads?leadId=${encodeURIComponent(selectedConv.leadId)}`)}
