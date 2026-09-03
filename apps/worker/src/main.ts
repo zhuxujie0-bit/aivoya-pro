@@ -95,6 +95,7 @@ import {
 } from './content-assets/modules/factory-tour/index.js'
 import { createFactoryTourSourceSigner } from './content-assets/modules/factory-tour/source-signer.js'
 import { FixedContentAssetProcessor } from './processors/fixed-content-asset.processor.js'
+import { openAiOutboundFetch } from './content-assets/runtime/providers.js'
 import { createDigitalHumanModule } from './content-assets/modules/digital-human/index.js'
 import { createDigitalHumanLiveRuntime } from './content-assets/modules/digital-human/live-runtime.js'
 import { createDigitalHumanRecoveryPersistence } from './content-assets/modules/digital-human/recovery.js'
@@ -287,6 +288,8 @@ await runWorkerStartupBoundary(async () => {
         llm: config.digitalHuman.llm,
         heyGen: config.digitalHuman.heyGen,
       },
+      // OpenAI/HeyGen egress must honour the local proxy — built-in fetch ignores proxy env vars.
+      fetch: openAiOutboundFetch,
       recordSubmitted: digitalHumanRecovery.recordSubmitted,
       llmTimeoutMs: config.digitalHuman.budgets.llmTimeoutMs,
       requestTimeoutMs: config.digitalHuman.budgets.requestTimeoutMs,

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
 import type { ContentAsset } from './data'
@@ -22,9 +22,14 @@ afterEach(cleanup)
 describe('AssetPreviewDrawer canonical preview', () => {
   it('requests and renders a signed image plus download link', async () => {
     const getAssetDownload = vi.fn().mockResolvedValue({ url: 'https://signed.test/image', expiresAt: '2026-09-01T09:00:00Z' })
-    render(<MemoryRouter><AssetPreviewDrawer asset={base} onClose={() => {}} onToast={() => {}} assetClient={{ getAssetDownload }} productNames={{ [base.productId!]: '齿轮产品' }} /></MemoryRouter>)
+    const onDownload = vi.fn()
+    render(<MemoryRouter><AssetPreviewDrawer asset={{ ...base, language: 'en' }} onClose={() => {}} onToast={() => {}} onDownload={onDownload} assetClient={{ getAssetDownload }} productNames={{ [base.productId!]: '齿轮产品' }} /></MemoryRouter>)
     expect((await screen.findByRole('img', { name: '海报' })).getAttribute('src')).toBe('https://signed.test/image')
-    expect(screen.getByRole('link', { name: '下载文件' }).getAttribute('href')).toBe('https://signed.test/image')
+    const download = screen.getByRole('link', { name: '下载文件' })
+    expect(download.getAttribute('href')).toBe('https://signed.test/image')
+    expect(screen.getByText('en-US')).toBeTruthy()
+    fireEvent.click(download)
+    expect(onDownload).toHaveBeenCalledWith(expect.objectContaining({ id: base.id }))
     expect(screen.getByText('通用')).toBeTruthy()
     expect(screen.getByText('齿轮产品')).toBeTruthy()
     expect(screen.queryByText('执笔')).toBeNull()

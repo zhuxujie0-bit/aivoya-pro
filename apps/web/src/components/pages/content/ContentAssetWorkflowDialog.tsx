@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, FileDown, FileText, Loader2, RotateCcw } from 'lucide-react'
+import { AlertCircle, Copy, FileDown, FileText, Loader2, RotateCcw } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Progress } from '@/components/ui/progress'
+import { GenerationProgress } from './GenerationProgress'
 import {
   ContentAssetClientError,
   createBrowserContentAssetWorkflowPort,
@@ -21,7 +22,6 @@ import {
   userFacingError,
 } from '@/lib/content-assets/client'
 import { listProductFiles, listProducts, type ProductFileView, type ProductView } from '@/lib/products/client'
-import { generationTypeOptions } from './content-asset-generation-types'
 import { cn } from '@/lib/utils'
 
 const legacyActiveJobStorageKey = 'aivoya.content-asset.active-job'
@@ -29,6 +29,25 @@ const legacyActiveOperationStorageKey = 'aivoya.content-asset.active-operation'
 const activeJobStorageKeyPrefix = `${legacyActiveJobStorageKey}:`
 const activeOperationStorageKeyPrefix = `${legacyActiveOperationStorageKey}:`
 const defaultPort = createBrowserContentAssetWorkflowPort()
+const englishLocale = 'en-US' as const
+
+interface GenerationTypeOption {
+  readonly value: ContentAssetGenerationType
+  readonly title: string
+  readonly description: string
+  readonly enabled: boolean
+}
+
+/** One switchboard for every generation entry rendered by this dialog. */
+export const CONTENT_ASSET_GENERATION_TYPES = [
+  { value: 'PRODUCT_MANUAL', title: '产品手册', description: '英文网页与 PDF', enabled: true },
+  { value: 'POSTER', title: '英文海报', description: '英文宣传海报图', enabled: true },
+  { value: 'FACTORY_TOUR', title: '工厂巡礼', description: '工厂参观视频', enabled: false },
+  { value: 'DIGITAL_HUMAN', title: '数字人讲解', description: '数字人产品讲解视频', enabled: false },
+] as const satisfies readonly GenerationTypeOption[]
+
+const enabledGenerationTypes = CONTENT_ASSET_GENERATION_TYPES.filter(({ enabled }) => enabled)
+const defaultGenerationType: ContentAssetGenerationType = enabledGenerationTypes[0]?.value ?? 'PRODUCT_MANUAL'
 
 interface ContentAssetWorkflowDialogProps {
   readonly open: boolean
@@ -53,14 +72,16 @@ export function ContentAssetWorkflowDialog({
   const [productId, setProductId] = useState('')
   const [productFiles, setProductFiles] = useState<readonly ProductFileView[]>([])
   const [filesLoading, setFilesLoading] = useState(false)
-  const [generationType, setGenerationType] = useState<ContentAssetGenerationType>('PRODUCT_MANUAL')
+  const [generationType, setGenerationType] = useState<ContentAssetGenerationType>(defaultGenerationType)
   const [job, setJob] = useState<ContentAssetJob | null>(null)
   const [errorMessage, setErrorMessage] = useState('')
   const [restored, setRestored] = useState(false)
   const [loading, setLoading] = useState(false)
   const [pendingRecoveryFailed, setPendingRecoveryFailed] = useState(false)
+  const [copiedFailureJobId, setCopiedFailureJobId] = useState<string | null>(null)
   const restoringRef = useRef(false)
   const mountedRef = useRef(true)
+  const copyResetTimerRef = useRef<number | undefined>(undefined)
   const presentation = job ? mapContentAssetJobPresentation(job.status) : undefined
   const activeJobId = job?.jobId
   const failureMessage = presentation === 'FAILED'
@@ -75,6 +96,7 @@ export function ContentAssetWorkflowDialog({
 
   useEffect(() => () => {
     mountedRef.current = false
+    if (copyResetTimerRef.current !== undefined) window.clearTimeout(copyResetTimerRef.current)
   }, [])
 
   useEffect(() => {
@@ -95,7 +117,7 @@ export function ContentAssetWorkflowDialog({
       window.localStorage.removeItem(legacyActiveOperationStorageKey)
       const openingProductId = initialProductId ?? productId
       if (openingProductId) window.localStorage.removeItem(activeOperationStorageKey(openingProductId))
-      setGenerationType(initialGenerationType ?? 'PRODUCT_MANUAL')
+      setGenerationType(enabledGenerationType(initialGenerationType))
       if (initialProductId) {
         if (productId && productId !== initialProductId) {
           restoringRef.current = false
@@ -269,12 +291,13 @@ export function ContentAssetWorkflowDialog({
     restoringRef.current = false
     setProductId('')
     setProductFiles([])
-    setGenerationType('PRODUCT_MANUAL')
+    setGenerationType(defaultGenerationType)
     setJob(null)
     setErrorMessage('')
     setRestored(false)
     setLoading(false)
     setPendingRecoveryFailed(false)
+    setCopiedFailureJobId(null)
   }
 
   const outputs = useMemo(() => groupOutputs(job?.artifacts ?? []), [job?.artifacts])
@@ -289,6 +312,28 @@ export function ContentAssetWorkflowDialog({
   const missingPoster = presentation === 'COMPLETED' && generationType === 'POSTER'
     ? missingPosterLabel(job?.posterArtifacts ?? [])
     : ''
+  const englishPoster = job?.posterArtifacts.find(({ locale }) => locale === englishLocale)
+  const englishHtml = outputs.html.find(({ locale }) => locale === englishLocale)
+  const englishPdf = outputs.pdf.find(({ locale }) => locale === englishLocale)
+
+  const copyFailureDetails = async () => {
+    if (!job || presentation !== 'FAILED') return
+    try {
+      await navigator.clipboard.writeText([
+        `errorCode: ${job.errorCode ?? 'UNKNOWN'}`,
+        `timestamp: ${job.updatedAt}`,
+        `jobId: ${job.jobId}`,
+      ].join('\n'))
+      if (!mountedRef.current) return
+      setCopiedFailureJobId(job.jobId)
+      if (copyResetTimerRef.current !== undefined) window.clearTimeout(copyResetTimerRef.current)
+      copyResetTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setCopiedFailureJobId(null)
+      }, 2_000)
+    } catch {
+      if (mountedRef.current) setErrorMessage('复制失败，请手动记录错误码')
+    }
+  }
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen && (presentation === 'COMPLETED' || presentation === 'FAILED')) reset()
@@ -352,7 +397,7 @@ export function ContentAssetWorkflowDialog({
             <fieldset>
               <legend className="mb-1.5 text-body-sm font-medium text-sand-900">生成类型</legend>
               <div className="grid gap-2 sm:grid-cols-2">
-                {generationTypeOptions.map((option) => (
+                {enabledGenerationTypes.map((option) => (
                   <label
                     key={option.value}
                     className={cn(
@@ -375,7 +420,7 @@ export function ContentAssetWorkflowDialog({
                         setErrorMessage('')
                       }}
                     />
-                    <span className="text-body-sm font-medium text-sand-900">{option.label}</span>
+                    <span className="text-body-sm font-medium text-sand-900">{option.title}</span>
                     <span className="text-caption text-sand-500">{option.description}</span>
                   </label>
                 ))}
@@ -413,7 +458,11 @@ export function ContentAssetWorkflowDialog({
                   {presentation === 'FAILED' ? '生成失败' : job.statusMessage}
                 </span>
               </div>
-              {presentation !== 'FAILED' && <Progress value={job.progress} className="h-2" />}
+              {presentation !== 'FAILED' && (
+                job.checkpoints.length > 0
+                  ? <GenerationProgress checkpoints={job.checkpoints} startedAt={job.createdAt} />
+                  : <Progress value={job.progress} className="h-2" />
+              )}
               {(presentation === 'QUEUED' || presentation === 'RUNNING') && (
                 <Button
                   variant="ghost"
@@ -426,7 +475,19 @@ export function ContentAssetWorkflowDialog({
                 </Button>
               )}
               {presentation === 'FAILED' && (
-                <p className="text-body-sm text-red-700">{failureMessage}</p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-body-sm text-red-700">{failureMessage}</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="border-red-200 bg-white text-red-700 hover:bg-red-50 hover:text-red-800"
+                    onClick={() => void copyFailureDetails()}
+                  >
+                    <Copy size={13} className="mr-1.5" />
+                    {copiedFailureJobId === job.jobId ? '已复制' : '复制错误码'}
+                  </Button>
+                </div>
               )}
             </div>
 
@@ -445,40 +506,26 @@ export function ContentAssetWorkflowDialog({
                     {missingPoster}
                   </p>
                 )}
-                {job.posterArtifacts.length > 0 && (
+                {englishPoster && (
                   <OutputSection title="海报预览">
-                    <div className="grid gap-4 lg:grid-cols-2">
-                      {job.posterArtifacts.map((poster) => (
-                        <div key={poster.locale} className="space-y-2">
-                          <p className="text-body-sm font-medium text-sand-700">{localeLabel(poster.locale)}</p>
-                          <img
-                            src={port.posterContentUrl(job.jobId, poster.locale)}
-                            alt={`${localeLabel(poster.locale)}海报`}
-                            className="max-h-[60vh] w-full rounded-lg border border-sand-200 bg-white object-contain"
-                          />
-                        </div>
-                      ))}
-                    </div>
+                    <img
+                      src={port.posterContentUrl(job.jobId, englishPoster.locale)}
+                      alt="英文海报"
+                      className="max-h-[60vh] w-full rounded-lg border border-sand-200 bg-white object-contain"
+                    />
                   </OutputSection>
                 )}
                 <OutputSection title="PNG 下载">
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {(['zh-CN', 'en-US'] as const).map((locale) => {
-                      const poster = job.posterArtifacts.find((candidate) => candidate.locale === locale)
-                      if (!poster) return null
-                      return (
-                        <a
-                          key={locale}
-                          href={port.posterContentUrl(job.jobId, locale)}
-                          download={poster.filename}
-                          className="inline-flex items-center justify-center rounded-md border border-pine-700 bg-white px-4 py-3 text-body-sm font-medium text-pine-800 transition-colors hover:bg-pine-50"
-                        >
-                          <FileDown size={16} className="mr-2" />
-                          下载{localeLabel(locale)} PNG
-                        </a>
-                      )
-                    })}
-                  </div>
+                  {englishPoster && (
+                    <a
+                      href={port.posterContentUrl(job.jobId, englishLocale)}
+                      download={englishPoster.filename}
+                      className="inline-flex w-full items-center justify-center rounded-md border border-pine-700 bg-white px-4 py-3 text-body-sm font-medium text-pine-800 transition-colors hover:bg-pine-50"
+                    >
+                      <FileDown size={16} className="mr-2" />
+                      下载英文 PNG
+                    </a>
+                  )}
                 </OutputSection>
               </div>
             )}
@@ -506,44 +553,33 @@ export function ContentAssetWorkflowDialog({
                   </OutputSection>
                 )}
 
-                {outputs.html.length > 0 && (
+                {englishHtml && (
                   <OutputSection title="HTML 预览">
-                    <div className="grid gap-3 lg:grid-cols-2">
-                      {outputs.html.map((artifact) => (
-                        <div key={artifact.artifactId} className="overflow-hidden rounded-lg border border-sand-200 bg-white">
-                          <div className="border-b border-sand-200 px-3 py-2 text-body-sm font-medium text-sand-700">
-                            {localeLabel(artifact.locale)}
-                          </div>
-                          <iframe
-                            title={`${localeLabel(artifact.locale)} HTML 预览`}
-                            src={port.artifactContentUrl(artifact.artifactId)}
-                            sandbox=""
-                            className="h-80 w-full bg-white"
-                          />
-                        </div>
-                      ))}
+                    <div className="overflow-hidden rounded-lg border border-sand-200 bg-white">
+                      <div className="border-b border-sand-200 px-3 py-2 text-body-sm font-medium text-sand-700">
+                        英文
+                      </div>
+                      <iframe
+                        title="英文 HTML 预览"
+                        src={port.artifactContentUrl(englishHtml.artifactId)}
+                        sandbox=""
+                        className="h-80 w-full bg-white"
+                      />
                     </div>
                   </OutputSection>
                 )}
 
                 <OutputSection title="PDF 下载">
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {(['zh-CN', 'en-US'] as const).map((locale) => {
-                      const artifact = outputs.pdf.find((candidate) => candidate.locale === locale)
-                      if (!artifact) return null
-                      return (
-                        <a
-                          key={locale}
-                          href={port.artifactContentUrl(artifact.artifactId)}
-                          download={artifact.filename}
-                          className="inline-flex items-center justify-center rounded-md border border-pine-700 bg-white px-4 py-3 text-body-sm font-medium text-pine-800 transition-colors hover:bg-pine-50"
-                        >
-                          <FileDown size={16} className="mr-2" />
-                          下载{localeLabel(locale)} PDF
-                        </a>
-                      )
-                    })}
-                  </div>
+                  {englishPdf && (
+                    <a
+                      href={port.artifactContentUrl(englishPdf.artifactId)}
+                      download={englishPdf.filename}
+                      className="inline-flex w-full items-center justify-center rounded-md border border-pine-700 bg-white px-4 py-3 text-body-sm font-medium text-pine-800 transition-colors hover:bg-pine-50"
+                    >
+                      <FileDown size={16} className="mr-2" />
+                      下载英文 PDF
+                    </a>
+                  )}
                 </OutputSection>
               </div>
             )}
@@ -594,23 +630,13 @@ function groupOutputs(artifacts: readonly ContentAssetArtifact[]): {
 }
 
 function missingPdfLabel(pdf: readonly ContentAssetArtifact[]): string {
-  const locales = new Set(pdf.map(({ locale }) => locale))
-  const missing = [
-    ...(!locales.has('zh-CN') ? ['中文 PDF'] : []),
-    ...(!locales.has('en-US') ? ['英文 PDF'] : []),
-  ]
-  return missing.length > 0 ? `输出不完整：缺少${missing.join('、')}` : ''
+  return pdf.some(({ locale }) => locale === englishLocale) ? '' : '输出不完整：缺少英文 PDF'
 }
 
 function missingPosterLabel(
   posters: ContentAssetJob['posterArtifacts'],
 ): string {
-  const locales = new Set(posters.map(({ locale }) => locale))
-  const missing = [
-    ...(!locales.has('zh-CN') ? ['中文海报'] : []),
-    ...(!locales.has('en-US') ? ['英文海报'] : []),
-  ]
-  return missing.length > 0 ? `输出不完整：缺少${missing.join('、')}` : ''
+  return posters.some(({ locale }) => locale === englishLocale) ? '' : '输出不完整：缺少英文海报'
 }
 
 function activeJobStorageKey(productId: string): string {
@@ -621,8 +647,10 @@ function activeOperationStorageKey(productId: string): string {
   return `${activeOperationStorageKeyPrefix}${productId}`
 }
 
-function localeLabel(locale: ContentAssetArtifact['locale']): string {
-  return locale === 'zh-CN' ? '中文' : '英文'
+function enabledGenerationType(candidate: ContentAssetGenerationType | undefined): ContentAssetGenerationType {
+  return enabledGenerationTypes.some(({ value }) => value === candidate)
+    ? candidate as ContentAssetGenerationType
+    : defaultGenerationType
 }
 
 function operationId(): string {

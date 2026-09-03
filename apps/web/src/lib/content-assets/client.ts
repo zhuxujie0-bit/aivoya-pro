@@ -64,6 +64,8 @@ export interface ContentAssetJob {
 
 export type ContentAssetGenerationType = 'PRODUCT_MANUAL' | 'POSTER' | 'FACTORY_TOUR' | 'DIGITAL_HUMAN'
 
+const customerFacingLocale: ContentAssetLocale = 'en-US'
+
 /**
  * What POST /content-assets/generations wants: a generation is anchored on a product and its
  * already-PARSED files (see contentAssetGenerationRequestSchema in @aivoya/contracts), not on ad-hoc
@@ -110,7 +112,7 @@ export class ContentAssetClientError extends Error {
 export function userFacingError(error: unknown): string {
   if (error instanceof ContentAssetClientError) {
     const messages: Record<string, string> = {
-      CONTENT_ASSET_API_NOT_CONFIGURED: '内容资产 API 未配置，请联系管理员',
+      CONTENT_ASSET_API_NOT_CONFIGURED: '内容资产 API 未配置',
       CONTENT_ASSET_PRODUCT_REQUIRED: '请先选择产品',
       CONTENT_ASSET_SOURCE_FILES_INVALID: '请选择 1–2 个资料文件',
       CONTENT_ASSET_GENERATION_TYPE_INVALID: '请选择生成类型',
@@ -125,7 +127,7 @@ export function userFacingError(error: unknown): string {
       CONTENT_ASSET_POSTER_NOT_FOUND: '海报文件不存在，请重新生成',
       VALIDATION_FAILED: '提交信息有误，请刷新后重试',
       IDEMPOTENCY_KEY_REQUIRED: '任务标识已失效，请重新发起生成',
-      API_RESPONSE_INVALID: '生成服务返回了无效结果，请联系我们',
+      API_RESPONSE_INVALID: '生成服务返回了无效结果，请重试',
       DIGITAL_HUMAN_CONFIG_MISSING: '数字人功能需要额外服务配置，暂未开通',
       DIGITAL_HUMAN_CONFIG_INVALID: '数字人功能需要额外服务配置，暂未开通',
       DIGITAL_HUMAN_AVATAR_NOT_ALLOWED: '数字人功能需要额外形象素材配置，暂未开通',
@@ -138,7 +140,7 @@ export function userFacingError(error: unknown): string {
       AIVO_FACTORY_TOUR_OUTPUT_HOST_NOT_ALLOWED: '工厂巡礼功能需要额外输出地址配置，暂未开通',
       AIVO_FACTORY_TOUR_SOURCE_IMAGES_REQUIRED: '工厂巡礼需要额外产品图片素材，请先补充后重试',
     }
-    return messages[error.code] ?? `生成失败（错误码 ${error.code}），请联系我们`
+    return messages[error.code] ?? `生成失败（错误码 ${error.code}）`
   }
   return error instanceof Error ? error.message : '操作失败，请重试'
 }
@@ -198,6 +200,7 @@ export function createBrowserContentAssetWorkflowPort(
         productId: submission.productId,
         ...(sourceFileIds ? { sourceFileIds } : {}),
         generationType: submission.generationType,
+        locale: customerFacingLocale,
       }
       writePendingSubmission(storage, next)
       return submitJob(baseUrl, fetchImpl, next, requestOptions.signal)
@@ -248,6 +251,7 @@ interface PendingSubmission {
   readonly productId: string
   readonly sourceFileIds?: readonly string[]
   readonly generationType: ContentAssetGenerationType
+  readonly locale: ContentAssetLocale
 }
 
 async function submitJob(
@@ -264,6 +268,7 @@ async function submitJob(
       productId: submission.productId,
       ...(submission.sourceFileIds ? { sourceFileIds: submission.sourceFileIds } : {}),
       generationType: submission.generationType,
+      parameters: { locale: submission.locale },
     }),
     signal,
   })
@@ -275,11 +280,12 @@ function writePendingSubmission(
   submission: PendingSubmission,
 ): void {
   storage?.setItem(pendingSubmissionStorageKey(submission.productId), JSON.stringify({
-    version: 3,
+    version: 4,
     operationKey: submission.operationKey,
     productId: submission.productId,
     ...(submission.sourceFileIds ? { sourceFileIds: submission.sourceFileIds } : {}),
     generationType: submission.generationType,
+    locale: submission.locale,
   }))
 }
 
@@ -292,7 +298,7 @@ function readPendingSubmission(
   const raw = storage?.getItem(key)
   if (!raw) return null
   try {
-    const pending = parsePendingSubmission(raw, 3)
+    const pending = parsePendingSubmission(raw)
     if (pending.productId !== productId) throw new Error('pending product mismatch')
     return pending
   } catch {
@@ -305,22 +311,18 @@ function migrateLegacyPendingSubmission(storage: BrowserPortOptions['storage']):
   const raw = storage?.getItem(legacyPendingSubmissionStorageKey)
   if (!raw) return
   storage?.removeItem(legacyPendingSubmissionStorageKey)
-  try {
-    // Version 1 entries used retired upload ids and are deliberately discarded.
-    const pending = parsePendingSubmission(raw, 2)
-    const key = pendingSubmissionStorageKey(pending.productId)
-    if (!storage?.getItem(key)) writePendingSubmission(storage, pending)
-  } catch {
-    // Invalid and retired entries are intentionally discarded during migration.
-  }
+  // Versions 1–3 predate the fixed English customer-facing locale. Replaying one would either
+  // create another zh-CN canonical asset or change the body behind an existing idempotency key.
+  // Both are less safe than discarding the stale local intent and letting the user start cleanly.
 }
 
-function parsePendingSubmission(raw: string, version: 2 | 3): PendingSubmission {
+function parsePendingSubmission(raw: string): PendingSubmission {
   const value = JSON.parse(raw) as Record<string, unknown>
-  if (value.version !== version || typeof value.operationKey !== 'string'
+  if (value.version !== 4 || typeof value.operationKey !== 'string'
     || value.operationKey.trim().length < 1 || value.operationKey.length > 255
     || typeof value.productId !== 'string' || !uuidPattern.test(value.productId)
     || !isGenerationType(value.generationType)
+    || value.locale !== customerFacingLocale
     || (value.sourceFileIds !== undefined && !Array.isArray(value.sourceFileIds))
     || (Array.isArray(value.sourceFileIds) && (value.sourceFileIds.length > 2
       || value.sourceFileIds.some((id) => typeof id !== 'string' || !uuidPattern.test(id))
@@ -334,6 +336,7 @@ function parsePendingSubmission(raw: string, version: 2 | 3): PendingSubmission 
       ? { sourceFileIds: value.sourceFileIds as string[] }
       : {}),
     generationType: value.generationType,
+    locale: value.locale,
   }
 }
 

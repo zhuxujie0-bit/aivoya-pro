@@ -34,7 +34,7 @@ describe('browser content asset workflow port', () => {
     expect(userFacingError(new ContentAssetClientError('AIVO_FACTORY_TOUR_PUBLIC_STORAGE_NOT_CONFIGURED')))
       .toBe('工厂巡礼功能需要额外素材存储配置，暂未开通')
     expect(userFacingError(new ContentAssetClientError('UNEXPECTED_PROVIDER_CODE', 'HTTP 400')))
-      .toBe('生成失败（错误码 UNEXPECTED_PROVIDER_CODE），请联系我们')
+      .toBe('生成失败（错误码 UNEXPECTED_PROVIDER_CODE）')
   })
 
   it('parses an API error body code before choosing user-facing copy', async () => {
@@ -73,7 +73,11 @@ describe('browser content asset workflow port', () => {
     await expect(port.start(automaticSubmission, 'automatic-operation')).rejects.toThrow('response lost')
     await expect(port.resumePending(productId)).resolves.toMatchObject({ jobId, status: 'ACCEPTED' })
 
-    const expected = JSON.stringify({ productId, generationType: 'PRODUCT_MANUAL' })
+    const expected = JSON.stringify({
+      productId,
+      generationType: 'PRODUCT_MANUAL',
+      parameters: { locale: 'en-US' },
+    })
     expect(bodies).toEqual([expected, expected])
   })
 
@@ -98,6 +102,7 @@ describe('browser content asset workflow port', () => {
       productId,
       sourceFileIds: [fileId],
       generationType: 'PRODUCT_MANUAL',
+      parameters: { locale: 'en-US' },
     })
     expect(new Headers(createGeneration.init.headers).get('Idempotency-Key')).toBe('content-operation-1')
     expect(createGeneration.init.credentials).toBe('include')
@@ -194,6 +199,7 @@ describe('browser content asset workflow port', () => {
       productId,
       sourceFileIds: [fileId],
       generationType: 'PRODUCT_MANUAL',
+      parameters: { locale: 'en-US' },
     })
     expect(observedRequests).toEqual([
       { key: 'recoverable-operation', body: expectedBody },
@@ -205,7 +211,7 @@ describe('browser content asset workflow port', () => {
     expect(restoredPort.hasPendingIntent(productId)).toBe(false)
   })
 
-  it('migrates a valid legacy pending submission to its own product key without surfacing it for another product', async () => {
+  it('discards a legacy pending submission that predates the fixed English locale', async () => {
     const storage = new MemoryStorage()
     storage.setItem('aivoya.content-asset.pending-submission', JSON.stringify({
       version: 2,
@@ -219,11 +225,27 @@ describe('browser content asset workflow port', () => {
 
     await expect(port.resumePending(otherProductId)).resolves.toBeNull()
     expect(storage.getItem('aivoya.content-asset.pending-submission')).toBeNull()
-    expect(storage.getItem(`aivoya.content-asset.pending-submission:${productId}`)).toContain('legacy-operation')
+    expect(storage.getItem(`aivoya.content-asset.pending-submission:${productId}`)).toBeNull()
     expect(fetchImpl).not.toHaveBeenCalled()
 
-    await expect(port.resumePending(productId)).resolves.toMatchObject({ jobId })
-    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    await expect(port.resumePending(productId)).resolves.toBeNull()
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('drops a per-product version-3 pending request instead of changing its idempotent body', async () => {
+    const storage = new MemoryStorage()
+    storage.setItem(`aivoya.content-asset.pending-submission:${productId}`, JSON.stringify({
+      version: 3,
+      operationKey: 'pre-english-operation',
+      productId,
+      generationType: 'PRODUCT_MANUAL',
+    }))
+    const fetchImpl = vi.fn<typeof fetch>()
+    const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
+
+    await expect(port.resumePending(productId)).resolves.toBeNull()
+    expect(storage.getItem(`aivoya.content-asset.pending-submission:${productId}`)).toBeNull()
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('drops a persisted version-1 upload-based submission instead of replaying it against the new route', async () => {

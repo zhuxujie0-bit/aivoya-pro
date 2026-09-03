@@ -172,7 +172,13 @@ export class OpenAiCompatibleLlmProvider implements LlmProvider, TextCompletionC
       if (response.status === 408) throw new LlmProviderError('LLM_TIMEOUT', true)
       if (response.status === 429) throw new LlmProviderError('LLM_THROTTLED', true)
       if (response.status >= 500) throw new LlmProviderError('LLM_UNAVAILABLE', true)
-      if (!response.ok) throw new LlmProviderError('LLM_INVALID_RESPONSE', false)
+      if (!response.ok) {
+        // The stored error code carries no context; without the provider's own message an
+        // INVALID_RESPONSE is undiagnosable, so surface a bounded excerpt to stdout telemetry.
+        const excerpt = (await response.text().catch(() => '')).slice(0, 400)
+        process.stdout.write(`${JSON.stringify({ event: 'llm_http_error', status: response.status, model: this.options.model, excerpt })}\n`)
+        throw new LlmProviderError('LLM_INVALID_RESPONSE', false)
+      }
 
       try {
         return await response.json()

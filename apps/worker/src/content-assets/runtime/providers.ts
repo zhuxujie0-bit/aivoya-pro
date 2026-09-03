@@ -88,6 +88,13 @@ const openAiFetch: typeof fetch = openAiDispatcher
   ? ((input, init) => proxiedFetch(input as never, { ...(init as never as Record<string, unknown>), dispatcher: openAiDispatcher } as never) as unknown as Promise<Response>)
   : fetch
 
+/**
+ * Proxy-aware outbound fetch for other worker modules that call OpenAI/HeyGen-class hosts
+ * (digital-human script LLM, HeyGen submit/poll, MP4 download). Same proxy resolution and
+ * undici pairing as the image path above — Node's built-in fetch ignores proxy env vars.
+ */
+export const openAiOutboundFetch: typeof fetch = openAiFetch
+
 function resolveOpenAiTextConfig(): OpenAiTextConfig | null {
   const apiKey = process.env.OPENAI_API_KEY
   if (!apiKey) return null
