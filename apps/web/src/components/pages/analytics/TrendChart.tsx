@@ -3,6 +3,7 @@ import {
   Area, AreaChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
 import { TrendingUp } from 'lucide-react'
+import { DemoBadge } from '@/components/shared'
 import { cn } from '@/lib/utils'
 import { InfoTip } from './InfoTip'
 
@@ -142,6 +143,7 @@ export function TrendChart() {
         <h3 className="inline-flex items-center gap-1.5 text-h3 text-sand-900">
           增长趋势 · 近 90 天
           <InfoTip text="日粒度五项核心指标；事件旗标标注关键动作，月底竖虚线分月" />
+          <DemoBadge />
         </h3>
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1 rounded bg-success-bg px-1.5 py-0.5 text-caption font-medium text-success">

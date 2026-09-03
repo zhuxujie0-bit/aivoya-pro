@@ -1,0 +1,48 @@
+import type { AgentRunRecentResponse, AgentRunSummaryResponse } from '@aivoya/contracts/agent-runs'
+import { AGENTS, type AgentKey } from '@/data/mock'
+
+export type AgentKindSummary = AgentRunSummaryResponse['byKind'][number]
+export type AgentRecentRunItem = AgentRunRecentResponse['items'][number]
+
+export const RUN_STATUS_LABEL: Record<AgentRecentRunItem['status'], string> = {
+  RUNNING: '运行中',
+  SUCCEEDED: '成功',
+  FAILED: '失败',
+  CANCELLED: '已取消',
+  BLOCKED: '待处理',
+  ABORTED: '已中止',
+}
+
+const EMPTY_KIND_SUMMARY: Omit<AgentKindSummary, 'kind'> = {
+  running: 0,
+  succeededLast24Hours: 0,
+  failedLast24Hours: 0,
+}
+
+/**
+ * 按 AgentKey 补零：/agent-runs/summary 的 byKind 只包含有历史记录的 kind，
+ * 其余 8 类 Agent 中未出现的 kind 在此显式补 0（真实的「无记录」，不是编造）。
+ */
+export function toKindSummaryMap(
+  byKind: readonly AgentKindSummary[],
+): Record<AgentKey, Omit<AgentKindSummary, 'kind'>> {
+  const map = Object.fromEntries(
+    AGENTS.map((a) => [a.key, EMPTY_KIND_SUMMARY]),
+  ) as Record<AgentKey, Omit<AgentKindSummary, 'kind'>>
+  for (const entry of byKind) {
+    if (entry.kind in map) map[entry.kind as AgentKey] = entry
+  }
+  return map
+}
+
+/** 每个 Agent 最近一次运行（按 updatedAt 倒序取首条）；用于卡片「当前状态」摘要，无记录时为 undefined。 */
+export function toLatestRunByKind(
+  recent: readonly AgentRecentRunItem[],
+): Partial<Record<AgentKey, AgentRecentRunItem>> {
+  const sorted = [...recent].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+  const map: Partial<Record<AgentKey, AgentRecentRunItem>> = {}
+  for (const item of sorted) {
+    if (!(item.kind in map)) map[item.kind as AgentKey] = item
+  }
+  return map
+}

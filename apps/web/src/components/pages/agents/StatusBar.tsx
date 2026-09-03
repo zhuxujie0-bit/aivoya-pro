@@ -1,8 +1,11 @@
 import { motion } from 'framer-motion'
 import { ArrowRight, Bot, CircleCheck, ShieldCheck, Timer } from 'lucide-react'
-import { AGENT_RUNNING_COUNT, fmtNum, KPI } from '@/data/mock'
-import { useCountUp } from '@/components/shared'
+import { AGENTS, fmtNum, KPI } from '@/data/mock'
+import { DemoBadge, useCountUp } from '@/components/shared'
 import { cn } from '@/lib/utils'
+
+/** 8 类预设 Agent 的总数（design.md §2.4，固定值，不随后端数据变化）。 */
+const TOTAL_AGENT_KINDS = AGENTS.length
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -16,13 +19,15 @@ function CountCell({ value, decimals = 0, suffix = '' }: { value: number; decima
 }
 
 interface StatusBarProps {
-  /** 剩余待审核条数（实时同步审核队列） */
+  /** 运行中 Agent 数（来自 /agent-runs/summary.statusCounts.RUNNING，30s 轮询；无数据时为 0）。 */
+  runningCount: number
   pendingCount: number
   onGoReview: () => void
 }
 
 /** 全局状态条（agents.md §Section 0：4 格横排，stagger 60ms + count-up） */
-export function StatusBar({ pendingCount, onGoReview }: StatusBarProps) {
+export function StatusBar({ runningCount, pendingCount, onGoReview }: StatusBarProps) {
+  const allIdle = runningCount === 0
   const cells = [
     {
       key: 'agents',
@@ -31,21 +36,26 @@ export function StatusBar({ pendingCount, onGoReview }: StatusBarProps) {
       value: (
         <span className="flex items-center gap-2">
           <span className="relative flex h-2.5 w-2.5">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-75" />
-            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-success" />
+            {!allIdle && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-75" />}
+            <span className={cn('relative inline-flex h-2.5 w-2.5 rounded-full', allIdle ? 'bg-sand-300' : 'bg-success')} />
           </span>
           <span className="font-display text-data-md text-sand-900">
-            {AGENT_RUNNING_COUNT}/{AGENT_RUNNING_COUNT}
+            {runningCount}/{TOTAL_AGENT_KINDS}
           </span>
         </span>
       ),
-      note: '全部在线 · 无异常',
-      noteClass: 'text-success',
+      note: allIdle ? '当前无运行中任务' : `${TOTAL_AGENT_KINDS - runningCount} 个空闲`,
+      noteClass: allIdle ? 'text-sand-500' : 'text-success',
     },
     {
       key: 'tasks',
       icon: Timer,
-      label: '今日任务',
+      label: (
+        <span className="inline-flex items-center gap-1.5">
+          今日任务
+          <DemoBadge />
+        </span>
+      ),
       value: <CountCell value={KPI.agent.tasksToday} />,
       note: '↑ 18% 较昨日',
       noteClass: 'text-success',
@@ -53,7 +63,12 @@ export function StatusBar({ pendingCount, onGoReview }: StatusBarProps) {
     {
       key: 'rate',
       icon: CircleCheck,
-      label: '任务成功率',
+      label: (
+        <span className="inline-flex items-center gap-1.5">
+          任务成功率
+          <DemoBadge />
+        </span>
+      ),
       value: <CountCell value={KPI.agent.successRate} decimals={1} suffix="%" />,
       note: `平均耗时 ${KPI.agent.avgDuration}s`,
       noteClass: 'text-sand-500',

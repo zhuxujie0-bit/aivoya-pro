@@ -1,79 +1,42 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { Settings2 } from 'lucide-react'
-import { AGENT_MAP, type AgentKey } from '@/data/mock'
+import { AGENTS, AGENT_MAP, type AgentKey } from '@/data/mock'
 import { AgentAvatar, type AgentStatus } from '@/components/shared'
-import { AGENT_RUNTIME, type AgentRuntime } from './data'
 import { cn } from '@/lib/utils'
+import {
+  RUN_STATUS_LABEL,
+  toKindSummaryMap,
+  toLatestRunByKind,
+  type AgentKindSummary,
+  type AgentRecentRunItem,
+} from './agent-run-helpers'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
-
-/** 当前任务行打字机（agents.md §Section 2：20ms/字符，仅首屏一次） */
-function useTypewriter(text: string, speed = 20, delay = 0) {
-  const [len, setLen] = useState(0)
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      const t0 = window.setTimeout(() => setLen(text.length), 0)
-      return () => window.clearTimeout(t0)
-    }
-    let iv = 0
-    const t0 = window.setTimeout(() => {
-      let i = 0
-      iv = window.setInterval(() => {
-        i += 1
-        setLen(i)
-        if (i >= text.length) window.clearInterval(iv)
-      }, speed)
-    }, delay)
-    return () => {
-      window.clearTimeout(t0)
-      if (iv) window.clearInterval(iv)
-    }
-  }, [text, speed, delay])
-  return { display: text.slice(0, len), done: len >= text.length }
-}
-
-/** 7 天任务量 sparkline（Agent 色，700ms 描线） */
-function AgentSpark({ runtime }: { runtime: AgentRuntime }) {
-  const { spark, key } = runtime
-  const color = AGENT_MAP[key].color
-  const min = Math.min(...spark)
-  const max = Math.max(...spark)
-  const span = max - min || 1
-  const pts = spark.map((v, i) => `${(i / (spark.length - 1)) * 100},${30 - ((v - min) / span) * 24}`)
-  return (
-    <svg viewBox="0 0 100 34" preserveAspectRatio="none" className="h-8 w-full" aria-hidden>
-      <polygon points={`0,34 ${pts.join(' ')} 100,34`} fill={color} opacity="0.08" />
-      <motion.path
-        d={`M ${pts.join(' L ')}`}
-        fill="none"
-        stroke={color}
-        strokeWidth="1.5"
-        vectorEffect="non-scaling-stroke"
-        initial={{ pathLength: 0 }}
-        whileInView={{ pathLength: 1 }}
-        viewport={{ once: true, amount: 0.4 }}
-        transition={{ duration: 0.7, ease: 'easeOut' }}
-      />
-    </svg>
-  )
-}
 
 interface AgentGridProps {
   onSelect: (agent: AgentKey) => void
   takeover: Record<AgentKey, boolean>
+  /** 来自 /agent-runs/summary.byKind（真实数据，30s 轮询）。 */
+  byKind: readonly AgentKindSummary[]
+  /** 来自 /agent-runs（近期运行列表，真实数据，30s 轮询）。 */
+  recent: readonly AgentRecentRunItem[]
 }
 
-/** 八 Agent 状态网格（agents.md §Section 2：4×2，stagger 60ms） */
-export function AgentGrid({ onSelect, takeover }: AgentGridProps) {
+/** 八 Agent 状态网格：真实运行中/近 24h 成功/近 24h 失败计数 + 最近一次运行摘要（无动画、无定时插入）。 */
+export function AgentGrid({ onSelect, takeover, byKind, recent }: AgentGridProps) {
+  const kindMap = toKindSummaryMap(byKind)
+  const latestMap = toLatestRunByKind(recent)
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      {AGENT_RUNTIME.map((rt, i) => (
+      {AGENTS.map((a, i) => (
         <AgentCard
-          key={rt.key}
-          runtime={rt}
+          key={a.key}
+          agentKey={a.key}
           index={i}
-          taken={takeover[rt.key]}
+          taken={takeover[a.key]}
+          summary={kindMap[a.key]}
+          latest={latestMap[a.key]}
           onSelect={onSelect}
         />
       ))}
@@ -82,33 +45,38 @@ export function AgentGrid({ onSelect, takeover }: AgentGridProps) {
 }
 
 function AgentCard({
-  runtime: rt,
+  agentKey,
   index,
   taken,
+  summary,
+  latest,
   onSelect,
 }: {
-  runtime: AgentRuntime
+  agentKey: AgentKey
   index: number
   taken: boolean
+  summary: Omit<AgentKindSummary, 'kind'>
+  latest: AgentRecentRunItem | undefined
   onSelect: (agent: AgentKey) => void
 }) {
-  const def = AGENT_MAP[rt.key]
-  const status: AgentStatus = taken ? 'review' : rt.key === 'shouheng' ? 'review' : 'running'
-  const statusText = taken ? '已接管' : rt.key === 'shouheng' ? '等待审核' : '运行中'
-  const { display, done } = useTypewriter(rt.currentTask, 20, 300 + index * 120)
+  const def = AGENT_MAP[agentKey]
+  const status: AgentStatus = taken ? 'review' : summary.running > 0 ? 'running' : 'idle'
+  const statusText = taken ? '已接管' : summary.running > 0 ? '运行中' : '空闲'
   const [hover, setHover] = useState(false)
-  const cardRef = useRef<HTMLDivElement | null>(null)
+
+  const latestText = latest
+    ? `[${RUN_STATUS_LABEL[latest.status]}] ${latest.summary?.trim() || '（无摘要）'}`
+    : '近期暂无运行记录'
 
   return (
     <motion.div
-      ref={cardRef}
       initial={{ opacity: 0, y: 16 }}
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true, amount: 0.2 }}
       transition={{ duration: 0.4, delay: index * 0.06, ease: EASE }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
-      onClick={() => onSelect(rt.key)}
+      onClick={() => onSelect(agentKey)}
       className={cn(
         'group cursor-pointer rounded-lg border bg-white p-4 shadow-card transition-all duration-fast',
         'hover:-translate-y-0.5 hover:shadow-raised',
@@ -117,53 +85,48 @@ function AgentCard({
     >
       {/* 顶行：头像 + 名称 + 状态 */}
       <div className="flex items-start justify-between gap-2">
-        <AgentAvatar agent={rt.key} size={32} showName status={status} className="min-w-0" />
+        <AgentAvatar agent={agentKey} size={32} showName status={status} className="min-w-0" />
         <span
           className={cn(
             'mt-0.5 shrink-0 text-caption',
             status === 'running' && 'text-success',
             status === 'review' && 'text-amber-600',
+            status === 'idle' && 'text-sand-500',
           )}
         >
           {statusText}
         </span>
       </div>
 
-      {/* 当前任务行（打字机） */}
+      {/* 最近一次运行摘要（真实数据，无打字机动画） */}
       <div className="mt-3 flex h-[30px] items-center rounded-md bg-sand-50 px-2">
-        <p className="truncate font-mono text-caption text-sand-700">
-          {display}
-          {!done && <span className="ml-px inline-block h-3 w-[5px] animate-caret-blink bg-sand-400 align-middle" />}
-        </p>
+        <p className="truncate font-mono text-caption text-sand-700">{latestText}</p>
       </div>
 
-      {/* 指标行 */}
+      {/* 指标行：真实运行中 / 近 24h 成功 / 近 24h 失败 */}
       <div className="mt-3 grid grid-cols-3 gap-1 text-center">
         <div>
-          <p className="font-mono text-[15px] font-medium leading-5 text-sand-900">{rt.today}</p>
-          <p className="mt-0.5 text-caption text-sand-500">今日任务</p>
+          <p className="font-mono text-[15px] font-medium leading-5 text-sand-900">{summary.running}</p>
+          <p className="mt-0.5 text-caption text-sand-500">运行中</p>
         </div>
         <div>
-          <p className="font-mono text-[15px] font-medium leading-5 text-sand-900">{rt.successRate}%</p>
-          <p className="mt-0.5 text-caption text-sand-500">成功率</p>
+          <p className="font-mono text-[15px] font-medium leading-5 text-success">{summary.succeededLast24Hours}</p>
+          <p className="mt-0.5 text-caption text-sand-500">近 24h 成功</p>
         </div>
         <div>
-          <p className="font-mono text-[15px] font-medium leading-5 text-sand-900">{rt.avgDuration}s</p>
-          <p className="mt-0.5 text-caption text-sand-500">均耗时</p>
+          <p className="font-mono text-[15px] font-medium leading-5 text-danger">{summary.failedLast24Hours}</p>
+          <p className="mt-0.5 text-caption text-sand-500">近 24h 失败</p>
         </div>
       </div>
 
-      {/* 底部 sparkline + hover 配置 */}
-      <div className="mt-2 flex items-end justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <AgentSpark runtime={rt} />
-          <p className="text-[10px] text-sand-400">近 7 天任务量 · {def.duty}</p>
-        </div>
+      {/* 底部：职责简述 + hover 配置入口 */}
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <p className="min-w-0 flex-1 truncate text-[10px] text-sand-400">{def.duty}</p>
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation()
-            onSelect(rt.key)
+            onSelect(agentKey)
           }}
           className={cn(
             'flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-caption text-sand-600 transition-all duration-fast hover:bg-sand-100 hover:text-sand-900',

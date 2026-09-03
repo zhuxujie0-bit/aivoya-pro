@@ -6,8 +6,8 @@ import {
   Target, TrendingUp, UserPlus,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { AGENT_RUNNING_COUNT } from '@/data/mock'
 import { cn } from '@/lib/utils'
+import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
 import { clearSession, setSession, type WorkspaceSession } from '@/lib/team/session'
 import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 import { canAccessPath, sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
@@ -323,6 +323,9 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const meta = pageMeta(location.pathname)
+  // 真实运行中 Agent 数：来自 /agent-runs/summary，每 30s 轮询；无数据或请求失败时显示 0，不回退固定值。
+  const agentRuns = useAgentRunsPolling()
+  const runningAgentCount = agentRuns.summary?.statusCounts.RUNNING ?? 0
 
   return (
     <header
@@ -372,7 +375,7 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-pine-600 opacity-60" />
             <span className="relative inline-flex h-2 w-2 rounded-full bg-pine-600" />
           </span>
-          {AGENT_RUNNING_COUNT} Agent 运行中
+          {runningAgentCount} Agent 运行中
         </button>
 
         <button

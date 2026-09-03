@@ -1,64 +1,51 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { Undo2 } from 'lucide-react'
+import { Loader2, TriangleAlert } from 'lucide-react'
+import type { AgentRunReadStatus } from '@aivoya/contracts/agent-runs'
 import { AGENTS, AGENT_MAP, type AgentKey } from '@/data/mock'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { INITIAL_LOGS, LOG_FEED_POOL, type LogStatus, type TaskLogEntry } from './data'
+import type { AgentRecentRunItem } from './agent-run-helpers'
 import { cn } from '@/lib/utils'
 
-const STATUS_META: Record<LogStatus, { label: string; className: string }> = {
-  success: { label: '成功', className: 'bg-success-bg text-success' },
-  review: { label: '待审核', className: 'bg-warning-bg text-warning' },
-  failed: { label: '失败', className: 'bg-danger-bg text-danger' },
-  rolledback: { label: '已回滚', className: 'bg-sand-100 text-sand-600' },
+const STATUS_META: Record<AgentRunReadStatus, { label: string; className: string }> = {
+  RUNNING: { label: '运行中', className: 'bg-info-bg text-info' },
+  SUCCEEDED: { label: '成功', className: 'bg-success-bg text-success' },
+  FAILED: { label: '失败', className: 'bg-danger-bg text-danger' },
+  CANCELLED: { label: '已取消', className: 'bg-sand-100 text-sand-600' },
+  BLOCKED: { label: '待处理', className: 'bg-warning-bg text-warning' },
+  ABORTED: { label: '已中止', className: 'bg-sand-100 text-sand-600' },
 }
 
-function tickTime(prev: string, deltaSec: number): string {
-  const [h, m, s] = prev.split(':').map(Number)
-  const total = h * 3600 + m * 60 + s + deltaSec
-  const fmt = (n: number) => String(n).padStart(2, '0')
-  return `${fmt(Math.floor(total / 3600) % 24)}:${fmt(Math.floor(total / 60) % 60)}:${fmt(total % 60)}`
+function formatTime(iso: string): string {
+  const ts = Date.parse(iso)
+  if (Number.isNaN(ts)) return '--:--:--'
+  return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false })
 }
 
 interface TaskLogProps {
+  /** 来自 /agent-runs（真实数据，30s 轮询，上限 20 条）。 */
+  items: readonly AgentRecentRunItem[]
+  loading: boolean
+  /** 最近一次轮询失败。 */
+  error: boolean
+  /** 曾经成功过，当前展示的是上次已知数据。 */
+  stale: boolean
   onGoReview: () => void
 }
 
-/** 实时任务日志（agents.md §Section 3：LIVE + 筛选 + 每 2.5s 模拟新增） */
-export function TaskLog({ onGoReview }: TaskLogProps) {
-  const [logs, setLogs] = useState<readonly TaskLogEntry[]>(INITIAL_LOGS)
+/** 实时任务流：真实 AgentRun 近期列表，30s 轮询刷新，无本地定时模拟插入。 */
+export function TaskLog({ items, loading, error, stale, onGoReview }: TaskLogProps) {
   const [agentFilter, setAgentFilter] = useState<Set<AgentKey>>(new Set())
-  const [statusFilter, setStatusFilter] = useState<'all' | LogStatus>('all')
-  const [expanded, setExpanded] = useState<number | null>(null)
-  const feedRef = useRef(0)
-  const idRef = useRef(100)
-
-  /* 每 2.5s 顶部插入 1 条新日志（文案池循环，时间戳递增） */
-  useEffect(() => {
-    const iv = window.setInterval(() => {
-      if (document.hidden) return
-      setLogs((prev) => {
-        const tpl = LOG_FEED_POOL[feedRef.current % LOG_FEED_POOL.length]
-        feedRef.current += 1
-        const next: TaskLogEntry = {
-          ...tpl,
-          id: idRef.current++,
-          time: tickTime(prev[0]?.time ?? '10:42:18', 2 + (feedRef.current % 4)),
-        }
-        return [next, ...prev].slice(0, 40)
-      })
-    }, 2500)
-    return () => window.clearInterval(iv)
-  }, [])
+  const [statusFilter, setStatusFilter] = useState<'all' | AgentRunReadStatus>('all')
 
   const filtered = useMemo(
     () =>
-      logs.filter(
+      items.filter(
         (l) =>
-          (agentFilter.size === 0 || agentFilter.has(l.agent)) &&
+          (agentFilter.size === 0 || agentFilter.has(l.kind as AgentKey)) &&
           (statusFilter === 'all' || l.status === statusFilter),
       ),
-    [logs, agentFilter, statusFilter],
+    [items, agentFilter, statusFilter],
   )
 
   const toggleAgent = (key: AgentKey) => {
@@ -82,6 +69,12 @@ export function TaskLog({ onGoReview }: TaskLogProps) {
             </span>
             Live
           </span>
+          {stale && (
+            <span className="flex items-center gap-1 rounded-full bg-warning-bg px-2 py-0.5 text-caption text-warning">
+              <TriangleAlert size={11} />
+              数据可能非最新
+            </span>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-3">
           {/* Agent 多选头像组 */}
@@ -117,16 +110,18 @@ export function TaskLog({ onGoReview }: TaskLogProps) {
               </button>
             )}
           </div>
-          <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as 'all' | LogStatus)}>
+          <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as 'all' | AgentRunReadStatus)}>
             <SelectTrigger size="sm" className="h-8 w-[112px] border-sand-200 text-body-sm">
               <SelectValue placeholder="全部状态" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">全部状态</SelectItem>
-              <SelectItem value="success">成功</SelectItem>
-              <SelectItem value="review">待审核</SelectItem>
-              <SelectItem value="failed">失败</SelectItem>
-              <SelectItem value="rolledback">已回滚</SelectItem>
+              <SelectItem value="RUNNING">运行中</SelectItem>
+              <SelectItem value="SUCCEEDED">成功</SelectItem>
+              <SelectItem value="FAILED">失败</SelectItem>
+              <SelectItem value="BLOCKED">待处理</SelectItem>
+              <SelectItem value="CANCELLED">已取消</SelectItem>
+              <SelectItem value="ABORTED">已中止</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -134,58 +129,64 @@ export function TaskLog({ onGoReview }: TaskLogProps) {
 
       {/* 日志区：320px 内部滚动（data-lenis-prevent 不联动 Lenis） */}
       <div data-lenis-prevent className="h-[320px] overflow-y-auto px-5 py-1">
-        <AnimatePresence initial={false}>
-          {filtered.map((log) => {
-            const def = AGENT_MAP[log.agent]
-            const meta = STATUS_META[log.status]
-            return (
-              <motion.div
-                key={log.id}
-                layout="position"
-                initial={{ opacity: 0, x: -8 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.3 }}
-                className="border-b border-sand-100 last:border-0"
-              >
-                <div className="flex min-h-9 items-center gap-2.5 py-1.5 transition-colors duration-fast hover:bg-sand-50">
-                  <span className="shrink-0 font-mono text-caption text-sand-500">{log.time}</span>
-                  <span className="h-2 w-2 shrink-0 rounded-[3px]" style={{ backgroundColor: def.color }} />
-                  <span className="shrink-0 text-body-sm font-medium text-sand-800">{def.codename}</span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-body-sm text-sand-700">{log.text}</p>
-                    <p className="truncate text-caption text-sand-400">{log.io}</p>
+        {loading && items.length === 0 && (
+          <div className="flex items-center justify-center gap-2 py-16 text-body-sm text-sand-500">
+            <Loader2 size={16} className="animate-spin" />
+            正在加载任务流…
+          </div>
+        )}
+
+        {!loading && error && items.length === 0 && (
+          <p className="py-12 text-center text-caption text-danger">任务流数据加载失败，请稍后重试</p>
+        )}
+
+        {!loading && (!error || items.length > 0) && (
+          <AnimatePresence initial={false}>
+            {filtered.map((log) => {
+              const def = AGENT_MAP[log.kind as AgentKey]
+              const meta = STATUS_META[log.status]
+              const clickable = log.status === 'BLOCKED'
+              return (
+                <motion.div
+                  key={log.id}
+                  layout="position"
+                  initial={{ opacity: 0, x: -8 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.3 }}
+                  className="border-b border-sand-100 last:border-0"
+                >
+                  <div className="flex min-h-9 items-center gap-2.5 py-1.5 transition-colors duration-fast hover:bg-sand-50">
+                    <span className="shrink-0 font-mono text-caption text-sand-500">{formatTime(log.updatedAt)}</span>
+                    <span className="h-2 w-2 shrink-0 rounded-[3px]" style={{ backgroundColor: def?.color ?? '#948B77' }} />
+                    <span className="shrink-0 text-body-sm font-medium text-sand-800">{def?.codename ?? log.kind}</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-body-sm text-sand-700">{log.summary?.trim() || '（无摘要）'}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (clickable) onGoReview()
+                      }}
+                      className={cn(
+                        'shrink-0 rounded-full px-2 py-0.5 text-caption font-medium',
+                        meta.className,
+                        clickable && 'cursor-pointer hover:opacity-80',
+                      )}
+                    >
+                      {meta.label}
+                    </button>
                   </div>
-                  {log.status === 'rolledback' && <Undo2 size={12} className="shrink-0 text-sand-400" />}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (log.status === 'review') onGoReview()
-                      else if (log.status === 'failed') setExpanded((v) => (v === log.id ? null : log.id))
-                    }}
-                    className={cn(
-                      'shrink-0 rounded-full px-2 py-0.5 text-caption font-medium',
-                      meta.className,
-                      (log.status === 'review' || log.status === 'failed') && 'cursor-pointer hover:opacity-80',
-                    )}
-                  >
-                    {meta.label}
-                  </button>
-                </div>
-                {log.status === 'failed' && expanded === log.id && log.failReason && (
-                  <motion.p
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    className="mb-2 ml-[74px] rounded-md bg-danger-bg px-2.5 py-1.5 text-caption text-danger"
-                  >
-                    {log.failReason}
-                  </motion.p>
-                )}
-              </motion.div>
-            )
-          })}
-        </AnimatePresence>
-        {filtered.length === 0 && (
+                </motion.div>
+              )
+            })}
+          </AnimatePresence>
+        )}
+
+        {!loading && !error && filtered.length === 0 && items.length === 0 && (
+          <p className="py-12 text-center text-caption text-sand-500">当前暂无 Agent 运行记录</p>
+        )}
+        {!loading && filtered.length === 0 && items.length > 0 && (
           <p className="py-12 text-center text-caption text-sand-500">当前筛选条件下暂无日志</p>
         )}
       </div>
