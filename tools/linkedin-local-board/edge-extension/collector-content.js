@@ -595,8 +595,23 @@
     return Boolean(owner) && owner === targetProfileUrl;
   }
 
+  /**
+   * 找 Contact info 浮层。实机教训（2026-09-03）：
+   * 1. 真实浮层是原生 <dialog> 元素，旧选择器只认 [role="dialog"] 等，整个找不到；
+   * 2. 页面同时挂着 8 个隐藏 dialog（video.js 组件、预创建的空 dialog），
+   *    必须按可见尺寸过滤，否则命中隐藏组件后在里面永远找不到关闭按钮。
+   */
+  function isHiddenOverlay(node) {
+    if (node.tagName === 'DIALOG' && !node.open) return true;           // 原生 dialog 未打开即不可见
+    if (node.matches?.('.vjs-hidden, .vjs-modal-dialog')) return true;  // video.js 的隐藏组件
+    if (node.closest?.('[hidden], [aria-hidden="true"]')) return true;
+    const rect = node.getBoundingClientRect?.();
+    return Boolean(rect && rect.width > 0 && rect.width < 100);         // 有布局但尺寸不像浮层
+  }
+
   function findContactOverlay(document) {
-    for (const node of document.querySelectorAll('[role="dialog"], [aria-modal="true"], .artdeco-modal, [data-test-modal]')) {
+    for (const node of document.querySelectorAll('dialog, [role="dialog"], [aria-modal="true"], .artdeco-modal, [data-test-modal]')) {
+      if (isHiddenOverlay(node)) continue;
       const found = [...node.querySelectorAll('h1, h2, h3, [role="heading"]')].some((h) => CONTACT_HEADING_RE.test(clean(h.textContent) ?? ''));
       if (found) return node;
     }
@@ -813,15 +828,34 @@
       await pace();
       try { clickContactInfoLink(link, targetProfileUrl); } catch { return empty; }
       const appeared = await waitFor(() => Boolean(findContactOverlay(document)), overlayTimeoutMs);
-      if (!appeared || isCheckpointNow()) return empty;
-      const overlay = findContactOverlay(document);
-      const result = parseContactOverlay(overlay, targetProfileUrl);
-      const dismiss = [...(overlay?.querySelectorAll('button') ?? [])].find((btn) => CLOSE_LABEL_RE.test(clean(btn.getAttribute('aria-label')) ?? ''));
-      if (dismiss && !isCheckpointNow()) {
-        await pace();
-        try { clickOverlayClose(dismiss); } catch { /* 关闭失败不影响已读到的数据 */ }
-      }
+      if (isCheckpointNow()) return empty;
+      const overlay = appeared ? findContactOverlay(document) : null;
+      const result = overlay ? parseContactOverlay(overlay, targetProfileUrl) : empty;
+      await closeContactOverlay(overlay, targetProfileUrl);
       return result;
+    }
+
+    /**
+     * 关闭浮层并确保 URL 回到规范资料页。三重兜底，实机验证过：
+     * Dismiss 按钮 → 原生 dialog.close() → history.back()（overlay 是路由，后退即还原）。
+     * 这一步失败会让任务卡死（后续落点判定全部失败），所以无论浮层找没找到，
+     * 只要 URL 还挂在 /overlay/ 下就必须还原——这是防卡死保险，不是可选清理。
+     */
+    async function closeContactOverlay(overlay, targetProfileUrl) {
+      if (isCheckpointNow()) return;
+      const dismiss = [...(overlay?.querySelectorAll('button') ?? [])].find((btn) => CLOSE_LABEL_RE.test(clean(btn.getAttribute('aria-label')) ?? ''));
+      if (dismiss) {
+        await pace();
+        try { clickOverlayClose(dismiss); } catch { /* 继续走兜底 */ }
+      } else if (overlay && typeof overlay.close === 'function') {
+        await pace();
+        try { overlay.close(); } catch { /* 继续走兜底 */ }
+      }
+      const overlayGone = await waitFor(() => !findContactOverlay(document) && !/\/overlay\//u.test(href()), 4000);
+      if (!overlayGone && /\/overlay\//u.test(href())) {
+        try { history.back(); } catch { /* 已尽力，交给上层落点判定 */ }
+        await waitFor(() => canonicalProfile(href()) === targetProfileUrl, 5000);
+      }
     }
 
     async function enrichProfilePage(targetProfileUrl) {
