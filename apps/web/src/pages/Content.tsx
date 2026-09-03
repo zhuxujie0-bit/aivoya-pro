@@ -320,7 +320,7 @@ export default function Content() {
     if (search) list = list.filter((a) => a.title.toLowerCase().includes(search.toLowerCase()))
     if (channels.length > 0) list = list.filter((a) => a.channel !== 'general' && channels.includes(a.channel))
     if (market !== 'all') list = list.filter((a) => a.market === market)
-    if (language !== 'all') list = list.filter((a) => a.language.includes(language.replace('语', '')) || a.language === language)
+    if (language !== 'all') list = list.filter((a) => (language === '英语' && a.language === 'en-US') || a.language.includes(language.replace('语', '')) || a.language === language)
     if (product === UNCLASSIFIED_PRODUCT) list = list.filter((a) => !a.productId)
     else if (product !== 'all') list = list.filter((a) => a.productId === product)
     const sorted = [...list]
@@ -369,11 +369,6 @@ export default function Content() {
   const toggleSelect = (id: string) =>
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
 
-  const openAssetCard = useCallback((asset: ContentAsset) => {
-    track('content.asset.card_click', { assetId: asset.id, assetType: asset.type })
-    setPreview(asset)
-  }, [])
-
   const openAssetPreview = useCallback((asset: ContentAsset) => {
     track('content.asset.preview_click', { assetId: asset.id, assetType: asset.type })
     setPreview(asset)
@@ -400,7 +395,7 @@ export default function Content() {
           actions={<Button variant="outline" onClick={() => setView('active')}>返回资产库</Button>}
         />
         {archivedAssets.length > 0 ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid auto-rows-[330px] grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {archivedAssets.map((asset, index) => (
               <AssetCard
                 key={asset.id}
@@ -409,7 +404,6 @@ export default function Content() {
                 selected={false}
                 onToggleSelect={() => {}}
                 onPreview={openAssetPreview}
-                onCardClick={openAssetCard}
                 onArchive={() => {}}
                 onRestore={restoreAsset}
                 onImageError={reportImageLoadError}
@@ -653,7 +647,7 @@ export default function Content() {
         transition={{ duration: 0.25 }}
       >
         {filtered.length > 0 ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          <div className="grid auto-rows-[330px] grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {filtered.map((a, i) => (
               <div key={a.id} className="group/delete relative">
                 <AssetCard
@@ -662,7 +656,6 @@ export default function Content() {
                   selected={selectedIds.includes(a.id)}
                   onToggleSelect={toggleSelect}
                   onPreview={openAssetPreview}
-                  onCardClick={openAssetCard}
                   onArchive={archiveAsset}
                   onImageError={reportImageLoadError}
                 />
@@ -679,7 +672,7 @@ export default function Content() {
             ))}
           </div>
         ) : !assetsLoaded && !assetsError ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" aria-label="加载中">
+          <div className="grid auto-rows-[330px] grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" aria-label="加载中">
             {Array.from({ length: 8 }, (_, i) => (
               <div key={i} className="animate-pulse rounded-lg border border-sand-200 bg-white p-4 shadow-card">
                 <div className="mb-3 aspect-[4/5] rounded-md bg-sand-100" />

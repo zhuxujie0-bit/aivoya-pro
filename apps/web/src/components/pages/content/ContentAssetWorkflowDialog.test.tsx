@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useState } from 'react'
 
-import { ContentAssetClientError } from '@/lib/content-assets/client'
+import { type ContentAssetGenerationType, ContentAssetClientError } from '@/lib/content-assets/client'
 import type {
   ContentAssetGenerationSubmission,
   ContentAssetJob,
@@ -79,11 +79,16 @@ describe('ContentAssetWorkflowDialog', () => {
     expect(screen.getByRole('img', { name: 'hero.png' }).getAttribute('src')).toBe(
       'https://api.test/api/v1/content-assets/artifacts/70000000-0000-4000-8000-000000000001/content',
     )
-    expect(screen.getByTitle('中文 HTML 预览').getAttribute('src')).toBe(
-      'https://api.test/api/v1/content-assets/artifacts/70000000-0000-4000-8000-000000000002/content',
+    expect(screen.getByTitle('英文 HTML 预览').getAttribute('src')).toBe(
+      'https://api.test/api/v1/content-assets/artifacts/70000000-0000-4000-8000-000000000003/content',
     )
-    expect(screen.getByRole('link', { name: '下载中文 PDF' }).getAttribute('download')).toBe('brochure-zh-CN.pdf')
-    expect(screen.getByRole('link', { name: '下载英文 PDF' }).getAttribute('download')).toBe('brochure-en-US.pdf')
+    expect(screen.queryByTitle('中文 HTML 预览')).toBeNull()
+    const englishPdf = screen.getByRole('link', { name: '下载英文 PDF' })
+    expect(englishPdf.getAttribute('href')).toBe(
+      'https://api.test/api/v1/content-assets/artifacts/70000000-0000-4000-8000-000000000005/content',
+    )
+    expect(englishPdf.getAttribute('download')).toBe('brochure-en-US.pdf')
+    expect(screen.queryByRole('link', { name: '下载中文 PDF' })).toBeNull()
   })
 
   it('shows poster PNG previews and downloads without manual HTML or PDF outputs', async () => {
@@ -107,13 +112,12 @@ describe('ContentAssetWorkflowDialog', () => {
     await screen.findByText('将自动使用该产品已解析的 1 份资料')
     await user.click(screen.getByRole('button', { name: '开始生成' }))
 
-    expect(await screen.findByRole('img', { name: '中文海报' })).toHaveProperty(
-      'src',
-      `https://api.test/api/v1/content-assets/jobs/${jobId}/poster/zh-CN`,
+    expect(await screen.findByRole('img', { name: '英文海报' })).toHaveProperty(
+      'src', `https://api.test/api/v1/content-assets/jobs/${jobId}/poster/en-US`,
     )
-    expect(screen.getByRole('img', { name: '英文海报' })).toBeTruthy()
-    expect(screen.getByRole('link', { name: '下载中文 PNG' }).getAttribute('download')).toBe('poster-zh-CN.png')
     expect(screen.getByRole('link', { name: '下载英文 PNG' }).getAttribute('download')).toBe('poster-en-US.png')
+    expect(screen.queryByRole('img', { name: '中文海报' })).toBeNull()
+    expect(screen.queryByRole('link', { name: '下载中文 PNG' })).toBeNull()
     expect(screen.queryByText('HTML 预览')).toBeNull()
     expect(screen.queryByText('PDF 下载')).toBeNull()
   })
@@ -148,7 +152,7 @@ describe('ContentAssetWorkflowDialog', () => {
     expect(port.startCalls).toBe(0)
   })
 
-  it('applies the caller-provided generation type to the preselected radio on open', async () => {
+  it('renders only enabled generation types and falls back from a hidden direct entry', async () => {
     const port = new WorkflowFake([])
     render(
       <ContentAssetWorkflowDialog
@@ -159,10 +163,11 @@ describe('ContentAssetWorkflowDialog', () => {
       />,
     )
 
-    const radio = await screen.findByRole('radio', { name: /工厂巡礼/ })
-    expect((radio as HTMLInputElement).checked).toBe(true)
-    const manualRadio = screen.getByRole('radio', { name: /产品手册/ })
-    expect((manualRadio as HTMLInputElement).checked).toBe(false)
+    const manualRadio = await screen.findByRole('radio', { name: /产品手册/ })
+    expect((manualRadio as HTMLInputElement).checked).toBe(true)
+    expect(screen.getByRole('radio', { name: /英文海报/ })).toBeTruthy()
+    expect(screen.queryByRole('radio', { name: /工厂巡礼/ })).toBeNull()
+    expect(screen.queryByRole('radio', { name: /数字人讲解/ })).toBeNull()
   })
 
   it('preselects a canonical product when opened from its detail page', async () => {
@@ -212,7 +217,7 @@ describe('ContentAssetWorkflowDialog', () => {
         open={false}
         onOpenChange={() => {}}
         port={port}
-        initialGenerationType="FACTORY_TOUR"
+        initialGenerationType="PRODUCT_MANUAL"
       />,
     )
     rerender(
@@ -220,19 +225,19 @@ describe('ContentAssetWorkflowDialog', () => {
         open
         onOpenChange={() => {}}
         port={port}
-        initialGenerationType="FACTORY_TOUR"
+        initialGenerationType="PRODUCT_MANUAL"
       />,
     )
 
     await waitFor(() => expect(localStorage.getItem(activeOperationKey)).toBeNull())
-    const factoryTourRadio = await screen.findByRole('radio', { name: /工厂巡礼/ })
-    expect((factoryTourRadio as HTMLInputElement).checked).toBe(true)
+    const manualRadio = await screen.findByRole('radio', { name: /产品手册/ })
+    expect((manualRadio as HTMLInputElement).checked).toBe(true)
     await screen.findByText('将自动使用该产品已解析的 1 份资料')
     await user.click(screen.getByRole('button', { name: '开始生成' }))
 
     await waitFor(() => expect(port.startKeys).toHaveLength(2))
     expect(port.startKeys[1]).not.toBe(firstKey)
-    expect(port.submissions[1]?.generationType).toBe('FACTORY_TOUR')
+    expect(port.submissions[1]?.generationType).toBe('PRODUCT_MANUAL')
     expect(await screen.findByText('存在未完成的上次任务，请选择恢复或放弃后再开始')).toBeTruthy()
   })
 
@@ -269,6 +274,8 @@ describe('ContentAssetWorkflowDialog', () => {
   })
 
   it('shows an explicit terminal failure and reports incomplete PDF output', async () => {
+    const user = userEvent.setup()
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText')
     const failedPort = new WorkflowFake([job('DEAD', {
       errorCode: 'CONTENT_ASSET_RENDER_FAILED',
       statusMessage: 'PDF 渲染失败，请重试',
@@ -278,6 +285,14 @@ describe('ContentAssetWorkflowDialog', () => {
       <ContentAssetWorkflowDialog open onOpenChange={() => {}} port={failedPort} pollIntervalMs={5} initialProductId={productId} />,
     )
     expect(await screen.findByText('生成过程中发生错误，请重试')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '复制错误码' }))
+    expect(writeText).toHaveBeenCalledWith([
+      'errorCode: CONTENT_ASSET_RENDER_FAILED',
+      `timestamp: ${now}`,
+      `jobId: ${jobId}`,
+    ].join('\n'))
+    expect(screen.getByRole('button', { name: '已复制' })).toBeTruthy()
+    expect(document.body.textContent).not.toContain('请联系我们')
     await new Promise((resolve) => window.setTimeout(resolve, 20))
     expect(failedPort.getCalls).toBe(1)
     unmount()
@@ -450,6 +465,10 @@ class WorkflowFake implements ContentAssetWorkflowPort {
     return this.pending !== null
   }
 
+  pendingGenerationType(): ContentAssetGenerationType | null {
+    return null
+  }
+
   artifactContentUrl(artifactId: string): string {
     return `https://api.test/api/v1/content-assets/artifacts/${encodeURIComponent(artifactId)}/content`
   }
@@ -481,6 +500,10 @@ class ReopeningWorkflowFake implements ContentAssetWorkflowPort {
 
   hasPendingIntent(): boolean {
     return true
+  }
+
+  pendingGenerationType(): ContentAssetGenerationType | null {
+    return null
   }
 
   clearPendingIntent(): void {}
@@ -519,6 +542,10 @@ class HangingWorkflowFake implements ContentAssetWorkflowPort {
     return true
   }
 
+  pendingGenerationType(): ContentAssetGenerationType | null {
+    return null
+  }
+
   clearPendingIntent(): void {}
 
   async getJob(_jobId: string, signal?: AbortSignal): Promise<ContentAssetJob> {
@@ -553,6 +580,10 @@ class ProductIsolatedWorkflowFake extends WorkflowFake {
 
   override hasPendingIntent(requestProductId: string): boolean {
     return requestProductId === this.pendingProductId
+  }
+
+  override pendingGenerationType(): ContentAssetGenerationType | null {
+    return null
   }
 }
 

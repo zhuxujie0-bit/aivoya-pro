@@ -31,7 +31,8 @@ const SCRIPT_SCHEMA = Object.freeze({
         properties: {
           text: { type: 'string', minLength: 1 },
           knowledgeVersionIds: {
-            type: 'array', minItems: 1, maxItems: 1, uniqueItems: true,
+            // OpenAI strict json_schema rejects uniqueItems; uniqueness is enforced in code below.
+            type: 'array', minItems: 1, maxItems: 1,
             items: { type: 'string', minLength: 1 },
           },
           supportingSpan: { type: 'string', minLength: 1 },

@@ -109,6 +109,16 @@ describe('mapCanonicalAsset', () => {
     expect(copy.channel).toBe('general')
   })
 
+  it.each(['en', 'en-US', 'en_us', '英语'])('normalizes a real English asset language to en-US', (language) => {
+    const mapped = mapCanonicalAsset(baseAsset({ currentVersion: { ...baseAsset().currentVersion, language } }))
+    expect(mapped.language).toBe('en-US')
+  })
+
+  it('keeps the existing language when an English product is not present', () => {
+    const mapped = mapCanonicalAsset(baseAsset({ currentVersion: { ...baseAsset().currentVersion, language: 'de-DE' } }))
+    expect(mapped.language).toBe('de-DE')
+  })
+
   it('omits productId when the asset is unclassified', () => {
     const mapped = mapCanonicalAsset(baseAsset({ productId: null }))
     expect(mapped.productId).toBeUndefined()

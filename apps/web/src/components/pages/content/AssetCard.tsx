@@ -31,19 +31,22 @@ const TYPE_TINT: Record<AssetType, string> = {
   document: 'bg-pine-100 text-pine-700',
 }
 
+function displayLanguage(language: string): string {
+  return /^(?:en)(?:[-_].*)?$/iu.test(language) || language === '英语' ? 'en-US' : language
+}
+
 interface AssetCardProps {
   asset: ContentAsset
   index: number
   selected: boolean
   onToggleSelect: (id: string) => void
   onPreview: (asset: ContentAsset) => void
-  onCardClick?: (asset: ContentAsset) => void
   onArchive: (asset: ContentAsset) => void
   onRestore?: (asset: ContentAsset) => void
   onImageError?: (asset: ContentAsset, error: unknown) => void
 }
 
-export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, onCardClick, onArchive, onRestore, onImageError }: AssetCardProps) {
+export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, onArchive, onRestore, onImageError }: AssetCardProps) {
   const TypeIcon = TYPE_ICON[asset.type]
   const [failedCover, setFailedCover] = useState<string | undefined>()
   const imageFailed = Boolean(asset.cover && failedCover === asset.cover)
@@ -62,15 +65,15 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ delay: Math.min(index, 11) * 0.05, duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-      onClick={() => onCardClick ? onCardClick(asset) : onPreview(asset)}
+      onClick={() => onPreview(asset)}
       className={cn(
-        'group relative cursor-pointer overflow-hidden rounded-lg border bg-white shadow-card transition-all duration-fast',
+        'group relative flex h-full min-h-0 cursor-pointer flex-col overflow-hidden rounded-lg border bg-white shadow-card transition-all duration-fast',
         'hover:-translate-y-0.5 hover:shadow-raised',
         selected ? 'border-pine-600 ring-1 ring-pine-600/30' : 'border-sand-200',
       )}
     >
       {/* ================= 封面区 ================= */}
-      <div className={cn('relative overflow-hidden', asset.type === 'poster' && 'aspect-[4/5]', asset.type === 'video' && 'aspect-video', (asset.type === 'image' || asset.type === 'dh') && 'aspect-square', (asset.type === 'copy' || asset.type === 'document') && 'h-[132px]')}>
+      <div className="relative h-[180px] shrink-0 overflow-hidden">
         {asset.cover && !imageFailed ? (
           <img
             src={asset.cover}
@@ -93,13 +96,9 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
             </div>
           </div>
         ) : (
-          /* 文案卡：正文预览 */
-          <div className="flex h-full flex-col justify-center gap-1.5 bg-sand-50 px-4">
-            {(asset.previewLines ?? []).slice(0, 3).map((l) => (
-              <p key={l} className="truncate font-mono text-[11px] leading-4 text-sand-600">
-                {l}
-              </p>
-            ))}
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-sand-100 text-sand-500">
+            <ImageIcon size={24} aria-hidden="true" />
+            <span className="text-caption">暂无预览图</span>
           </div>
         )}
 
@@ -181,17 +180,17 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
       </div>
 
       {/* ================= 卡体 ================= */}
-      <div className="p-3.5">
+      <div className="flex min-h-0 flex-1 flex-col p-3.5">
         <h4 className="truncate text-body-sm font-semibold text-sand-900" title={asset.title}>
           {asset.title}
         </h4>
-        <div className="mt-1.5 flex items-center gap-1.5 text-caption text-sand-500">
+        <div className="mt-1.5 flex min-w-0 items-center gap-1.5 truncate text-caption text-sand-500">
           {asset.channel === 'general' ? <span>通用</span> : <ChannelIcon channel={asset.channel} size={12} />}
           <span>{asset.market}</span>
           <span className="text-sand-300">·</span>
-          <span>{asset.language}</span>
+          <span>{displayLanguage(asset.language)}</span>
         </div>
-        <p className="mt-2 border-t border-sand-200 pt-2 font-mono text-[11px] text-sand-600">{asset.perf}</p>
+        <p className="mt-auto border-t border-sand-200 pt-2 font-mono text-[11px] text-sand-600">{asset.perf}</p>
       </div>
     </motion.article>
     </div>

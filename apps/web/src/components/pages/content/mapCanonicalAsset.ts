@@ -26,6 +26,12 @@ const CANONICAL_CHANNEL_TO_UI: Readonly<Record<string, ChannelKey>> = {
 
 const CONTENT_ASSET_API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/u, '') || '/api/v1'
 
+/** 内容资产页只把真实英文产物统一标成 en-US；其它语言保留服务端值，作为英文产物缺失时的展示回退。 */
+function displayLanguage(language: string | null): string {
+  if (!language) return '未设置'
+  return /^(?:en)(?:[-_].*)?$/iu.test(language) || language === '英语' ? 'en-US' : language
+}
+
 export function mapCanonicalAsset(asset: AssetView): ContentAsset {
   const version = asset.currentVersion
   const previewLines = version.body
@@ -42,7 +48,7 @@ export function mapCanonicalAsset(asset: AssetView): ContentAsset {
     title: version.title,
     channel: (version.channel && CANONICAL_CHANNEL_TO_UI[version.channel]) || 'general',
     market: version.market ?? '未设置',
-    language: version.language ?? '未设置',
+    language: displayLanguage(version.language),
     ...(asset.productId ? { productId: asset.productId } : {}),
     ...(asset.folderId ? { folderId: asset.folderId } : {}),
     ...(cover ? { cover } : {}),

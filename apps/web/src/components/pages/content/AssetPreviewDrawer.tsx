@@ -7,6 +7,10 @@ import { CHANNEL_MAP } from '@/data/mock'
 import { AssetClientError, createAssetClient, type SignedAssetDownload } from '@/lib/assets/client'
 import { TYPE_LABEL, type ContentAsset } from './data'
 
+function displayLanguage(language: string): string {
+  return /^(?:en)(?:[-_].*)?$/iu.test(language) || language === '英语' ? 'en-US' : language
+}
+
 type DownloadState =
   | { status: 'idle' }
   | { status: 'ready'; assetId: string; signed: SignedAssetDownload }
@@ -92,7 +96,7 @@ export function AssetPreviewDrawer({
                     {asset.channel === 'general' ? '通用' : <span className="inline-flex items-center gap-1.5"><ChannelIcon channel={asset.channel} size={13} />{CHANNEL_MAP[asset.channel].label}</span>}
                   </Metadata>
                   <Metadata label="目标市场">{asset.market}</Metadata>
-                  <Metadata label="语言">{asset.language}</Metadata>
+                  <Metadata label="语言">{displayLanguage(asset.language)}</Metadata>
                   <Metadata label="关联产品">{asset.productId ? productNames[asset.productId] ?? '未知产品' : '未关联产品'}</Metadata>
                   <Metadata label="创建时间">{asset.created}</Metadata>
                   {asset.assetStatus && <Metadata label="资产状态">{asset.assetStatus === 'ARCHIVED' ? '已归档' : asset.assetStatus}</Metadata>}

@@ -120,9 +120,7 @@ export function composeContentAssetBrochureSpec(input: Readonly<{
       }],
       imageSlots: overviewImages.map(({ artifact, role }, index) => ({
         slotId: `slot-overview-${index + 1}`,
-        altText: role === 'GENERATED'
-          ? (copy.locale === 'zh-CN' ? `${copy.title.text}（AI 生成视角）` : `${copy.title.text} (AI-generated view)`)
-          : copy.title.text,
+        altText: copy.title.text,
         candidates: [{ role, assetId: artifact.artifactId, sha256: artifact.sha256 }],
       })),
     })

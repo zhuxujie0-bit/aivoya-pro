@@ -58,7 +58,10 @@ export function createDigitalHumanLiveRuntime(options: Readonly<{
     model: config.llm.model,
     timeoutMs: positiveInteger(options.llmTimeoutMs ?? 60_000, 'llmTimeoutMs'),
     maxInputCharacters: 100_000,
-    maxOutputTokens: 512,
+    // The grounded script JSON (6-32 sentence candidates, each with verbatim spans + hashes)
+    // regularly exceeds 512 tokens; 512 caused hard 400s ("max_tokens or model output limit
+    // was reached") on gpt-5.6-luna.
+    maxOutputTokens: 4_096,
     fetch: fetcher,
   })
   const videoProvider = new HeyGenV3Client({

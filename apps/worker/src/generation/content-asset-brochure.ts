@@ -104,6 +104,9 @@ img.doc{object-fit:contain;background:#EDECE7}
 
 /* Template ② two-column proof page */
 .col-l{left:20mm;top:36mm;width:88mm}
+/* Sparse variant: ≤3 features and a short summary leave the top-anchored column looking
+   half-empty against a full-height right column, so the text block re-centers lower. */
+.col-l.balanced{top:70mm}
 .col-l h2{font-size:14pt;font-weight:700;line-height:1.3;letter-spacing:.01em}
 .col-l p{margin-top:6.2mm;font-family:'Instrument','PingFang SC',sans-serif;font-size:9.2pt;line-height:1.65;color:#3A3C40}
 .col-l ul{margin-top:9mm;list-style:none}
@@ -113,6 +116,9 @@ img.doc{object-fit:contain;background:#EDECE7}
 .shot{position:relative;width:69mm;margin-bottom:6mm}
 .shot img{width:69mm;height:38mm;object-fit:cover;display:block}
 .shot img.tall{height:88mm}
+/* Sparse-page companion to .tall: same 69mm width, taller crop so a single hero image
+   carries more of the page when the left column has little copy to balance it. */
+.shot img.tall.taller{height:150mm;object-fit:cover}
 .shot span{display:block;text-align:center;font-size:6.2pt;letter-spacing:.14em;color:var(--grey);margin-top:1.8mm}
 
 /* Template ③ spec-density page (corner marks + three-column items) */
@@ -126,11 +132,17 @@ img.doc{object-fit:contain;background:#EDECE7}
 .spec-s{left:20mm;top:39.5mm;font-size:6.5pt;letter-spacing:.14em;color:var(--grey)}
 .grid{left:20mm;top:57mm;width:170mm}
 .gcol{position:absolute;top:0;width:52mm}
+/* Density-page sparse variant: ≤4 items in 3 columns leaves each column holding one or two
+   lonely rows. Two wider columns (x=20mm/108mm within the page, i.e. 0/88mm inside .grid)
+   read as intentionally spacious rather than empty. */
+.gcol.wide{width:82mm}
 .rowlab{font-size:5.6pt;letter-spacing:.2em;color:var(--grey);padding-bottom:1.6mm;
   border-bottom:.15mm solid var(--rule);margin-bottom:2.4mm}
 .item{margin-bottom:4.6mm}
 .item .n{font-size:5.4pt;color:var(--grey);letter-spacing:.14em}
 .item .v{font-size:8.2pt;font-weight:700;margin-top:.7mm;line-height:1.4;font-family:'Instrument','PingFang SC',sans-serif}
+.item.roomy{margin-bottom:7.2mm}
+.item.roomy .v{font-size:10pt;line-height:1.7}
 .decl{left:20mm;top:238mm;width:170mm;padding-top:3.6mm;border-top:.3mm solid var(--ink)}
 .decl .en{font-family:'Instrument','PingFang SC',sans-serif;font-size:7.4pt;line-height:1.62}
 .decl .en b{color:var(--mark);font-weight:700}
@@ -139,6 +151,12 @@ img.doc{object-fit:contain;background:#EDECE7}
 .bound-t{left:20mm;top:120mm;width:170mm;font-size:9.5pt;font-weight:700;letter-spacing:.34em}
 .bound-b{left:20mm;top:132mm;width:150mm;font-family:'Instrument','PingFang SC',sans-serif;
   font-size:8.6pt;line-height:1.7;color:#3A3C40}
+/* Standalone boundary sheet (not folded into a features/density host) is otherwise a few
+   lines of text over a blank lower half. A hairline rule plus an oversized, low-contrast
+   product mark reads as an intentional industrial-sample watermark, not empty space. */
+.bound-rule{left:20mm;top:186mm;width:170mm;height:.4mm;background:var(--rule)}
+.bound-ghost{left:20mm;top:196mm;width:170mm;font-size:60pt;font-weight:700;color:var(--rule);
+  line-height:1.05;letter-spacing:-.01em;overflow:hidden}
 `
 
 export function renderContentAssetBrochureHtml(
@@ -303,6 +321,13 @@ ${strip ? `<div class="l strip">${strip}</div>` : ''}
 ${chrome('OVERVIEW', context)}`
 }
 
+// A features sheet has no headless-render pass to measure real overflow, so "no summary
+// overflow" is approximated at spec time: short summaries won't fill the left column even
+// with a heading + up to 3 bullets, which is exactly the case that otherwise leaves the
+// bottom half of the page blank. This threshold is a deliberate approximation, not a layout
+// measurement — see the design-system note at the top of this file.
+const FEATURES_SUMMARY_SPARSE_THRESHOLD = 160
+
 /** Template ② two-column proof page: heading/summary/» feature list left, image right. */
 function featuresSheet(
   spec: ContentAssetBrochureSpec,
@@ -314,13 +339,14 @@ function featuresSheet(
   const resolved = page.imageSlots.map((slot) => resolveSlot(spec, page, slot, images, decisions))
   const summary = blockText(page, 'PARAGRAPH') ?? ''
   const features = [...page.blocks.filter((block) => block.type === 'FEATURE'), ...(context.extraFeatures ?? [])]
+  const isSparse = features.length <= 3 && summary.length <= FEATURES_SUMMARY_SPARSE_THRESHOLD
   const bullets = features.map((feature) =>
     `<li data-block-id="${escapeAttribute(feature.blockId)}"${evidenceAttribute(feature)}>${escapeHtml(feature.text)}</li>`).join('')
   const shots = resolved.map((shot, index) => `<div class="shot">
-    <img${resolved.length === 1 ? ' class="tall"' : ''} src="${escapeAttribute(shot.src)}" alt="${escapeAttribute(shot.altText)}">
+    <img${resolved.length === 1 ? (isSparse ? ' class="tall taller"' : ' class="tall"') : ''} src="${escapeAttribute(shot.src)}" alt="${escapeAttribute(shot.altText)}">
     ${index === 0 ? `<span>${escapeHtml(shot.altText)}</span>` : ''}</div>`).join('')
   return `${chrome('FEATURES', context)}
-<div class="l col-l" style="height:244mm;overflow:hidden">
+<div class="l col-l${isSparse ? ' balanced' : ''}" style="height:244mm;overflow:hidden">
   <h2>${escapeHtml(page.heading)}</h2>
   ${summary ? `<p>${escapeHtml(summary)}</p>` : ''}
   ${bullets ? `<ul>${bullets}</ul>` : ''}
@@ -337,19 +363,26 @@ function boundaryBand(context: SheetContext): string {
   return `<div class="l decl" data-page-id="${escapeAttribute(context.boundary.pageId)}"><div class="en"><b>${escapeHtml(context.boundary.heading)}</b> — ${escapeHtml(disclaimer)}${note ? ` ${escapeHtml(note)}` : ''}</div></div>`
 }
 
-/** Template ③ skeleton: corner marks, tracked title, feature items in three columns. */
+/**
+ * Template ③ skeleton: corner marks, tracked title, feature items in two or three columns.
+ * Three columns of one or two lonely rows each reads as empty; ≤4 items switch to two wider
+ * columns (x=20mm/108mm) with larger item type so the same content fills more of the grid.
+ */
 function densitySheet(page: ContentAssetBrochurePage, context: SheetContext): string {
   const features = page.blocks.filter((block) => block.type === 'FEATURE')
-  const perColumn = Math.ceil(features.length / 3) || 1
-  const columns = [0, 1, 2].map((column) => {
+  const isSparse = features.length <= 4
+  const columnCount = isSparse ? 2 : 3
+  const columnStep = isSparse ? 88 : 59
+  const perColumn = Math.ceil(features.length / columnCount) || 1
+  const columns = Array.from({ length: columnCount }, (_, column) => column).map((column) => {
     const slice = features.slice(column * perColumn, (column + 1) * perColumn)
     if (slice.length === 0) return ''
     const items = slice.map((feature, row) => {
       const ordinal = String(column * perColumn + row + 1).padStart(2, '0')
-      return `<div class="item" data-block-id="${escapeAttribute(feature.blockId)}"${evidenceAttribute(feature)}>
+      return `<div class="item${isSparse ? ' roomy' : ''}" data-block-id="${escapeAttribute(feature.blockId)}"${evidenceAttribute(feature)}>
         <div class="n">[${ordinal}]</div><div class="v">${escapeHtml(feature.text)}</div></div>`
     }).join('')
-    return `<div class="gcol" style="left:${column * 59}mm"><div class="rowlab">${column === 0 ? 'OBSERVED' : ''}&nbsp;</div>${items}</div>`
+    return `<div class="gcol${isSparse ? ' wide' : ''}" style="left:${column * columnStep}mm"><div class="rowlab">${column === 0 ? 'OBSERVED' : ''}&nbsp;</div>${items}</div>`
   }).join('')
   return `${cornerMarks()}
 <div class="l slug" style="left:25mm;top:17.6mm">ADDITIONAL FEATURES / OBSERVED</div>
@@ -361,7 +394,13 @@ ${boundaryBand(context)}
 <div class="l ftr">${escapeHtml(context.productMark)}<span class="r">${pageNumber(context)}</span></div>`
 }
 
-/** Evidence-boundary closing sheet: corner marks and the disclaimer as a declaration. */
+/**
+ * Evidence-boundary closing sheet: corner marks and the disclaimer as a declaration.
+ * When this page survives the merge pass as its own sheet (e.g. the preceding page is a
+ * COVER/PRODUCT_OVERVIEW that can't host the folded decl band), the text block alone leaves
+ * the lower half blank. A rule plus an oversized, low-contrast product mark below it fills
+ * that space as a page-furniture watermark — no new information, just print weight.
+ */
 function boundarySheet(page: ContentAssetBrochurePage, context: SheetContext): string {
   const disclaimer = blockText(page, 'DISCLAIMER') ?? ''
   const note = blockText(page, 'PARAGRAPH')
@@ -370,6 +409,8 @@ function boundarySheet(page: ContentAssetBrochurePage, context: SheetContext): s
 <div class="l slug" style="left:25mm;top:17.6mm;width:160mm;text-align:right">${pageNumber(context)}</div>
 <div class="l bound-t">${escapeHtml(page.heading)}</div>
 <div class="l bound-b">${escapeHtml(disclaimer)}${note ? `<br><br>${escapeHtml(note)}` : ''}</div>
+<div class="l bound-rule"></div>
+<div class="l bound-ghost">${escapeHtml(context.productMark.toUpperCase())}</div>
 <div class="l decl"><div class="en"><b>${escapeHtml(context.productMark)}</b></div></div>
 <div class="l ftr">${escapeHtml(context.productMark)}<span class="r">${pageNumber(context)}</span></div>`
 }
