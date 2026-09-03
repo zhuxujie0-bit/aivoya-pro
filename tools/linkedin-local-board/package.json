@@ -8,7 +8,7 @@
   "scripts": {
     "dev:atlas": "node atlas/server.mjs",
     "build:renderer": "vite build",
-    "build:panel": "vite build --config vite.panel.config.ts",
+    "build:panel": "vite build --config vite.panel.config.ts && vite build --config vite.sidepanel.config.ts",
     "test:renderer": "vitest run",
     "test": "npm run build:renderer && npm run build:panel && npm run test:renderer && node --test test/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit"

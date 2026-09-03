@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,6 +7,7 @@ import { ExtensionPanelApp } from './ExtensionPanelApp'
 import type { PageObservation } from './page-observation'
 
 afterEach(cleanup)
+afterEach(() => window.history.pushState({}, '', '/'))
 
 const observed = (observation: PageObservation) => () => observation
 
@@ -88,7 +89,10 @@ describe('扩展面板载体', () => {
   })
 
   it('路由变化事件会重新读取登录态', () => {
+    // 挂载时 observe() 会被调用两次（useState 惰性初始值一次、挂载副作用 refresh() 一次），
+    // 真实同步实现幂等所以无所谓，但这里用 mock 区分前后状态就要覆盖两次调用。
     const observe = vi.fn<() => PageObservation>()
+      .mockReturnValueOnce({ status: 'LOGIN_REQUIRED', profileUrl: null })
       .mockReturnValueOnce({ status: 'LOGIN_REQUIRED', profileUrl: null })
       .mockReturnValue({ status: 'AUTHENTICATED', profileUrl: 'https://www.linkedin.com/in/real-user/', account: { fullName: '真实登录者' } })
 
@@ -202,10 +206,105 @@ describe('扩展面板载体', () => {
     expect(screen.queryByLabelText('执行日志列表')).toBeNull()
   })
 
-  it('图标栏与桌面客户端一致，只有领英可用', () => {
-    render(<ExtensionPanelApp observe={observed({ status: 'UNKNOWN', profileUrl: null })} />)
-    expect(screen.getByRole('button', { name: '领英' })).toHaveProperty('disabled', false)
-    expect(screen.getByRole('button', { name: '找客户' })).toHaveProperty('disabled', true)
-    expect(screen.getAllByTitle('集成后开放')).toHaveLength(6)
+  it('扩展不再管理专注登录状态，任何时候都不出现专注登录/退出专注按钮', async () => {
+    const user = userEvent.setup()
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector()} />)
+
+    expect(screen.queryByRole('button', { name: /专注登录|退出专注/u })).toBeNull()
+    await user.click(screen.getByRole('button', { name: '收起采集面板' }))
+    await user.click(screen.getByRole('button', { name: '展开采集面板' }))
+    expect(screen.queryByRole('button', { name: /专注登录|退出专注/u })).toBeNull()
+  })
+
+  it('开始采集后回显本轮搜索条件，来自当前 LinkedIn 搜索结果页 URL', async () => {
+    const user = userEvent.setup()
+    window.history.pushState({}, '', '/search/results/people/?keywords=%E9%87%87%E8%B4%AD&title=manager')
+    const collector = fakeCollector()
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={collector} />)
+
+    expect(screen.queryByText(/本轮搜索条件/u)).toBeNull()
+    await user.click(screen.getByRole('button', { name: '开始采集' }))
+
+    const label = await screen.findByText(/本轮搜索条件/u)
+    expect(label.textContent).toContain('采购')
+    expect(label.textContent).toContain('manager')
+  })
+
+  it('布局方案选择器渲染三种方案，且可切换', async () => {
+    const user = userEvent.setup()
+    const onLayoutModeChange = vi.fn()
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} layoutMode="OVERLAY" onLayoutModeChange={onLayoutModeChange} />)
+
+    const select = screen.getByLabelText('布局方案') as HTMLSelectElement
+    expect(select.value).toBe('OVERLAY')
+    expect(within(select).getAllByRole('option').length).toBe(3)
+
+    await user.selectOptions(select, 'SIDE_PANEL')
+    expect(onLayoutModeChange).toHaveBeenCalledWith('SIDE_PANEL')
+  })
+
+  it('任务结束后不再显示"填写条件并开始"这类进行时文案', async () => {
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector({
+      status: 'COMPLETED',
+      counts: { target: 5, completed: 5, failed: 1, blocked: 0 },
+    })} />)
+
+    expect(await screen.findByText(/已结束：5 已完成 \/ 1 失败/u)).toBeTruthy()
+    expect(screen.queryByText(/下一步：填写条件并开始/u)).toBeNull()
+  })
+
+  it('接入调度器后目标数量只有 5/10，没有 20 位选项', () => {
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector()} />)
+    expect(screen.queryByRole('option', { name: '20 位' })).toBeNull()
+    expect(screen.getByRole('option', { name: '5 位' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: '10 位' })).toBeTruthy()
+  })
+
+  it('接入调度器后只有基础资料/经历可勾选，其余六项禁用并标注即将支持', () => {
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector()} />)
+
+    const basicInput = screen.getByText('基础资料').closest('label')?.querySelector('input')
+    const experienceInput = screen.getByText('经历').closest('label')?.querySelector('input')
+    expect(basicInput?.disabled).toBe(false)
+    expect(experienceInput?.disabled).toBe(false)
+
+    for (const label of ['简介', '教育', '技能', '联系方式', '近期动态', '公司概览']) {
+      const input = screen.getByText(label).closest('label')?.querySelector('input')
+      expect(input?.disabled).toBe(true)
+    }
+    expect(screen.getAllByText('即将支持')).toHaveLength(6)
+  })
+
+  it('接入调度器后不再展示搜索条件文本输入，改为说明搜索条件来自当前页面', () => {
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector()} />)
+
+    expect(screen.queryByLabelText('关键词')).toBeNull()
+    expect(screen.queryByLabelText('职位')).toBeNull()
+    expect(screen.queryByLabelText('地区')).toBeNull()
+    expect(screen.getByText(/已经在右侧页面搜过/u)).toBeTruthy()
+  })
+
+  it('结果超过 8 条时提供"查看全部"，点击后展开全部并可收起', async () => {
+    const user = userEvent.setup()
+    const records = Array.from({ length: 9 }, (_, index) => ({
+      profileUrl: `https://www.linkedin.com/in/person-${index}/`,
+      fullName: `联系人${index}`,
+      currentCompany: `某公司${index}`,
+      collectedAt: '2026-09-03T01:00:00.000Z',
+    }))
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} collector={fakeCollector({
+      status: 'COMPLETED',
+      counts: { target: 9, completed: 9, failed: 0, blocked: 0 },
+      records,
+    })} />)
+
+    expect(await screen.findByRole('button', { name: '查看全部（9）' })).toBeTruthy()
+    const recentCard = document.querySelector('.recent-card')
+    if (!recentCard) throw new Error('未找到 .recent-card')
+    expect(within(recentCard as HTMLElement).getAllByText(/^某公司\d$/u)).toHaveLength(8)
+
+    await user.click(screen.getByRole('button', { name: '查看全部（9）' }))
+    expect(within(recentCard as HTMLElement).getAllByText(/^某公司\d$/u)).toHaveLength(9)
+    expect(screen.getByRole('button', { name: '收起' })).toBeTruthy()
   })
 })

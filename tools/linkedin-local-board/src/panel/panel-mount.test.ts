@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { attachPanelHost, observeRouteChanges, PANEL_HOST_ID, watchHostAttachment } from './panel-mount'
+import { attachPanelHost, observeRouteChanges, PANEL_HOST_ID, startForceLayoutFix, watchHostAttachment } from './panel-mount'
 
 afterEach(() => {
   document.querySelectorAll(`#${PANEL_HOST_ID}`).forEach((node) => node.remove())
@@ -54,6 +54,51 @@ describe('扩展面板宿主', () => {
     expect(document.documentElement.style.background).toBe('rgb(255, 255, 255)')
     expect(document.documentElement.style.marginLeft).toBe('')
     document.documentElement.style.removeProperty('background')
+  })
+})
+
+describe('方向二：悬浮层模式', () => {
+  it('OVERLAY 模式不改 documentElement，页面保留完整布局', () => {
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    expect(document.documentElement.style.marginLeft).toBe('')
+    expect(document.documentElement.classList.contains('aivoya-panel-open')).toBe(true)
+    expect(host.host.style.width).toBe('400px')
+    expect(host.host.style.boxShadow).not.toBe('')
+    host.detach()
+  })
+})
+
+describe('方向三：强改全屏宽度元素', () => {
+  it('命中贴 0 且超出视口宽度的元素，改成 100% 宽度', () => {
+    Object.defineProperty(document.documentElement, 'clientWidth', { value: 1000, configurable: true })
+    const offender = document.createElement('div')
+    offender.getBoundingClientRect = () => ({ width: 1400, left: 0, top: 0, right: 1400, bottom: 10, height: 10, x: 0, y: 0, toJSON: () => ({}) })
+    document.body.appendChild(offender)
+
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const stop = startForceLayoutFix(document, host.host)
+    expect(offender.style.width).toBe('100%')
+
+    stop()
+    offender.remove()
+    host.detach()
+    Reflect.deleteProperty(document.documentElement, 'clientWidth')
+  })
+
+  it('不命中面板宿主自身，也不重复处理同一元素', () => {
+    Object.defineProperty(document.documentElement, 'clientWidth', { value: 1000, configurable: true })
+    const normal = document.createElement('div')
+    normal.getBoundingClientRect = () => ({ width: 300, left: 0, top: 0, right: 300, bottom: 10, height: 10, x: 0, y: 0, toJSON: () => ({}) })
+    document.body.appendChild(normal)
+
+    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const stop = startForceLayoutFix(document, host.host)
+    expect(normal.style.width).toBe('')
+
+    stop()
+    normal.remove()
+    host.detach()
+    Reflect.deleteProperty(document.documentElement, 'clientWidth')
   })
 })
 

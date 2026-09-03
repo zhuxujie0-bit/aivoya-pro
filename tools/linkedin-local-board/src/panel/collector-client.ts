@@ -178,12 +178,24 @@ export function collectorRuntimePatch(state: CollectorState): Record<string, unk
       failed: state.counts.failed,
       blocked: state.counts.blocked,
     },
-    currentOperatorLabel: state.currentStepLabel ?? '等待下一步',
+    // 任务跑完后 currentStepLabel 会被清空；「等待下一步」是进行时用语，
+    // 结束态还挂着会和下面「已结束」的收尾文案对不上，换成明确的收尾态。
+    currentOperatorLabel: state.currentStepLabel
+      ?? ((state.status === 'COMPLETED' || state.status === 'STOPPED') ? '任务已结束' : '等待下一步'),
     blockedReason: [state.blockedLabel, state.notice].filter(Boolean).join(' · ') || null,
     currentContact: state.currentProfileUrl ? { fullName: latestName(state) ?? state.currentProfileUrl } : null,
     currentRecord: state.records.length > 0 ? recordToRuntime(state.records[0]) : null,
     recentResults: state.records.map(recordToRecent),
-    safeNextStep: state.status === 'BLOCKED' ? 'USER_REVIEW' : (state.status === 'RUNNING' ? 'CONTINUE' : 'START'),
+    // COMPLETED/STOPPED（面板侧显示为 CANCELLED）不能落回 'START'：那会让已经跑完的
+    // 任务重新显示「下一步：填写条件并开始」，和进度条 100%、计数已完成互相矛盾。
+    // RESULTS_CONTEXT 是 view-model.ts 里已有的「查看采集结果」文案，直接复用。
+    safeNextStep: state.status === 'BLOCKED'
+      ? 'USER_REVIEW'
+      : state.status === 'RUNNING'
+        ? 'CONTINUE'
+        : (state.status === 'COMPLETED' || state.status === 'STOPPED')
+          ? 'RESULTS_CONTEXT'
+          : 'START',
   }
 }
 

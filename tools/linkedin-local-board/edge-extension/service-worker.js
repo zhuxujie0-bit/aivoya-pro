@@ -570,6 +570,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 chrome.tabs.onActivated.addListener(({ tabId }) => { void ensureContentBridge(tabId); });
 
+/*
+ * 布局方向一：浏览器原生侧边栏（见 src/panel/layout-mode.ts）。
+ * 点击扩展图标时打开 side_panel 里声明的 sidepanel.html，而不是弹出普通 popup。
+ * chrome.sidePanel 只在 "sidePanel" 权限授予后才存在；用可选链保护，
+ * 权限缺失或测试桩里没有这个 API 时安静跳过，不影响其余调度逻辑。
+ */
+chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true })?.catch?.(() => undefined);
+
 async function pair(message, sender) {
   await trace('PAIR_MESSAGE_RECEIVED');
   try {

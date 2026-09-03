@@ -1,0 +1,61 @@
+/**
+ * 面板布局方案的存取。三条路线并存、可切换，供铭哥逐项判断：
+ *
+ * - SIDE_PANEL：浏览器原生侧边栏（chrome.sidePanel）。不注入内容脚本面板，
+ *   由 edge-extension/sidepanel.html 承载 UI；LinkedIn 页面视口被浏览器真正收窄。
+ * - OVERLAY：内容脚本注入的面板浮在页面之上，不改 documentElement 的 margin-left，
+ *   LinkedIn 保持完整（但被压在下面的）原始布局。
+ * - FORCE_CSS：内容脚本注入面板并推挤页面（margin-left），同时用一个尽力而为的
+ *   MutationObserver 扫描并修正卡死在视口宽度的元素。已知脆弱，仅作为末选对照。
+ *
+ * 存 chrome.storage.local，跨标签页/跨会话保持一致；不在扩展环境时（单测）
+ * 内存兜底，不抛错。
+ */
+
+export type LayoutMode = 'SIDE_PANEL' | 'OVERLAY' | 'FORCE_CSS'
+
+export const LAYOUT_MODE_STORAGE_KEY = 'aivoyaLayoutMode'
+export const DEFAULT_LAYOUT_MODE: LayoutMode = 'OVERLAY'
+
+export const LAYOUT_MODE_LABELS: Record<LayoutMode, string> = {
+  SIDE_PANEL: '方向一 · 浏览器原生侧边栏',
+  OVERLAY: '方向二 · 悬浮层（不推页面）',
+  FORCE_CSS: '方向三 · 推页面 + 强改 CSS（脆弱）',
+}
+
+const VALID_MODES: readonly LayoutMode[] = ['SIDE_PANEL', 'OVERLAY', 'FORCE_CSS']
+
+function isLayoutMode(value: unknown): value is LayoutMode {
+  return typeof value === 'string' && (VALID_MODES as readonly string[]).includes(value)
+}
+
+interface StorageArea {
+  get(keys: string): Promise<Record<string, unknown>>
+  set(items: Record<string, unknown>): Promise<void>
+}
+
+function storageArea(scope: typeof globalThis): StorageArea | null {
+  const area = (scope as { chrome?: { storage?: { local?: StorageArea } } }).chrome?.storage?.local
+  return area ?? null
+}
+
+/** 内存兜底：不在扩展环境（单测、非注入页面）时使用，避免抛错或静默失败。 */
+let memoryFallback: LayoutMode = DEFAULT_LAYOUT_MODE
+
+export async function readLayoutMode(scope: typeof globalThis = globalThis): Promise<LayoutMode> {
+  const area = storageArea(scope)
+  if (!area) return memoryFallback
+  try {
+    const stored = await area.get(LAYOUT_MODE_STORAGE_KEY)
+    const value = stored?.[LAYOUT_MODE_STORAGE_KEY]
+    return isLayoutMode(value) ? value : DEFAULT_LAYOUT_MODE
+  } catch {
+    return DEFAULT_LAYOUT_MODE
+  }
+}
+
+export async function writeLayoutMode(mode: LayoutMode, scope: typeof globalThis = globalThis): Promise<void> {
+  const area = storageArea(scope)
+  if (!area) { memoryFallback = mode; return }
+  try { await area.set({ [LAYOUT_MODE_STORAGE_KEY]: mode }) } catch { /* 存储不可用时静默放弃，不影响当前会话 */ }
+}

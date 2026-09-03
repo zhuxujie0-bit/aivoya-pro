@@ -75,6 +75,17 @@ describe('采集调度客户端', () => {
     expect(patch.safeNextStep).toBe('USER_REVIEW')
   })
 
+  it('任务跑完后不再落回 START，避免和已完成的进度条互相矛盾', () => {
+    const completed = collectorRuntimePatch({
+      ...IDLE_COLLECTOR_STATE, status: 'COMPLETED',
+      counts: { target: 5, completed: 5, failed: 1, blocked: 0 },
+    })
+    expect(completed.safeNextStep).toBe('RESULTS_CONTEXT')
+
+    const stopped = collectorRuntimePatch({ ...IDLE_COLLECTOR_STATE, status: 'STOPPED' })
+    expect(stopped.safeNextStep).toBe('RESULTS_CONTEXT')
+  })
+
   it('状态文案覆盖调度器的全部六种状态', () => {
     expect(collectorStatusLabel('RUNNING')).toBe('正在采集')
     expect(collectorStatusLabel('BLOCKED')).toBe('需要人工处理')

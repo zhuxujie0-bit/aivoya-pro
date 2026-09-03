@@ -1,7 +1,11 @@
 import { createRoot, type Root } from 'react-dom/client'
 
 import { ExtensionPanelApp } from './ExtensionPanelApp'
-import { attachPanelHost, observeRouteChanges, PANEL_WIDTH, RAIL_WIDTH, watchHostAttachment, type PanelHost } from './panel-mount'
+import { readLayoutMode, writeLayoutMode, type LayoutMode } from './layout-mode'
+import {
+  attachPanelHost, COLLAPSED_WIDTH, observeRouteChanges, PANEL_WIDTH, startForceLayoutFix,
+  watchHostAttachment, type PanelHost,
+} from './panel-mount'
 
 declare global {
   interface Window { __aivoyaPanelBooted?: boolean }
@@ -11,13 +15,28 @@ declare global {
  * 内容脚本入口：把 Aivoya 面板注入当前 LinkedIn 页面。
  *
  * 只做界面注入与状态读取。不点击页面、不提交表单、不触发登录，
- * 也不读取 Cookie、密码或浏览器存储。
+ * 也不读取 Cookie、密码或浏览器存储（除了自己的布局方案设置）。
+ *
+ * 三条布局路线由 chrome.storage.local 里的一个开关决定（见 layout-mode.ts）：
+ * - SIDE_PANEL：交给浏览器原生侧边栏（sidepanel.html），这里完全不注入面板，
+ *   避免和原生侧边栏出现两份重复 UI。
+ * - OVERLAY：面板浮在页面之上，不推挤 LinkedIn 的布局。
+ * - FORCE_CSS：面板推挤页面（margin-left），并额外跑一遍强改扫描。
  */
-export function bootPanel(): { readonly panel: PanelHost; readonly root: Root; readonly dispose: () => void } {
-  const panel = attachPanelHost({ width: PANEL_WIDTH })
+export async function bootPanel(): Promise<{ readonly panel: PanelHost; readonly root: Root; readonly dispose: () => void } | null> {
+  const mode = await readLayoutMode()
+  if (mode === 'SIDE_PANEL') return null
+
+  const panel = attachPanelHost({ width: PANEL_WIDTH, mode: mode === 'OVERLAY' ? 'OVERLAY' : 'PUSH' })
   const root = createRoot(panel.mountPoint)
 
-  root.render(<ExtensionPanelApp onCollapseChange={(collapsed) => panel.setWidth(collapsed ? RAIL_WIDTH : PANEL_WIDTH)} />)
+  const stopForceFix = mode === 'FORCE_CSS' ? startForceLayoutFix(document, panel.host) : null
+
+  root.render(<ExtensionPanelApp
+    onCollapseChange={(collapsed) => panel.setWidth(collapsed ? COLLAPSED_WIDTH : PANEL_WIDTH)}
+    layoutMode={mode}
+    onLayoutModeChange={(next: LayoutMode) => { void writeLayoutMode(next).then(() => window.location.reload()) }}
+  />)
 
   // SPA 换页后重新读取登录态；LinkedIn 不刷新页面，没有这一步面板会停在旧状态。
   const stopRouteObserver = observeRouteChanges(window, () => {
@@ -33,6 +52,7 @@ export function bootPanel(): { readonly panel: PanelHost; readonly root: Root; r
     dispose: () => {
       stopRouteObserver()
       stopHostWatch()
+      stopForceFix?.()
       root.unmount()
       panel.detach()
       window.__aivoyaPanelBooted = false
@@ -43,5 +63,5 @@ export function bootPanel(): { readonly panel: PanelHost; readonly root: Root; r
 // MV3 更新后内容脚本可能被重复注入，这里保证只启动一次。
 if (!window.__aivoyaPanelBooted) {
   window.__aivoyaPanelBooted = true
-  bootPanel()
+  void bootPanel().then((booted) => { if (!booted) window.__aivoyaPanelBooted = false })
 }

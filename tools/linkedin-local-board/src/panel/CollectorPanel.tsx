@@ -9,6 +9,20 @@ const SCOPE_OPTIONS = [
   ['SKILLS', '技能'], ['CONTACTS', '联系方式'], ['ACTIVITIES', '近期动态'], ['COMPANY_OVERVIEW', '公司概览'],
 ] as const
 
+/**
+ * 浏览器扩展载体目前真正会解析出数据的采集内容。
+ * 其余六项由另一路 agent 在 collector-content.js 里实现字段解析，
+ * 解析落地后把对应 key 加进这个数组即可开放勾选，不用改这里的其它逻辑。
+ */
+const LIVE_IMPLEMENTED_SCOPES: readonly string[] = ['PERSON_BASIC', 'EXPERIENCE']
+
+/** 浏览器扩展扩展单次任务的真实上限，与 service-worker.js 的 MAX_TASK_TARGET 对应。 */
+const LIVE_TARGET_OPTIONS = ['5', '10'] as const
+const DESKTOP_TARGET_OPTIONS = ['5', '10', '20'] as const
+
+/** 已知的「读不到账号资料」兜底文案，来自 view-model.ts 的 buildAccountView。 */
+const ACCOUNT_UNRESOLVED_NAME = '正在读取账号资料'
+
 export interface CollectorController {
   startTask: (input: { requestNonce: string; search: { keyword: string; title: string; location: string }; scope: string[]; targetCount: number; activityLimit: number }) => Promise<unknown>
   pauseAndTakeOver: (input: { taskId: string; expectedEpoch: number }) => Promise<unknown>
@@ -62,6 +76,16 @@ export interface CollectorPanelProps {
    */
   readonly avatarSrc?: (account: AccountView) => string | null
   readonly readonlyNote?: string
+  /**
+   * 「专注登录/验证」是桌面客户端把系统浏览器带到前台的概念。
+   * 浏览器扩展里用户已经在页面上，没有可切换的东西，传 false 隐藏整块入口。
+   */
+  readonly showFocusControls?: boolean
+  /**
+   * 本轮任务开始时实际使用的搜索条件回显（例如页面 URL 里的关键词）。
+   * 不传则不渲染——桌面客户端有自己的搜索条件表单，不需要这行。
+   */
+  readonly roundSearchLabel?: string | null
 }
 
 function localAvatarSrc(account: AccountView): string | null {
@@ -86,12 +110,18 @@ export function CollectorPanel({
   headerSlot,
   avatarSrc = localAvatarSrc,
   readonlyNote = '仅桌面应用可执行采集；当前为本机只读预览。',
+  showFocusControls = true,
+  roundSearchLabel = null,
 }: CollectorPanelProps) {
   const workbench = view ?? buildWorkbenchView(
     state.runtime as unknown as Record<string, unknown>,
     { hasController: controller !== null },
   )
   const { account, browser, counts, total, progress, fields, recent, status, statusLabel, phaseLabel, operator, controlled, availability, taskId, epoch, needsHuman } = workbench
+
+  /** 浏览器扩展的实时调度：搜索条件已经在真实 LinkedIn 页面里由用户填过了，
+   * 这里的表单只负责数量与内容范围，不重复一遍搜索条件。 */
+  const isLive = liveControls !== null
 
   const [keyword, setKeyword] = useState('')
   const [title, setTitle] = useState('')
@@ -100,6 +130,19 @@ export function CollectorPanel({
   const [activityLimit, setActivityLimit] = useState('3')
   const [scope, setScope] = useState<string[]>(['PERSON_BASIC', 'EXPERIENCE'])
   const [pending, setPending] = useState(false)
+  const [showAllRecent, setShowAllRecent] = useState(false)
+
+  // 口径统一：分子只用「已成功」对齐分母「目标数」，避免出现「6 / 5 位」还显示 100% 的自相矛盾。
+  // 失败次数单独展示，不混进这个比例里。
+  const completedCount = numberValue(counts.completed)
+  const failedCount = numberValue(counts.failed)
+  const targetTotal = total
+  const boundedPercent = targetTotal === 0 ? 0 : Math.min(100, Math.round((completedCount / targetTotal) * 100))
+  const isTerminalStatus = status === 'COMPLETED' || status === 'CANCELLED'
+  // 新版领英搜索页导航里没有本人主页链接，账号资料解析不出来时会一直停在这个进行时文案。
+  // 这属于页面解析问题，只在浏览器扩展载体上出现（桌面客户端走另一条数据管道，
+  // 同样的文案在那边就是「资料确实还没返回」的正常进行态，不能一并改写）。
+  const accountUnresolved = isLive && account.name === ACCOUNT_UNRESOLVED_NAME
 
   const controls = useMemo(() => (liveControls
     ? { start: liveControls.canStart, pause: false, rerun: false, end: false }
@@ -140,13 +183,15 @@ export function CollectorPanel({
 
   return <aside className="guided-panel" aria-label="采集任务面板">
     <header className="panel-header collection-header">
-      <div><span className="eyebrow">{eyebrow}</span><h1>领英采集工作台</h1><h2 className="sr-only">AI 实时采集</h2></div>
-      <div className="header-actions">
-        {headerSlot}
-        {focusLogin
-          ? <button type="button" className="focus-exit" onClick={onExitFocus}>退出专注</button>
-          : <button type="button" className="focus-login" onClick={onFocusLogin}>专注登录/验证</button>}
-        <span className="collection-status">{statusLabelOverride ?? statusLabel}</span>
+      {headerSlot}
+      <div className="panel-header-title-row">
+        <div><span className="eyebrow">{eyebrow}</span><h1>领英采集工作台</h1><h2 className="sr-only">AI 实时采集</h2></div>
+        <div className="header-actions">
+          {showFocusControls && (focusLogin
+            ? <button type="button" className="focus-exit" onClick={onExitFocus}>退出专注</button>
+            : <button type="button" className="focus-login" onClick={onFocusLogin}>专注登录/验证</button>)}
+          <span className={`collection-status${isTerminalStatus ? ' is-done' : ''}`}>{statusLabelOverride ?? statusLabel}</span>
+        </div>
       </div>
     </header>
     <div className="collection-panel-body">
@@ -154,14 +199,26 @@ export function CollectorPanel({
 
       <form className="collection-card task-card collection-form" onSubmit={submit} aria-label="采集条件">
         <div className="collection-card-heading"><ClipboardList size={16} /><span>采集条件</span></div>
-        <label className="collection-field">关键词 *<input aria-label="关键词" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="例如：工业自动化" /></label>
-        <div className="collection-field-row">
+        {!isLive && <label className="collection-field">关键词 *<input aria-label="关键词" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="例如：工业自动化" /></label>}
+        {!isLive && <div className="collection-field-row">
           <label className="collection-field">职位<input aria-label="职位" value={title} onChange={(event) => setTitle(event.target.value)} /></label>
           <label className="collection-field">地区<input aria-label="地区" value={location} onChange={(event) => setLocation(event.target.value)} /></label>
-        </div>
-        <label className="collection-field">目标数量<select aria-label="目标数量" value={targetCount} onChange={(event) => setTargetCount(event.target.value)}><option value="5">5 位</option><option value="10">10 位</option><option value="20">20 位</option></select></label>
-        <label className="collection-field">动态读取上限<select aria-label="动态读取上限" value={activityLimit} onChange={(event) => setActivityLimit(event.target.value)}><option value="0">0 条</option><option value="3">3 条</option><option value="5">5 条</option></select></label>
-        <fieldset className="scope-fieldset"><legend>采集内容</legend>{SCOPE_OPTIONS.map(([value, label]) => <label key={value}><input type="checkbox" checked={scope.includes(value)} onChange={(event) => setScope((current) => event.target.checked ? [...current, value] : current.filter((item) => item !== value))} />{label}</label>)}</fieldset>
+        </div>}
+        {isLive && <p className="readonly-note">采集条件用的是你已经在右侧页面搜过的结果，这里不用重复填关键词、职位或地区。</p>}
+        <label className="collection-field">目标数量<select aria-label="目标数量" value={targetCount} onChange={(event) => setTargetCount(event.target.value)}>{(isLive ? LIVE_TARGET_OPTIONS : DESKTOP_TARGET_OPTIONS).map((value) => <option key={value} value={value}>{value} 位</option>)}</select></label>
+        {!isLive && <label className="collection-field">动态读取上限<select aria-label="动态读取上限" value={activityLimit} onChange={(event) => setActivityLimit(event.target.value)}><option value="0">0 条</option><option value="3">3 条</option><option value="5">5 条</option></select></label>}
+        <fieldset className="scope-fieldset"><legend>采集内容</legend>{SCOPE_OPTIONS.map(([value, label]) => {
+          const disabled = isLive && !LIVE_IMPLEMENTED_SCOPES.includes(value)
+          return <label key={value} className={disabled ? 'scope-option-disabled' : undefined}>
+            <input
+              type="checkbox"
+              checked={disabled ? false : scope.includes(value)}
+              disabled={disabled}
+              onChange={(event) => setScope((current) => event.target.checked ? [...current, value] : current.filter((item) => item !== value))}
+            />
+            {label}{disabled && <span className="scope-option-badge">即将支持</span>}
+          </label>
+        })}</fieldset>
         <button className="start-collection-button" type="submit" disabled={!controls.start || pending}>开始采集</button>
         {!controlled && !liveControls && <p className="readonly-note">{readonlyNote}</p>}
       </form>
@@ -170,11 +227,19 @@ export function CollectorPanel({
         <AccountAvatar account={account} avatarSrc={avatarSrc} />
         <div className="account-copy">
           <div className="collection-card-heading"><UserRound size={15} /><span>当前登录账号</span></div>
-          <h2 id="account-title">{account.name}</h2>
-          <p>{account.role}</p>
-          {account.company && <p>{account.company}</p>}
-          {account.location && <p>{account.location}</p>}
-          {account.observedAt && <time className="account-observed" dateTime={account.observedAt}>观察于 {formatObservedAt(account.observedAt)}</time>}
+          {accountUnresolved
+            ? <>
+              <h2 id="account-title">账号资料暂时读不到</h2>
+              <p>这个页面的导航里没有指向你本人主页的链接，暂时解析不出姓名与头像；不影响下方的采集功能。</p>
+              <p>打开你自己的 LinkedIn 主页可以让这里补上资料。</p>
+            </>
+            : <>
+              <h2 id="account-title">{account.name}</h2>
+              <p>{account.role}</p>
+              {account.company && <p>{account.company}</p>}
+              {account.location && <p>{account.location}</p>}
+              {account.observedAt && <time className="account-observed" dateTime={account.observedAt}>观察于 {formatObservedAt(account.observedAt)}</time>}
+            </>}
         </div>
         <span className="browser-state">{stringValue(browser.status) ?? '等待登录'}</span>
         {needsHuman && <span className="human-alert"><ShieldAlert size={13} />请人工处理</span>}
@@ -184,12 +249,18 @@ export function CollectorPanel({
         <div className="collection-card-heading"><Activity size={15} /><span>任务状态</span></div>
         <h2 id="status-title">{workbench.contactName}</h2>
         <p className="current-action">{operator} · {phaseLabel}</p>
-        <p className="safe-next-step">下一步：{workbench.nextStepLabel}</p>
-        <progress max={100} value={progress.percent} aria-label="采集进度" />
-        <div className="progress-meta"><span>{progress.processed} / {total} 位</span><span>{progress.percent}%</span></div>
+        {isTerminalStatus
+          ? <p className="safe-next-step">已结束：{numberValue(counts.completed)} 已完成 / {numberValue(counts.failed)} 失败，可在下方查看结果</p>
+          : <p className="safe-next-step">下一步：{workbench.nextStepLabel}</p>}
+        {roundSearchLabel && <p className="round-search-label">本轮搜索条件：{roundSearchLabel}</p>}
+        <progress max={100} value={boundedPercent} aria-label="采集进度" />
+        <div className="progress-meta">
+          <span>{completedCount} / {targetTotal} 位{failedCount > 0 ? ` · 另有 ${failedCount} 次失败` : ''}</span>
+          <span>{boundedPercent}%</span>
+        </div>
         <div className="summary-grid" aria-label="采集统计">
-          <div><strong>{numberValue(counts.completed)}</strong><span>已完成</span></div>
-          <div><strong>{numberValue(counts.failed)}</strong><span>失败</span></div>
+          <div><strong>{completedCount}</strong><span>已完成</span></div>
+          <div><strong>{failedCount}</strong><span>失败</span></div>
           <div><strong>{progress.needsHuman}</strong><span>人工处理</span></div>
         </div>
         {workbench.blockedReason && <p className="blocked-reason">{workbench.blockedReason}</p>}
@@ -197,8 +268,8 @@ export function CollectorPanel({
 
       <section className="collection-card fields-card" aria-labelledby="field-title">
         <div className="section-heading compact">
-          <div><div className="collection-card-heading"><Activity size={15} /><span>当前联系人</span></div><h2 id="field-title">字段与证据</h2></div>
-          <span className="field-note">UNKNOWN 不代表否定</span>
+          <div><div className="collection-card-heading"><Activity size={15} /><span>资料字段</span></div><h2 id="field-title">字段与证据</h2></div>
+          <span className="field-note">「尚未获取」不代表信息不存在，只是还没读到</span>
         </div>
         <div className="field-list" aria-live="polite">{fields.map((field) => <article className="field-row" key={field.key}>
           <div className="field-content"><span className="field-name">{field.name}</span><strong className={field.value ? undefined : 'muted'}>{field.valueLabel}</strong></div>
@@ -237,11 +308,15 @@ export function CollectorPanel({
       </section>}
 
       <section className="collection-card recent-card" aria-labelledby="recent-title">
-        <div className="collection-card-heading"><Activity size={15} /><span>本次任务</span></div>
-        <h2 id="recent-title">最近结果</h2>
+        <div className="section-heading compact">
+          <div><div className="collection-card-heading"><Activity size={15} /><span>本次任务</span></div><h2 id="recent-title">最近结果</h2></div>
+          {recent.length > 8 && <button type="button" className="view-all-button" onClick={() => setShowAllRecent((current) => !current)}>
+            {showAllRecent ? '收起' : `查看全部（${recent.length}）`}
+          </button>}
+        </div>
         <div className="recent-results" aria-live="polite">{recent.length === 0
           ? <p className="empty-state">完成采集后，结果会显示在这里。</p>
-          : recent.slice(0, 8).map((result) => <article className="result-row" key={result.recordId}><div><strong>{result.name}</strong><span>{result.company}</span></div><span className="result-status">{result.status}</span></article>)}</div>
+          : (showAllRecent ? recent : recent.slice(0, 8)).map((result) => <article className="result-row" key={result.recordId}><div><strong>{result.name}</strong><span>{result.company}</span></div><span className="result-status">{result.status}</span></article>)}</div>
       </section>
     </div>
   </aside>
@@ -300,8 +375,11 @@ export function LoginAssistantPanel({
   const status = stringValue(bridge.status) ?? 'UNPAIRED'
   return <aside className="guided-panel" aria-label="采集任务面板">
     <header className="panel-header collection-header">
-      <div><span className="eyebrow">{eyebrow}</span><h1>领英采集工作台</h1></div>
-      <div className="header-actions">{headerSlot}<span className="collection-status">{statusLabel ?? bridgeStatusLabel(status)}</span></div>
+      {headerSlot}
+      <div className="panel-header-title-row">
+        <div><span className="eyebrow">{eyebrow}</span><h1>领英采集工作台</h1></div>
+        <div className="header-actions"><span className="collection-status">{statusLabel ?? bridgeStatusLabel(status)}</span></div>
+      </div>
     </header>
     <div className="collection-panel-body login-assistant-body"><section className="collection-card task-card login-assistant-card" aria-labelledby="browser-login-title">
       <div className="collection-card-heading"><MonitorUp size={16} /><span>登录助手</span></div>

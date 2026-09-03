@@ -54,32 +54,38 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 h1, h2, p, ol, ul { margin: 0; }
 img { max-width: 100%; }
 
-/* 扩展外框：图标栏 + 面板，整体贴左满高 */
-.panel-shell { display: grid; grid-template-columns: 76px minmax(0, 1fr); width: 100%; height: 100%; overflow: hidden; background: var(--sand-50); border-right: 1px solid var(--sand-300); }
-.panel-shell.collapsed { grid-template-columns: 76px; }
-.panel-shell.collapsed .guided-panel { display: none; }
+/* 扩展外框：图标栏已移除（品牌标识挪进了面板头部），整体贴左满高 */
+.panel-shell { display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden; background: var(--sand-50); border-right: 1px solid var(--sand-300); }
+.panel-shell.collapsed { width: 100%; height: 100%; }
 
-.icon-rail { z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 16px 10px 18px; color: #9db3a6; background: var(--pine-950); }
-.brand-block { display: grid; justify-items: center; gap: 7px; padding-bottom: 6px; }
-.brand-mark { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 12px; color: var(--pine-950); background: var(--amber-500); font: 800 17px var(--font-display); }
-.brand-name { color: #f0f6f2; font: 700 10px var(--font-display); letter-spacing: .04em; }
-.icon-rail nav { display: grid; gap: 6px; width: 100%; margin-top: 26px; }
-.rail-button { display: grid; place-items: center; align-content: center; gap: 4px; width: 100%; min-height: 52px; padding: 7px 0 6px; border: 0; border-radius: 13px; color: inherit; background: transparent; transition: background .15s ease, color .15s ease; }
-.rail-button svg { width: 19px; height: 19px; }
-.rail-button span { font-size: 10px; line-height: 1; }
-.rail-button:hover:not(:disabled):not(.active) { color: #cdd9d2; background: rgba(255, 255, 255, .05); }
-.rail-button.active { color: #f0f6f2; background: var(--pine-900); box-shadow: inset 3px 0 var(--amber-500); }
-.rail-button:disabled { opacity: .38; }
-.rail-button.bottom { margin-top: auto; }
+/* 收起态：整块面板换成一个贴边的小浮标，点击展开 */
+.collapsed-tab { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 100%; border: 0; color: #cdd9d2; background: var(--pine-950); }
+.collapsed-tab:hover { color: #f0f6f2; background: var(--pine-900); }
+.collapsed-tab-mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 9px; color: var(--pine-950); background: var(--amber-500); font: 800 13px var(--font-display); }
 
-.guided-panel { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; background: rgba(255, 255, 255, .62); }
-.panel-header { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 22px 24px 16px; border-bottom: 1px solid var(--sand-200); }
-.eyebrow { color: var(--sand-600); font: 600 10px var(--font-mono); letter-spacing: .12em; }
-.panel-header h1 { margin-top: 5px; color: var(--sand-800); font: 700 22px var(--font-display); letter-spacing: -.02em; }
-.collection-status { padding: 4px 10px; border: 1px solid var(--sand-200); border-radius: 999px; color: var(--pine-700); background: var(--pine-50); font-size: 11px; white-space: nowrap; }
+.guided-panel { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; height: 100%; background: rgba(255, 255, 255, .62); }
+/* 400px 面板放不下「标题 + 品牌 + 布局选择 + 收起」一整行，改两行：
+   第一行是品牌区（越占地方的东西都在这），第二行才是标题和状态徽标。
+   之前把它们硬塞一行，标题在挤压下逐字换行竖排，是真实布局故障，不是空间富余时才出现。 */
+.panel-header { display: flex; flex-direction: column; gap: 10px; padding: 16px 24px 16px; border-bottom: 1px solid var(--sand-200); }
+.panel-header-title-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; min-width: 0; }
+.panel-header-title-row > div { min-width: 0; overflow: hidden; }
+.eyebrow { display: block; overflow: hidden; color: var(--sand-600); font: 600 10px var(--font-mono); letter-spacing: .12em; text-overflow: ellipsis; white-space: nowrap; }
+.panel-header h1 { margin-top: 5px; overflow: hidden; color: var(--sand-800); font: 700 20px var(--font-display); letter-spacing: -.02em; text-overflow: ellipsis; white-space: nowrap; }
+.collection-status { flex: 0 0 auto; padding: 4px 10px; border: 1px solid var(--sand-200); border-radius: 999px; color: var(--pine-700); background: var(--pine-50); font-size: 11px; white-space: nowrap; cursor: default; }
+/* 「已完成」这类终态徽标：换个色但仍是纯状态展示，不带按钮的可点击暗示（没有 hover/阴影变化）。 */
+.collection-status.is-done { color: var(--pine-950); background: var(--pine-100); border-color: var(--pine-600); font-weight: 650; }
 .header-actions { display: flex; align-items: center; gap: 7px; }
 .focus-login, .focus-exit, .panel-collapse { padding: 5px 8px; border: 1px solid var(--sand-300); border-radius: 8px; color: var(--pine-700); background: #fff; font-size: 10px; font-weight: 650; white-space: nowrap; }
 .focus-exit { color: var(--red-700); }
+.panel-collapse { display: grid; place-items: center; padding: 6px; }
+
+/* 面板头部品牌区：图标栏移除后单独占一行——品牌标识、布局方案切换、收起入口都在这。 */
+.panel-brand { display: flex; align-items: center; gap: 8px; width: 100%; }
+.panel-brand-mark { flex: 0 0 auto; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 9px; color: var(--pine-950); background: var(--amber-500); font: 800 13px var(--font-display); }
+.panel-brand-name { flex: 0 0 auto; color: var(--sand-800); font: 700 12px var(--font-display); letter-spacing: .02em; }
+.layout-mode-picker { flex: 1 1 auto; min-width: 0; margin-left: auto; }
+.layout-mode-picker select { width: 100%; height: 26px; padding: 0 6px; border: 1px solid var(--sand-300); border-radius: 7px; color: var(--sand-700); background: var(--sand-50); font-size: 10px; }
 .collection-panel-body { min-height: 0; overflow: auto; padding: 22px 24px 24px; }
 .collection-card { margin-bottom: 14px; border: 1px solid var(--sand-200); border-radius: 14px; background: #fff; box-shadow: 0 3px 14px rgba(46, 42, 35, .04); }
 .collection-card:last-child { margin-bottom: 0; }
@@ -121,9 +127,8 @@ progress::-webkit-progress-value { border-radius: 99px; background: var(--pine-6
 .field-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .field-meta small { max-width: 110px; overflow: hidden; color: var(--sand-600); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .field-status, .result-status { display: inline-flex; align-items: center; min-height: 21px; padding: 3px 7px; border: 1px solid var(--sand-200); border-radius: 999px; color: var(--sand-600); background: var(--sand-50); font-size: 10px; white-space: nowrap; }
-.recent-card { overflow: hidden; padding-top: 14px; }
-.recent-card > .collection-card-heading, .recent-card > h2 { margin-right: 15px; margin-left: 15px; }
-.recent-card > h2 { margin-top: 5px; margin-bottom: 12px; }
+.recent-card { overflow: hidden; }
+.view-all-button { padding: 4px 9px; border: 1px solid var(--sand-300); border-radius: 999px; color: var(--pine-700); background: #fff; font-size: 10px; font-weight: 650; white-space: nowrap; }
 .empty-state { padding: 18px 15px; color: var(--sand-600); font-size: 11px; line-height: 1.65; }
 .result-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 15px; border-bottom: 1px solid var(--sand-100); }
 .result-row:last-child { border-bottom: 0; }
@@ -141,6 +146,9 @@ progress::-webkit-progress-value { border-radius: 99px; background: var(--pine-6
 .scope-fieldset legend { padding: 0 4px; color: var(--sand-600); font-size: 10px; }
 .scope-fieldset label { display: flex; align-items: center; gap: 5px; }
 .scope-fieldset input { accent-color: var(--pine-600); }
+.scope-fieldset label.scope-option-disabled { color: var(--sand-600); }
+.scope-option-badge { padding: 1px 5px; border-radius: 999px; color: var(--amber-700); background: var(--amber-100); font-size: 9px; font-weight: 650; white-space: nowrap; }
+.round-search-label { margin-top: 6px; color: var(--sand-600); font-size: 10px; line-height: 1.5; }
 .start-collection-button { min-height: 36px; border: 0; border-radius: 9px; color: #fff; background: var(--pine-600); font-size: 12px; font-weight: 700; }
 .start-collection-button:disabled { opacity: .45; }
 .readonly-note, .control-hint { color: var(--sand-600); font-size: 10px; line-height: 1.5; }
@@ -165,10 +173,6 @@ progress::-webkit-progress-value { border-radius: 99px; background: var(--pine-6
 .login-steps { display: grid; gap: 10px; margin: 22px 0; padding-left: 22px; color: var(--sand-700); font-size: 12px; line-height: 1.55; }
 .secondary-browser-button { width: 100%; margin-top: 9px; padding: 10px 12px; border: 1px solid var(--sand-300); border-radius: 10px; color: var(--pine-700); background: #fff; font-size: 12px; font-weight: 650; }
 .secondary-browser-button:disabled { opacity: .45; }
-
-/* 收起态：只留图标栏，底部给出展开入口 */
-.rail-toggle { display: grid; place-items: center; width: 100%; min-height: 40px; margin-top: 10px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 11px; color: #cdd9d2; background: transparent; }
-.rail-toggle:hover { background: rgba(255, 255, 255, .06); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: .01ms !important; } }
 

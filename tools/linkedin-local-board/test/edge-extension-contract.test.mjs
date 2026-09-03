@@ -11,7 +11,10 @@ const EXPECTED_ID = 'knnkdegomofdfenknpeiaembejppbbcf';
 test('Manifest V3 extension requests only the narrow bridge and LinkedIn permissions', async () => {
   const manifest = JSON.parse(await readFile(new URL('manifest.json', ROOT), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.deepEqual([...manifest.permissions].sort(), ['scripting', 'storage', 'tabs']);
+  // sidePanel 是布局方向一（浏览器原生侧边栏，见 layout-mode.ts）需要的最小权限：
+  // 只允许显示 side_panel 里声明的那一个页面，不授予额外的标签页/内容访问能力，
+  // 与下面逐条拉黑的广域权限（cookies/debugger/webRequest/...）不是一类。
+  assert.deepEqual([...manifest.permissions].sort(), ['scripting', 'sidePanel', 'storage', 'tabs']);
   assert.deepEqual([...manifest.host_permissions].sort(), ['http://127.0.0.1/*', 'https://www.linkedin.com/*']);
   for (const forbidden of ['cookies', 'debugger', 'webRequest', 'downloads', 'history', 'clipboardRead', '<all_urls>']) {
     assert.equal(JSON.stringify(manifest).includes(forbidden), false, forbidden);
