@@ -35,8 +35,10 @@ test('auth observer returns only bounded state and canonical own profile identit
   const authenticated = new JSDOM(`<!doctype html><main><nav class="global-nav"><a data-aivoya-own-profile href="https://www.linkedin.com/in/real-user/?trk=nav">Me</a></nav><input type="password" value="never-return" /></main>`, { url: 'https://www.linkedin.com/feed/' });
   assert.deepEqual(structuredClone(observe(authenticated.window.document, authenticated.window.location.href)), { status: 'AUTHENTICATED', profileUrl: 'https://www.linkedin.com/in/real-user/' });
 
-  const currentFeed = new JSDOM('<nav class="global-nav"><a href="/feed/">Home</a></nav><main><a href="/in/someone-else/">Recommendation</a></main><aside><a href="/in/real-user/?trk=feed-identity">Ming Sir</a></aside>', { url: 'https://www.linkedin.com/feed/' });
-  assert.deepEqual(structuredClone(observe(currentFeed.window.document, currentFeed.window.location.href)), { status: 'AUTHENTICATED', profileUrl: 'https://www.linkedin.com/in/real-user/' });
+  // 实机教训：aside 里的 /in/ 链接在新版资料页是「More profiles for you」推荐卡，
+  // 把它当本人会把第三方（Chris Hao 实锤）当成登录者。身份宁缺勿错：aside 不再是身份来源。
+  const currentFeed = new JSDOM('<nav class="global-nav"><a href="/feed/">Home</a></nav><main><a href="/in/someone-else/">Recommendation</a></main><aside><a href="/in/third-party/?trk=feed-identity">Third Party</a></aside>', { url: 'https://www.linkedin.com/feed/' });
+  assert.deepEqual(structuredClone(observe(currentFeed.window.document, currentFeed.window.location.href)), { status: 'AUTHENTICATED', profileUrl: null });
 
   const challenge = new JSDOM('<div data-captcha>secret challenge text</div><input name="otp" value="123456">', { url: 'https://www.linkedin.com/checkpoint/challenge/' });
   assert.deepEqual(structuredClone(observe(challenge.window.document, challenge.window.location.href)), { status: 'SECURITY_CHECK', profileUrl: null });

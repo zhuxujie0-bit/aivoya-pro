@@ -1,11 +1,12 @@
 (function installAuthObserver(root) {
+  // 实机教训（2026-09-03）：'aside a[href*="/in/"]' 在新版资料页抓到的是
+  // 右栏「More profiles for you」推荐卡——把第三方当成了本人身份（Chris Hao 实锤）。
+  // 身份宁缺勿错：只保留明确指向本人的语义选择器，缺失时走 Me 控件兜底。
   const ownProfileSelectors = [
     'a[data-aivoya-own-profile][href*="/in/"]',
     'nav a[data-test-global-nav-link="me"][href*="/in/"]',
     'header a[data-test-global-nav-link="me"][href*="/in/"]',
-    'a[data-control-name="identity_profile_photo"][href*="/in/"]',
-    '[aria-label="Sidebar"] a[href*="/in/"]',
-    'aside a[href*="/in/"]'
+    'a[data-control-name="identity_profile_photo"][href*="/in/"]'
   ];
   function canonicalProfile(value) {
     try {
@@ -43,7 +44,8 @@
       .replace(/^(view|查看)\s+/iu, '')
       .replace(/(&#39;s|'s)?\s*(profile|个人资料|主页)\s*$/iu, '')
       .trim();
-    return stripped || null;
+    if (!stripped || /^(me|我|you)$/iu.test(stripped)) return null; // 控件文本不是姓名
+    return stripped;
   }
   /**
    * 从顶栏 Me 控件读取部分账号信息：只要求头像可信，headline/公司/地点没有就是 null——
