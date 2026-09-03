@@ -190,6 +190,7 @@ model Contact {
   verificationSource    String?
   verificationCheckedAt DateTime?
   emailVerifiedAt       DateTime?
+  enrichedAt           DateTime?
   sourceIds          Json
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
@@ -197,6 +198,22 @@ model Contact {
   @@unique([tenantId, dedupKey])
   @@index([tenantId, companyId])
   @@index([tenantId, email])
+}
+
+enum LeadSquareStatus {
+  LISTED
+  HIDDEN
+}
+
+enum UserLeadRelationType {
+  SEARCHED
+  CLAIMED
+  IMPORTED
+}
+
+enum UserLeadRelationStatus {
+  ACTIVE
+  RELEASED
 }
 
 model Lead {
@@ -211,6 +228,7 @@ model Lead {
   evidenceIds        Json
   scores             Json
   verificationStatus String   @default("unknown")
+  squareStatus       LeadSquareStatus @default(LISTED)
   ownerMemberId           String?
   currentScoreSnapshotId  String?
   currentCredibilityScore Float?
@@ -229,6 +247,7 @@ model Lead {
   quoteTasks       QuoteTask[]
   owner            WorkspaceMember?    @relation("LeadOwner", fields: [tenantId, ownerMemberId], references: [tenantId, id], onDelete: Restrict)
   currentScoreSnapshot LeadScoreSnapshot? @relation("CurrentLeadScore", fields: [tenantId, id, currentScoreSnapshotId], references: [tenantId, leadId, id], onDelete: Restrict)
+  userRelations       UserLeadRelation[]
 
   @@unique([tenantId, dedupKey])
   @@unique([tenantId, id])
@@ -236,6 +255,26 @@ model Lead {
   @@index([tenantId, createdByUserId])
   @@index([tenantId, ownerMemberId])
   @@index([tenantId, updatedAt, id], map: "Lead_tenant_updated_id_idx")
+}
+
+model UserLeadRelation {
+  id           String                 @id @default(cuid())
+  tenantId     String                 @default("default")
+  userId       String
+  leadId       String
+  relationType UserLeadRelationType
+  status       UserLeadRelationStatus @default(ACTIVE)
+  claimedAt    DateTime?
+  releasedAt   DateTime?
+  version      Int                    @default(1)
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+
+  lead Lead @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, userId, leadId, relationType])
+  @@index([tenantId, userId, status, updatedAt(sort: Desc), leadId], map: "UserLeadRelation_user_active_updated_idx")
+  @@index([tenantId, leadId, status, relationType], map: "UserLeadRelation_lead_active_type_idx")
 }
 
 model LeadEvidence {

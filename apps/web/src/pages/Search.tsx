@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { History, Plus, Radar, Trash2 } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
@@ -29,7 +30,7 @@ import { CompanyDrawer } from '@/components/pages/search/CompanyDrawer'
 import {
   resolveConnectedBuyerApiBaseUrl,
 } from '@/components/pages/search/buyer-connected-workflow'
-import { createSearchLeadJob, createTask3Lead, fetchTask3CompanyTradeDetail, enrichTask3CompanySocials, type CompanyTradeDetailDto, type CompanySocialLinksDto } from '@/lib/search-leads/client'
+import { contactsFromTask3Lead, createSearchLeadJob, createTask3Lead, fetchTask3CompanyTradeDetail, getSearchLeadJobResults, getTask3LeadDetail, enrichTask3CompanySocials, refreshTask3LeadContacts, type CompanyTradeDetailDto, type CompanySocialLinksDto } from '@/lib/search-leads/client'
 import { redactProviderNames } from '@/lib/user-facing-provider-labels'
 import {
   task3DisplayResultsToCustomers,
@@ -44,6 +45,7 @@ import {
 type Phase = 'idle' | 'strategy' | 'searching' | 'done'
 
 /** Result rows with a persisted `lead` were auto-materialized by the search API. */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helper is shared with the colocated contract test.
 export function autoSavedSearchResultIds(rawResults: readonly unknown[], rows: readonly Task3DisplayResult[]): Set<string> {
   return new Set(rows.filter((_, index) => {
     const raw = rawResults[index]
@@ -58,6 +60,7 @@ type Task3SearchState =
 
 /** 客户搜索（search.md：自然语言 → 策略 → 进度 → 可解释结果 → 详情抽屉） */
 export default function Search() {
+  const [searchParams, setSearchParams] = useSearchParams()
   const [phase, setPhase] = useState<Phase>('idle')
   const [query, setQuery] = useState(DEFAULT_QUERY)
   const [strategy, setStrategy] = useState<SearchStrategy | null>(null)
@@ -69,10 +72,51 @@ export default function Search() {
   const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>(() => getSearchHistory())
   const inputRef = useRef<HTMLInputElement>(null)
   const task3RunRef = useRef(0)
+  const restoredJobRef = useRef<string | null>(null)
   const task3ApiConfig = useMemo(() => ({
     apiBaseUrl: resolveConnectedBuyerApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
   }), [])
   const task3Primary = task3Search.status === 'done' && task3Search.results.length > 0
+
+  useEffect(() => {
+    const jobId = searchParams.get('job')?.trim()
+    if (!jobId || restoredJobRef.current === jobId) return
+    restoredJobRef.current = jobId
+    const runId = task3RunRef.current + 1
+    task3RunRef.current = runId
+    setPhase('searching')
+    setTask3Search({ status: 'running', results: [], savedIds: new Set(), jobId, message: '正在恢复上次搜索结果…' })
+    void getSearchLeadJobResults(jobId, task3ApiConfig).then((result) => {
+      if (task3RunRef.current !== runId) return
+      if (!result.ok) throw new Error(result.error?.message || '搜索结果已不可用')
+      const rawResults = Array.isArray(result.results) ? result.results : []
+      const rows = rawResults.map(task3SearchResultToDisplayResult)
+      const job = result.job && typeof result.job === 'object'
+        ? result.job as { id?: string; query?: { query?: string; country?: string } }
+        : {}
+      const restoredQuery = job.query?.query?.trim()
+      if (restoredQuery) setQuery(restoredQuery)
+      setTask3Search({
+        status: 'done',
+        results: rows,
+        savedIds: autoSavedSearchResultIds(rawResults, rows),
+        jobId: job.id ?? jobId,
+        searchedCountry: job.query?.country,
+        message: `${rows.length} 条结果 · 已从搜索记录恢复`,
+      })
+      setStrategy(task3DisplayResultsToSearchStrategy({ query: restoredQuery || query, results: rows }))
+      setCampaignDraftBuyerIds(new Set())
+      setPhase(rows.length > 0 ? 'done' : 'strategy')
+    }).catch((error) => {
+      if (task3RunRef.current !== runId) return
+      const message = error instanceof Error ? redactProviderNames(error.message) : '搜索结果恢复失败'
+      setTask3Search({ status: 'error', results: [], savedIds: new Set(), jobId, message })
+      setPhase('strategy')
+      toast.error('无法恢复搜索', { description: message })
+    })
+  // Only a URL job change starts restoration; query is intentionally recovered from the server.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams, task3ApiConfig])
 
   const loadTradeDetail = useCallback(async (slug: string): Promise<CompanyTradeDetailDto | null> => {
     if (!slug) return null
@@ -88,6 +132,18 @@ export default function Search() {
     const result = await enrichTask3CompanySocials(input, task3ApiConfig)
     if (!result.ok) throw new Error(result.error?.message || '社媒补全失败')
     return result.socials ?? null
+  }, [task3ApiConfig])
+
+  const refreshContacts = useCallback(async (leadId: string) => {
+    const result = await refreshTask3LeadContacts(leadId, task3ApiConfig)
+    if (!result.ok) throw new Error(result.error?.message || '联系人数据刷新失败')
+    return { contacts: result.contacts ?? [], totalContacts: result.totalContacts ?? result.contacts?.length ?? 0 }
+  }, [task3ApiConfig])
+  const loadContacts = useCallback(async (leadId: string) => {
+    const result = await getTask3LeadDetail(leadId, task3ApiConfig)
+    if (!result.ok) throw new Error(result.error?.message || '联系人数据读取失败')
+    const contacts = contactsFromTask3Lead(result.lead)
+    return { contacts, totalContacts: contacts.length }
   }, [task3ApiConfig])
 
   const results = useMemo(() => {
@@ -137,15 +193,10 @@ export default function Search() {
     const clean = pastQuery.trim()
     if (!clean || isGenerating) return
     setQuery(clean)
-    setIsGenerating(true)
-    task3RunRef.current += 1
-    setTask3Search((current) => ({ ...current, status: 'idle', results: [], message: undefined }))
-    window.setTimeout(() => {
-      setStrategy(buildStrategy(clean))
-      setCampaignDraftBuyerIds(new Set())
-      setPhase('strategy')
-      setIsGenerating(false)
-    }, 120)
+    setStrategy(buildStrategy(clean))
+    setCampaignDraftBuyerIds(new Set())
+    setPhase('searching')
+    void runTask3RealDataSearch({ makePrimary: true, query: clean })
   }
 
   const clearHistory = () => {
@@ -174,6 +225,8 @@ export default function Search() {
   }
 
   const newSearch = () => {
+    restoredJobRef.current = null
+    setSearchParams({}, { replace: true })
     setPhase('idle')
     setStrategy(null)
     setCampaignDraftBuyerIds(new Set())
@@ -182,8 +235,8 @@ export default function Search() {
     window.setTimeout(() => inputRef.current?.focus(), 80)
   }
 
-  const runTask3RealDataSearch = async (options: { makePrimary?: boolean } = {}): Promise<boolean> => {
-    const cleanQuery = query.trim()
+  const runTask3RealDataSearch = async (options: { makePrimary?: boolean; query?: string } = {}): Promise<boolean> => {
+    const cleanQuery = (options.query ?? query).trim()
     if (!cleanQuery) return false
     const runId = task3RunRef.current + 1
     task3RunRef.current = runId
@@ -204,6 +257,10 @@ export default function Search() {
       const autoSavedIds = autoSavedSearchResultIds(rawResults, rows)
       if (task3RunRef.current !== runId) return false
       const job = result.job && typeof result.job === 'object' ? result.job as { id?: string; cacheState?: string } : {}
+      if (job.id) {
+        restoredJobRef.current = job.id
+        setSearchParams({ job: job.id }, { replace: true })
+      }
       setTask3Search((current) => ({
         status: 'done',
         results: rows,
@@ -440,6 +497,8 @@ export default function Search() {
         onCreateCampaignDraft={createResultCampaignDraft}
         loadTradeDetail={loadTradeDetail}
         onEnrichSocials={enrichSocials}
+        onRefreshContacts={refreshContacts}
+        loadContacts={loadContacts}
         open={drawerId !== null}
         onOpenChange={(open) => !open && setDrawerId(null)}
       />

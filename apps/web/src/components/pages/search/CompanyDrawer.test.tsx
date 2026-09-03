@@ -33,6 +33,38 @@ describe("CompanyDrawer", () => {
     const link = screen.getByRole("link", { name: "访问 Acme HVAC Supply 官网" })
     expect(link.getAttribute("href")).toBe("https://acmehvacsupply.example")
     expect(link.getAttribute("target")).toBe("_blank")
+    expect(screen.getByText("Morgan Chen")).toBeTruthy()
+  })
+
+  it("shows the new empty state and replaces it with persisted contacts after refresh", async () => {
+    const onRefreshContacts = vi.fn().mockResolvedValue({
+      contacts: [{
+        id: "contact-real-1",
+        fullName: "Alex Morgan",
+        title: "Procurement Director",
+        email: "alex@example.com",
+        verificationStatus: "verified",
+      }],
+      totalContacts: 1,
+    })
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{ [customer.id]: { ...profile, leadId: "lead-real-1", contacts: [] } }}
+          onRefreshContacts={onRefreshContacts}
+        />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByText("暂无联系人，点击刷新联系人数据")).toBeTruthy()
+    expect(document.body.textContent).not.toContain("待补全联系人")
+    fireEvent.click(screen.getByRole("button", { name: "刷新联系人数据" }))
+    expect(await screen.findByText("Alex Morgan")).toBeTruthy()
+    expect(screen.getByText("alex@example.com")).toBeTruthy()
+    expect(onRefreshContacts).toHaveBeenCalledWith("lead-real-1")
   })
 
   it("renders the tenant snapshot without an automatic deep-detail request and refreshes only on click", async () => {

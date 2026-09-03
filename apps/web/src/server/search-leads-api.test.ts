@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import {
   createInMemorySearchLeadsRepository,
+  createInMemorySearchLeadsRepositoryFactory,
   createSearchLeadsServerContext,
   handleSearchLeadsApiRequest,
   ManualCustomerIdentityAmbiguityError,
@@ -19,7 +20,7 @@ describe("lead page query parser", () => {
     expect(result).toEqual({
       ok: true,
       value: {
-        page: 3, pageSize: 100, q: "tire", tab: "pool",
+        page: 3, pageSize: 100, q: "tire", tab: "pool", view: "mine", relation: undefined,
         countries: ["US", "Germany"], stages: [], sources: ["搜索", "海外线索"],
         verifications: ["phone", "customs"], scoreBand: "high", sort: "company", dir: "asc",
       },
@@ -30,6 +31,125 @@ describe("lead page query parser", () => {
     expect(parseLeadPageQuery(new URL("https://aivoya.test/api/v1/leads/page?pageSize=1500")).ok).toBe(false)
     expect(parseLeadPageQuery(new URL("https://aivoya.test/api/v1/leads/page?sort=unknown")).ok).toBe(false)
     expect(parseLeadPageQuery(new URL("https://aivoya.test/api/v1/leads/page?verify=bad")).ok).toBe(false)
+  })
+})
+
+describe("lead square relationships", () => {
+  const now = "2026-09-03T13:00:00.000Z"
+
+  async function seedUnrelatedLead(repository: ReturnType<typeof createInMemorySearchLeadsRepository>) {
+    const company = await repository.upsertCompany({
+      name: "Square Buyer GmbH",
+      normalizedName: "square buyer gmbh",
+      country: "Germany",
+      sourceIds: ["source-square"],
+    })
+    return repository.upsertLead({
+      companyId: company.company.id,
+      stage: "new",
+      sourceIds: ["source-square"],
+      evidenceIds: [],
+      scores: { credibility: 72, maturity: 66, priority: 81, reasons: ["Buyer fit"] },
+      verificationStatus: "unknown",
+      squareStatus: "LISTED",
+    })
+  }
+
+  it("keeps the first discoverer immutable and activates SEARCHED for a later cached searcher", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const provider = {
+      env: { COMPANY_DISCOVERY_PROVIDER: "outscraper", LEAD_SEARCH_PROVIDER: "outscraper", OUTSCRAPER_API_KEY: "configured" },
+      fetch: vi.fn(async () => new Response(JSON.stringify(outscraperResponse()), { status: 200, headers: { "Content-Type": "application/json" } })),
+    }
+    const actorA = createSearchLeadsServerContext({ actor: { tenantId: "tenant-a", userId: "sales-a", role: "sales" }, repository, ...provider })
+    const actorB = createSearchLeadsServerContext({ actor: { tenantId: "tenant-a", userId: "sales-b", role: "sales" }, repository, ...provider })
+    const search = (key: string, context: typeof actorA) => handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+      body: JSON.stringify({ query: "HVAC distributors", limit: 2, detailLevel: "discovery" }),
+    }), context)
+
+    const first = await readJson(await search("search-a", actorA))
+    const second = await readJson(await search("search-b", actorB))
+    expect(first.error).toBeUndefined()
+    expect(first).toMatchObject({ ok: true })
+    const leadId = ((first.results as Array<{ lead: { id: string } }>)[0]).lead.id
+    const detail = await repository.getLead(leadId, "sales-b")
+
+    expect((second.job as { cacheState: string }).cacheState).toBe("search_cache_hit")
+    expect(detail?.createdByUserId).toBe("sales-a")
+    expect(detail?.myRelations).toEqual(expect.arrayContaining([expect.objectContaining({ relationType: "SEARCHED", status: "ACTIVE" })]))
+  })
+
+  it("enforces one claimant, idempotent claim/release, view filters, and LISTED return", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const { lead } = await seedUnrelatedLead(repository)
+    const actorA = createSearchLeadsServerContext({ actor: { tenantId: "tenant-a", userId: "sales-a", role: "sales" }, repository, now: () => now })
+    const actorB = createSearchLeadsServerContext({ actor: { tenantId: "tenant-a", userId: "sales-b", role: "sales" }, repository, now: () => now })
+    const mutate = (action: "claim" | "release", context: typeof actorA, key?: string) => handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/${action}`, {
+      method: "POST",
+      headers: key ? { "Idempotency-Key": key } : undefined,
+    }), context)
+
+    expect((await mutate("claim", actorA)).status).toBe(400)
+    expect(await readJson(await mutate("claim", actorA, "claim-a"))).toMatchObject({ outcome: "CLAIMED", claimState: "ALREADY_IN_MY_LEADS" })
+    expect(await readJson(await mutate("claim", actorA, "claim-a"))).toMatchObject({ outcome: "ALREADY_IN_MY_LEADS" })
+    const conflict = await mutate("claim", actorB, "claim-b")
+    expect(conflict.status).toBe(409)
+    expect(await readJson(conflict)).toMatchObject({ error: { code: "LEAD_ALREADY_CLAIMED" } })
+
+    const mineBefore = await readJson(await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads/page?view=mine&relation=claimed"), actorA))
+    expect(mineBefore.leads).toHaveLength(1)
+    expect(await readJson(await mutate("release", actorA, "release-a"))).toMatchObject({ outcome: "RELEASED", squareStatus: "LISTED" })
+    expect(await readJson(await mutate("release", actorA, "release-a"))).toMatchObject({ outcome: "ALREADY_RELEASED" })
+    const mineAfter = await readJson(await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads/page?view=mine"), actorA))
+    const squareAfter = await readJson(await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads/page?view=square"), actorA))
+    expect(mineAfter.leads).toHaveLength(0)
+    expect(squareAfter.leads).toEqual(expect.arrayContaining([expect.objectContaining({ id: lead.id, squareStatus: "LISTED", claimState: "AVAILABLE" })]))
+
+    await repository.activateLeadRelation(lead.id, "sales-a", "SEARCHED", now)
+    const searched = await readJson(await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads/page?view=mine&relation=searched"), actorA))
+    const imported = await readJson(await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads/page?view=mine&relation=imported"), actorA))
+    expect(searched.leads).toHaveLength(1)
+    expect(imported.leads).toHaveLength(0)
+  })
+
+  it("returns LEAD_NOT_FOUND across tenant repositories", async () => {
+    const factory = createInMemorySearchLeadsRepositoryFactory()
+    const tenantARepository = factory.forTenant("tenant-a")
+    const { lead } = await seedUnrelatedLead(tenantARepository as ReturnType<typeof createInMemorySearchLeadsRepository>)
+    const tenantB = createSearchLeadsServerContext({
+      actor: { tenantId: "tenant-b", userId: "sales-b", role: "sales" },
+      repository: factory.forTenant("tenant-b"),
+    })
+    const response = await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}`), tenantB)
+    expect(response.status).toBe(404)
+    expect(await readJson(response)).toMatchObject({ error: { code: "LEAD_NOT_FOUND" } })
+  })
+
+  it("persists enriched contacts and returns real key-contact fields", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const { lead } = await seedUnrelatedLead(repository)
+    const context = createSearchLeadsServerContext({
+      actor: { tenantId: "tenant-a", userId: "sales-a", role: "sales" },
+      repository,
+      env: { LEAD_ENRICHMENT_PROVIDER: "apollo", APOLLO_API_KEY: "configured" },
+      fetch: vi.fn(async () => new Response(JSON.stringify(apolloResponse()), { status: 200, headers: { "Content-Type": "application/json" } })),
+      now: () => now,
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contacts/refresh`, { method: "POST" }), context)
+    const body = await readJson(response)
+    expect(response.status).toBe(200)
+    expect(body.contacts).toEqual(expect.arrayContaining([expect.objectContaining({
+      fullName: "Morgan Chen",
+      title: "Procurement Manager",
+      email: "morgan.chen@littlerockhvacsupply.example",
+      verificationStatus: "verified",
+      enrichedAt: now,
+    })]))
+    const detail = await repository.getLead(lead.id, "sales-a")
+    expect(detail?.contacts?.[0]).toMatchObject({ fullName: "Morgan Chen", title: "Procurement Manager" })
   })
 })
 

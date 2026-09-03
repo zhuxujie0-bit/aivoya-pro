@@ -60,6 +60,7 @@ export interface ManualCustomerInput {
 export type Task3ApiResponse<T extends Record<string, unknown>> = T & {
   ok: boolean
   error?: {
+    code?: string
     providerId?: string
     category?: string
     message?: string
@@ -93,6 +94,96 @@ export async function createSearchLeadJob(
       limit: input.limit ?? 20,
     }),
   }, config)
+}
+
+export async function getSearchLeadJobResults(
+  jobId: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ job: unknown; results: unknown[] }>> {
+  return requestTask3Api(`/api/v1/search-jobs/${encodeURIComponent(jobId)}/results`, { method: "GET" }, config)
+}
+
+export interface MyLeadRelationDto {
+  relationType: 'SEARCHED' | 'CLAIMED' | 'IMPORTED'
+  status: 'ACTIVE' | 'RELEASED'
+  claimedAt?: string
+  releasedAt?: string
+  updatedAt: string
+  version: number
+}
+
+export type LeadClaimStateDto = 'AVAILABLE' | 'ALREADY_IN_MY_LEADS' | 'CLAIMED_BY_OTHER'
+
+export async function getTask3LeadDetail(
+  leadId: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ lead: unknown; history?: unknown[] }>> {
+  return requestTask3Api(`/api/v1/leads/${encodeURIComponent(leadId)}`, { method: 'GET' }, config)
+}
+
+export async function claimTask3Lead(
+  leadId: string,
+  idempotencyKey: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ leadId: string; outcome: string; relation: MyLeadRelationDto | null; claimState: LeadClaimStateDto }>> {
+  return requestTask3Api(`/api/v1/leads/${encodeURIComponent(leadId)}/claim`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': normalizeHeaderIdempotencyKey(idempotencyKey, 'lead-claim') },
+    body: '{}',
+  }, config)
+}
+
+export async function releaseTask3Lead(
+  leadId: string,
+  idempotencyKey: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ leadId: string; outcome: string; releasedRelationTypes: MyLeadRelationDto['relationType'][]; squareStatus: 'LISTED' }>> {
+  return requestTask3Api(`/api/v1/leads/${encodeURIComponent(leadId)}/release`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': normalizeHeaderIdempotencyKey(idempotencyKey, 'lead-release') },
+    body: '{}',
+  }, config)
+}
+
+export interface PersistedContactDto {
+  id: string
+  fullName: string
+  title?: string
+  email?: string
+  phone?: string
+  linkedinUrl?: string
+  verificationStatus: Task3VerificationStatus
+  enrichedAt?: string
+  sourceIds?: string[]
+}
+
+export function contactsFromTask3Lead(value: unknown): PersistedContactDto[] {
+  if (!isRecordValue(value) || !Array.isArray(value.contacts)) return []
+  return value.contacts.flatMap((candidate) => {
+    if (!isRecordValue(candidate) || typeof candidate.id !== 'string' || typeof candidate.fullName !== 'string') return []
+    const verificationStatus = typeof candidate.verificationStatus === 'string'
+      && ['verified', 'risky', 'undeliverable', 'unknown'].includes(candidate.verificationStatus)
+      ? candidate.verificationStatus as Task3VerificationStatus
+      : 'unknown'
+    return [{
+      id: candidate.id,
+      fullName: candidate.fullName,
+      title: typeof candidate.title === 'string' ? candidate.title : undefined,
+      email: typeof candidate.email === 'string' ? candidate.email : undefined,
+      phone: typeof candidate.phone === 'string' ? candidate.phone : undefined,
+      linkedinUrl: typeof candidate.linkedinUrl === 'string' ? candidate.linkedinUrl : undefined,
+      verificationStatus,
+      enrichedAt: typeof candidate.enrichedAt === 'string' ? candidate.enrichedAt : undefined,
+      sourceIds: Array.isArray(candidate.sourceIds) ? candidate.sourceIds.filter((item): item is string => typeof item === 'string') : undefined,
+    }]
+  })
+}
+
+export async function refreshTask3LeadContacts(
+  leadId: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ leadId: string; contacts: PersistedContactDto[]; totalContacts: number; completedAt: string }>> {
+  return requestTask3Api(`/api/v1/leads/${encodeURIComponent(leadId)}/contacts/refresh`, { method: 'POST' }, config)
 }
 
 export async function createTask3Lead(
