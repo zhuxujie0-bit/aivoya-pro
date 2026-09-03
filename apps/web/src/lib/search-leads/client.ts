@@ -1,3 +1,5 @@
+import { redactProviderNames } from "@/lib/user-facing-provider-labels"
+
 export interface Task3ClientConfig {
   apiBaseUrl?: string
   fetch?: typeof fetch
@@ -104,6 +106,28 @@ export async function createTask3Lead(
   }, config)
 }
 
+export interface LeadImportErrorDto {
+  row: number
+  reason: string
+}
+
+export interface LeadImportSummaryDto extends Record<string, unknown> {
+  imported: number
+  skipped: number
+  errors: LeadImportErrorDto[]
+}
+
+export async function importTask3LeadsCsv(
+  csv: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<LeadImportSummaryDto>> {
+  return requestTask3Api("/api/v1/leads/imports", {
+    method: "POST",
+    headers: { "Content-Type": "text/csv;charset=utf-8" },
+    body: csv,
+  }, config)
+}
+
 export async function createManualCustomer(
   input: ManualCustomerInput,
   config: Task3ClientConfig = {},
@@ -167,6 +191,7 @@ export interface TradeSupplierDto {
 
 export interface CompanyTradeDetailDto {
   slug: string
+  capturedAt?: string
   lastShipmentDate?: string
   firstShipmentDate?: string
   activeYears?: number
@@ -178,6 +203,17 @@ export interface CompanyTradeDetailDto {
   chinaShipmentSharePct?: number
   suppliers?: TradeSupplierDto[]
   newSupplierSignal?: boolean
+}
+
+export interface CompanyTradeSnapshotDto {
+  capturedAt?: string
+  shipments?: number
+  matchedShipments?: number
+  teu?: number
+  products?: string[]
+  hsCodes?: string[]
+  originPorts?: string[]
+  entryPorts?: string[]
 }
 
 /** Lazily fetch ImportYeti deep trade detail for one company (costs 1 credit server-side). */
@@ -310,18 +346,26 @@ async function requestTask3Api<T extends Record<string, unknown>>(
     ...init,
     signal: config.signal ?? init.signal,
   })
-  const body = await response.json().catch(() => ({
+  const body = sanitizeTask3Response(await response.json().catch(() => ({
     ok: false,
     error: {
       category: "malformed_provider_response",
       message: "Task 3 API returned a non-JSON response.",
       retryable: false,
     },
-  }))
+  })))
   if (!response.ok && body && typeof body === "object" && "error" in body) {
     return body as Task3ApiResponse<T>
   }
   return body as Task3ApiResponse<T>
+}
+
+function sanitizeTask3Response(value: unknown): unknown {
+  if (!isRecordValue(value) || !isRecordValue(value.error) || typeof value.error.message !== "string") return value
+  return {
+    ...value,
+    error: { ...value.error, message: redactProviderNames(value.error.message) },
+  }
 }
 
 function isManualCustomerSuccess(value: Record<string, unknown>): value is Record<string, unknown> & {

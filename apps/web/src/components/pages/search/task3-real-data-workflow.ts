@@ -24,6 +24,7 @@ export interface Task3DisplayResult {
     originPorts?: string[]
     entryPorts?: string[]
   }
+  tradeCapturedAt?: string
   contact: string
   title: string
   email: string
@@ -92,6 +93,7 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
     industry: stringValue(company.industry) || stringValue(company.category),
     foundedYear: numberValue(company.foundedYear),
     tradeStats: tradeStatsValue(company.tradeStats),
+    tradeCapturedAt: stringValue(company.tradeCapturedAt),
     contact: stringValue(contact.fullName) || "待补全联系人",
     title: stringValue(contact.title) || "采购 / 负责人",
     email: stringValue(contact.email),
@@ -194,6 +196,9 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
         website,
         socials: Object.keys(row.socialLinks).length > 0 ? row.socialLinks : undefined,
         importYetiSlug: row.importYetiSlug || undefined,
+        tradeSnapshot: hasTradeStats(row.tradeStats)
+          ? { ...row.tradeStats, capturedAt: row.tradeCapturedAt || undefined }
+          : undefined,
         city: row.location,
         revenue: row.revenue || pending,
         intro: joinBlurb(

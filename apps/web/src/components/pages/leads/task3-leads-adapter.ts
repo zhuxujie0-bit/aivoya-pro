@@ -87,7 +87,7 @@ export function task3LeadToLead(value: unknown): Lead {
         ...(stringValue(tradeStats.hsCode) ? { hsCode: stringValue(tradeStats.hsCode) } : {}),
         ...(customsVerification === "pass"
           ? {}
-          : { failReason: customsVerification === "fail" ? "ImportYeti 未验证通过" : "ImportYeti 暂无确定贸易记录" }),
+          : { failReason: customsVerification === "fail" ? "海关贸易数据未验证通过" : "暂无确定的海关贸易记录" }),
       },
     nextReview: "2026-07-29",
     ...(stringValue(row.ownerMemberId) ? { ownerMemberId: stringValue(row.ownerMemberId) } : {}),

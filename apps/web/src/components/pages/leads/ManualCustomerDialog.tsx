@@ -9,6 +9,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { createManualCustomer, normalizeTask3ApiBaseUrl, type ManualCustomerInput } from "@/lib/search-leads/client"
+import { normalizeWebsiteUrl } from "@/lib/url/normalize-website-url"
 
 interface ManualCustomerDialogProps {
   open: boolean
@@ -86,7 +87,7 @@ export function ManualCustomerDialog({ open, onOpenChange, onSaved }: ManualCust
     setSaving(true)
     setSubmitError(null)
     try {
-      const result = await createManualCustomer(form, {
+      const result = await createManualCustomer(normalizeFormUrls(form), {
         apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
       })
       if (!isCurrentSubmission(mountedRef, activeSubmissionRef, dismissedSubmissionRef, submissionId)) return
@@ -197,18 +198,22 @@ function validate(form: ManualCustomerInput): Partial<Record<FieldName, string>>
     if (field === "contact.fullName" && !normalized) errors[field] = "联系人姓名为必填项"
     if (normalized && normalized.length > FIELD_LIMITS[field]) errors[field] = `最多可输入 ${FIELD_LIMITS[field]} 个字符`
   }
-  if (form.company.website?.trim() && !isHttpUrl(form.company.website)) errors["company.website"] = "请输入有效的 http 或 https 链接"
-  if (form.contact.linkedinUrl?.trim() && !isHttpUrl(form.contact.linkedinUrl)) errors["contact.linkedinUrl"] = "请输入有效的 http 或 https 链接"
+  if (form.company.website?.trim() && !normalizeWebsiteUrl(form.company.website)) errors["company.website"] = "请输入有效的 http 或 https 链接"
+  if (form.contact.linkedinUrl?.trim() && !normalizeWebsiteUrl(form.contact.linkedinUrl)) errors["contact.linkedinUrl"] = "请输入有效的 http 或 https 链接"
   if (form.contact.email?.trim() && !isBusinessEmail(form.contact.email)) errors["contact.email"] = "请输入有效的商务邮箱"
   return errors
 }
 
-function isHttpUrl(value: string): boolean {
-  try {
-    const url = new URL(value.trim())
-    return url.protocol === "http:" || url.protocol === "https:"
-  } catch {
-    return false
+function normalizeFormUrls(form: ManualCustomerInput): ManualCustomerInput {
+  return {
+    company: {
+      ...form.company,
+      ...(form.company.website?.trim() ? { website: normalizeWebsiteUrl(form.company.website) ?? undefined } : {}),
+    },
+    contact: {
+      ...form.contact,
+      ...(form.contact.linkedinUrl?.trim() ? { linkedinUrl: normalizeWebsiteUrl(form.contact.linkedinUrl) ?? undefined } : {}),
+    },
   }
 }
 

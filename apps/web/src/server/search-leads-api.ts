@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto"
 
 import { buyerSearchStrategySchema } from "@aivoya/contracts"
 import type { ProviderErrorCategory } from "../lib/buyer-intelligence/contracts"
+import { parseCsvRecords } from "../lib/csv/rfc4180"
+import { normalizeWebsiteUrl } from "../lib/url/normalize-website-url"
 import { compileMarketSearchStrategy, MarketSearchStrategyCompileError } from "./market-search-strategy-compiler"
 import type { MarketSearchStrategyRepository } from "./market-search-strategy-prisma-repository"
 import type { RequestActor } from "./request-actor"
@@ -126,6 +128,7 @@ export interface TradeSupplier {
  */
 export interface CompanyTradeDetail {
   slug: string
+  capturedAt: string
   lastShipmentDate?: string
   firstShipmentDate?: string
   activeYears?: number
@@ -161,6 +164,7 @@ export interface CompanyRecord {
   foundedYear?: number
   description?: string
   tradeStats?: CompanyTradeStats
+  tradeCapturedAt?: string
   sourceIds: string[]
   createdAt: string
   updatedAt: string
@@ -303,15 +307,6 @@ export interface LeadStageHistory {
   toStage: LeadStage
   reason: string
   changedAt: string
-}
-
-export interface LeadImportResult {
-  id: string
-  importedCount: number
-  duplicateCount: number
-  errorCount: number
-  errors: Array<{ row: number; message: string }>
-  createdAt: string
 }
 
 export interface ProviderErrorBody {
@@ -510,6 +505,8 @@ export interface SearchLeadsRepository {
   appendSource(source: SearchSource): Promise<void>
   getSource(id: string): Promise<SearchSource | null>
   upsertCompany(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt">): Promise<{ company: CompanyRecord; duplicate: boolean }>
+  findLeadByImportIdentity(input: { domain?: string; email?: string }): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }) | null>
+  updateCompanyTradeSnapshot(importYetiSlug: string, tradeStats: CompanyTradeStats, capturedAt: string): Promise<number>
   upsertContact(input: Omit<ContactRecord, "id" | "createdAt" | "updatedAt">): Promise<{ contact: ContactRecord; duplicate: boolean }>
   upsertLead(input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">): Promise<{ lead: LeadRecord; duplicate: boolean }>
   getLead(id: string): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[]; verification?: LeadVerificationChannels }) | null>
@@ -603,6 +600,34 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
       companies.set(company.id, company)
       return { company, duplicate: false }
     },
+    async findLeadByImportIdentity(input) {
+      const email = input.email?.toLowerCase()
+      const contact = email
+        ? Array.from(contacts.values()).find((candidate) => candidate.email?.toLowerCase() === email)
+        : undefined
+      const domain = input.domain ? normalizeDomain(input.domain) : ""
+      const company = domain
+        ? Array.from(companies.values()).find((candidate) => normalizeDomain(candidate.domain ?? "") === domain)
+        : undefined
+      const lead = Array.from(leads.values()).find((candidate) => (
+        (contact && candidate.contactId === contact.id) || (company && candidate.companyId === company.id)
+      ))
+      return lead ? expandLead(lead, companies, contacts, evidence) : null
+    },
+    async updateCompanyTradeSnapshot(importYetiSlug, tradeStats, capturedAt) {
+      let updated = 0
+      for (const [id, company] of companies) {
+        if (company.importYetiSlug?.toLowerCase() !== importYetiSlug.toLowerCase()) continue
+        companies.set(id, {
+          ...company,
+          tradeStats: { ...company.tradeStats, ...tradeStats },
+          tradeCapturedAt: capturedAt,
+          updatedAt: capturedAt,
+        })
+        updated += 1
+      }
+      return updated
+    },
     async upsertContact(input) {
       const key = contactDedupKey(input)
       const existingId = contactKeys.get(key)
@@ -673,13 +698,11 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
     async listLeads(scope) {
       return Array.from(leads.values())
         .filter((lead) => inMemoryLeadInScope(lead, scope))
-        .filter((lead) => Boolean(lead.contactId && contacts.get(lead.contactId)?.email?.trim()))
         .map((lead) => ({ ...expandLead(lead, companies, contacts, evidence), verification: latestLeadVerification(lead.id, verifications) }))
     },
     async listLeadPage(input, scope) {
       let items = Array.from(leads.values())
         .filter((lead) => inMemoryLeadInScope(lead, scope))
-        .filter((lead) => Boolean(lead.contactId && contacts.get(lead.contactId)?.email?.trim()))
         .map((lead) => {
           const expanded = expandLead(lead, companies, contacts, evidence)
           return { ...expanded, verification: latestLeadVerification(lead.id, verifications), sourceCategory: leadSourceCategory(lead.sourceIds) }
@@ -710,9 +733,8 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
     async getLeadPoolSummary(scope) {
       const scoped = Array.from(leads.values())
         .filter((lead) => inMemoryLeadInScope(lead, scope))
-        .filter((lead) => Boolean(lead.contactId && contacts.get(lead.contactId)?.email?.trim()))
       const companyIds = new Set(scoped.map((lead) => lead.companyId))
-      return summarizeLeadPool(scoped, scope ? companyIds.size : companies.size, verifications)
+      return summarizeLeadPool(scoped, companyIds.size, verifications)
     },
     async appendEvidence(item) {
       evidence.set(item.id, item)
@@ -1362,6 +1384,11 @@ async function handleCompanyTradeDetail(slug: string, context: SearchLeadsServer
   if (!result.detail) {
     return jsonResponse({ ok: false, error: providerError("importyeti", "record_not_found", `No trade detail found for ${slug}.`, false) }, 404)
   }
+  await context.repository.updateCompanyTradeSnapshot(
+    result.detail.slug,
+    result.detail.totalShipments === undefined ? {} : { shipments: result.detail.totalShipments },
+    result.detail.capturedAt,
+  )
   return jsonResponse({ ok: true, detail: result.detail })
 }
 
@@ -1586,35 +1613,22 @@ async function handleCreateLead(request: Request, context: SearchLeadsServerCont
 async function handleImportLeads(request: Request, context: SearchLeadsServerContext): Promise<Response> {
   const text = await request.text()
   const rows = parseCsv(text)
-  const errors: Array<{ row: number; message: string }> = []
-  const leads: LeadRecord[] = []
-  let duplicateCount = 0
+  const errors: Array<{ row: number; reason: string }> = []
+  let imported = 0
+  let skipped = 0
 
-  for (const [index, row] of rows.entries()) {
-    const result = await persistImportedRow(row, index + 2, row.source || "csv", context)
+  for (const row of rows) {
+    const result = await persistImportedRow(row.value, row.row, row.value.source || "csv", context)
     if (result.error) {
-      errors.push({ row: index + 2, message: result.error })
+      errors.push({ row: row.row, reason: result.error })
+      skipped += 1
     } else if (result.lead) {
-      leads.push(result.lead)
-      if (result.duplicate) duplicateCount += 1
+      if (result.duplicate) skipped += 1
+      else imported += 1
     }
   }
 
-  const importedCount = leads.length - duplicateCount
-  const importSummary: LeadImportResult = {
-    id: `lead-import-${stableHash(`${context.now()}:${text}`)}`,
-    importedCount,
-    duplicateCount,
-    errorCount: errors.length,
-    errors,
-    createdAt: context.now(),
-  }
-
-  return jsonResponse({
-    ok: true,
-    import: importSummary,
-    leads,
-  }, 201)
+  return jsonResponse({ ok: true, imported, skipped, errors }, imported > 0 ? 201 : 200)
 }
 
 async function persistImportedRow(
@@ -1624,6 +1638,9 @@ async function persistImportedRow(
   context: SearchLeadsServerContext,
 ): Promise<{ lead?: LeadRecord; duplicate: boolean; error?: string }> {
   if (!row.company) return { duplicate: false, error: `Row ${rowNumber} is missing company.` }
+  const domain = normalizeDomain(row.website)
+  const email = cleanString(row.email).toLowerCase() || undefined
+  const existingLead = await context.repository.findLeadByImportIdentity({ domain: domain || undefined, email })
   const source: SearchSource = {
     id: `source-${stableHash(`import:${sourceLabel}:${row.company}:${row.email}`)}`,
     providerId: sourceLabel.toLowerCase() === "csv" ? "csv" : sourceLabel,
@@ -1635,23 +1652,34 @@ async function persistImportedRow(
   }
   await context.repository.appendSource(source)
   const companyResult = await context.repository.upsertCompany({
-    name: row.company,
-    normalizedName: normalizeName(row.company),
-    importYetiSlug: cleanString(row.importYetiSlug),
-    domain: normalizeDomain(row.website),
-    website: normalizeUrl(row.website),
-    phone: cleanString(row.phone),
-    country: cleanString(row.country),
-    state: cleanString(row.state),
-    city: cleanString(row.city),
+    name: existingLead?.company.name || row.company,
+    normalizedName: existingLead?.company.normalizedName || normalizeName(row.company),
+    importYetiSlug: cleanString(row.importYetiSlug) || existingLead?.company.importYetiSlug,
+    domain: existingLead?.company.domain || domain,
+    website: normalizeUrl(row.website) || existingLead?.company.website,
+    phone: cleanString(row.phone) || existingLead?.company.phone,
+    country: cleanString(row.country) || existingLead?.company.country,
+    state: cleanString(row.state) || existingLead?.company.state,
+    city: cleanString(row.city) || existingLead?.company.city,
     sourceIds: [source.id],
   })
-  const contactResult = row.contact || row.email
+  const contactResult = existingLead?.contact
+    ? await context.repository.upsertContact({
+      companyId: companyResult.company.id,
+      fullName: row.contact || existingLead.contact.fullName,
+      title: cleanString(row.title) || existingLead.contact.title,
+      email: email || existingLead.contact.email,
+      phone: cleanString(row.phone) || existingLead.contact.phone,
+      linkedinUrl: existingLead.contact.linkedinUrl,
+      verificationStatus: existingLead.contact.verificationStatus,
+      sourceIds: [source.id],
+    })
+    : row.contact || row.email
     ? await context.repository.upsertContact({
       companyId: companyResult.company.id,
       fullName: row.contact || "联系人待确认",
       title: cleanString(row.title),
-      email: cleanString(row.email).toLowerCase(),
+      email,
       phone: cleanString(row.phone),
       verificationStatus: "unknown",
       sourceIds: [source.id],
@@ -1684,7 +1712,7 @@ async function persistImportedRow(
     verificationStatus: contactResult?.contact.verificationStatus ?? "unknown",
     createdByUserId: context.actor.userId,
   })
-  return { lead: leadResult.lead, duplicate: leadResult.duplicate }
+  return { lead: leadResult.lead, duplicate: Boolean(existingLead) || leadResult.duplicate }
 }
 
 async function verifyLeadsThreeLevel(leadIds: string[], context: SearchLeadsServerContext) {
@@ -1994,7 +2022,9 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
       }
       const creditCost = numberValue(context.env.IMPORTYETI_SEARCH_CREDIT_COST) ?? 1
       return {
-        companies: normalizeImportYetiCompanies(payload, input).slice(0, input.limit),
+        companies: normalizeImportYetiCompanies(payload, input)
+          .slice(0, input.limit)
+          .map((company) => company.tradeStats ? { ...company, tradeCapturedAt: source.capturedAt } : company),
         source,
         usage: usageEntry({
           providerId: "importyeti",
@@ -2504,7 +2534,8 @@ function normalizeImportYetiTradeStats(row: Record<string, unknown>): CompanyTra
 }
 
 // Public ImportYeti company data is process-global; cache to avoid re-charging credits.
-const tradeDetailCache = new Map<string, CompanyTradeDetail>()
+const TRADE_DETAIL_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+const tradeDetailCache = new Map<string, { detail: CompanyTradeDetail; expiresAt: number }>()
 
 // Provider balances/usage, captured for free from responses we already make.
 let importYetiCreditsRemaining: { remaining: number; updatedAt: string } | null = null
@@ -2569,8 +2600,12 @@ async function fetchImportYetiCompanyDetail(
 ): Promise<{ detail?: CompanyTradeDetail; usage?: ProviderUsageEntry; error?: ProviderErrorBody }> {
   const clean = cleanString(slug).toLowerCase()
   if (!clean) return { error: providerError("importyeti", "validation_failed", "Company slug is required.", false) }
-  const cached = tradeDetailCache.get(clean)
-  if (cached) return { detail: cached }
+  const cacheKey = `${context.actor.tenantId}:${clean}`
+  const now = context.now()
+  const nowMs = Date.parse(now)
+  const cached = tradeDetailCache.get(cacheKey)
+  if (cached && cached.expiresAt > nowMs) return { detail: cached.detail }
+  if (cached) tradeDetailCache.delete(cacheKey)
 
   const apiKey = cleanString(context.env.IMPORTYETI_API_KEY)
   if (!apiKey) return { error: providerError("importyeti", "missing_config", "ImportYeti API key is required for trade detail.", false) }
@@ -2585,8 +2620,8 @@ async function fetchImportYetiCompanyDetail(
     return { error: providerError("importyeti", categoryForStatus(response.status), `ImportYeti company detail returned HTTP ${response.status}.`, retryableStatus(response.status), response.status, requestId) }
   }
   captureImportYetiCredits(payload, context.now())
-  const detail = normalizeImportYetiCompanyDetail(clean, payload, context.now())
-  if (detail) tradeDetailCache.set(clean, detail)
+  const detail = normalizeImportYetiCompanyDetail(clean, payload, now)
+  if (detail) tradeDetailCache.set(cacheKey, { detail, expiresAt: nowMs + TRADE_DETAIL_CACHE_TTL_MS })
   const usage = usageEntry({
     providerId: "importyeti",
     operation: "trade_company_detail",
@@ -2663,6 +2698,7 @@ function normalizeImportYetiCompanyDetail(slug: string, payload: unknown, nowIso
 
   return {
     slug,
+    capturedAt: nowIso,
     lastShipmentDate,
     firstShipmentDate,
     activeYears,
@@ -3733,17 +3769,16 @@ function firstToken(value: string): string {
   return value.trim().split(/\s+/)[0] || value
 }
 
-function parseCsv(text: string): CsvLeadRow[] {
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
-  if (lines.length < 2) return []
-  const headers = splitCsvLine(lines[0]).map((value) => value.toLowerCase().trim())
-  return lines.slice(1).map((line) => {
-    const values = splitCsvLine(line)
+function parseCsv(text: string): Array<{ row: number; value: CsvLeadRow }> {
+  const records = parseCsvRecords(text)
+  if (records.length < 2) return []
+  const headers = records[0].values.map((value) => value.toLowerCase().trim())
+  return records.slice(1).map((record) => {
     const row: Record<string, string> = {}
     headers.forEach((header, index) => {
-      row[header] = values[index]?.trim() ?? ""
+      row[header] = record.values[index]?.trim() ?? ""
     })
-    return csvRowFromRecord(row)
+    return { row: record.row, value: csvRowFromRecord(row) }
   })
 }
 
@@ -3765,7 +3800,7 @@ function csvRowFromRecord(row: Record<string, unknown>): CsvLeadRow {
   return {
     company: firstString(row, ["company", "company_name", "公司"]),
     website: firstString(row, ["website", "domain", "site", "官网"]),
-    importYetiSlug: firstString(row, ["importYetiSlug", "import_yeti_slug", "company_slug", "slug"]),
+    importYetiSlug: firstString(row, ["importyetislug", "import_yeti_slug", "company_slug", "slug"]),
     contact: firstString(row, ["contact", "name", "full_name", "联系人"]),
     email: firstString(row, ["email", "邮箱"]),
     title: firstString(row, ["title", "position", "职位"]),
@@ -3775,27 +3810,6 @@ function csvRowFromRecord(row: Record<string, unknown>): CsvLeadRow {
     state: firstString(row, ["state", "region", "州"]),
     source: firstString(row, ["source", "来源"]) || "csv",
   }
-}
-
-function splitCsvLine(line: string): string[] {
-  const values: string[] = []
-  let current = ""
-  let quoted = false
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index]
-    if (char === '"') {
-      quoted = !quoted
-      continue
-    }
-    if (char === "," && !quoted) {
-      values.push(current)
-      current = ""
-      continue
-    }
-    current += char
-  }
-  values.push(current)
-  return values
 }
 
 function parseSearchJobInputResult(value: unknown): { ok: true; input: SearchJobInput } | { ok: false; error: ProviderErrorBody } {
@@ -4407,16 +4421,9 @@ function normalizeLegacyWebsite(value: unknown): string | undefined {
 function normalizeOptionalUrl(value: unknown, field: string): string | undefined {
   const normalized = boundedString(value, field, 2_048)
   if (!normalized) return undefined
-  let url: URL
-  try {
-    url = new URL(normalized)
-  } catch {
-    throw new ManualCustomerValidationError(field, "must be a valid http or https URL.")
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new ManualCustomerValidationError(field, "must use http or https.")
-  }
-  return normalized
+  const url = normalizeWebsiteUrl(normalized)
+  if (!url) throw new ManualCustomerValidationError(field, "must be a valid http or https URL.")
+  return url
 }
 
 function normalizeBusinessEmail(value: unknown): string | undefined {

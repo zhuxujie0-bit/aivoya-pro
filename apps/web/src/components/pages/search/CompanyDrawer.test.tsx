@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter } from "react-router"
 
 import type { Customer } from "@/data/mock"
@@ -33,6 +33,44 @@ describe("CompanyDrawer", () => {
     const link = screen.getByRole("link", { name: "访问 Acme HVAC Supply 官网" })
     expect(link.getAttribute("href")).toBe("https://acmehvacsupply.example")
     expect(link.getAttribute("target")).toBe("_blank")
+  })
+
+  it("renders the tenant snapshot without an automatic deep-detail request and refreshes only on click", async () => {
+    const loadTradeDetail = vi.fn().mockResolvedValue({
+      slug: "acme-hvac",
+      capturedAt: "2026-09-03T09:00:00.000Z",
+      totalShipments: 44,
+    })
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{
+            [customer.id]: {
+              ...profile,
+              importYetiSlug: "acme-hvac",
+              tradeSnapshot: {
+                capturedAt: "2026-09-02T08:00:00.000Z",
+                shipments: 42,
+                products: ["HVAC parts"],
+              },
+            },
+          }}
+          loadTradeDetail={loadTradeDetail}
+        />
+      </MemoryRouter>,
+    )
+
+    expect(loadTradeDetail).not.toHaveBeenCalled()
+    expect(screen.getByText(/42 票/)).toBeTruthy()
+    expect(screen.getByText("数据更新于 2026年9月2日")).toBeTruthy()
+    expect(document.body.textContent).not.toMatch(/ImportYeti|Apollo|Outscraper|Hunter|Serper|Clearbit|RocketReach|Snov/i)
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新海关贸易数据" }))
+    await waitFor(() => expect(loadTradeDetail).toHaveBeenCalledOnce())
+    expect(await screen.findByText(/44 票/)).toBeTruthy()
   })
 })
 
