@@ -12,8 +12,6 @@ export const COLLAPSED_WIDTH = RAIL_WIDTH
 /** 高于 LinkedIn 自身所有浮层，但仍低于浏览器 UI 上限，避免遮挡扩展弹窗。 */
 const PANEL_Z_INDEX = '2147483000'
 
-export type PanelHostMode = 'PUSH' | 'OVERLAY'
-
 export interface PanelLayout {
   readonly left: number
   readonly width: number
@@ -26,7 +24,7 @@ export interface PanelHost {
   setWidth(width: number): void
   /** OVERLAY 模式下的锚定定位用这个：一次性设定 left 与 width。 */
   setLayout(layout: PanelLayout): void
-  /** 整体显隐（不同于详情面板折叠）：隐藏时面板完全不可见，PUSH 模式下也不再推挤页面；
+  /** 整体显隐（不同于详情面板折叠）：隐藏时面板完全不可见；
    *  React 挂载点、host 元素本身都保留在文档里（不等价于 detach()），
    *  切回可见时状态原样恢复，不丢用户已经填在表单里的内容。 */
   setVisible(visible: boolean): void
@@ -38,25 +36,15 @@ export interface AttachPanelOptions {
   readonly doc?: Document
   readonly width?: number
   readonly styles?: string
-  /**
-   * PUSH（默认）：给 documentElement 加 margin-left，页面整体让开面板宽度——
-   * 这是「方向三」的地基。
-   * OVERLAY：面板浮在页面之上，不改 documentElement，LinkedIn 保留原始（完整）布局——
-   * 这是「方向二」。
-   */
-  readonly mode?: PanelHostMode
 }
 
 /**
- * 在当前页面挂一个 Shadow DOM 面板宿主。
+ * 在当前页面挂一个 Shadow DOM 面板宿主：浮在页面之上，不改 documentElement，
+ * LinkedIn 保留原始（完整）布局——这是收敛后唯一保留的页面内形态（原「方向二」）。
  *
  * 幂等：MV3 更新后重复注入内容脚本时复用已有宿主，不会叠出第二个面板。
- * PUSH 模式下用 documentElement 的 margin-left 把页面整体右移，页面自身的 sticky
- * 顶栏会跟随；面板本身 fixed 贴左，因此贴右的浮层（如 LinkedIn 消息气泡）位置不变。
- * OVERLAY 模式下完全不碰 documentElement，只是把面板浮上去，用阴影和右侧描边
- * 让它看起来是浮层而不是页面的一部分。
  */
-export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = panelStyles, mode = 'PUSH' }: AttachPanelOptions = {}): PanelHost {
+export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = panelStyles }: AttachPanelOptions = {}): PanelHost {
   const existing = doc.getElementById(PANEL_HOST_ID) as (HTMLElement & { __aivoyaPanel?: PanelHost }) | null
   if (existing?.__aivoyaPanel) {
     existing.__aivoyaPanel.setWidth(width)
@@ -64,14 +52,11 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
   }
 
   const root = doc.documentElement
-  const previousMarginLeft = root.style.getPropertyValue('margin-left')
-  const previousMarginPriority = root.style.getPropertyPriority('margin-left')
 
   const host = doc.createElement('div') as HTMLElement & { __aivoyaPanel?: PanelHost }
   host.id = PANEL_HOST_ID
   host.setAttribute('data-aivoya', 'panel-host')
-  host.setAttribute('data-aivoya-mode', mode)
-  applyHostLayout(host, 0, width, mode)
+  applyHostLayout(host, 0, width)
 
   const shadowRoot = host.attachShadow({ mode: 'open' })
   const style = doc.createElement('style')
@@ -83,7 +68,6 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
 
   const place = () => {
     if (!host.isConnected) (doc.body ?? root).appendChild(host)
-    if (mode === 'PUSH') root.style.setProperty('margin-left', `${currentWidth}px`, 'important')
     root.classList.add(PANEL_OPEN_CLASS)
   }
 
@@ -95,35 +79,22 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
     mountPoint,
     setWidth(next) {
       currentWidth = next
-      applyHostLayout(host, currentLeft, next, mode)
-      if (mode === 'PUSH') root.style.setProperty('margin-left', `${next}px`, 'important')
+      applyHostLayout(host, currentLeft, next)
     },
     setLayout({ left, width: next }) {
       currentLeft = left
       currentWidth = next
-      applyHostLayout(host, left, next, mode)
-      if (mode === 'PUSH') root.style.setProperty('margin-left', `${next}px`, 'important')
+      applyHostLayout(host, left, next)
     },
     setVisible(visible) {
-      if (visible) {
-        host.style.removeProperty('display')
-        if (mode === 'PUSH') root.style.setProperty('margin-left', `${currentWidth}px`, 'important')
-        return
-      }
+      if (visible) { host.style.removeProperty('display'); return }
       host.style.setProperty('display', 'none')
-      if (mode === 'PUSH') {
-        root.style.removeProperty('margin-left')
-        if (root.getAttribute('style') === '') root.removeAttribute('style')
-      }
     },
     reattach: place,
     detach() {
       host.remove()
       delete host.__aivoyaPanel
       root.classList.remove(PANEL_OPEN_CLASS)
-      if (previousMarginLeft) root.style.setProperty('margin-left', previousMarginLeft, previousMarginPriority)
-      else root.style.removeProperty('margin-left')
-      if (root.getAttribute('style') === '') root.removeAttribute('style')
     },
   }
 
@@ -132,9 +103,8 @@ export function attachPanelHost({ doc = document, width = PANEL_WIDTH, styles = 
   return panel
 }
 
-function applyHostLayout(host: HTMLElement, left: number, width: number, mode: PanelHostMode) {
+function applyHostLayout(host: HTMLElement, left: number, width: number) {
   // 「原生质感」的一部分：面板不再用阴影/描边把自己标成浮层，纯靠背景色差与卡片边框融入页面。
-  void mode
   host.style.cssText = [
     'position: fixed', 'top: 0', `left: ${left}px`,
     `width: ${width}px`, 'height: 100vh',
@@ -142,61 +112,6 @@ function applyHostLayout(host: HTMLElement, left: number, width: number, mode: P
     'margin: 0', 'padding: 0', 'border: 0',
     'contain: layout style',
   ].join('; ')
-}
-
-/* ------------------------------------------------------------------ *
- * 「方向三」：推页面 + 尽力而为地强改卡死在视口宽度的元素
- *
- * 已知脆弱：命中规则是启发式（元素宽度接近视口宽度、左边缘贴 0），
- * LinkedIn 用哈希 class（如 `_67a2ec9f`），没有稳定选择器可用。
- * LinkedIn 是高频变更的 SPA，新插入的节点靠 MutationObserver 补扫，
- * 但规则本身随时可能因为改版而失配——这正是它排在末选的原因。
- * ------------------------------------------------------------------ */
-
-const FORCE_FIX_MARKER = 'aivoyaForceFit'
-/** 超出视口多少像素才判定为「卡死在整屏宽度」，避免误伤本来就接近全宽的正常元素。 */
-const FORCE_FIX_OVERSHOOT_PX = 40
-/** 左边缘允许的误差：判定元素是不是贴在视口 0 位置（也就是压在面板底下）。 */
-const FORCE_FIX_LEFT_TOLERANCE_PX = 4
-
-function sweepFullBleedElements(doc: Document, host: HTMLElement): void {
-  const view = doc.defaultView
-  const viewportWidth = doc.documentElement.clientWidth
-  if (!view || viewportWidth <= 0) return
-  const candidates = (doc.body ?? doc.documentElement).querySelectorAll<HTMLElement>('*')
-  candidates.forEach((element) => {
-    if (host.contains(element) || element === host) return
-    if (element.dataset[FORCE_FIX_MARKER] === '1') return
-    const rect = element.getBoundingClientRect()
-    if (rect.width <= 0) return
-    const overshoot = rect.width - viewportWidth
-    if (overshoot > FORCE_FIX_OVERSHOOT_PX && Math.abs(rect.left) <= FORCE_FIX_LEFT_TOLERANCE_PX) {
-      element.dataset[FORCE_FIX_MARKER] = '1'
-      element.style.setProperty('width', '100%', 'important')
-      element.style.setProperty('max-width', '100%', 'important')
-    }
-  })
-}
-
-/**
- * 启动强改扫描：立即扫一次，此后每当页面 DOM 变化（LinkedIn 是 SPA，持续在变）
- * 就用 requestAnimationFrame 合并重扫，避免同一帧内扫多次。
- * 返回停止函数，卸载面板或切换到其它布局方向时调用。
- */
-export function startForceLayoutFix(doc: Document, host: HTMLElement): () => void {
-  const view = doc.defaultView ?? window
-  let timer: ReturnType<typeof setTimeout> | null = null
-  const schedule = () => {
-    if (timer !== null) return
-    timer = view.setTimeout(() => { timer = null; sweepFullBleedElements(doc, host) }, 0)
-  }
-  sweepFullBleedElements(doc, host)
-  const observer = new MutationObserver(schedule)
-  observer.observe(doc.body ?? doc.documentElement, { childList: true, subtree: true })
-  return () => {
-    observer.disconnect()
-    if (timer !== null) view.clearTimeout(timer)
-  }
 }
 
 export interface RouteObserverOptions {
@@ -272,8 +187,7 @@ export function watchHostAttachment(panel: PanelHost, onDetached: () => void): (
  * 视口 1400 时仍 1128 宽、左空隙 136px；视口 1100 时容器降档到 960 宽、
  * 左空隙 70px。空隙 = (视口宽 − 容器宽) ÷ 2，因此左右空隙近似相等。
  *
- * 只用于 OVERLAY 模式；PUSH 模式把页面整体推开，面板本来就贴在视口左缘，
- * 不需要锚定。不新增第五条布局路线。
+ * 面板是唯一保留的页面内形态（浮层，不推挤页面），因此锚定定位始终生效。
  * ------------------------------------------------------------------ */
 
 /** 内容容器至少要有这么宽，太窄的候选（导航条里的小方块之类）不算。 */

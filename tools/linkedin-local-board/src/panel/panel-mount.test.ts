@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ANCHOR_DETAIL_MIN_GAP_PX, attachPanelHost, computeAnchoredLayout, findContentContainer,
   findRightRailContainer, observeRouteChanges, PANEL_HOST_ID, PANEL_WIDTH, RAIL_WIDTH, startAnchoredOverlay,
-  startForceLayoutFix, watchHostAttachment,
+  watchHostAttachment,
 } from './panel-mount'
 
 afterEach(() => {
@@ -23,14 +23,12 @@ describe('扩展面板宿主', () => {
     expect(host.shadowRoot.querySelector('style')).not.toBeNull()
   })
 
-  it('页面整体右移，宽度与面板一致，卸载后完全还原', () => {
+  it('卸载后宿主元素与 aivoya-panel-open 标记都消失，不动 documentElement 内联样式', () => {
     const before = document.documentElement.getAttribute('style')
     const host = attachPanelHost({ width: 476 })
-    expect(document.documentElement.style.marginLeft).toBe('476px')
     expect(document.documentElement.classList.contains('aivoya-panel-open')).toBe(true)
 
     host.detach()
-    expect(document.documentElement.style.marginLeft).toBe('')
     expect(document.documentElement.classList.contains('aivoya-panel-open')).toBe(false)
     expect(document.getElementById(PANEL_HOST_ID)).toBeNull()
     expect(document.documentElement.getAttribute('style')).toBe(before)
@@ -44,26 +42,17 @@ describe('扩展面板宿主', () => {
     expect(document.querySelectorAll(`#${PANEL_HOST_ID}`)).toHaveLength(1)
   })
 
-  it('收起时右移宽度同步收缩', () => {
+  it('setWidth 只改宿主自身宽度，不推挤页面（documentElement 不受影响）', () => {
     const host = attachPanelHost({ width: 476 })
     host.setWidth(76)
-    expect(document.documentElement.style.marginLeft).toBe('76px')
     expect(host.host.style.width).toBe('76px')
-  })
-
-  it('还原时保留页面自己原有的 documentElement 内联样式', () => {
-    document.documentElement.style.setProperty('background', 'rgb(255, 255, 255)')
-    const host = attachPanelHost({ width: 476 })
-    host.detach()
-    expect(document.documentElement.style.background).toBe('rgb(255, 255, 255)')
     expect(document.documentElement.style.marginLeft).toBe('')
-    document.documentElement.style.removeProperty('background')
   })
 })
 
-describe('方向二：悬浮层模式', () => {
-  it('OVERLAY 模式不改 documentElement，页面保留完整布局', () => {
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+describe('页面内面板：浮层，不推挤页面', () => {
+  it('不改 documentElement，页面保留完整布局', () => {
+    const host = attachPanelHost({ width: 400 })
     expect(document.documentElement.style.marginLeft).toBe('')
     expect(document.documentElement.classList.contains('aivoya-panel-open')).toBe(true)
     expect(host.host.style.width).toBe('400px')
@@ -72,20 +61,20 @@ describe('方向二：悬浮层模式', () => {
     host.detach()
   })
 
-  it('setLayout 同时设定 left 与 width，PUSH 模式仍用新 width 推挤页面', () => {
-    const host = attachPanelHost({ width: 400, mode: 'PUSH' })
+  it('setLayout 同时设定 left 与 width，不动 documentElement', () => {
+    const host = attachPanelHost({ width: 400 })
     host.setLayout({ left: 40, width: 300 })
     expect(host.host.style.left).toBe('40px')
     expect(host.host.style.width).toBe('300px')
-    expect(document.documentElement.style.marginLeft).toBe('300px')
+    expect(document.documentElement.style.marginLeft).toBe('')
     host.detach()
   })
 })
 
 describe('PanelHost.setVisible：整体显隐', () => {
-  it('PUSH 模式：隐藏时 display:none 且 margin-left 清空，显示后两者都恢复', () => {
-    const host = attachPanelHost({ width: 400, mode: 'PUSH' })
-    expect(document.documentElement.style.marginLeft).toBe('400px')
+  it('隐藏时 display:none，显示后恢复；documentElement 全程不受影响', () => {
+    const host = attachPanelHost({ width: 400 })
+    expect(document.documentElement.style.marginLeft).toBe('')
 
     host.setVisible(false)
     expect(host.host.style.display).toBe('none')
@@ -93,13 +82,13 @@ describe('PanelHost.setVisible：整体显隐', () => {
 
     host.setVisible(true)
     expect(host.host.style.display).toBe('')
-    expect(document.documentElement.style.marginLeft).toBe('400px')
+    expect(document.documentElement.style.marginLeft).toBe('')
 
     host.detach()
   })
 
   it('隐藏不等于 detach：host 元素与 __aivoyaPanel 引用仍在，只是不可见', () => {
-    const host = attachPanelHost({ width: 400, mode: 'PUSH' })
+    const host = attachPanelHost({ width: 400 })
     host.setVisible(false)
 
     const hostElement = host.host as HTMLElement & { __aivoyaPanel?: unknown }
@@ -110,33 +99,16 @@ describe('PanelHost.setVisible：整体显隐', () => {
     host.detach()
   })
 
-  it('OVERLAY 模式：隐藏/显示不动 margin-left（本来就没动过）', () => {
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
-    expect(document.documentElement.style.marginLeft).toBe('')
-
-    host.setVisible(false)
-    expect(host.host.style.display).toBe('none')
-    expect(document.documentElement.style.marginLeft).toBe('')
-
-    host.setVisible(true)
-    expect(host.host.style.display).toBe('')
-    expect(document.documentElement.style.marginLeft).toBe('')
-
-    host.detach()
-  })
-
   it('幂等：连续两次 setVisible(false) 或 setVisible(true) 不出错、状态不变', () => {
-    const host = attachPanelHost({ width: 400, mode: 'PUSH' })
+    const host = attachPanelHost({ width: 400 })
 
     host.setVisible(false)
     host.setVisible(false)
     expect(host.host.style.display).toBe('none')
-    expect(document.documentElement.style.marginLeft).toBe('')
 
     host.setVisible(true)
     host.setVisible(true)
     expect(host.host.style.display).toBe('')
-    expect(document.documentElement.style.marginLeft).toBe('400px')
 
     host.detach()
   })
@@ -231,7 +203,7 @@ describe('相对框头定位：锚定内容容器', () => {
 
   it('startAnchoredOverlay：找到容器时按空隙算出的 left/width 设到宿主上', () => {
     stubMain([{ width: 1128, left: 373 }], 1874)
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const host = attachPanelHost({ width: 400 })
     const onLayoutChange = vi.fn()
     const controller = startAnchoredOverlay(document, host, { onLayoutChange })
 
@@ -243,7 +215,7 @@ describe('相对框头定位：锚定内容容器', () => {
   })
 
   it('startAnchoredOverlay：找不到容器时回退贴视口左缘', () => {
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const host = attachPanelHost({ width: 400 })
     const onLayoutChange = vi.fn()
     const controller = startAnchoredOverlay(document, host, { onLayoutChange })
 
@@ -283,7 +255,7 @@ describe('相对框头定位：锚定内容容器', () => {
     const main = stubMain([{ width: 1128, left: 373 }], 1874)
     main.appendChild(stubAside(312))
 
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const host = attachPanelHost({ width: 400 })
     const controller = startAnchoredOverlay(document, host)
 
     expect(host.host.style.width).toBe('312px')
@@ -296,7 +268,7 @@ describe('相对框头定位：锚定内容容器', () => {
     const main = stubMain([{ width: 1128, left: 373 }], 1874)
     main.appendChild(stubAside(280))
 
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const host = attachPanelHost({ width: 400 })
     const controller = startAnchoredOverlay(document, host)
 
     expect(host.host.style.width).toBe('280px')
@@ -310,7 +282,7 @@ describe('相对框头定位：锚定内容容器', () => {
     const aside = stubAside(312)
     main.appendChild(aside)
 
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const host = attachPanelHost({ width: 400 })
     const controller = startAnchoredOverlay(document, host, { debounceMs: 10 })
     expect(host.host.style.width).toBe('312px')
 
@@ -330,7 +302,7 @@ describe('相对框头定位：锚定内容容器', () => {
     // 有内容容器，但 main 下没有 aside。
     stubMain([{ width: 1128, left: 373 }], 1874)
 
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const host = attachPanelHost({ width: 400 })
     const controller = startAnchoredOverlay(document, host)
 
     expect(PANEL_WIDTH).toBe(312)
@@ -342,7 +314,7 @@ describe('相对框头定位：锚定内容容器', () => {
 
   it('refresh() 立即按最新的用户收起偏好重算，不用等 resize', () => {
     stubMain([{ width: 1128, left: 373 }], 1874)
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const host = attachPanelHost({ width: 400 })
     let userCollapsed = false
     const controller = startAnchoredOverlay(document, host, { getUserCollapsed: () => userCollapsed })
 
@@ -357,7 +329,7 @@ describe('相对框头定位：锚定内容容器', () => {
 
   it('window resize 事件在合并延迟后触发重算', async () => {
     const main = stubMain([{ width: 1128, left: 373 }], 1874)
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const host = attachPanelHost({ width: 400 })
     const controller = startAnchoredOverlay(document, host, { debounceMs: 10 })
 
     // 视口变窄、容器跟着降档——模拟一次 resize。
@@ -377,7 +349,7 @@ describe('相对框头定位：锚定内容容器', () => {
     // 视口 1874：节点 A 的 left=100 < ANCHOR_DETAIL_MIN_GAP_PX(240)，首轮判定折叠——
     // 这一步符合预期，不是 bug（居中校验：rightGap=1874-100-1674=100=left）。
     const main = stubMain([{ width: 1674, left: 100 }], 1874)
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const host = attachPanelHost({ width: 400 })
     const onLayoutChange = vi.fn()
     // getUserCollapsed 明确传 () => false：模拟真机确认过的前提——用户没手动折叠过，
     // storage 里的偏好本来就是未折叠；bug 出在空间判定本身，不是用户偏好。
@@ -417,7 +389,7 @@ describe('相对框头定位：锚定内容容器', () => {
 
   it('真机回归：右栏 aside 首轮还没渲染时，回退宽度不等于强制折叠；随后 aside 靠 DOM 新增（不是 resize）追上镜像宽度', async () => {
     const main = stubMain([{ width: 1128, left: 373 }], 1874)
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
+    const host = attachPanelHost({ width: 400 })
     const onLayoutChange = vi.fn()
     const controller = startAnchoredOverlay(document, host, { onLayoutChange, debounceMs: 10 })
 
@@ -443,40 +415,6 @@ describe('相对框头定位：锚定内容容器', () => {
 
     controller.stop()
     host.detach()
-  })
-})
-
-describe('方向三：强改全屏宽度元素', () => {
-  it('命中贴 0 且超出视口宽度的元素，改成 100% 宽度', () => {
-    Object.defineProperty(document.documentElement, 'clientWidth', { value: 1000, configurable: true })
-    const offender = document.createElement('div')
-    offender.getBoundingClientRect = () => ({ width: 1400, left: 0, top: 0, right: 1400, bottom: 10, height: 10, x: 0, y: 0, toJSON: () => ({}) })
-    document.body.appendChild(offender)
-
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
-    const stop = startForceLayoutFix(document, host.host)
-    expect(offender.style.width).toBe('100%')
-
-    stop()
-    offender.remove()
-    host.detach()
-    Reflect.deleteProperty(document.documentElement, 'clientWidth')
-  })
-
-  it('不命中面板宿主自身，也不重复处理同一元素', () => {
-    Object.defineProperty(document.documentElement, 'clientWidth', { value: 1000, configurable: true })
-    const normal = document.createElement('div')
-    normal.getBoundingClientRect = () => ({ width: 300, left: 0, top: 0, right: 300, bottom: 10, height: 10, x: 0, y: 0, toJSON: () => ({}) })
-    document.body.appendChild(normal)
-
-    const host = attachPanelHost({ width: 400, mode: 'OVERLAY' })
-    const stop = startForceLayoutFix(document, host.host)
-    expect(normal.style.width).toBe('')
-
-    stop()
-    normal.remove()
-    host.detach()
-    Reflect.deleteProperty(document.documentElement, 'clientWidth')
   })
 })
 

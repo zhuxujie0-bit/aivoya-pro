@@ -103,13 +103,15 @@ img { max-width: 100%; }
 .focus-exit { color: var(--red-700); border-color: var(--red-700); }
 .focus-exit:hover { background: var(--red-100); }
 
-/* 面板头部品牌区：图标栏移除后单独占一行——品牌标识、布局方案切换、折叠入口都在这。
+/* 面板头部品牌区：图标栏移除后单独占一行——品牌标识、弹出/收回与折叠入口都在这。
    窄条已删除，折叠按钮（.panel-collapse-button）唯一挂在这里；展开靠 .panel-handle。 */
 .panel-brand { display: flex; align-items: center; gap: 8px; width: 100%; }
 .panel-brand-mark { flex: 0 0 auto; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; color: var(--pine-950); background: var(--amber-500); font: 800 13px var(--font-display); }
 .panel-brand-name { flex: 0 0 auto; color: var(--pine-700); font: 700 12px var(--font-display); letter-spacing: .02em; }
-.layout-mode-picker { flex: 1 1 auto; min-width: 0; margin-left: auto; }
-.layout-mode-picker select { width: 100%; height: 26px; padding: 0 6px; border: 1px solid var(--sand-300); border-radius: 7px; color: var(--sand-700); background: var(--sand-50); font-size: 10px; }
+/* 右对齐的按钮组：弹出到独立窗口 / 收回到页面（互斥，同一时刻只出现一个）+ 折叠。 */
+.panel-header-actions { flex: 1 1 auto; min-width: 0; margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.panel-popout-button { flex: 0 0 auto; display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid var(--sand-300); border-radius: 7px; color: var(--pine-700); background: #fff; }
+.panel-popout-button:hover { background: var(--pine-50); }
 .panel-collapse-button { flex: 0 0 auto; display: grid; place-items: center; width: 26px; height: 26px; border: 1px solid var(--sand-300); border-radius: 7px; color: var(--pine-700); background: #fff; }
 .panel-collapse-button:hover { background: var(--pine-50); }
 .collection-panel-body { min-height: 0; overflow: auto; padding: 22px 24px 24px; }

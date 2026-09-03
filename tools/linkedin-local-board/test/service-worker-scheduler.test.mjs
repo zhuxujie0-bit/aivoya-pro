@@ -57,6 +57,12 @@ function createChromeStub({ steps = {}, tabId = 7 } = {}) {
       },
       get: async (id) => (windowsMap.has(id) ? windowsMap.get(id) : Promise.reject(new Error('no such window'))),
       update: async (id, patch) => { const win = windowsMap.get(id); if (win) Object.assign(win, patch); return win; },
+      // 真实 Chrome 里 chrome.windows.remove() 会触发 onRemoved；这里手动模拟同样的因果关系，
+      // 好让「收回到页面」按钮走的 windows.remove() 路径和用户直接点窗口 × 关闭共用同一套断言。
+      remove: async (id) => {
+        windowsMap.delete(id);
+        windowListeners.onRemoved.forEach((fn) => fn(id));
+      },
       onRemoved: { addListener: (fn) => windowListeners.onRemoved.push(fn) },
       onBoundsChanged: { addListener: (fn) => windowListeners.onBoundsChanged.push(fn) },
     },
@@ -645,54 +651,28 @@ test('拖拽调整弹窗尺寸后 onBoundsChanged 记住新尺寸', async () => 
   assert.deepEqual(structuredClone(await scheduler.readPopupWindowSize()), { width: 500, height: 800 });
 });
 
-test('syncActionBehavior：所有布局模式都关掉浏览器代为打开原生侧边栏的点击行为', async () => {
-  const stub = createChromeStub({ steps: {} });
-  const calls = [];
-  const scheduler = await loadScheduler(stub);
-  stub.chrome.sidePanel = { setPanelBehavior: async (opts) => { calls.push(structuredClone(opts)); } };
+/* ------------------------------------------------------------------ *
+ * 图标点击行为矩阵：布局方向收敛后只剩两行——
+ *   1. 当前标签页是 LinkedIn → 向页面发 AIVOYA_PANEL_TOGGLE
+ *   2. 当前标签页不是 LinkedIn → 打开一个新的 LinkedIn 标签页
+ * 不再有任何路径由图标点击直接打开原生侧边栏或独立弹窗。
+ * ------------------------------------------------------------------ */
 
-  await scheduler.syncActionBehavior('POPUP');
-  await scheduler.syncActionBehavior('OVERLAY');
-  await scheduler.syncActionBehavior('SIDE_PANEL');
-  await scheduler.syncActionBehavior(undefined);
-
-  // 铭哥反馈「点击默认在右侧打开、无法持久化打开」后的修正（任务二）：
-  // 不再由某个模式保留 openPanelOnActionClick:true，一律交给 handleActionClick 路由。
-  assert.deepEqual(calls, [
-    { openPanelOnActionClick: false },
-    { openPanelOnActionClick: false },
-    { openPanelOnActionClick: false },
-    { openPanelOnActionClick: false },
-  ]);
-});
-
-test('handleActionClick：POPUP 模式点图标打开/聚焦弹窗', async () => {
+test('handleActionClick：LinkedIn 标签页上点图标，向页面发送面板开关消息，不开弹窗', async () => {
   const stub = createChromeStub({ steps: {} });
   const scheduler = await loadScheduler(stub);
-  await stub.chrome.storage.local.set({ [scheduler.LAYOUT_MODE_KEY]: 'POPUP' });
-
-  await scheduler.handleActionClick({ id: 7, url: 'https://www.linkedin.com/feed/' });
-
-  assert.equal(stub.windowsMap.size, 1);
-});
-
-test('handleActionClick：其它模式在 LinkedIn 标签页上点图标，改为向页面发送面板开关消息', async () => {
-  const stub = createChromeStub({ steps: {} });
-  const scheduler = await loadScheduler(stub);
-  await stub.chrome.storage.local.set({ [scheduler.LAYOUT_MODE_KEY]: 'OVERLAY' });
   const sentMessages = [];
   stub.chrome.tabs.sendMessage = async (id, message) => { sentMessages.push({ id, message }); };
 
   await scheduler.handleActionClick({ id: 7, url: 'https://www.linkedin.com/in/someone/' });
 
   assert.deepEqual(structuredClone(sentMessages), [{ id: 7, message: { type: 'AIVOYA_PANEL_TOGGLE' } }]);
-  assert.equal(stub.windowsMap.size, 0, '非 POPUP 模式不该开弹窗');
+  assert.equal(stub.windowsMap.size, 0, '图标点击不该开弹窗——弹窗只能从面板头部的「弹出到独立窗口」按钮触达');
 });
 
-test('handleActionClick：当前标签页不是 LinkedIn 时打开一个新的 LinkedIn 标签页', async () => {
+test('handleActionClick：当前标签页不是 LinkedIn 时打开一个新的 LinkedIn 标签页，不发消息、不开弹窗', async () => {
   const stub = createChromeStub({ steps: {} });
   const scheduler = await loadScheduler(stub);
-  await stub.chrome.storage.local.set({ [scheduler.LAYOUT_MODE_KEY]: 'OVERLAY' });
   const createCalls = [];
   stub.chrome.tabs.create = async (opts) => { createCalls.push(opts); return { id: 999 }; };
   const sentMessages = [];
@@ -702,30 +682,102 @@ test('handleActionClick：当前标签页不是 LinkedIn 时打开一个新的 L
 
   assert.deepEqual(structuredClone(createCalls), [{ url: 'https://www.linkedin.com/feed/' }]);
   assert.equal(sentMessages.length, 0, '不是 LinkedIn 标签页时不该发消息');
+  assert.equal(stub.windowsMap.size, 0);
 });
 
 test('点击扩展工具栏图标时把当前标签页交给 handleActionClick 路由', async () => {
   const stub = createChromeStub({ steps: {} });
   const scheduler = await loadScheduler(stub);
   assert.equal(stub.actionListeners.length, 1);
-  await stub.chrome.storage.local.set({ [scheduler.LAYOUT_MODE_KEY]: 'POPUP' });
+  const sentMessages = [];
+  stub.chrome.tabs.sendMessage = async (id, message) => { sentMessages.push({ id, message }); };
 
   await stub.actionListeners[0]({ id: 7, url: 'https://www.linkedin.com/feed/' });
   await new Promise((resolve) => setTimeout(resolve, 10));
 
-  assert.equal(stub.windowsMap.size, 1);
+  assert.deepEqual(structuredClone(sentMessages), [{ id: 7, message: { type: 'AIVOYA_PANEL_TOGGLE' } }]);
 });
 
-test('布局方案切到 POPUP 时自动开一次弹窗，切到其它方案不触发', async () => {
+test('旧版残留的 aivoyaLayoutMode 存储值被完全忽略：不影响图标点击行为，也不会自动开弹窗', async () => {
   const stub = createChromeStub({ steps: {} });
   const scheduler = await loadScheduler(stub);
-  assert.equal(stub.storageChangeListeners.length, 1);
+  // 模拟升级前装过旧版扩展、storage 里还留着当时选的「方向四 · 独立弹窗」。
+  await stub.chrome.storage.local.set({ aivoyaLayoutMode: 'POPUP' });
+  const sentMessages = [];
+  stub.chrome.tabs.sendMessage = async (id, message) => { sentMessages.push({ id, message }); };
 
-  stub.storageChangeListeners[0]({ [scheduler.LAYOUT_MODE_KEY]: { newValue: 'OVERLAY' } }, 'local');
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(stub.windowsMap.size, 0, 'OVERLAY 不该自动开弹窗');
+  await scheduler.handleActionClick({ id: 7, url: 'https://www.linkedin.com/feed/' });
 
-  stub.storageChangeListeners[0]({ [scheduler.LAYOUT_MODE_KEY]: { newValue: 'POPUP' } }, 'local');
+  assert.deepEqual(structuredClone(sentMessages), [{ id: 7, message: { type: 'AIVOYA_PANEL_TOGGLE' } }]);
+  assert.equal(stub.windowsMap.size, 0, '旧值是 POPUP 也不该被读取或触发弹窗');
+});
+
+/* ------------------------------------------------------------------ *
+ * 弹出到独立窗口 / 收回到页面：页面内面板与独立弹窗互相可达
+ * ------------------------------------------------------------------ */
+
+test('handlePanelPopout：开/聚焦弹窗，并把面板状态写成挂在 popup、页面内隐藏', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handlePanelPopout();
+
+  assert.equal(stub.windowsMap.size, 1);
+  assert.equal(stub.local.get(scheduler.PANEL_HOST_KEY), 'popup');
+  assert.equal(stub.local.get(scheduler.PANEL_VISIBLE_KEY), false);
+});
+
+test('handlePanelRetract：关掉弹窗，面板状态收回页面、页面内面板重新可见', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+  await scheduler.handlePanelPopout();
+  assert.equal(stub.windowsMap.size, 1);
+
+  await scheduler.handlePanelRetract();
+
+  assert.equal(stub.windowsMap.size, 0, '收回要关掉弹窗窗口');
+  assert.equal(stub.local.get(scheduler.PANEL_HOST_KEY), 'page');
+  assert.equal(stub.local.get(scheduler.PANEL_VISIBLE_KEY), true);
+});
+
+test('用户直接点弹窗的 × 关闭：与「收回到页面」按钮效果完全等价', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+  await scheduler.handlePanelPopout();
+  const windowId = [...stub.windowsMap.keys()][0];
+
+  // 不经过 handlePanelRetract，直接模拟用户点窗口 ×：onRemoved 触发，不调用 windows.remove。
+  stub.windowsMap.delete(windowId);
+  stub.windowListeners.onRemoved.forEach((fn) => fn(windowId));
   await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(stub.windowsMap.size, 1, '切到 POPUP 要自动开一次');
+
+  assert.equal(stub.local.get(scheduler.PANEL_HOST_KEY), 'page');
+  assert.equal(stub.local.get(scheduler.PANEL_VISIBLE_KEY), true);
+});
+
+test('handlePanelRetract：没有记到窗口 id（弹窗已经不存在）时直接兜底收尾，不报错', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handlePanelRetract();
+
+  assert.equal(stub.local.get(scheduler.PANEL_HOST_KEY), 'page');
+  assert.equal(stub.local.get(scheduler.PANEL_VISIBLE_KEY), true);
+});
+
+test('弹出/收回可以来回多次，状态不会卡死在中间态', async () => {
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handlePanelPopout();
+  assert.equal(stub.windowsMap.size, 1);
+  await scheduler.handlePanelRetract();
+  assert.equal(stub.windowsMap.size, 0);
+
+  await scheduler.handlePanelPopout();
+  assert.equal(stub.windowsMap.size, 1);
+  assert.equal(stub.local.get(scheduler.PANEL_VISIBLE_KEY), false);
+  await scheduler.handlePanelRetract();
+  assert.equal(stub.windowsMap.size, 0);
+  assert.equal(stub.local.get(scheduler.PANEL_VISIBLE_KEY), true);
 });

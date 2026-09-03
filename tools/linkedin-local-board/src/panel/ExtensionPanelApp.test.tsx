@@ -321,21 +321,32 @@ describe('扩展面板载体', () => {
     expect(label.textContent).toContain('manager')
   })
 
-  it('布局方案选择器渲染四种方案（含独立弹窗），且可切换', async () => {
+  it('传了 onPopout 时头部渲染「弹出到独立窗口」按钮，点击触发回调；不传 onRetract 时收回按钮不出现', async () => {
     const user = userEvent.setup()
-    const onLayoutModeChange = vi.fn()
-    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} layoutMode="OVERLAY" onLayoutModeChange={onLayoutModeChange} />)
+    const onPopout = vi.fn()
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} onPopout={onPopout} />)
 
-    const select = screen.getByLabelText('布局方案') as HTMLSelectElement
-    expect(select.value).toBe('OVERLAY')
-    expect(within(select).getAllByRole('option').length).toBe(4)
-    expect(within(select).getByRole('option', { name: /独立弹窗/u })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '收回到页面' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: '弹出到独立窗口' }))
+    expect(onPopout).toHaveBeenCalledTimes(1)
+  })
 
-    await user.selectOptions(select, 'SIDE_PANEL')
-    expect(onLayoutModeChange).toHaveBeenCalledWith('SIDE_PANEL')
+  it('传了 onRetract 时头部渲染「收回到页面」按钮，点击触发回调；不传 onPopout 时弹出按钮不出现', async () => {
+    const user = userEvent.setup()
+    const onRetract = vi.fn()
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} onRetract={onRetract} />)
 
-    await user.selectOptions(select, 'POPUP')
-    expect(onLayoutModeChange).toHaveBeenCalledWith('POPUP')
+    expect(screen.queryByRole('button', { name: '弹出到独立窗口' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: '收回到页面' }))
+    expect(onRetract).toHaveBeenCalledTimes(1)
+  })
+
+  it('两个回调都不传时，弹出/收回按钮都不出现（折叠按钮仍在）', () => {
+    render(<ExtensionPanelApp observe={observed(AUTHENTICATED)} />)
+
+    expect(screen.queryByRole('button', { name: '弹出到独立窗口' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '收回到页面' })).toBeNull()
+    expect(screen.getByRole('button', { name: '折叠详情面板' })).toBeTruthy()
   })
 
   it('任务结束后不再显示"填写条件并开始"这类进行时文案', async () => {

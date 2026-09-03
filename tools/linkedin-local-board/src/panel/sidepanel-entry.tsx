@@ -1,22 +1,27 @@
 import { createRoot } from 'react-dom/client'
 
 import { ExtensionPanelApp } from './ExtensionPanelApp'
-import { readLayoutMode, writeLayoutMode, type LayoutMode } from './layout-mode'
 import panelStyles from './panel.css?inline'
 import type { AuthStatus, PageObservation } from './page-observation'
 
 /**
- * 浏览器原生侧边栏入口（方向一）。
+ * 独立弹窗窗口入口。
  *
- * 这个文档不是注入到 linkedin.com 里的内容脚本，而是扩展自己的独立页面
- * （edge-extension/sidepanel.html），所以：
- * - 不需要 panel-mount.ts 里推挤/浮层宿主页面的那套逻辑（没有宿主页面要保护）；
+ * 由 chrome.windows.create 打开（见 edge-extension/service-worker.js 的
+ * openOrFocusPopupWindow），文件名沿用 sidepanel.html/sidepanel-entry.tsx，
+ * 但已经不再是浏览器原生侧边栏——原生侧边栏方向已删除，这里现在是「弹出到
+ * 独立窗口」按钮（见 ExtensionPanelApp 头部）对应的独立窗口内容，与页面内面板
+ * 互相可达：这个窗口头部的「收回到页面」按钮会请求 service worker 关掉这个窗口，
+ * 并把 LinkedIn 页面内的面板重新显示出来。
+ *
+ * 这个文档不是注入到 linkedin.com 里的内容脚本，而是扩展自己的独立页面，所以：
+ * - 不需要 panel-mount.ts 里浮层宿主页面的那套逻辑（没有宿主页面要保护）；
  * - 但仍然复用同一份 panel.css，并且必须挂在真正的 Shadow Root 里——
  *   panel.css 里的 :host 选择器和 `all: initial` 重置只有在 Shadow Root 内才生效。
  * - 登录态读不到 DOM，只能通过消息问当前活动的 LinkedIn 标签页要。
  *
- * 不读取任何 Cookie、密码或凭据；只调用 chrome.tabs.query / chrome.tabs.sendMessage
- * 和渲染 React。
+ * 不读取任何 Cookie、密码或凭据；只调用 chrome.tabs.query / chrome.tabs.sendMessage /
+ * chrome.runtime.sendMessage 和渲染 React。
  */
 
 const VALID_STATUSES: readonly AuthStatus[] = ['AUTHENTICATED', 'LOGIN_REQUIRED', 'SECURITY_CHECK', 'UNKNOWN']
@@ -50,6 +55,23 @@ interface ChromeLike {
 function chromeApi(scope: typeof globalThis = globalThis): ChromeLike | null {
   const chrome = (scope as { chrome?: ChromeLike }).chrome
   return chrome?.tabs ? chrome : null
+}
+
+interface ChromeRuntimeLike {
+  sendMessage(message: unknown): Promise<unknown>
+}
+
+function chromeRuntimeApi(scope: typeof globalThis = globalThis): ChromeRuntimeLike | null {
+  const runtime = (scope as { chrome?: { runtime?: ChromeRuntimeLike } }).chrome?.runtime
+  return runtime ?? null
+}
+
+/** service worker 收到后关掉这个弹窗、把 aivoyaPanelVisible 置 true（见 handlePanelRetract）。 */
+const PANEL_RETRACT_MESSAGE_TYPE = 'AIVOYA_PANEL_RETRACT'
+
+function requestRetract(scope: typeof globalThis = globalThis): void {
+  const runtime = chromeRuntimeApi(scope)
+  void runtime?.sendMessage({ type: PANEL_RETRACT_MESSAGE_TYPE })?.catch?.(() => undefined)
 }
 
 const UNKNOWN_OBSERVATION: PageObservation = { status: 'UNKNOWN', profileUrl: null }
@@ -105,12 +127,11 @@ function mount(): void {
   const root = createRoot(mountPoint)
   root.render(<ExtensionPanelApp
     observeAsync={() => observeActiveLinkedInTab()}
-    layoutMode={initialLayoutModeState.mode}
-    onLayoutModeChange={(next: LayoutMode) => { void writeLayoutMode(next) }}
+    onRetract={() => requestRetract()}
     // 这个独立页面里没有 LinkedIn 内容容器可供锚定，「空隙不足强制收起」那套逻辑
-    // 只在内容脚本注入的 OVERLAY 上下文里跑（见 extension-entry.tsx）。这里没有那个
+    // 只在内容脚本注入的页面内面板上下文里跑（见 extension-entry.tsx）。这里没有那个
     // 概念，也不该套用「详情面板折叠」的共享偏好——那是给窄屏页面省空间用的，
-    // 独立弹窗/侧边栏本身就是一个专属窗口，收起等于让页面看起来空白一片，
+    // 独立弹窗本身就是一个专属窗口，收起等于让页面看起来空白一片，
     // 因此这里始终传 detailCollapsed={false}，面板永远全宽显示。
     detailCollapsed={false}
   />)
@@ -129,12 +150,7 @@ function wireTabChangeEvents(): void {
   })
 }
 
-// layoutMode 是同步读取一次即可的初始值；后续的模式切换直接经 onLayoutModeChange 写 storage，
-// 不需要在这个页面里再监听 storage 变化（切侧边栏页面本身不需要重渲染整个布局）。
-const initialLayoutModeState: { mode: LayoutMode } = { mode: 'SIDE_PANEL' }
-
 async function boot(): Promise<void> {
-  initialLayoutModeState.mode = await readLayoutMode()
   mount()
   wireTabChangeEvents()
 }

@@ -1,4 +1,4 @@
-import { PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { ArrowLeftToLine, ExternalLink, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { buildWorkbenchView } from '../renderer/view-model'
@@ -8,9 +8,6 @@ import {
   type CollectorClient,
 } from './collector-client'
 import { readDetailPanelCollapsed, writeDetailPanelCollapsed } from './detail-panel-state'
-import {
-  DEFAULT_LAYOUT_MODE, LAYOUT_MODE_LABELS, readLayoutMode, writeLayoutMode, type LayoutMode,
-} from './layout-mode'
 import { boardStateFromObservation, observeCurrentPage, type AuthStatus, type PageObservation } from './page-observation'
 
 /** 登录态没有路由信号时的兜底复查间隔。用户在页面内完成登录后靠它接上。 */
@@ -67,14 +64,13 @@ function captureRoundSearchLabel(win: typeof window = window): string | null {
 export interface ExtensionPanelAppProps {
   /**
    * 详情面板（窄条右侧、可折叠的那部分）折叠状态变化时通知宿主。
-   * 载体据此决定要不要重新计算面板宽度/定位（PUSH 模式直接改宽度；
-   * OVERLAY 模式要连同锚定定位一起重算，见 extension-entry.tsx）。
+   * 载体据此决定要不要重新计算面板宽度/定位（见 extension-entry.tsx 的锚定重算）。
    */
   readonly onDetailCollapsedChange?: (collapsed: boolean) => void
   /** 注入观察实现，便于测试与后续接入后台控制器。 */
   readonly observe?: () => PageObservation
   /**
-   * 异步观察实现：浏览器原生侧边栏载体不在 LinkedIn 页面文档里，
+   * 异步观察实现：独立弹窗载体不在 LinkedIn 页面文档里，
    * 只能通过消息问活动标签页要登录态，传这个而不是 observe。
    * 两者都传时优先用这个。
    */
@@ -83,9 +79,6 @@ export interface ExtensionPanelAppProps {
   /** 注入采集调度客户端；不传则从扩展运行时取，取不到时面板保持只读。 */
   readonly collector?: CollectorClient | null
   readonly pollIntervalMs?: number
-  /** 注入布局方案存取，便于测试；不传则读写 chrome.storage.local。 */
-  readonly layoutMode?: LayoutMode
-  readonly onLayoutModeChange?: (mode: LayoutMode) => void
   /** 注入详情面板折叠偏好，便于测试；不传则读写 chrome.storage.local。 */
   readonly detailCollapsed?: boolean
   /**
@@ -94,6 +87,17 @@ export interface ExtensionPanelAppProps {
    * 空隙恢复后自动回到用户上次的选择。
    */
   readonly forceDetailCollapsed?: boolean
+  /**
+   * 传了就在头部渲染「弹出到独立窗口」按钮：页面内面板载体（extension-entry.tsx）用它
+   * 把面板换到独立弹窗窗口。与 onRetract 互斥——同一时刻只会有一个宿主，
+   * 不会两个按钮同时出现。
+   */
+  readonly onPopout?: () => void
+  /**
+   * 传了就在头部渲染「收回到页面」按钮：独立弹窗载体（sidepanel-entry.tsx）用它
+   * 把面板收回 LinkedIn 页面内。
+   */
+  readonly onRetract?: () => void
 }
 
 /**
@@ -118,27 +122,18 @@ export function ExtensionPanelApp({
   recheckIntervalMs = RECHECK_INTERVAL_MS,
   collector,
   pollIntervalMs = 1_000,
-  layoutMode: layoutModeProp,
-  onLayoutModeChange,
   detailCollapsed: detailCollapsedProp,
   forceDetailCollapsed = false,
+  onPopout,
+  onRetract,
 }: ExtensionPanelAppProps) {
   const [observation, setObservation] = useState<PageObservation>(() => (observeAsync ? { status: 'UNKNOWN', profileUrl: null } : observe()))
   const [observedAt, setObservedAt] = useState(() => new Date().toISOString())
   const [roundSearchLabel, setRoundSearchLabel] = useState<string | null>(null)
-  const [internalLayoutMode, setInternalLayoutMode] = useState<LayoutMode>(DEFAULT_LAYOUT_MODE)
-  const layoutMode = layoutModeProp ?? internalLayoutMode
   const [internalDetailCollapsed, setInternalDetailCollapsed] = useState(false)
   // 用户的「真实偏好」，不含空隙不足时的强制收起——空隙恢复后要能回到这个值。
   const userDetailCollapsed = detailCollapsedProp ?? internalDetailCollapsed
   const detailCollapsed = forceDetailCollapsed || userDetailCollapsed
-
-  useEffect(() => {
-    if (layoutModeProp !== undefined) return
-    let alive = true
-    void readLayoutMode().then((mode) => { if (alive) setInternalLayoutMode(mode) })
-    return () => { alive = false }
-  }, [layoutModeProp])
 
   useEffect(() => {
     if (detailCollapsedProp !== undefined) return
@@ -146,12 +141,6 @@ export function ExtensionPanelApp({
     void readDetailPanelCollapsed().then((next) => { if (alive) setInternalDetailCollapsed(next) })
     return () => { alive = false }
   }, [detailCollapsedProp])
-
-  const changeLayoutMode = useCallback((mode: LayoutMode) => {
-    if (onLayoutModeChange) { onLayoutModeChange(mode); return }
-    setInternalLayoutMode(mode)
-    void writeLayoutMode(mode)
-  }, [onLayoutModeChange])
 
   const toggleDetailCollapsed = useCallback(() => {
     // 真机实锤过的 bug：这里原来翻的是 userDetailCollapsed（不含强制态的原始偏好）。
@@ -232,30 +221,42 @@ export function ExtensionPanelApp({
   const header = <div className="panel-brand">
     <span className="panel-brand-mark" aria-hidden="true">A</span>
     <span className="panel-brand-name">Aivoya</span>
-    <label className="layout-mode-picker">
-      <span className="sr-only">布局方案</span>
-      <select
-        aria-label="布局方案"
-        value={layoutMode}
-        onChange={(event) => changeLayoutMode(event.target.value as LayoutMode)}
+    <div className="panel-header-actions">
+      {/* 独立弹窗降级为「弹出/收回」一对可达按钮：onPopout 只在页面内面板载体上传，
+          onRetract 只在独立弹窗载体上传，两者互斥，不会同时出现。 */}
+      {onPopout && <button
+        type="button"
+        className="panel-popout-button"
+        onClick={onPopout}
+        title="弹出到独立窗口"
+        aria-label="弹出到独立窗口"
       >
-        {(Object.entries(LAYOUT_MODE_LABELS) as Array<[LayoutMode, string]>).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}
-      </select>
-    </label>
-    {/* 折叠入口：窄条删除后唯一的收起按钮，挂在面板头部。折叠时这块整体连同
-        headerSlot 一起进 .panel-detail，会被 aria-hidden/inert 摘掉，
-        展开靠下面的小把手（.panel-handle）——两个按钮各管一个方向，
-        标签沿用旧版窄条的措辞，测试断言不用跟着改。 */}
-    <button
-      type="button"
-      className="panel-collapse-button"
-      onClick={toggleDetailCollapsed}
-      title="折叠详情面板"
-      aria-label="折叠详情面板"
-      aria-expanded={!detailCollapsed}
-    >
-      <PanelLeftClose size={14} />
-    </button>
+        <ExternalLink size={14} />
+      </button>}
+      {onRetract && <button
+        type="button"
+        className="panel-popout-button"
+        onClick={onRetract}
+        title="收回到页面"
+        aria-label="收回到页面"
+      >
+        <ArrowLeftToLine size={14} />
+      </button>}
+      {/* 折叠入口：窄条删除后唯一的收起按钮，挂在面板头部。折叠时这块整体连同
+          headerSlot 一起进 .panel-detail，会被 aria-hidden/inert 摘掉，
+          展开靠下面的小把手（.panel-handle）——两个按钮各管一个方向，
+          标签沿用旧版窄条的措辞，测试断言不用跟着改。 */}
+      <button
+        type="button"
+        className="panel-collapse-button"
+        onClick={toggleDetailCollapsed}
+        title="折叠详情面板"
+        aria-label="折叠详情面板"
+        aria-expanded={!detailCollapsed}
+      >
+        <PanelLeftClose size={14} />
+      </button>
+    </div>
   </div>
 
   return <div className="panel-shell">

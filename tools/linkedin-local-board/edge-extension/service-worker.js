@@ -13,14 +13,17 @@ const PROTOCOL_VERSION = 1;
 const TASK_KEY = 'aivoyaTask';
 const RECORDS_KEY = 'aivoyaRecords';
 const QUOTA_KEY = 'aivoyaDailyQuota';
-/** 与 src/panel/layout-mode.ts 的 LAYOUT_MODE_STORAGE_KEY 同一个键；这里是纯 JS，独立声明一份。 */
-const LAYOUT_MODE_KEY = 'aivoyaLayoutMode';
 
-/* ---- 布局方向四：独立弹窗窗口 ---- */
+/* ---- 页面内面板「弹出到独立窗口」/「收回到页面」：独立弹窗窗口的开关与生命周期 ---- */
 const POPUP_WINDOW_ID_KEY = 'aivoyaPopupWindowId';
 const POPUP_WINDOW_SIZE_KEY = 'aivoyaPopupWindowSize';
 const DEFAULT_POPUP_WIDTH = 440;
 const DEFAULT_POPUP_HEIGHT = 900;
+/** 与 src/panel/panel-visibility.ts 的 PANEL_VISIBLE_STORAGE_KEY 同一个键；这里是纯 JS，独立声明一份。 */
+const PANEL_VISIBLE_KEY = 'aivoyaPanelVisible';
+/** 面板当前挂在哪个宿主：'page'（注入 LinkedIn 页面）或 'popup'（独立弹窗窗口）。
+ *  只用于展示/排查，实际的显隐单以 PANEL_VISIBLE_KEY 为准。 */
+const PANEL_HOST_KEY = 'aivoyaPanelHost';
 
 /* ---- 任务二：自动搜索。只允许跳到人物搜索结果页，不允许直接跳资料页。 ---- */
 const SEARCH_URL_PREFIX = 'https://www.linkedin.com/search/results/people/';
@@ -582,7 +585,7 @@ async function projectState() {
 
 /**
  * 找目标 LinkedIn 标签页。内容脚本发来的消息自带 sender.tab，直接用；
- * 独立弹窗（方向四）没有宿主标签页，sender.tab 是 undefined，
+ * 独立弹窗没有宿主标签页，sender.tab 是 undefined，
  * 这时要主动跨窗口找一个 LinkedIn 标签页，多个时取最近活跃的那个。
  */
 async function resolveTabId(sender) {
@@ -690,6 +693,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void pair(message, sender);
   } else if (message?.type === 'AIVOYA_LINKEDIN_PAGE_READY' && sender.tab?.id) {
     void observeTab(sender.tab.id);
+  } else if (message?.type === 'AIVOYA_PANEL_POPOUT') {
+    void handlePanelPopout();
+  } else if (message?.type === 'AIVOYA_PANEL_RETRACT') {
+    void handlePanelRetract();
   } else if (TASK_MESSAGES.has(message?.type)) {
     handleTaskMessage(message, sender).then(sendResponse, (error) => sendResponse({ ok: false, errorCode: error?.name ?? 'Error' }));
     return true;
@@ -698,13 +705,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 /* ------------------------------------------------------------------ *
- * 布局方向四：独立弹窗窗口（见 src/panel/layout-mode.ts）
+ * 独立弹窗窗口：页面内面板头部「弹出到独立窗口」/ 弹窗头部「收回到页面」
  *
- * 与方向一共用同一个 sidepanel.html/panel bundle，只是承载方式换成
- * chrome.windows.create 打开的独立弹窗——可拖动、可缩放，完全不注入
- * LinkedIn 页面，不会遮挡任何内容。窗口 id 存 storage.session（弹窗生命周期
- * 本来就跟浏览器会话绑定，不需要跨重启持久化）；尺寸存 storage.local，
- * 跨会话记住用户调整过的大小。
+ * 复用同一个 sidepanel.html/panel bundle，承载方式是 chrome.windows.create
+ * 打开的独立弹窗——可拖动、可缩放，完全不注入 LinkedIn 页面，不会遮挡任何内容。
+ * 窗口 id 存 storage.session（弹窗生命周期本来就跟浏览器会话绑定，不需要跨重启
+ * 持久化）；尺寸存 storage.local，跨会话记住用户调整过的大小。
  * ------------------------------------------------------------------ */
 
 async function readPopupWindowSize() {
@@ -750,29 +756,43 @@ async function openOrFocusPopupWindow() {
 }
 
 /**
- * 点扩展工具栏图标不再由浏览器直接接管去开原生侧边栏——所有布局模式下都关掉
- * openPanelOnActionClick，改由下面的 chrome.action.onClicked 统一路由：
- * POPUP 模式开/聚焦独立弹窗，其余模式把开关面板的消息发给当前 LinkedIn 页面
- * 里注入的内容脚本面板（铭哥反馈「点击默认在右侧打开、无法持久化打开」后的修正）。
- * 「方向一 · 原生侧边栏」仍保留在布局下拉里（标注不推荐），但不再是点击图标的默认入口，
- * 需要时可通过浏览器自己的侧边栏图标手动打开。
+ * 页面内面板头部点「弹出到独立窗口」：开/聚焦弹窗，同时把页面内面板标记为隐藏——
+ * 面板从此只挂在弹窗里，不会两处同时显示同一份 UI。
  */
-async function syncActionBehavior(mode) {
-  void mode;
-  await chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false })?.catch?.(() => undefined);
+async function handlePanelPopout() {
+  await openOrFocusPopupWindow();
+  await chrome.storage.local.set({ [PANEL_HOST_KEY]: 'popup', [PANEL_VISIBLE_KEY]: false }).catch(() => undefined);
 }
 
 /**
- * 点击工具栏图标的统一入口。
- * - POPUP 模式：打开/聚焦独立弹窗（方向四既有行为，不变）。
- * - 其余模式：向当前标签页发 AIVOYA_PANEL_TOGGLE，由页面内容脚本切换面板显隐
+ * 弹窗头部点「收回到页面」：关掉弹窗即可，收尾统一交给下面的 windows.onRemoved——
+ * 用户直接点窗口 × 关闭时也会触发同一个监听器，两条路径完全等价，不重复写状态。
+ * 没记到窗口 id（弹窗可能已经不存在）时直接兜底收尾，不留死状态。
+ */
+async function handlePanelRetract() {
+  const stored = await chrome.storage.session.get(POPUP_WINDOW_ID_KEY).catch(() => ({}));
+  const windowId = stored?.[POPUP_WINDOW_ID_KEY];
+  if (typeof windowId === 'number') {
+    await chrome.windows.remove(windowId).catch(() => undefined);
+    return;
+  }
+  await retractToPage();
+}
+
+/** 把面板状态收回页面宿主：LinkedIn 页面内面板据此（storage.onChanged）自动重新显示。 */
+async function retractToPage() {
+  await chrome.storage.local.set({ [PANEL_HOST_KEY]: 'page', [PANEL_VISIBLE_KEY]: true }).catch(() => undefined);
+}
+
+/**
+ * 点击工具栏图标的统一入口，行为矩阵只有两行：
+ * - 当前标签页是 LinkedIn：向页面发 AIVOYA_PANEL_TOGGLE，切换页面内面板的显隐
  *   （显隐状态由内容脚本自己持久化到 storage.local，刷新页面/重开浏览器都保持）。
  * - 当前标签页不是 LinkedIn：直接打开一个新的 LinkedIn 标签页，而不是对着无关页面发消息。
+ * 不再有任何路径打开原生侧边栏或独立弹窗——独立弹窗只能通过面板头部的
+ * 「弹出到独立窗口」按钮触达（见 handlePanelPopout）。
  */
 async function handleActionClick(tab) {
-  const stored = await chrome.storage.local.get(LAYOUT_MODE_KEY).catch(() => ({}));
-  const mode = stored?.[LAYOUT_MODE_KEY];
-  if (mode === 'POPUP') { await openOrFocusPopupWindow(); return; }
   if (isLinkedInUrl(tab?.url) && typeof tab?.id === 'number') {
     await chrome.tabs.sendMessage(tab.id, { type: 'AIVOYA_PANEL_TOGGLE' }).catch(() => undefined);
     return;
@@ -784,9 +804,10 @@ globalThis.AivoyaScheduler = {
   runLoop, handleTaskMessage, projectState, readTask, writeTask, readRecords, saveRecord, emptyTask, readQuota, localDateKey, settle,
   MAX_TASK_TARGET, DAILY_PROFILE_QUOTA, SOFT_THROTTLE_STREAK,
   resolveLinkedInTabId, sanitizeKeyword, buildSearchUrl, navigateToSearchThenRun,
-  openOrFocusPopupWindow, syncActionBehavior, handleActionClick, readPopupWindowSize, rememberPopupWindowSize,
+  openOrFocusPopupWindow, handleActionClick, readPopupWindowSize, rememberPopupWindowSize,
+  handlePanelPopout, handlePanelRetract, retractToPage,
   POPUP_WINDOW_ID_KEY, POPUP_WINDOW_SIZE_KEY, DEFAULT_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT,
-  LAYOUT_MODE_KEY, SEARCH_URL_PREFIX, MAX_KEYWORD_LENGTH,
+  PANEL_VISIBLE_KEY, PANEL_HOST_KEY, SEARCH_URL_PREFIX, MAX_KEYWORD_LENGTH,
 };
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -795,29 +816,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 chrome.tabs.onActivated.addListener(({ tabId }) => { void ensureContentBridge(tabId); });
 
 /*
- * 布局方向一：浏览器原生侧边栏（见 src/panel/layout-mode.ts）。
- * 点击扩展图标时打开 side_panel 里声明的 sidepanel.html，而不是弹出普通 popup。
- * chrome.sidePanel 只在 "sidePanel" 权限授予后才存在；用可选链保护，
- * 权限缺失或测试桩里没有这个 API 时安静跳过，不影响其余调度逻辑。
- * 启动时先按当前存的布局方案同步一次，POPUP 模式下工具栏图标要留给方向四用。
- */
-void chrome.storage.local.get(LAYOUT_MODE_KEY).then((stored) => syncActionBehavior(stored?.[LAYOUT_MODE_KEY])).catch(() => undefined);
-
-/*
- * 弹窗的两个打开入口之一：布局下拉切到「方向四」时自动开一次。
- * 用 storage.onChanged 监听而不是在切换处直接调用，这样无论切换发生在
- * 内容脚本注入的面板里还是弹窗自己的下拉里，都走同一条路径，行为一致。
- */
-chrome.storage.onChanged?.addListener?.((changes, area) => {
-  if (area !== 'local' || !changes[LAYOUT_MODE_KEY]) return;
-  const mode = changes[LAYOUT_MODE_KEY].newValue;
-  void syncActionBehavior(mode);
-  if (mode === 'POPUP') void openOrFocusPopupWindow();
-});
-
-/*
- * 点击扩展工具栏图标的唯一入口：openPanelOnActionClick 现在所有模式下都是 false，
- * 浏览器不再代为打开原生侧边栏，onClicked 每次点击都会触发，路由逻辑见 handleActionClick。
+ * 点击扩展工具栏图标的唯一入口：sidePanel 权限与 openPanelOnActionClick 都已经删除，
+ * 浏览器不会代为打开任何原生 UI，onClicked 每次点击都会触发，路由逻辑见 handleActionClick。
  */
 chrome.action?.onClicked?.addListener?.((tab) => { void handleActionClick(tab); });
 
@@ -831,10 +831,17 @@ chrome.windows?.onBoundsChanged?.addListener?.((win) => {
     if (stored?.[POPUP_WINDOW_ID_KEY] === win.id) void rememberPopupWindowSize(win);
   });
 });
-/** 弹窗被用户关掉后清掉记的窗口 id，下次打开走新建而不是聚焦一个已经不存在的窗口。 */
+/**
+ * 弹窗关闭后的统一收尾：清掉记的窗口 id（下次打开走新建而不是聚焦一个已经不存在的
+ * 窗口），并把面板状态收回页面宿主。这个监听器覆盖两条路径——用户点「收回到页面」
+ * 按钮触发的 chrome.windows.remove()，和用户直接点窗口 × 关闭——两者对 Chrome 来说
+ * 是同一个事件，因此天然等价，不需要分别处理。
+ */
 chrome.windows?.onRemoved?.addListener?.((windowId) => {
   void chrome.storage.session.get(POPUP_WINDOW_ID_KEY).then((stored) => {
-    if (stored?.[POPUP_WINDOW_ID_KEY] === windowId) void chrome.storage.session.set({ [POPUP_WINDOW_ID_KEY]: null }).catch(() => undefined);
+    if (stored?.[POPUP_WINDOW_ID_KEY] !== windowId) return;
+    void chrome.storage.session.set({ [POPUP_WINDOW_ID_KEY]: null }).catch(() => undefined);
+    void retractToPage();
   });
 });
 
