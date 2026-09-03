@@ -149,7 +149,15 @@ export class HeyGenV3Client implements DigitalHumanVideoProvider {
         },
         signal: controller.signal,
       })
-      if (!response.ok) throw this.httpError(response.status, stage, videoId)
+      if (!response.ok) {
+        // Every non-2xx at video_submit collapses into SUBMISSION_UNKNOWN by design (the provider
+        // may have accepted the job); keep a metadata-only telemetry line so the actual HTTP
+        // status and provider error code stay diagnosable. Body excerpt is bounded and never
+        // includes request headers.
+        const excerpt = (await response.text().catch(() => '')).slice(0, 300)
+        process.stdout.write(`${JSON.stringify({ event: 'heygen_http_error', stage, status: response.status, excerpt })}\n`)
+        throw this.httpError(response.status, stage, videoId)
+      }
       try {
         return await response.json()
       } catch {
@@ -160,6 +168,7 @@ export class HeyGenV3Client implements DigitalHumanVideoProvider {
       }
     } catch (error) {
       if (error instanceof HeyGenV3ProviderError) throw error
+      process.stdout.write(`${JSON.stringify({ event: 'heygen_transport_error', stage, abortCause, message: String((error as Error)?.message ?? error).slice(0, 200) })}\n`)
       if (stage === 'video_submit') {
         throw this.error('HEYGEN_SUBMISSION_UNKNOWN', stage, false)
       }

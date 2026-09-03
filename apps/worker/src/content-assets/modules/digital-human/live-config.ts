@@ -9,6 +9,14 @@ export const HEYGEN_PRESET_AVATAR_IMAGE_URLS = [
   'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-06.png',
   'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-07.png',
   'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/preset-08.png',
+  // preset-0x.png are brand mascots (no face) — HeyGen rejects them with "No face detected".
+  // avatar-x.jpg are the AI-generated frontal presenter portraits that actually drive a video.
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-1.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-2.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-3.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-4.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-5.jpg',
+  'https://engintel-assets.oss-cn-beijing.aliyuncs.com/avatars/avatar-6.jpg',
 ] as const
 
 export type DigitalHumanConfigurationErrorCode =

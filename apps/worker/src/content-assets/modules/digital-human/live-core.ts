@@ -196,7 +196,15 @@ export async function generateDigitalHumanLiveVideo(
   }
   try {
     await dependencies.recordSubmitted(recovery)
-  } catch {
+  } catch (error) {
+    // The video is already submitted (paid); the job blocks rather than resubmits. Keep the
+    // underlying persistence failure diagnosable — without it this code is a dead end.
+    process.stdout.write(`${JSON.stringify({
+      event: 'digital_human_recovery_record_failed',
+      videoId: submission.videoId,
+      name: error instanceof Error ? error.name : typeof error,
+      message: error instanceof Error ? error.message.slice(0, 600) : String(error).slice(0, 200),
+    })}\n`)
     throw new DigitalHumanLiveGenerationError(
       'DIGITAL_HUMAN_RECOVERY_RECORD_FAILED',
       false,
