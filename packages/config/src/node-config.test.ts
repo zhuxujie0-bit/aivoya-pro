@@ -346,6 +346,7 @@ describe('loadNodeConfig', () => {
 
   it('keeps Aivo FACTORY_TOUR unconfigured by default so the live module fails closed', () => {
     expect(loadNodeConfig(base, 'worker').aivoMedia).toEqual({
+      provider: 'mock',
       baseUrl: undefined,
       serviceToken: undefined,
       publicInputHosts: [],
@@ -367,6 +368,7 @@ describe('loadNodeConfig', () => {
       AIVO_MEDIA_MAX_POLL_ATTEMPTS: '500',
       AIVO_MEDIA_MAX_DOWNLOAD_BYTES: '104857600',
     }, 'worker').aivoMedia).toEqual({
+      provider: 'mock',
       baseUrl: 'https://aivo.example.com/',
       serviceToken: 'aivo-secret',
       publicInputHosts: ['media.example.com', 'cdn.example.com'],
@@ -424,15 +426,52 @@ describe('loadNodeConfig', () => {
     })
   })
 
+  it('uses module-specific Luna settings while the global worker LLM remains Qwen', () => {
+    const config = loadNodeConfig({
+      ...base,
+      ...digitalHumanEnv,
+      LLM_BASE_URL: 'https://qwen.example/v1',
+      LLM_API_KEY: 'global-qwen-secret',
+      LLM_MODEL: 'qwen-plus',
+      DIGITAL_HUMAN_LLM_BASE_URL: 'https://luna.example/v1',
+      DIGITAL_HUMAN_LLM_API_KEY: 'digital-human-luna-secret',
+      DIGITAL_HUMAN_LLM_MODEL: 'gpt-5.6-luna',
+    }, 'worker')
+
+    expect(config.llm).toMatchObject({ model: 'qwen-plus', apiKey: 'global-qwen-secret' })
+    expect(config.digitalHuman).toMatchObject({
+      enabled: true,
+      llm: {
+        baseUrl: 'https://luna.example/v1',
+        apiKey: 'digital-human-luna-secret',
+        model: 'gpt-5.6-luna',
+        profileVersion: 'digital-human-script/en-grounded/2',
+      },
+    })
+    expect(config.digitalHumanAvailability).toEqual({ ready: true })
+  })
+
   it('never exposes digital-human provider keys through the API NodeConfig', () => {
     const api = loadNodeConfig({ ...base, ...digitalHumanEnv }, 'api')
     expect(api.digitalHuman).toEqual({ enabled: false })
+    expect(api.digitalHumanAvailability).toEqual({ ready: true })
+    expect(JSON.stringify(api)).not.toContain('heygen-worker-secret')
+  })
+
+  it.each([
+    ['HEYGEN_VOICE_ID', 'DIGITAL_HUMAN_VOICE_NOT_CONFIGURED'],
+    ['HEYGEN_CDN_HOST_ALLOWLIST', 'DIGITAL_HUMAN_CDN_HOST_ALLOWLIST_NOT_CONFIGURED'],
+  ] as const)('exposes a safe API preflight code when %s is missing', (field, errorCode) => {
+    const api = loadNodeConfig({ ...base, ...digitalHumanEnv, [field]: undefined }, 'api')
+
+    expect(api.digitalHuman).toEqual({ enabled: false })
+    expect(api.digitalHumanAvailability).toEqual({ ready: false, errorCode })
     expect(JSON.stringify(api)).not.toContain('heygen-worker-secret')
   })
 
   it('rejects partial or unauthorized digital-human worker configuration', () => {
     expect(() => loadNodeConfig({ ...base, HEYGEN_API_KEY: 'partial' }, 'worker'))
-      .toThrow(/DIGITAL_HUMAN_LLM_PROFILE_VERSION|HEYGEN_/)
+      .toThrow(/DIGITAL_HUMAN_LLM_NOT_CONFIGURED/)
     expect(() => loadNodeConfig({ ...base, ...digitalHumanEnv, LLM_MODEL: 'gpt-4o' }, 'worker'))
       .toThrow(/gpt-5\.6-luna/)
     expect(() => loadNodeConfig({

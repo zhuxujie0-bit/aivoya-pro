@@ -14,6 +14,7 @@ import {
   CONTENT_ASSET_WORKFLOW_PORT,
   ContentAssetWorkflowError,
   type ContentAssetArtifactKind,
+  type ContentAssetLocale,
   type ContentAssetJobView,
   type ContentAssetWorkflowBackendArtifact,
   type ContentAssetWorkflowBackendJob,
@@ -74,12 +75,35 @@ export class ContentAssetsService {
     }
   }
 
+  async getPoster(
+    auth: AuthContext,
+    requestId: string,
+    jobId: string,
+    locale: string,
+    signal: AbortSignal,
+  ) {
+    if (!uuidPattern.test(jobId) || !posterLocales.has(locale as ContentAssetLocale)) {
+      throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+    }
+    try {
+      return await this.workflow.getPoster(
+        this.context(auth, requestId),
+        jobId,
+        locale as ContentAssetLocale,
+        signal,
+      )
+    } catch (error) {
+      rethrowWorkflowError(error)
+    }
+  }
+
   private context(auth: AuthContext, requestId: string) {
     return { actorId: auth.actorId, tenantId: auth.tenantId, requestId }
   }
 }
 
 const visibleArtifactKinds = new Set<ContentAssetArtifactKind>(['GENERATED_IMAGE', 'HTML', 'PDF'])
+const posterLocales = new Set<ContentAssetLocale>(['zh-CN', 'en-US'])
 
 function publicJobView(job: ContentAssetWorkflowBackendJob): ContentAssetJobView {
   return {
@@ -101,6 +125,11 @@ function publicJobView(job: ContentAssetWorkflowBackendJob): ContentAssetJobView
         byteSize: artifact.byteSize,
         contentPath: `/api/v1/content-assets/artifacts/${artifact.artifactId}/content`,
       })),
+    posterArtifacts: job.posterArtifacts.map(({ locale, filename, byteSize }) => ({
+      locale,
+      filename,
+      byteSize,
+    })),
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
   }

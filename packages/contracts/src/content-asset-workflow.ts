@@ -512,7 +512,15 @@ export function validateContentAssetWorkflowTopology(input: {
   if (byId.size !== artifacts.length) topologyFail()
   const evidence = topologyArtifact(artifacts, 'EVIDENCE_BUNDLE', null)
   const profile = topologyArtifact(artifacts, 'PRODUCT_PROFILE', null)
-  const image = topologyArtifact(artifacts, 'GENERATED_IMAGE', null)
+  // The IMAGE_GENERATION stage may persist optional angle companions alongside the primary
+  // generated image. Exactly one primary; every companion must use the generated-image: key
+  // prefix, and each generated image (primary or angle) carries the same source set.
+  const generatedImages = artifacts.filter((artifact) => artifact.kind === 'GENERATED_IMAGE')
+  const primaryImages = generatedImages.filter(({ artifactKey }) => artifactKey === 'generated-image')
+  if (primaryImages.length !== 1) topologyFail()
+  const image = primaryImages[0]!
+  const angleImages = generatedImages.filter((artifact) => artifact !== image)
+  if (angleImages.some(({ artifactKey }) => !artifactKey.startsWith('generated-image:'))) topologyFail()
   const manifestArtifact = artifacts.filter((artifact) => artifact.kind === 'MANIFEST'
     && artifact.locale === null
     && artifact.contentFingerprint === manifest.manifestFingerprint)
@@ -529,10 +537,12 @@ export function validateContentAssetWorkflowTopology(input: {
   topologyExactSources(profile, [topologySource(evidence, 'EVIDENCE')])
 
   const selected = admitted
-  topologyExactSources(image, [
-    ...selected.map((artifact) => topologySource(artifact, 'INPUT')),
-    topologySource(profile, 'EVIDENCE'),
-  ])
+  for (const generated of [image, ...angleImages]) {
+    topologyExactSources(generated, [
+      ...selected.map((artifact) => topologySource(artifact, 'INPUT')),
+      topologySource(profile, 'EVIDENCE'),
+    ])
+  }
 
   for (const locale of ['zh-CN', 'en-US'] as const) {
     const copy = topologyArtifact(artifacts, 'REGIONAL_COPY', locale)
@@ -546,11 +556,11 @@ export function validateContentAssetWorkflowTopology(input: {
     topologyExactSources(spec, [
       topologySource(copy, 'DERIVED_FROM'),
       topologySource(image, 'DERIVED_FROM'),
-    ], admitted.map((artifact) => topologySource(artifact, 'DERIVED_FROM')))
+    ], [...admitted, ...angleImages].map((artifact) => topologySource(artifact, 'DERIVED_FROM')))
     topologyExactSources(html, [
       topologySource(spec, 'RENDERED_FROM'),
       topologySource(image, 'RENDERED_FROM'),
-    ], admitted.map((artifact) => topologySource(artifact, 'RENDERED_FROM')))
+    ], [...admitted, ...angleImages].map((artifact) => topologySource(artifact, 'RENDERED_FROM')))
     topologyExactSources(pdf, [topologySource(html, 'RENDERED_FROM')])
     topologyReachable(pdf, [...admitted, evidence, profile, image], byId)
   }

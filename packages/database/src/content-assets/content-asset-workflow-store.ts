@@ -1336,7 +1336,10 @@ function requiredArtifact(
   kind: ContentAssetWorkflowArtifactKind,
   locale: 'zh-CN' | 'en-US' | null,
 ): ContentAssetWorkflowArtifact {
-  const matches = artifacts.filter((artifact) => artifact.kind === kind && artifact.locale === locale)
+  // GENERATED_IMAGE may legitimately have optional angle companions (generated-image:<angle>);
+  // the canonical slot is always the primary 'generated-image' artifact.
+  const matches = artifacts.filter((artifact) => artifact.kind === kind && artifact.locale === locale
+    && (kind !== 'GENERATED_IMAGE' || artifact.artifactKey === 'generated-image'))
   if (matches.length !== 1) fail('CONTENT_ASSET_WORKFLOW_INCOMPLETE')
   return matches[0]!
 }

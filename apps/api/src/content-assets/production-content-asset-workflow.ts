@@ -1,11 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { Readable, Transform } from 'node:stream'
 import { GetObjectCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import type { NodeConfig } from '@aivoya/config'
 import {
   CONTENT_ASSET_WORKFLOW_VERSION,
+  CONTENT_ASSET_WORKFLOW_JOB_TYPE,
   FACTORY_TOUR_AIVO_PROFILE_VERSION,
   FIXED_CONTENT_ASSET_JOB_TYPE,
   contentAssetGenerationRequestSchema,
+  contentAssetWorkflowJobResultSchema,
   fixedContentAssetJobResultSchema,
 } from '@aivoya/contracts'
 import {
@@ -27,6 +30,8 @@ import {
 import {
   ContentAssetWorkflowError,
   type ContentAssetArtifactFile,
+  type ContentAssetLocale,
+  type ContentAssetPosterFile,
   type ContentAssetWorkflowBackendJob,
   type ContentAssetWorkflowContext,
   type ContentAssetWorkflowPort,
@@ -54,6 +59,7 @@ const MAX_REFERENCE_IMAGE_BYTES = 15 * 1024 * 1024
  * Unavailable/InMemory stubs so the end-to-end upload→PDF pipeline can run.
  */
 export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort {
+  private readonly config: NodeConfig
   private readonly store: ContentAssetWorkflowStore
   // Retained directly (not only inside `store`) so the FACTORY_TOUR/DIGITAL_HUMAN branch can create
   // its BackgroundJob + outbox/event rows without routing through the brochure-pipeline-specific
@@ -63,8 +69,10 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
   private readonly quota: QuotaService
   private readonly s3: S3Client
   private readonly bucket: string
+  private readonly digitalHumanAvailability: NodeConfig['digitalHumanAvailability'] | undefined
 
   constructor(config: NodeConfig) {
+    this.config = config
     const reliable = config.reliability
     this.outbox = new OutboxStore({
       batchSize: reliable.outboxBatchSize,
@@ -76,6 +84,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
     this.events = new EventStore()
     this.store = new ContentAssetWorkflowStore(this.outbox, this.events)
     this.quota = new QuotaService()
+    this.digitalHumanAvailability = config.digitalHumanAvailability
     const storage = config.storage
     if (!storage.bucket || !storage.endpoint || !storage.region || !storage.accessKeyId || !storage.secretAccessKey) {
       throw new Error('Content asset object storage is not fully configured')
@@ -94,6 +103,11 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
     input: ContentAssetGenerationRequest,
     options: Readonly<{ idempotencyKey: string; signal: AbortSignal }>,
   ): Promise<Readonly<{ body: ContentAssetWorkflowBackendJob; replayed: boolean }>> {
+    if (input.generationType === 'DIGITAL_HUMAN'
+      && this.digitalHumanAvailability
+      && !this.digitalHumanAvailability.ready) {
+      throw new ContentAssetWorkflowError(this.digitalHumanAvailability.errorCode, 400)
+    }
     const jobId = randomUUID()
     if (input.generationType === 'FACTORY_TOUR' || input.generationType === 'DIGITAL_HUMAN') {
       try {
@@ -407,7 +421,10 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
     const resolvedInput = { ...input, sourceFileIds }
     if (input.generationType === 'FACTORY_TOUR'
       && (orderedFiles.length !== 2 || orderedFiles.some(({ mimeType }) => !isAivoInputImage(mimeType)))) {
-      throw new ContentAssetWorkflowError('CONTENT_ASSET_FACTORY_TOUR_IMAGES_REQUIRED', 400)
+      throw new ContentAssetWorkflowError('FACTORY_TOUR_IMAGES_REQUIRED', 400)
+    }
+    if (input.generationType === 'FACTORY_TOUR') {
+      assertFactoryTourProviderConfigured(this.config)
     }
     const evidenceRows = await tx.knowledgeEvidence.findMany({
       where: { tenantId: context.tenantId, productFileId: { in: sourceFileIds } },
@@ -618,6 +635,58 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
     }
   }
 
+  async getPoster(
+    context: ContentAssetWorkflowContext,
+    jobId: string,
+    locale: ContentAssetLocale,
+    signal: AbortSignal,
+  ): Promise<ContentAssetPosterFile> {
+    let metadata
+    try {
+      metadata = await withTenantTransaction(this.txContext(context), async (tx) => {
+        const job = await tx.backgroundJob.findFirst({
+          where: {
+            tenantId: context.tenantId,
+            id: jobId,
+            type: CONTENT_ASSET_WORKFLOW_JOB_TYPE,
+          },
+          select: { result: true },
+        })
+        const parsed = contentAssetWorkflowJobResultSchema.safeParse(job?.result)
+        const poster = parsed.success
+          ? parsed.data.posterArtifacts?.find((candidate) => candidate.locale === locale)
+          : undefined
+        if (!poster) throw new ContentAssetWorkflowError('CONTENT_ASSET_POSTER_NOT_FOUND', 404)
+        return poster
+      })
+    } catch (error) {
+      throw mapStoreError(error)
+    }
+
+    let response
+    try {
+      response = await this.s3.send(
+        new GetObjectCommand({ Bucket: this.bucket, Key: metadata.objectKey }),
+        { abortSignal: signal },
+      )
+    } catch (error) {
+      signal.throwIfAborted()
+      if (isObjectNotFound(error)) {
+        throw new ContentAssetWorkflowError('CONTENT_ASSET_POSTER_NOT_FOUND', 404)
+      }
+      throw error
+    }
+    const source = await toNodeReadable(response.Body)
+    if (!source) throw new ContentAssetWorkflowError('CONTENT_ASSET_POSTER_NOT_FOUND', 404)
+    return {
+      locale: metadata.locale,
+      filename: metadata.filename,
+      byteSize: metadata.byteSize,
+      mimeType: 'image/png',
+      stream: verifiedPosterStream(source, metadata.sha256, metadata.byteSize),
+    }
+  }
+
   private txContext(context: ContentAssetWorkflowContext): {
     tenantId: string
     actorId: string
@@ -743,6 +812,11 @@ function toBackendJob(view: ContentAssetWorkflowInternalJobView): ContentAssetWo
       mimeType: artifact.mimeType,
       byteSize: artifact.byteSize,
     })),
+    posterArtifacts: (view.result?.posterArtifacts ?? []).map(({ locale, filename, byteSize }) => ({
+      locale,
+      filename,
+      byteSize,
+    })),
     createdAt: view.createdAt,
     updatedAt: view.updatedAt,
   }
@@ -771,6 +845,7 @@ function toFixedGenerationBackendJob(job: Readonly<{
     contentAssetId: (parsedResult.success ? parsedResult.data.contentAssetId : undefined) ?? null,
     checkpoints: [],
     artifacts: [],
+    posterArtifacts: [],
     createdAt: job.createdAt.toISOString(),
     updatedAt: job.updatedAt.toISOString(),
   }
@@ -778,6 +853,38 @@ function toFixedGenerationBackendJob(job: Readonly<{
 
 function isAivoInputImage(mimeType: string): boolean {
   return mimeType === 'image/jpeg' || mimeType === 'image/png' || mimeType === 'image/webp'
+}
+
+function assertFactoryTourProviderConfigured(config: NodeConfig): void {
+  const aivo = config.aivoMedia
+  const publicStorageEndpoint = config.storage.publicEndpoint
+  const baseUrl = aivo?.baseUrl
+  const serviceToken = aivo?.serviceToken
+  const hasSafePublicStorageEndpoint = typeof publicStorageEndpoint === 'string'
+    && isHttpsUrl(publicStorageEndpoint)
+  const configured = aivo?.provider === 'live'
+    && typeof baseUrl === 'string'
+    && isHttpsUrl(baseUrl)
+    && typeof serviceToken === 'string'
+    && !isPlaceholderSecret(serviceToken)
+    && aivo.publicInputHosts.length > 0
+    && aivo.publicOutputHosts.length > 0
+    && hasSafePublicStorageEndpoint
+  if (!configured) {
+    throw new ContentAssetWorkflowError('FACTORY_TOUR_PROVIDER_NOT_CONFIGURED', 503)
+  }
+}
+
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function isPlaceholderSecret(value: string): boolean {
+  return /^(?:replace-with|your[-_ ]|change[-_ ]me|placeholder)/iu.test(value.trim())
 }
 
 function assetSha256sFromSnapshot(value: unknown): string[] {
@@ -803,7 +910,42 @@ function isObjectNotFound(error: unknown): boolean {
     || candidate.$metadata?.httpStatusCode === 404
 }
 
-const NOT_FOUND_CODES = new Set(['CONTENT_ASSET_WORKFLOW_NOT_FOUND', 'CONTENT_ASSET_ARTIFACT_NOT_FOUND'])
+async function toNodeReadable(body: unknown): Promise<Readable | null> {
+  if (body instanceof Readable) return body
+  if (!body || typeof body !== 'object' || !(('transformToByteArray') in body)) return null
+  const transformToByteArray = (body as {
+    transformToByteArray?: () => Promise<Uint8Array>
+  }).transformToByteArray
+  if (!transformToByteArray) return null
+  return Readable.from([Buffer.from(await transformToByteArray.call(body))])
+}
+
+function verifiedPosterStream(source: Readable, expectedSha256: string, expectedByteSize: string): Readable {
+  const hash = createHash('sha256')
+  let byteSize = 0n
+  const verifier = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      hash.update(bytes)
+      byteSize += BigInt(bytes.byteLength)
+      callback(null, bytes)
+    },
+    flush(callback) {
+      if (hash.digest('hex') !== expectedSha256 || byteSize !== BigInt(expectedByteSize)) {
+        callback(new ContentAssetWorkflowError('CONTENT_ASSET_POSTER_INTEGRITY_FAILED', 409))
+        return
+      }
+      callback()
+    },
+  })
+  return source.pipe(verifier)
+}
+
+const NOT_FOUND_CODES = new Set([
+  'CONTENT_ASSET_WORKFLOW_NOT_FOUND',
+  'CONTENT_ASSET_ARTIFACT_NOT_FOUND',
+  'CONTENT_ASSET_POSTER_NOT_FOUND',
+])
 const CONFLICT_CODES = new Set([
   'CONTENT_ASSET_IDEMPOTENCY_CONFLICT',
   'CONTENT_ASSET_ARTIFACT_CONFLICT',

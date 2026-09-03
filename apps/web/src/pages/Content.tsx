@@ -29,6 +29,7 @@ import { ProductFolders, UNCLASSIFIED_PRODUCT } from '@/components/pages/content
 import { AssetPreviewDrawer } from '@/components/pages/content/AssetPreviewDrawer'
 import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 import { listProducts, type ProductView } from '@/lib/products/client'
+import { track, trackError } from '@/lib/telemetry'
 
 type TabKey = AssetType | 'all'
 
@@ -87,7 +88,18 @@ export default function Content() {
       let cursor: string | undefined
       while (true) {
         const result = await assetClient.listAssets({ cursor, limit: 100 })
-        items.push(...result.items.filter(({ status }) => status !== 'ARCHIVED').map(mapCanonicalAsset))
+        items.push(...await Promise.all(result.items
+          .filter(({ status }) => status !== 'ARCHIVED')
+          .map(async (asset) => {
+            const mapped = mapCanonicalAsset(asset)
+            if (asset.kind !== 'POSTER') return mapped
+            try {
+              const poster = await assetClient.getAssetDownload(asset.id)
+              return { ...mapped, cover: poster.url }
+            } catch {
+              return mapped
+            }
+          })))
         if (!result.nextCursor) break
         if (seen.has(result.nextCursor)) throw new AssetClientError('REPEATED_CURSOR')
         seen.add(result.nextCursor)
@@ -357,6 +369,25 @@ export default function Content() {
   const toggleSelect = (id: string) =>
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
 
+  const openAssetCard = useCallback((asset: ContentAsset) => {
+    track('content.asset.card_click', { assetId: asset.id, assetType: asset.type })
+    setPreview(asset)
+  }, [])
+
+  const openAssetPreview = useCallback((asset: ContentAsset) => {
+    track('content.asset.preview_click', { assetId: asset.id, assetType: asset.type })
+    setPreview(asset)
+  }, [])
+
+  const trackAssetDownload = useCallback((asset: ContentAsset) => {
+    track('content.asset.download_click', { assetId: asset.id, assetType: asset.type })
+  }, [])
+
+  const reportImageLoadError = useCallback((asset: ContentAsset, error: unknown) => {
+    const detail = error instanceof Error ? error.message : String(error)
+    trackError('content.asset.thumbnail', `${asset.id}: ${detail}`)
+  }, [])
+
   const filterSignature = `${tab}|${search}|${channels.join(',')}|${market}|${language}|${product}|${sort}`
 
   if (view === 'archived') {
@@ -377,9 +408,11 @@ export default function Content() {
                 index={index}
                 selected={false}
                 onToggleSelect={() => {}}
-                onPreview={setPreview}
+                onPreview={openAssetPreview}
+                onCardClick={openAssetCard}
                 onArchive={() => {}}
                 onRestore={restoreAsset}
+                onImageError={reportImageLoadError}
               />
             ))}
           </div>
@@ -392,6 +425,7 @@ export default function Content() {
           asset={preview}
           onClose={() => setPreview(null)}
           onToast={notify}
+          onDownload={trackAssetDownload}
           onRestore={(asset) => { setPreview(null); restoreAsset(asset) }}
           productNames={productNames}
         />
@@ -627,8 +661,10 @@ export default function Content() {
                   index={i}
                   selected={selectedIds.includes(a.id)}
                   onToggleSelect={toggleSelect}
-                  onPreview={setPreview}
+                  onPreview={openAssetPreview}
+                  onCardClick={openAssetCard}
                   onArchive={archiveAsset}
+                  onImageError={reportImageLoadError}
                 />
                 <button
                   type="button"
@@ -695,6 +731,7 @@ export default function Content() {
         asset={preview}
         onClose={() => setPreview(null)}
         onToast={notify}
+        onDownload={trackAssetDownload}
         onArchive={(asset) => { setPreview(null); archiveAsset(asset) }}
         productNames={productNames}
       />

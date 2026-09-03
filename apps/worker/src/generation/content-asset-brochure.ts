@@ -147,10 +147,35 @@ export function renderContentAssetBrochureHtml(
 ): BrochureRenderResult {
   const spec = contentAssetBrochureSpecSchema.parse(input)
   const decisions: ContentAssetBrochureImageDecision[] = []
-  const total = spec.pages.length
   const productMark = footerMark(spec)
-  const sheets = spec.pages.map((page, index) =>
-    renderSheet(spec, page, images, decisions, { index, total, productMark }))
+  // Merge pass: short trailing pages would otherwise print mostly blank. A small
+  // ADDITIONAL_FEATURES page (≤2 items) folds into the preceding features list, and the
+  // EVIDENCE_BOUNDARY declaration folds into the fixed decl band (y=238mm) of a preceding
+  // features/density sheet. Absolute mm coordinates make both merges safe: the target areas
+  // are empty by construction on those templates.
+  const merged: Array<{ page: ContentAssetBrochurePage, extraFeatures: ContentAssetBrochureBlock[], boundary?: ContentAssetBrochurePage }> = []
+  for (const page of spec.pages) {
+    const previous = merged[merged.length - 1]
+    const mergeableHost = previous
+      && (previous.page.kind === 'VISIBLE_FEATURES' || previous.page.kind === 'ADDITIONAL_FEATURES')
+    if (page.kind === 'ADDITIONAL_FEATURES' && mergeableHost
+      && previous.page.kind === 'VISIBLE_FEATURES'
+      && page.blocks.filter(({ type }) => type === 'FEATURE').length <= 2) {
+      previous.extraFeatures.push(...page.blocks.filter(({ type }) => type === 'FEATURE'))
+      continue
+    }
+    if (page.kind === 'EVIDENCE_BOUNDARY' && mergeableHost && !previous.boundary) {
+      previous.boundary = page
+      continue
+    }
+    merged.push({ page, extraFeatures: [] })
+  }
+  const total = merged.length
+  const sheets = merged.map((entry, index) =>
+    renderSheet(spec, entry.page, images, decisions, {
+      index, total, productMark, extraFeatures: entry.extraFeatures,
+      ...(entry.boundary ? { boundary: entry.boundary } : {}),
+    }))
   const html = `<!doctype html>
 <html lang="${escapeAttribute(spec.locale)}">
 <head>
@@ -193,7 +218,13 @@ export function buildContentAssetBrochureManifest(args: {
   })
 }
 
-type SheetContext = Readonly<{ index: number, total: number, productMark: string }>
+type SheetContext = Readonly<{
+  index: number
+  total: number
+  productMark: string
+  extraFeatures?: readonly ContentAssetBrochureBlock[]
+  boundary?: ContentAssetBrochurePage
+}>
 
 function renderSheet(
   spec: ContentAssetBrochureSpec,
@@ -282,7 +313,7 @@ function featuresSheet(
 ): string {
   const resolved = page.imageSlots.map((slot) => resolveSlot(spec, page, slot, images, decisions))
   const summary = blockText(page, 'PARAGRAPH') ?? ''
-  const features = page.blocks.filter((block) => block.type === 'FEATURE')
+  const features = [...page.blocks.filter((block) => block.type === 'FEATURE'), ...(context.extraFeatures ?? [])]
   const bullets = features.map((feature) =>
     `<li data-block-id="${escapeAttribute(feature.blockId)}"${evidenceAttribute(feature)}>${escapeHtml(feature.text)}</li>`).join('')
   const shots = resolved.map((shot, index) => `<div class="shot">
@@ -294,7 +325,16 @@ function featuresSheet(
   ${summary ? `<p>${escapeHtml(summary)}</p>` : ''}
   ${bullets ? `<ul>${bullets}</ul>` : ''}
 </div>
-<div class="l col-r" style="height:244mm;overflow:hidden">${shots}</div>`
+<div class="l col-r" style="height:244mm;overflow:hidden">${shots}</div>
+${boundaryBand(context)}`
+}
+
+/** Folded EVIDENCE_BOUNDARY: rendered into the fixed decl band of the hosting sheet. */
+function boundaryBand(context: SheetContext): string {
+  if (!context.boundary) return ''
+  const disclaimer = blockText(context.boundary, 'DISCLAIMER') ?? ''
+  const note = blockText(context.boundary, 'PARAGRAPH')
+  return `<div class="l decl" data-page-id="${escapeAttribute(context.boundary.pageId)}"><div class="en"><b>${escapeHtml(context.boundary.heading)}</b> — ${escapeHtml(disclaimer)}${note ? ` ${escapeHtml(note)}` : ''}</div></div>`
 }
 
 /** Template ③ skeleton: corner marks, tracked title, feature items in three columns. */
@@ -317,6 +357,7 @@ function densitySheet(page: ContentAssetBrochurePage, context: SheetContext): st
 <div class="l spec-t">${escapeHtml(page.heading)}</div>
 <div class="l spec-s">EVERY LINE BELOW IS OBSERVED FROM SUPPLIED MATERIAL — NOTHING IS INFERRED</div>
 <div class="l grid">${columns}</div>
+${boundaryBand(context)}
 <div class="l ftr">${escapeHtml(context.productMark)}<span class="r">${pageNumber(context)}</span></div>`
 }
 

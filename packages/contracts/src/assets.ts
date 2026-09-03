@@ -87,6 +87,12 @@ export const assetVersionViewSchema = z.object({
   height: z.number().int().positive().nullable(),
   generationRecordId: z.string().uuid().nullable(),
   /**
+   * The GENERATED_IMAGE artifact belonging to the generation task that produced this version.
+   * It is projected for authenticated content-library thumbnails; the storage object key remains
+   * server-only.
+   */
+  generatedImageArtifactId: z.string().uuid().nullable().optional(),
+  /**
    * Server-derived signal for whether this version was really produced by a configured paid
    * provider, or by a local/offline placeholder — see deriveAssetGenerationTruth in
    * content-asset-generation-truth.ts. null means unknown provenance (predates this field, or was
