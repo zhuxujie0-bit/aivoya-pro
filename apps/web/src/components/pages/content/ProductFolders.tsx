@@ -36,7 +36,7 @@ interface FolderEntry {
   id: string
   label: string
   count: number
-  /** 该产品第一份图片/海报资产的同源预览端点；没有则走默认图标 */
+  /** 该产品第一份图片/海报资产的预览地址；没有则走默认图标 */
   cover?: string
 }
 

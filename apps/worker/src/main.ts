@@ -694,7 +694,7 @@ function createLlmProvider(config: NodeConfig) {
     timeoutMs: llm.timeoutMs,
     maxInputCharacters: llm.maxInputCharacters,
     // Direct OpenAI egress must honour the local proxy (built-in fetch ignores proxy env vars).
-    ...(llm.baseUrl.includes('api.openai.com') ? { fetch: openAiOutboundFetch } : {}),
+    ...(new URL(llm.baseUrl).hostname === 'api.openai.com' ? { fetch: openAiOutboundFetch } : {}),
     // DashScope 兼容模式不认 max_completion_tokens，会静默回落到默认输出上限，
     // 大文档的结构化输出因此被截成非法 JSON——显式补 max_tokens。
     ...(llm.baseUrl.includes('dashscope') ? {

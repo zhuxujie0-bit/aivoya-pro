@@ -549,12 +549,12 @@ export function ContentAssetWorkflowDialog({
                     正在获取视频预览地址…
                   </p>
                 )}
-                {fixedVideoDownload.status === 'error' && (
+                {fixedVideoDownload.status === 'error' && fixedVideoDownload.assetId === fixedContentAssetId && (
                   <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-body-sm text-red-700">
                     {fixedVideoDownload.message}
                   </p>
                 )}
-                {fixedVideoDownload.status === 'ready' && (
+                {fixedVideoDownload.status === 'ready' && fixedVideoDownload.assetId === fixedContentAssetId && (
                   <>
                     <OutputSection title="视频预览">
                       <video

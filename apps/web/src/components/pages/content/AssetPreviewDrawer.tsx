@@ -17,6 +17,11 @@ type DownloadState =
   | { status: 'ready'; assetId: string; signed: SignedAssetDownload }
   | { status: 'error'; assetId: string; message: string }
 
+interface LightboxState {
+  assetId: string
+  src: string
+}
+
 interface AssetPreviewDrawerProps {
   asset: ContentAsset | null
   onClose: () => void
@@ -41,9 +46,14 @@ export function AssetPreviewDrawer({
   const ownClient = useMemo(() => createAssetClient(), [])
   const assetClient = injectedClient ?? ownClient
   const [download, setDownload] = useState<DownloadState>({ status: 'idle' })
-  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
+  const [lightbox, setLightbox] = useState<LightboxState | null>(null)
   const canonicalBinary = Boolean(asset?.assetKind && asset.assetKind !== 'COPY' && asset.mimeType)
   const archived = asset?.assetStatus === 'ARCHIVED'
+
+  const closeDrawer = () => {
+    setLightbox(null)
+    onClose()
+  }
 
   useEffect(() => {
     if (!asset || !canonicalBinary || archived) return
@@ -61,7 +71,7 @@ export function AssetPreviewDrawer({
     : download
 
   return (
-    <Sheet open={asset !== null} onOpenChange={(open) => !open && onClose()}>
+    <Sheet open={asset !== null} onOpenChange={(open) => !open && closeDrawer()}>
       <SheetContent side="right" data-lenis-prevent className="w-full overflow-y-auto bg-sand-50 p-0 sm:max-w-[720px]">
         {asset && (
           <div className="flex min-h-full flex-col">
@@ -86,7 +96,7 @@ export function AssetPreviewDrawer({
                 ) : visibleDownload.status === 'error' ? (
                   <div role="alert"><PreviewMessage icon={AlertCircle} text={visibleDownload.message} /></div>
                 ) : visibleDownload.status === 'ready' ? (
-                  <CanonicalPreview asset={asset} signed={visibleDownload.signed} onImageZoom={setLightboxSrc} />
+                  <CanonicalPreview asset={asset} signed={visibleDownload.signed} onImageZoom={(src) => setLightbox({ assetId: asset.id, src })} />
                 ) : (
                   <PreviewMessage icon={FileText} text="该资产暂无可预览文件" />
                 )}
@@ -114,14 +124,14 @@ export function AssetPreviewDrawer({
               )}
               {archived ? (
                 asset.archiveRestoreKnown ? (
-                  <Button variant="ghost" className="text-pine-700" onClick={() => { onClose(); onRestore?.(asset) }}>
+                  <Button variant="ghost" className="text-pine-700" onClick={() => { closeDrawer(); onRestore?.(asset) }}>
                     <RotateCcw size={14} className="mr-1.5" />恢复
                   </Button>
                 ) : (
                   <Button variant="ghost" disabled aria-label="无法恢复">历史状态未知，无法恢复</Button>
                 )
               ) : onArchive ? (
-                <Button variant="ghost" className="text-sand-500" onClick={() => { onClose(); onArchive(asset) }}>
+                <Button variant="ghost" className="text-sand-500" onClick={() => { closeDrawer(); onArchive(asset) }}>
                   <Archive size={14} className="mr-1.5" />归档
                 </Button>
               ) : null}
@@ -129,7 +139,7 @@ export function AssetPreviewDrawer({
           </div>
         )}
       </SheetContent>
-      {asset && lightboxSrc && <ContentImageLightbox src={lightboxSrc} alt={asset.title} onClose={() => setLightboxSrc(null)} />}
+      {asset && lightbox?.assetId === asset.id && <ContentImageLightbox src={lightbox.src} alt={asset.title} onClose={() => setLightbox(null)} />}
     </Sheet>
   )
 }

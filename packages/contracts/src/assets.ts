@@ -156,7 +156,7 @@ export const restoreAssetRequestSchema = z.object({
 }).strict()
 
 export const signedDownloadResponseSchema = z.object({
-  url: z.string().url(),
+  url: z.string().url().refine((value) => ['http:', 'https:'].includes(new URL(value).protocol)),
   expiresAt: dateTimeSchema,
 }).strict()
 
