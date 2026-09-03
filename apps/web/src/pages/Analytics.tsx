@@ -1,13 +1,12 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { motion } from 'framer-motion'
-import { Download, Loader2 } from 'lucide-react'
-import { toast } from 'sonner'
-import { PageHeader, SectionCard } from '@/components/shared'
+import { Download } from 'lucide-react'
+import { DemoBadge, PageHeader, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { Toaster } from '@/components/ui/sonner'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { TrendChart } from '@/components/pages/analytics/TrendChart'
 import { CompareFunnel } from '@/components/pages/analytics/CompareFunnel'
 import { StageInsights } from '@/components/pages/analytics/StageInsights'
@@ -37,33 +36,23 @@ function Section({ i, className, children }: { i: number; className?: string; ch
   )
 }
 
+const RANGE_DAYS: Record<string, number> = { '7d': 7, '30d': 30, '90d': 90 }
+
 export default function Analytics() {
   const [range, setRange] = useState('30d')
   const [compare, setCompare] = useState(true)
-  const [exporting, setExporting] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const rangeDays = RANGE_DAYS[range] ?? 30
 
-  /** 时间范围切换：整页图表 250ms 刷新过渡 */
+  /** 时间范围切换：驱动 CampaignPerformance 重新拉取 + 按 createdAt 过滤；250ms 为纯视觉过渡。 */
   const onRangeChange = (v: string) => {
     setRange(v)
     setRefreshing(true)
     window.setTimeout(() => setRefreshing(false), 250)
   }
 
-  /** 导出报告：loading 1s → toast */
-  const exportReport = () => {
-    if (exporting) return
-    setExporting(true)
-    window.setTimeout(() => {
-      setExporting(false)
-      toast.success('周报已生成并发送至邮箱', { description: 'zhangrui@jingcheng-auto.com' })
-    }, 1000)
-  }
-
   return (
     <div>
-      <Toaster position="top-right" />
-
       {/* Section 0 — PageHeader */}
       <motion.div
         initial={{ opacity: 0, y: 12 }}
@@ -89,10 +78,21 @@ export default function Analytics() {
                   <SelectItem value="90d">近 90 天</SelectItem>
                 </SelectContent>
               </Select>
-              <Button variant="outline" className="border-sand-300 bg-white" onClick={exportReport} disabled={exporting}>
-                {exporting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
-                导出报告（PDF）
-              </Button>
+              <TooltipProvider delayDuration={150}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span tabIndex={0} className="inline-flex">
+                      <Button variant="outline" className="border-sand-300 bg-white" disabled>
+                        <Download size={15} />
+                        导出报告（PDF）
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" className="bg-pine-950 text-caption text-white">
+                    即将上线
+                  </TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
             </>
           }
         />
@@ -110,7 +110,7 @@ export default function Analytics() {
               </span>
             }
           >
-            <CampaignPerformance />
+            <CampaignPerformance rangeDays={rangeDays} />
           </SectionCard>
         </Section>
 
@@ -131,6 +131,7 @@ export default function Analytics() {
               <span className="inline-flex items-center gap-1.5">
                 漏斗对比 · 本期 vs 上期
                 <InfoTip text="实条为本期，sand 幻影条为上期；条间标注转化率及环比 delta" />
+                <DemoBadge />
               </span>
             }
           >
@@ -142,6 +143,7 @@ export default function Analytics() {
               <span className="inline-flex items-center gap-1.5">
                 阶段洞察
                 <InfoTip text="复盘 Agent 基于漏斗对比自动生成的阶段结论" />
+                <DemoBadge />
               </span>
             }
           >
@@ -156,6 +158,7 @@ export default function Analytics() {
               <span className="inline-flex items-center gap-1.5">
                 渠道对比
                 <InfoTip text="三渠道 × 三指标（打开率 / 回复率 / 询盘率），含首响时长与单询盘成本" />
+                <DemoBadge />
               </span>
             }
           >
@@ -171,6 +174,7 @@ export default function Analytics() {
               <span className="inline-flex items-center gap-1.5">
                 成交归因流
                 <InfoTip text="本月 6 笔成交的三段归因：来源 → 渠道 → 价值点，流带宽度按成交笔数" />
+                <DemoBadge />
               </span>
             }
           >
@@ -183,6 +187,7 @@ export default function Analytics() {
               <span className="inline-flex items-center gap-1.5">
                 高转化价值点 Top 5
                 <InfoTip text="价值点在成交会话中的出现率及关联成交金额（可重叠归因）" />
+                <DemoBadge />
               </span>
             }
           >
@@ -198,6 +203,7 @@ export default function Analytics() {
               <span className="inline-flex items-center gap-1.5">
                 市场热力
                 <InfoTip text="本月各市场触达 / 回复率 / 询盘，热力条按询盘数填充" />
+                <DemoBadge />
               </span>
             }
           >
@@ -210,6 +216,7 @@ export default function Analytics() {
               <span className="inline-flex items-center gap-1.5">
                 内容 A/B 测试榜
                 <InfoTip text="渠道内容双版本对照实验，领先幅度 = (A-B) ÷ B" />
+                <DemoBadge />
               </span>
             }
           >
