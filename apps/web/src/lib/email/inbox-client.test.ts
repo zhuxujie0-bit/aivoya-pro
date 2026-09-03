@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from "vitest"
 import {
   generateConversationDraft,
   listLiveConversations,
+  setConversationState,
   setConversationSalesCategory,
   syncEmailNow,
+  translateConversationMessage,
 } from "./inbox-client"
 
 describe("Unibox email client", () => {
@@ -127,6 +129,36 @@ describe("Unibox email client", () => {
           salesCategory: "qualified_prospect",
           reason: "human_review",
         }),
+      },
+    )
+  })
+
+  it("requests a message translation and patches per-user conversation state", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+
+    await translateConversationMessage("conversation/1", "message/1", "zh-CN", {
+      apiBaseUrl: "http://aivoya.test",
+      fetch: fetchSpy,
+    })
+    await setConversationState("conversation/1", { starred: true, read: false }, {
+      apiBaseUrl: "http://aivoya.test",
+      fetch: fetchSpy,
+    })
+
+    expect(fetchSpy).toHaveBeenNthCalledWith(1,
+      "http://aivoya.test/api/v1/conversations/conversation%2F1/messages/message%2F1/translate",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetLanguage: "zh-CN" }),
+      },
+    )
+    expect(fetchSpy).toHaveBeenNthCalledWith(2,
+      "http://aivoya.test/api/v1/conversations/conversation%2F1/state",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ starred: true, read: false }),
       },
     )
   })

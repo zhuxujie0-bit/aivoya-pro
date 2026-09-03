@@ -488,13 +488,33 @@ model Conversation {
 
   classificationDecision EmailClassificationDecision? @relation(fields: [tenantId, classificationDecisionId], references: [tenantId, id], onDelete: Restrict)
   emailIngest            EmailIngest?                  @relation(fields: [tenantId, emailIngestId], references: [tenantId, id], onDelete: Restrict)
+  userStates             ConversationUserState[]
 
   @@unique([tenantId, channel, channelAccountId, externalThreadId])
+  @@unique([tenantId, id])
   @@index([tenantId, status, lastMessageAt])
   @@index([tenantId, ownerUserId, status, lastMessageAt])
   @@index([tenantId, channel, channelAccountId, lastMessageAt])
   @@index([leadId])
   @@index([tenantId, salesCategory, lastMessageAt])
+}
+
+model ConversationUserState {
+  id             String    @id @default(cuid())
+  tenantId       String
+  conversationId String
+  userId         String
+  starred        Boolean   @default(false)
+  readAt         DateTime?
+  archivedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  conversation Conversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([tenantId, userId, starred])
+  @@index([tenantId, userId, archivedAt])
 }
 
 model WhatsAppAccount {
@@ -585,6 +605,10 @@ model Message {
   fromHandle        String    @default("")
   toHandle          String    @default("")
   originalText      String
+  translatedText       String?
+  translatedLanguage   String?
+  translationSourceHash String?
+  translatedAt         DateTime?
   providerMessageId String    @default("")
   mailboxName       String?
   uidValidity       String?

@@ -64,6 +64,66 @@ describe("email runtime scheduler", () => {
     expect(listLiveConversations).toHaveBeenCalledWith(actor)
   })
 
+  it("wires translation and per-user state endpoints to the actor-scoped repository", async () => {
+    const actor: RequestActor = { tenantId: "tenant-a", userId: "sales-a", role: "sales" }
+    const translationProvider = vi.fn(async () => "你好")
+    const saveMessageTranslation = vi.fn(async (input) => ({
+      id: input.messageId,
+      originalText: input.originalText,
+      translatedText: input.translatedText,
+      translatedLanguage: input.translatedLanguage,
+      translationSourceHash: input.translationSourceHash,
+      translatedAt: input.translatedAt,
+    }))
+    const updateConversationUserState = vi.fn(async () => ({ starred: true, read: false, archived: false }))
+    const inboundRepository = {
+      async findMessageForTranslation(resolvedActor: RequestActor) {
+        expect(resolvedActor).toEqual(actor)
+        return {
+          id: "message-1",
+          originalText: "Hello",
+          translatedText: null,
+          translatedLanguage: null,
+          translationSourceHash: null,
+          translatedAt: null,
+        }
+      },
+      saveMessageTranslation,
+      updateConversationUserState,
+      async listLiveConversations() { return [] },
+      async findLiveConversation() { return null },
+    } as unknown as ConversationDraftRepository
+    const runtime = createEmailRuntime({
+      actorResolver: { async resolve() { return actor } },
+      inboundRepository,
+      translationProvider,
+      now: () => new Date("2026-09-03T09:00:00.000Z"),
+    })
+
+    const translation = await runtime.handle(new Request(
+      "http://aivoya.test/api/v1/conversations/conversation-1/messages/message-1/translate",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetLanguage: "zh-CN" }),
+      },
+    ))
+    const state = await runtime.handle(new Request(
+      "http://aivoya.test/api/v1/conversations/conversation-1/state",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ starred: true }),
+      },
+    ))
+
+    expect(translation.status).toBe(200)
+    expect(await translation.json()).toMatchObject({ ok: true, translation: { translatedText: "你好", cached: false } })
+    expect(translationProvider).toHaveBeenCalledWith({ text: "Hello", targetLanguage: "zh-CN" })
+    expect(state.status).toBe(200)
+    expect(updateConversationUserState).toHaveBeenCalledWith(actor, "conversation-1", { starred: true })
+  })
+
   it("uses the resolved admin tenant for channel-account reads", async () => {
     const actor: RequestActor = { tenantId: "tenant-a", userId: "admin-a", role: "admin" }
     const resolve = vi.fn(async () => actor)

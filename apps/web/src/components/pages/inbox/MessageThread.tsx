@@ -72,7 +72,7 @@ function CustomerBubble({
             {showTranslated ? (msg.translated ?? msg.original) : msg.original}
           </motion.p>
         </AnimatePresence>
-        {showTranslated && (
+        {showTranslated && msg.translated && (
           <p className="mt-1 flex items-center gap-1 text-caption text-sand-400">
             <Languages size={11} />
             原文：{language} · 已翻译为中文
@@ -155,6 +155,7 @@ interface MessageThreadProps {
   conv: Conversation
   messages: readonly ChatMessage[]
   showTranslated: boolean
+  translationStatus: 'idle' | 'loading' | 'error'
   onToggleTranslate: () => void
   starred: boolean
   onToggleStar: () => void
@@ -184,7 +185,7 @@ interface MessageThreadProps {
 
 export function MessageThread(props: MessageThreadProps) {
   const {
-    conv, messages, showTranslated, onToggleTranslate,
+    conv, messages, showTranslated, translationStatus, onToggleTranslate,
     starred, onToggleStar, onAssign, onMarkUnread, onArchive, onView360,
     suggestionVisible, suggestionExpanded, onToggleSuggestionExpanded, tone, onToneChange, nonce, regenerating,
     onRegenerate, onAdopt, onEditDraft, onDismissSuggestion, onGenerateSuggestion,
@@ -228,21 +229,28 @@ export function MessageThread(props: MessageThreadProps) {
           <button
             type="button"
             onClick={onToggleTranslate}
+            disabled={translationStatus === 'loading'}
             aria-pressed={showTranslated}
-            title={showTranslated ? '切换为原文' : '切换为中文翻译'}
+            aria-label={translationStatus === 'error' ? '重试翻译' : showTranslated ? '切换为原文' : '切换为中文翻译'}
+            title={translationStatus === 'error' ? '翻译失败，点击重试' : showTranslated ? '切换为原文' : '切换为中文翻译'}
             className={cn(
               'flex h-8 cursor-pointer items-center gap-1 rounded-md px-2 text-caption transition-colors duration-fast',
               showTranslated ? 'bg-pine-100 font-medium text-pine-700' : 'text-sand-500 hover:bg-sand-100',
+              translationStatus === 'error' && 'bg-danger-bg text-danger',
             )}
           >
             <Languages size={14} />
-            {showTranslated ? '中文' : '原文'}
+            {translationStatus === 'loading' ? '翻译中…' : translationStatus === 'error' ? '重试翻译' : showTranslated ? '中文' : '原文'}
           </button>
           <button
             type="button"
             onClick={onToggleStar}
-            aria-label="星标会话"
-            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors duration-fast hover:bg-sand-100"
+            aria-label={starred ? '取消星标会话' : '星标会话'}
+            aria-pressed={starred}
+            className={cn(
+              'flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors duration-fast hover:bg-sand-100',
+              starred && 'bg-amber-100 text-amber-600 hover:bg-amber-100',
+            )}
           >
             <Star size={15} className={cn(starred && 'fill-amber-500 text-amber-500')} />
           </button>

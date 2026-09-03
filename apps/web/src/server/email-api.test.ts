@@ -408,15 +408,71 @@ describe("email API runtime", () => {
       body: JSON.stringify({
         subject: "Re: Catalog request",
         body: "I can share the catalog.",
-        recipients: [{ email: "postmaster@szyqai.com", fullName: "Postmaster", company: "SZYQAI" }],
+        recipients: [{ leadId: "forged-lead", email: "attacker@example.com", fullName: "Attacker", company: "Forged Co" }],
       }),
     }), context, salesActor())
 
     expect(response.status).toBe(200)
-    expect(sent).toHaveLength(1)
+    expect(sent).toEqual([expect.objectContaining({ to: "postmaster@szyqai.com" })])
     expect(await repository.listMessages("default")).toEqual([
-      expect.objectContaining({ conversationId: "live-conversation-1" }),
+      expect.objectContaining({ conversationId: "live-conversation-1", leadId: "lead-1" }),
     ])
+  })
+
+  it("returns conversation_recipient_missing without calling SMTP when the stored email is invalid", async () => {
+    const sendMail = vi.fn(async () => ({ messageId: "must-not-send" }))
+    const context = createEmailServerContext({
+      repository: createInMemoryEmailRepository(),
+      transportFactory: () => ({ async verify() {}, sendMail }),
+      conversationRepository: replyRepository({ ...emailConversation(), customerHandle: "missing" }),
+    })
+
+    const response = await handleEmailApiRequest(apiRequest("/api/v1/conversations/live-conversation-1/reply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subject: "Re: Catalog request",
+        body: "I can share the catalog.",
+        recipients: [{ email: "attacker@example.com", fullName: "Attacker", company: "Forged Co" }],
+      }),
+    }), context, salesActor())
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: { code: "conversation_recipient_missing", message: "该会话没有可用邮箱" },
+    })
+    expect(sendMail).not.toHaveBeenCalled()
+  })
+
+  it("does not let forged recipients change the server-derived reply idempotency key", async () => {
+    const repository = createInMemoryEmailRepository()
+    const sent: EmailSendMailInput[] = []
+    const context = createEmailServerContext({
+      repository,
+      transportFactory: () => ({
+        async verify() {},
+        async sendMail(message) { sent.push(message); return { messageId: "reply-message-1" } },
+      }),
+      conversationRepository: replyRepository(emailConversation()),
+    })
+    await connectAccount(context)
+    const requestFor = (email: string) => apiRequest("/api/v1/conversations/live-conversation-1/reply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subject: "Re: Catalog request",
+        body: "I can share the catalog.",
+        recipients: [{ email, fullName: "Forged", company: "Forged Co" }],
+      }),
+    })
+
+    const first = await handleEmailApiRequest(requestFor("attacker-a@example.com"), context, salesActor())
+    const second = await handleEmailApiRequest(requestFor("attacker-b@example.com"), context, salesActor())
+
+    expect(first.status).toBe(200)
+    expect(await second.json()).toMatchObject({ ok: true, summary: { duplicate: true } })
+    expect(sent).toEqual([expect.objectContaining({ to: "postmaster@szyqai.com" })])
   })
 
   it("keeps email attachment replies synchronous and idempotent on the stored account", async () => {
@@ -995,6 +1051,7 @@ function replyRepository(
 function emailConversation() {
   return {
     id: "live-conversation-1",
+    leadId: "lead-1",
     channel: "email" as const,
     status: "open",
     channelAccountId: "account-1",
