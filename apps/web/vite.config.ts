@@ -10,7 +10,8 @@ import { createBuyerIntelligenceRuntime } from "./src/server/buyer-intelligence-
 import { createCampaignRuntime, isCampaignApiPath } from "./src/server/campaign-runtime"
 import { createCrmRuntime, isCrmRuntimePath } from "./src/server/crm/crm-runtime"
 import { createEmailRuntime, isEmailApiPath, type EmailRuntime, type EmailRuntimeEnv } from "./src/server/email-runtime"
-import { createEmailServerContext, sendCampaignEmail } from "./src/server/email-api"
+import { createEmailServerContext, sendCampaignEmail, type EmailServerContext } from "./src/server/email-api"
+import { resolveEmailCredentialKey } from "./src/server/email-service"
 import { createPrismaInboundEmailRepository } from "./src/server/inbound-email-prisma-repository"
 import { createPrismaEmailRepository } from "./src/server/email-prisma-repository"
 import { configuredWebDatabaseUrlFromEnvironment, createPrismaClient } from "./src/server/db"
@@ -117,7 +118,7 @@ export class RequestBodyTooLargeError extends Error {
 }
 
 // https://vite.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   const env = { ...loadEnv(mode, REPO_ROOT, ""), ...process.env }
   const authProxy = createAuthProxyConfig(env)
 
@@ -125,7 +126,7 @@ export default defineConfig(({ mode }) => {
     // 相对 base + 单文件内联：预览/下载场景在任意子路径（甚至无末尾斜杠）下都能加载，
     // JS/CSS 全部内联进 index.html，彻底消除静态资源 404 白屏风险。
     base: './',
-    plugins: [inspectAttr(), react(), viteSingleFile(), buyerIntelligenceApiPlugin(env, mode)],
+    plugins: [inspectAttr(), react(), viteSingleFile(), buyerIntelligenceApiPlugin(env, mode, command)],
     server: {
       host: '127.0.0.1',
       port: 3344,
@@ -216,7 +217,11 @@ export function mediaStorageDirFromEnvironment(
   return env.AIVO_MEDIA_STORAGE_DIR?.trim() || undefined
 }
 
-function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mode: string): Plugin {
+function buyerIntelligenceApiPlugin(
+  env: Record<string, string | undefined>,
+  mode: string,
+  command: "serve" | "build" = "serve",
+): Plugin {
   const buyerIntelligenceRuntime = createBuyerIntelligenceRuntime({
     env,
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
@@ -294,20 +299,37 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
   // Give the campaign approve flow the SAME SMTP send path the email runtime uses
   // (shared prisma email repository + nodemailer transport + idempotency/logging).
   // No SMTP is re-implemented here — sendCampaignEmail wraps email-api's executeSend.
-  const campaignEmailContext = createEmailServerContext({
-    env: {
-      EMAIL_CREDENTIAL_KEY: emailEnv.EMAIL_CREDENTIAL_KEY,
-      NODE_ENV: emailEnv.NODE_ENV,
-      APP_ENV: emailEnv.APP_ENV,
-    },
-    repository: createPrismaEmailRepository(webPrismaClient),
-  })
+  // Built lazily: `vite build` loads this config with mode=production on the CI runner,
+  // which has no EMAIL_CREDENTIAL_KEY; the production fail-closed check must run at
+  // server start (see assertEmailCredentialKeyOnStartup), not at config load.
+  let campaignEmailContext: EmailServerContext | undefined
+  const campaignEmailContextEnv = {
+    EMAIL_CREDENTIAL_KEY: emailEnv.EMAIL_CREDENTIAL_KEY,
+    NODE_ENV: emailEnv.NODE_ENV,
+    APP_ENV: emailEnv.APP_ENV,
+  }
+  const getCampaignEmailContext = (): EmailServerContext => {
+    if (campaignEmailContext) return campaignEmailContext
+    campaignEmailContext = createEmailServerContext({
+      env: campaignEmailContextEnv,
+      repository: createPrismaEmailRepository(webPrismaClient),
+    })
+    return campaignEmailContext
+  }
+  const assertEmailCredentialKeyOnStartup = () => {
+    if (emailEnv.NODE_ENV === "production" || emailEnv.APP_ENV === "production") {
+      resolveEmailCredentialKey(emailEnv.EMAIL_CREDENTIAL_KEY, campaignEmailContextEnv)
+    }
+  }
+  // Dev/preview servers (the production Web runtime is `vite preview`) fail closed at
+  // config load; `vite build` only emits static assets and never needs the key.
+  if (command === "serve") assertEmailCredentialKeyOnStartup()
   const campaignRuntime = createCampaignRuntime({
     env,
     prisma: webPrismaClient,
     actorResolver: createRuntimeActorResolver(env, mode),
     emailSender: async (input) => {
-      const result = await sendCampaignEmail(campaignEmailContext, {
+      const result = await sendCampaignEmail(getCampaignEmailContext(), {
         tenantId: input.tenantId,
         campaignId: input.campaignId,
         recipient: {
@@ -495,6 +517,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
   return {
     name: "aivoya-buyer-intelligence-api",
     configureServer(server) {
+      assertEmailCredentialKeyOnStartup()
       const desktopSyncPoll = startDesktopLeadSyncPoll(desktopSyncEnv, (message) => server.config.logger.info(message))
       server.httpServer?.once("close", () => {
         if (emailRuntimeStarted) void emailRuntime?.stop()
@@ -504,6 +527,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
       server.middlewares.use(middleware)
     },
     configurePreviewServer(server) {
+      assertEmailCredentialKeyOnStartup()
       const desktopSyncPoll = startDesktopLeadSyncPoll(desktopSyncEnv, (message) => server.config.logger.info(message))
       server.httpServer?.once("close", () => {
         if (emailRuntimeStarted) void emailRuntime?.stop()
