@@ -1,0 +1,19 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Feed | LinkedIn</title>
+<style>body{margin:0;font:14px -apple-system,sans-serif;background:#f4f2ee;color:#000000e6}.global-nav{display:flex;gap:16px;align-items:center;height:52px;padding:0 24px;background:#fff}.global-nav input{width:220px;padding:7px 10px;border:1px solid #00000040;border-radius:4px}.synthetic{max-width:720px;margin:18px auto;padding:12px 16px;background:#fff4df;border:1px solid #ecd3a8;border-radius:6px;color:#79500f}</style></head><body>
+<nav class="global-nav">
+  <a href="https://www.linkedin.com/feed/">Home</a>
+  <div role="search"><input aria-label="Search" placeholder="Search"></div>
+  <a href="https://www.linkedin.com/mynetwork/">My Network</a>
+  <a href="https://www.linkedin.com/messaging/">Messaging</a>
+  <a data-test-global-nav-link="me" href="https://www.linkedin.com/in/ming-sir/">Me</a>
+</nav>
+<main><p class="synthetic">本地合成页面，用于验证搜索算子链。不是真实 LinkedIn。</p></main>
+<script>
+  const globalSearch = document.querySelector('[role="search"] input');
+  globalSearch.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    location.assign('/search.html?keywords=' + encodeURIComponent(globalSearch.value));
+  });
+</script>
+<script src="./_shared.js"></script>
+</body></html>

@@ -15,10 +15,9 @@
     },
     {
       "matches": ["https://www.linkedin.com/*"],
-      "js": ["content-auth.js", "collector-content.js", "linkedin-content.js", "panel.bundle.js"],
+      "js": ["content-auth.js", "collector-content.js", "search-content.js", "linkedin-content.js", "panel.bundle.js"],
       "run_at": "document_idle"
     }
   ],
   "action": { "default_title": "Aivoya 本地桥接" }
 }
-

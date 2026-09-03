@@ -18,6 +18,7 @@ li{list-style:none}
 </style></head><body>
 <nav class="global-nav">
   <a href="https://www.linkedin.com/feed/">Home</a>
+  <div role="search"><input aria-label="Search" placeholder="Search"></div>
   <a href="https://www.linkedin.com/mynetwork/">My Network</a>
   <a href="https://www.linkedin.com/messaging/">Messaging</a>
   <a data-test-global-nav-link="me" href="https://www.linkedin.com/in/ming-sir/">Me</a>
@@ -25,6 +26,18 @@ li{list-style:none}
 <p class="synthetic">本地合成页面，用于验证采集链路。不是真实 LinkedIn，页面上所有人物均为虚构。</p>
 <div class="shell">
 <main>
+  <section aria-label="Search filters" class="card synthetic-search-controls">
+    <div role="radiogroup" aria-label="Search type">
+      <button type="button" role="radio" aria-checked="false">People</button>
+      <button type="button" role="radio" aria-checked="false">Jobs</button>
+      <button type="button" role="radio" aria-checked="false">Posts</button>
+    </div>
+    <button type="button" aria-label="Locations filter" aria-expanded="false">Locations</button>
+    <div role="dialog" aria-label="Locations filter" hidden>
+      <label><span>Add a location</span><input placeholder="Add a location" aria-label="Add a location"></label>
+      <div role="listbox" aria-label="Location suggestions"></div>
+    </div>
+  </section>
   <div class="card" style="padding:0">
     <ul>
       <li class="entity-result">
@@ -75,5 +88,43 @@ li{list-style:none}
   </div>
 </aside>
 </div>
+<script>
+  const people = [...document.querySelectorAll('[role="radio"]')].find((node) => node.textContent.trim() === 'People');
+  for (const radio of document.querySelectorAll('[role="radio"]')) {
+    radio.addEventListener('click', () => {
+      for (const item of document.querySelectorAll('[role="radio"]')) item.setAttribute('aria-checked', item === radio ? 'true' : 'false');
+    });
+  }
+  const locationsButton = document.querySelector('button[aria-label="Locations filter"]');
+  const locationDialog = document.querySelector('[role="dialog"][aria-label="Locations filter"]');
+  const locationInput = locationDialog.querySelector('input[placeholder="Add a location"]');
+  const suggestionList = locationDialog.querySelector('[role="listbox"]');
+  locationsButton.addEventListener('click', () => {
+    locationsButton.setAttribute('aria-expanded', 'true');
+    locationDialog.hidden = false;
+  });
+  locationInput.addEventListener('input', () => {
+    suggestionList.replaceChildren();
+    const query = locationInput.value.trim().toLocaleLowerCase();
+    const values = query === 'chicago'
+      ? ['Chicago, Illinois, United States', 'Chicago Metropolitan Area']
+      : query === 'hamburg' ? ['Hamburg, Germany'] : [];
+    for (const value of values) {
+      const option = document.createElement('div');
+      option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', 'false');
+      option.textContent = value;
+      option.addEventListener('click', () => {
+        for (const item of suggestionList.querySelectorAll('[role="option"]')) item.setAttribute('aria-selected', item === option ? 'true' : 'false');
+        const selected = document.createElement('div');
+        selected.setAttribute('role', 'status');
+        selected.setAttribute('aria-label', `Selected location: ${value}`);
+        selected.textContent = value;
+        suggestionList.append(selected);
+      });
+      suggestionList.append(option);
+    }
+  });
+</script>
 <script src="./_shared.js"></script>
 </body></html>
