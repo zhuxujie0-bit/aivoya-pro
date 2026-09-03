@@ -20,6 +20,7 @@ interface AssetPreviewDrawerProps {
   onArchive?: (asset: ContentAsset) => void
   onRestore?: (asset: ContentAsset) => void
   assetClient?: Pick<ReturnType<typeof createAssetClient>, 'getAssetDownload'>
+  onDownload?: (asset: ContentAsset) => void
   productNames?: Readonly<Record<string, string>>
 }
 
@@ -29,6 +30,7 @@ export function AssetPreviewDrawer({
   onArchive,
   onRestore,
   assetClient: injectedClient,
+  onDownload,
   productNames = {},
 }: AssetPreviewDrawerProps) {
   const ownClient = useMemo(() => createAssetClient(), [])
@@ -100,7 +102,7 @@ export function AssetPreviewDrawer({
 
             <div className="sticky bottom-0 flex items-center gap-2 border-t border-sand-200 bg-white px-6 py-4">
               {visibleDownload.status === 'ready' && (
-                <a href={visibleDownload.signed.url} target="_blank" rel="noreferrer" className="inline-flex h-9 items-center rounded-md border border-sand-300 px-3 text-body-sm text-pine-700">
+                <a href={visibleDownload.signed.url} target="_blank" rel="noreferrer" onClick={() => onDownload?.(asset)} className="inline-flex h-9 items-center rounded-md border border-sand-300 px-3 text-body-sm text-pine-700">
                   <Download size={14} className="mr-1.5" />下载文件
                 </a>
               )}

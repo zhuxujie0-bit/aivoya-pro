@@ -464,13 +464,34 @@ export class AssetStore {
         assetId: asset.id,
         versionNumber: asset.currentVersionNumber,
       } },
-      include: { generationRecord: { select: { responseSnapshot: true } } },
+      include: {
+        generationRecord: {
+          select: {
+            responseSnapshot: true,
+            backgroundJob: {
+              select: {
+                contentAssetWorkflowRun: {
+                  select: {
+                    artifacts: {
+                      where: { kind: 'GENERATED_IMAGE' },
+                      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                      take: 1,
+                      select: { id: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
     })
     if (!currentVersion) throw new AssetStoreError('ASSET_INVALID')
     return {
       ...asset,
       currentVersion: {
         ...currentVersion,
+        generatedImageArtifactId: currentVersion.generationRecord?.backgroundJob.contentAssetWorkflowRun?.artifacts[0]?.id ?? null,
         generationTruth: deriveAssetGenerationTruth(currentVersion.generationRecord?.responseSnapshot),
       },
     }
@@ -685,12 +706,33 @@ export class AssetStore {
       },
       orderBy: [{ versionNumber: 'desc' }, { id: 'desc' }],
       take: input.limit + 1,
-      include: { generationRecord: { select: { responseSnapshot: true } } },
+      include: {
+        generationRecord: {
+          select: {
+            responseSnapshot: true,
+            backgroundJob: {
+              select: {
+                contentAssetWorkflowRun: {
+                  select: {
+                    artifacts: {
+                      where: { kind: 'GENERATED_IMAGE' },
+                      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                      take: 1,
+                      select: { id: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
     })
     const hasMore = rows.length > input.limit
     const selected = hasMore ? rows.slice(0, input.limit) : rows
     const items = selected.map((version) => ({
       ...version,
+      generatedImageArtifactId: version.generationRecord?.backgroundJob.contentAssetWorkflowRun?.artifacts[0]?.id ?? null,
       generationTruth: deriveAssetGenerationTruth(version.generationRecord?.responseSnapshot),
     }))
     const last = items.at(-1)

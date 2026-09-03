@@ -80,6 +80,7 @@ export type AivoInternalSubmitInput = Readonly<{
   n: 1
   outputFormat: 'png'
   references: ContentAssetImageGenerationRequest['references']
+  angles?: ContentAssetImageGenerationRequest['angles']
 }>
 
 export interface AivoInternalImageClient {
@@ -125,6 +126,7 @@ export function createAivoInternalImageGenerationPort(options: Readonly<{
           n: 1,
           outputFormat: 'png',
           references: input.request.references,
+          ...(input.request.angles?.length ? { angles: input.request.angles } : {}),
         })
       } catch (error) {
         if (error instanceof AivoInternalTerminalError) throw error

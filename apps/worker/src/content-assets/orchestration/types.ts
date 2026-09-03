@@ -103,11 +103,18 @@ export type ContentAssetImageGenerationRequest = Readonly<{
     sha256: string
     bytes: Uint8Array
   }>[]
+  /**
+   * Additional viewing angles to generate beyond the hero image, each anchored to the same
+   * reference images. A failed angle is skipped (the hero image alone still succeeds the stage);
+   * the angles are part of the request fingerprint, so changing them re-generates.
+   */
+  angles?: readonly Readonly<{ key: string, prompt: string }>[]
 }>
 
 export type PersistedGeneratedImage = Readonly<{
   bytes: Uint8Array
   mimeType: 'image/png'
+  extraImages?: readonly Readonly<{ angleKey: string, bytes: Uint8Array, mimeType: 'image/png' }>[]
 }>
 
 export interface ContentAssetImageGenerationPort

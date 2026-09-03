@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { Readable } from 'node:stream'
 import type { NodeConfig } from '@aivoya/config'
 import {
   CONTENT_ASSET_WORKFLOW_CHECKPOINT_STEPS,
@@ -31,7 +33,7 @@ const inputFingerprint = 'b'.repeat(64)
 const parseJobId = 'abababab-abab-4bab-8bab-abababababab'
 const evidenceAssetSha256 = '1'.repeat(64)
 
-function config(): NodeConfig {
+function config(aivoProvider: 'mock' | 'live' = 'live'): NodeConfig {
   return {
     reliability: {
       outboxBatchSize: 10,
@@ -43,10 +45,21 @@ function config(): NodeConfig {
     storage: {
       bucket: 'test',
       endpoint: 'http://127.0.0.1:9000',
+      publicEndpoint: 'https://media.example.com',
       region: 'us-east-1',
       accessKeyId: 'test',
       secretAccessKey: 'test',
       forcePathStyle: true,
+    },
+    aivoMedia: {
+      provider: aivoProvider,
+      baseUrl: 'https://aivo.example.com',
+      serviceToken: 'test-aivo-token',
+      publicInputHosts: ['media.example.com'],
+      publicOutputHosts: ['videos.example.com'],
+      pollIntervalMs: 3_000,
+      maxPollAttempts: 600,
+      maxDownloadBytes: 262_144_000,
     },
   } as NodeConfig
 }
@@ -116,6 +129,7 @@ function tx(overrides: Readonly<{
     },
     generationInput: { createMany: vi.fn(async () => ({ count: 1 })) },
     backgroundJob: {
+      findFirst: vi.fn(async () => null),
       findUnique: vi.fn(async () => null),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
         id: data.id,
@@ -137,8 +151,11 @@ function tx(overrides: Readonly<{
 
 type Tx = ReturnType<typeof tx>
 
-function subject(headObject = vi.fn(async () => ({ ContentType: 'image/jpeg', ContentLength: 3 }))) {
-  const workflow = new ProductionContentAssetWorkflow(config())
+function subject(
+  headObject = vi.fn(async () => ({ ContentType: 'image/jpeg', ContentLength: 3 })),
+  aivoProvider: 'mock' | 'live' = 'live',
+) {
+  const workflow = new ProductionContentAssetWorkflow(config(aivoProvider))
   const createOrReplay = vi.fn(async (_tx: unknown, input: {
     sourceUploadIds: readonly string[]
     evidenceAssets?: readonly { assetSha256: string }[]
@@ -198,6 +215,78 @@ function subject(headObject = vi.fn(async () => ({ ContentType: 'image/jpeg', Co
 
 describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER) is unaffected', () => {
   beforeEach(() => { state.tx = tx() })
+
+  it('reads a tenant-owned locale poster only from the persisted result object key', async () => {
+    const bytes = Buffer.from([137, 80, 78, 71])
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    const posterObjectKey = `content-assets/${tenantId}/${jobId}/poster-image:zh-CN`
+    const workflowResult = {
+      manifestArtifactId: '10101010-1010-4010-8010-101010101010',
+      manifestFingerprint: '1'.repeat(64),
+      generatedImageArtifactId: '20202020-2020-4020-8020-202020202020',
+      pdfArtifacts: [
+        {
+          locale: 'zh-CN' as const,
+          artifactId: '30303030-3030-4030-8030-303030303030',
+          contentFingerprint: '2'.repeat(64),
+        },
+        {
+          locale: 'en-US' as const,
+          artifactId: '40404040-4040-4040-8040-404040404040',
+          contentFingerprint: '3'.repeat(64),
+        },
+      ],
+      posterArtifacts: [
+        {
+          locale: 'zh-CN' as const,
+          objectKey: posterObjectKey,
+          sha256,
+          byteSize: String(bytes.byteLength),
+          mimeType: 'image/png' as const,
+          filename: 'poster-zh-CN.png',
+        },
+        {
+          locale: 'en-US' as const,
+          objectKey: `content-assets/${tenantId}/${jobId}/poster-image:en-US`,
+          sha256: '4'.repeat(64),
+          byteSize: '5',
+          mimeType: 'image/png' as const,
+          filename: 'poster-en-US.png',
+        },
+      ],
+    }
+    const currentTx = tx()
+    currentTx.backgroundJob.findFirst = vi.fn(async ({ where }: {
+      where: { tenantId: string; id: string; type: string }
+    }) => where.tenantId === tenantId ? { result: workflowResult } : null)
+    state.tx = currentTx
+    const getObject = vi.fn(async () => ({ Body: Readable.from([bytes]) }))
+    const { workflow } = subject(getObject)
+
+    const poster = await workflow.getPoster(
+      { tenantId, actorId, requestId: jobId },
+      jobId,
+      'zh-CN',
+      new AbortController().signal,
+    )
+    const chunks: Buffer[] = []
+    for await (const chunk of poster.stream) chunks.push(Buffer.from(chunk))
+
+    expect(Buffer.concat(chunks)).toEqual(bytes)
+    expect(poster).toMatchObject({
+      locale: 'zh-CN', filename: 'poster-zh-CN.png', byteSize: '4', mimeType: 'image/png',
+    })
+    expect(getObject).toHaveBeenCalledWith(
+      expect.objectContaining({ input: { Bucket: 'test', Key: posterObjectKey } }),
+      expect.objectContaining({ abortSignal: expect.any(AbortSignal) }),
+    )
+    await expect(workflow.getPoster(
+      { tenantId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', actorId, requestId: jobId },
+      jobId,
+      'zh-CN',
+      new AbortController().signal,
+    )).rejects.toMatchObject({ code: 'CONTENT_ASSET_POSTER_NOT_FOUND', status: 404 })
+  })
 
   it('resolves every current PARSED non-deleted product file in stable order and freezes more than eight sources', async () => {
     state.tx = tx({ files: manyProductFileRows, evidence: manyEvidenceRows })
@@ -469,6 +558,28 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
 describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR / DIGITAL_HUMAN)', () => {
   beforeEach(() => { state.tx = tx() })
 
+  it('rejects DIGITAL_HUMAN with its specific missing configuration code before enqueue', async () => {
+    const workflow = new ProductionContentAssetWorkflow({
+      ...config(),
+      digitalHumanAvailability: {
+        ready: false,
+        errorCode: 'DIGITAL_HUMAN_CDN_HOST_ALLOWLIST_NOT_CONFIGURED',
+      },
+    })
+
+    await expect(workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      sourceFileIds: [pdfFileId],
+      generationType: 'DIGITAL_HUMAN',
+    }, {
+      idempotencyKey: 'digital-human-missing-cdn',
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({
+      code: 'DIGITAL_HUMAN_CDN_HOST_ALLOWLIST_NOT_CONFIGURED',
+      status: 400,
+    })
+  })
+
   it('keeps an automatically sourced fixed type on the dedicated fixed-generation path', async () => {
     state.tx = tx({ files: [...productFileRows, {
       id: '14141414-1414-4414-8414-141414141414',
@@ -659,7 +770,21 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
     }, {
       idempotencyKey: 'factory-tour-insufficient-images',
       signal: new AbortController().signal,
-    })).rejects.toMatchObject({ code: 'CONTENT_ASSET_FACTORY_TOUR_IMAGES_REQUIRED', status: 400 })
+    })).rejects.toMatchObject({ code: 'FACTORY_TOUR_IMAGES_REQUIRED', status: 400 })
+    expect(enqueue).not.toHaveBeenCalled()
+  })
+
+  it('rejects FACTORY_TOUR before enqueue when the Aivo provider is intentionally mock/unconfigured', async () => {
+    const { workflow, enqueue } = subject(undefined, 'mock')
+
+    await expect(workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      sourceFileIds: [imageFileId, secondImageFileId],
+      generationType: 'FACTORY_TOUR',
+    }, {
+      idempotencyKey: 'factory-tour-provider-mock',
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: 'FACTORY_TOUR_PROVIDER_NOT_CONFIGURED', status: 503 })
     expect(enqueue).not.toHaveBeenCalled()
   })
 

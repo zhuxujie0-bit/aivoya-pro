@@ -40,6 +40,12 @@ export interface ContentAssetArtifact {
   readonly contentPath: string
 }
 
+export interface ContentAssetPosterArtifact {
+  readonly locale: ContentAssetLocale
+  readonly filename: string
+  readonly byteSize: string
+}
+
 export interface ContentAssetJob {
   readonly jobId: string
   readonly status: ContentAssetCanonicalJobStatus
@@ -51,6 +57,7 @@ export interface ContentAssetJob {
     status: ContentAssetCheckpointStatus
   }>[]
   readonly artifacts: readonly ContentAssetArtifact[]
+  readonly posterArtifacts: readonly ContentAssetPosterArtifact[]
   readonly createdAt: string
   readonly updatedAt: string
 }
@@ -76,11 +83,12 @@ export interface ContentAssetWorkflowPort {
     idempotencyKey: string,
     options?: Readonly<{ signal?: AbortSignal }>,
   ): Promise<ContentAssetJob>
-  resumePending(signal?: AbortSignal): Promise<ContentAssetJob | null>
-  hasPendingIntent(): boolean
-  clearPendingIntent(): void
+  resumePending(productId: string, signal?: AbortSignal): Promise<ContentAssetJob | null>
+  hasPendingIntent(productId: string): boolean
+  clearPendingIntent(productId: string): void
   getJob(jobId: string, signal?: AbortSignal): Promise<ContentAssetJob>
   artifactContentUrl(artifactId: string): string
+  posterContentUrl(jobId: string, locale: ContentAssetLocale): string
 }
 
 export class ContentAssetClientError extends Error {
@@ -113,8 +121,24 @@ export function userFacingError(error: unknown): string {
       CONTENT_ASSET_GENERATION_TYPE_NOT_CONNECTED: '该生成类型暂未开通',
       CONTENT_ASSET_WORKFLOW_UNAVAILABLE: '内容资产生成服务暂不可用',
       CONTENT_ASSET_PENDING_SUBMISSION_EXISTS: '存在未完成的上次任务，请选择恢复或放弃后再开始',
+      CONTENT_ASSET_RENDER_FAILED: '生成过程中发生错误，请重试',
+      CONTENT_ASSET_POSTER_NOT_FOUND: '海报文件不存在，请重新生成',
+      VALIDATION_FAILED: '提交信息有误，请刷新后重试',
+      IDEMPOTENCY_KEY_REQUIRED: '任务标识已失效，请重新发起生成',
+      API_RESPONSE_INVALID: '生成服务返回了无效结果，请联系我们',
+      DIGITAL_HUMAN_CONFIG_MISSING: '数字人功能需要额外服务配置，暂未开通',
+      DIGITAL_HUMAN_CONFIG_INVALID: '数字人功能需要额外服务配置，暂未开通',
+      DIGITAL_HUMAN_AVATAR_NOT_ALLOWED: '数字人功能需要额外形象素材配置，暂未开通',
+      DIGITAL_HUMAN_LUNA_NOT_ALLOWED: '数字人功能需要额外模型配置，暂未开通',
+      HEYGEN_AUTHENTICATION_FAILED: '数字人功能需要额外视频服务配置，暂未开通',
+      AIVO_FACTORY_TOUR_NOT_CONFIGURED: '工厂巡礼功能需要额外视频服务配置，暂未开通',
+      AIVO_FACTORY_TOUR_AUTH_INVALID: '工厂巡礼功能需要额外视频服务配置，暂未开通',
+      AIVO_FACTORY_TOUR_PUBLIC_STORAGE_NOT_CONFIGURED: '工厂巡礼功能需要额外素材存储配置，暂未开通',
+      AIVO_FACTORY_TOUR_INPUT_HOST_NOT_ALLOWED: '工厂巡礼功能需要额外素材地址配置，暂未开通',
+      AIVO_FACTORY_TOUR_OUTPUT_HOST_NOT_ALLOWED: '工厂巡礼功能需要额外输出地址配置，暂未开通',
+      AIVO_FACTORY_TOUR_SOURCE_IMAGES_REQUIRED: '工厂巡礼需要额外产品图片素材，请先补充后重试',
     }
-    return messages[error.code] ?? error.message
+    return messages[error.code] ?? `生成失败（错误码 ${error.code}），请联系我们`
   }
   return error instanceof Error ? error.message : '操作失败，请重试'
 }
@@ -128,7 +152,8 @@ interface BrowserPortOptions {
 const generationTypes: readonly ContentAssetGenerationType[] = [
   'PRODUCT_MANUAL', 'POSTER', 'FACTORY_TOUR', 'DIGITAL_HUMAN',
 ]
-const pendingSubmissionStorageKey = 'aivoya.content-asset.pending-submission'
+const legacyPendingSubmissionStorageKey = 'aivoya.content-asset.pending-submission'
+const pendingSubmissionStorageKeyPrefix = `${legacyPendingSubmissionStorageKey}:`
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 
 export function createBrowserContentAssetWorkflowPort(
@@ -158,7 +183,7 @@ export function createBrowserContentAssetWorkflowPort(
       const baseUrl = requireApiBaseUrl()
       const operationKey = idempotencyKey.trim()
       if (!operationKey) throw new ContentAssetClientError('IDEMPOTENCY_KEY_REQUIRED')
-      const pending = readPendingSubmission(storage)
+      const pending = readPendingSubmission(storage, submission.productId)
       if (pending) {
         if (pending.operationKey !== operationKey) {
           throw new ContentAssetClientError('CONTENT_ASSET_PENDING_SUBMISSION_EXISTS')
@@ -178,18 +203,21 @@ export function createBrowserContentAssetWorkflowPort(
       return submitJob(baseUrl, fetchImpl, next, requestOptions.signal)
     },
 
-    async resumePending(signal) {
-      const pending = readPendingSubmission(storage)
+    async resumePending(productId, signal) {
+      validateProductId(productId)
+      const pending = readPendingSubmission(storage, productId)
       if (!pending) return null
       return submitJob(requireApiBaseUrl(), fetchImpl, pending, signal)
     },
 
-    hasPendingIntent() {
-      return readPendingSubmission(storage) !== null
+    hasPendingIntent(productId) {
+      return uuidPattern.test(productId) && readPendingSubmission(storage, productId) !== null
     },
 
-    clearPendingIntent() {
-      storage?.removeItem(pendingSubmissionStorageKey)
+    clearPendingIntent(productId) {
+      if (!uuidPattern.test(productId)) return
+      migrateLegacyPendingSubmission(storage)
+      storage?.removeItem(pendingSubmissionStorageKey(productId))
     },
 
     async getJob(jobId, signal) {
@@ -206,6 +234,11 @@ export function createBrowserContentAssetWorkflowPort(
     artifactContentUrl(artifactId) {
       const baseUrl = requireApiBaseUrl()
       return `${baseUrl}/content-assets/artifacts/${encodeURIComponent(artifactId)}/content`
+    },
+
+    posterContentUrl(jobId, locale) {
+      const baseUrl = requireApiBaseUrl()
+      return `${baseUrl}/content-assets/jobs/${encodeURIComponent(jobId)}/poster/${encodeURIComponent(locale)}`
     },
   }
 }
@@ -241,8 +274,8 @@ function writePendingSubmission(
   storage: BrowserPortOptions['storage'],
   submission: PendingSubmission,
 ): void {
-  storage?.setItem(pendingSubmissionStorageKey, JSON.stringify({
-    version: 2,
+  storage?.setItem(pendingSubmissionStorageKey(submission.productId), JSON.stringify({
+    version: 3,
     operationKey: submission.operationKey,
     productId: submission.productId,
     ...(submission.sourceFileIds ? { sourceFileIds: submission.sourceFileIds } : {}),
@@ -250,35 +283,62 @@ function writePendingSubmission(
   }))
 }
 
-// version 1 entries (the retired upload-based flow, sourceUploadIds) are deliberately
-// dropped here: their ids mean nothing to POST /content-assets/generations.
-function readPendingSubmission(storage: BrowserPortOptions['storage']): PendingSubmission | null {
-  const raw = storage?.getItem(pendingSubmissionStorageKey)
+function readPendingSubmission(
+  storage: BrowserPortOptions['storage'],
+  productId: string,
+): PendingSubmission | null {
+  migrateLegacyPendingSubmission(storage)
+  const key = pendingSubmissionStorageKey(productId)
+  const raw = storage?.getItem(key)
   if (!raw) return null
   try {
-    const value = JSON.parse(raw) as Record<string, unknown>
-    if (value.version !== 2 || typeof value.operationKey !== 'string'
-      || value.operationKey.trim().length < 1 || value.operationKey.length > 255
-      || typeof value.productId !== 'string' || !uuidPattern.test(value.productId)
-      || !isGenerationType(value.generationType)
-      || (value.sourceFileIds !== undefined && !Array.isArray(value.sourceFileIds))
-      || (Array.isArray(value.sourceFileIds) && (value.sourceFileIds.length > 2
-        || value.sourceFileIds.some((id) => typeof id !== 'string' || !uuidPattern.test(id))
-        || new Set(value.sourceFileIds).size !== value.sourceFileIds.length))) {
-      throw new Error('invalid pending submission')
-    }
-    return {
-      operationKey: value.operationKey,
-      productId: value.productId,
-      ...(Array.isArray(value.sourceFileIds) && value.sourceFileIds.length > 0
-        ? { sourceFileIds: value.sourceFileIds as string[] }
-        : {}),
-      generationType: value.generationType,
-    }
+    const pending = parsePendingSubmission(raw, 3)
+    if (pending.productId !== productId) throw new Error('pending product mismatch')
+    return pending
   } catch {
-    storage?.removeItem(pendingSubmissionStorageKey)
+    storage?.removeItem(key)
     return null
   }
+}
+
+function migrateLegacyPendingSubmission(storage: BrowserPortOptions['storage']): void {
+  const raw = storage?.getItem(legacyPendingSubmissionStorageKey)
+  if (!raw) return
+  storage?.removeItem(legacyPendingSubmissionStorageKey)
+  try {
+    // Version 1 entries used retired upload ids and are deliberately discarded.
+    const pending = parsePendingSubmission(raw, 2)
+    const key = pendingSubmissionStorageKey(pending.productId)
+    if (!storage?.getItem(key)) writePendingSubmission(storage, pending)
+  } catch {
+    // Invalid and retired entries are intentionally discarded during migration.
+  }
+}
+
+function parsePendingSubmission(raw: string, version: 2 | 3): PendingSubmission {
+  const value = JSON.parse(raw) as Record<string, unknown>
+  if (value.version !== version || typeof value.operationKey !== 'string'
+    || value.operationKey.trim().length < 1 || value.operationKey.length > 255
+    || typeof value.productId !== 'string' || !uuidPattern.test(value.productId)
+    || !isGenerationType(value.generationType)
+    || (value.sourceFileIds !== undefined && !Array.isArray(value.sourceFileIds))
+    || (Array.isArray(value.sourceFileIds) && (value.sourceFileIds.length > 2
+      || value.sourceFileIds.some((id) => typeof id !== 'string' || !uuidPattern.test(id))
+      || new Set(value.sourceFileIds).size !== value.sourceFileIds.length))) {
+    throw new Error('invalid pending submission')
+  }
+  return {
+    operationKey: value.operationKey,
+    productId: value.productId,
+    ...(Array.isArray(value.sourceFileIds) && value.sourceFileIds.length > 0
+      ? { sourceFileIds: value.sourceFileIds as string[] }
+      : {}),
+    generationType: value.generationType,
+  }
+}
+
+function pendingSubmissionStorageKey(productId: string): string {
+  return `${pendingSubmissionStorageKeyPrefix}${productId}`
 }
 
 export function mapContentAssetJobPresentation(
@@ -311,16 +371,14 @@ async function responseError(response: Response): Promise<ContentAssetClientErro
     ? value as Record<string, unknown>
     : {}
   return new ContentAssetClientError(
-    typeof record.code === 'string' ? record.code : 'HTTP_ERROR',
+    typeof record.code === 'string' ? record.code : `HTTP_${response.status}`,
     typeof record.message === 'string' ? record.message : `HTTP ${response.status}`,
     response.status,
   )
 }
 
 function validateSubmission(submission: ContentAssetGenerationSubmission): void {
-  if (!uuidPattern.test(submission.productId)) {
-    throw new ContentAssetClientError('CONTENT_ASSET_PRODUCT_REQUIRED')
-  }
+  validateProductId(submission.productId)
   if (!isGenerationType(submission.generationType)) {
     throw new ContentAssetClientError('CONTENT_ASSET_GENERATION_TYPE_INVALID')
   }
@@ -332,6 +390,12 @@ function validateSubmission(submission: ContentAssetGenerationSubmission): void 
   }
 }
 
+function validateProductId(productId: string): void {
+  if (!uuidPattern.test(productId)) {
+    throw new ContentAssetClientError('CONTENT_ASSET_PRODUCT_REQUIRED')
+  }
+}
+
 function isGenerationType(value: unknown): value is ContentAssetGenerationType {
   return typeof value === 'string' && (generationTypes as readonly string[]).includes(value)
 }
@@ -339,7 +403,8 @@ function isGenerationType(value: unknown): value is ContentAssetGenerationType {
 function parseContentAssetJob(value: unknown): ContentAssetJob {
   const record = asRecord(value)
   const status = requiredString(record.status)
-  if (!isCanonicalStatus(status) || !Array.isArray(record.artifacts)) {
+  if (!isCanonicalStatus(status) || !Array.isArray(record.artifacts)
+    || (record.posterArtifacts !== undefined && !Array.isArray(record.posterArtifacts))) {
     throw new ContentAssetClientError('API_RESPONSE_INVALID')
   }
   return {
@@ -350,8 +415,25 @@ function parseContentAssetJob(value: unknown): ContentAssetJob {
     errorCode: record.errorCode === null ? null : requiredString(record.errorCode),
     checkpoints: parseCheckpoints(record.checkpoints),
     artifacts: record.artifacts.map(parseArtifact),
+    posterArtifacts: Array.isArray(record.posterArtifacts)
+      ? record.posterArtifacts.map(parsePosterArtifact)
+      : [],
     createdAt: requiredString(record.createdAt),
     updatedAt: requiredString(record.updatedAt),
+  }
+}
+
+function parsePosterArtifact(value: unknown): ContentAssetPosterArtifact {
+  const record = asRecord(value)
+  const locale = requiredString(record.locale)
+  const byteSize = requiredString(record.byteSize)
+  if ((locale !== 'zh-CN' && locale !== 'en-US') || !/^[1-9]\d*$/u.test(byteSize)) {
+    throw new ContentAssetClientError('API_RESPONSE_INVALID')
+  }
+  return {
+    locale,
+    filename: requiredString(record.filename),
+    byteSize,
   }
 }
 

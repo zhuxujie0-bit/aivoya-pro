@@ -497,7 +497,18 @@ export function createContentAssetImageGenerationPort(
     async submit(input) {
       try {
         const bytes = await requestOpenAiImageEditPng(imageConfig, input.prompt, input.references)
-        return { status: 'SUCCEEDED', output: { bytes } }
+        // Extra viewing angles ride the same paid submission: each is anchored to the same
+        // reference images. A failed angle is logged and skipped — the hero image alone still
+        // succeeds the stage, so one flaky angle call never kills an otherwise complete run.
+        const extra: { angleKey: string; bytes: Uint8Array }[] = []
+        for (const angle of input.angles ?? []) {
+          try {
+            extra.push({ angleKey: angle.key, bytes: await requestOpenAiImageEditPng(imageConfig, angle.prompt, input.references) })
+          } catch (error) {
+            console.error('[ca-ai] image angle', angle.key, 'SKIPPED', (error as Error)?.message)
+          }
+        }
+        return { status: 'SUCCEEDED', output: { bytes, extra } }
       } catch (error) {
         console.error('[ca-ai] image', imageConfig.model, 'FAILED', (error as Error)?.message)
         // A failed live call must fail the stage, never substitute a reference image or a blank
@@ -510,12 +521,20 @@ export function createContentAssetImageGenerationPort(
     async recover() { return { status: 'NOT_FOUND_SAFE_TO_SUBMIT' } },
     async poll() { return { status: 'FAILED', errorCode: 'AIVO_POLL_UNSUPPORTED' } },
     async materialize(input) {
-      const output = input.output as { bytes?: Uint8Array }
+      const output = input.output as { bytes?: Uint8Array; extra?: { angleKey?: string; bytes?: Uint8Array }[] }
       // No beige-square or reference-image fallback: invalid output fails the stage.
       if (!output.bytes || !isPng(output.bytes)) {
         throw new AivoInternalTerminalError('AIVO_INTERNAL_IMAGE_OUTPUT_INVALID')
       }
-      return { bytes: output.bytes, mimeType: 'image/png' }
+      const extraImages = (output.extra ?? []).flatMap((candidate) =>
+        candidate.angleKey && candidate.bytes && isPng(candidate.bytes)
+          ? [{ angleKey: candidate.angleKey, bytes: candidate.bytes, mimeType: 'image/png' as const }]
+          : [])
+      return {
+        bytes: output.bytes,
+        mimeType: 'image/png',
+        ...(extraImages.length ? { extraImages } : {}),
+      }
     },
   }
   return createAivoInternalImageGenerationPort({

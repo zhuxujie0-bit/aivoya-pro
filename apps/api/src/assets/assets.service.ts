@@ -264,6 +264,7 @@ export class AssetsService {
       width: version.width,
       height: version.height,
       generationRecordId: version.generationRecordId,
+      generatedImageArtifactId: version.generatedImageArtifactId ?? null,
       generationTruth: version.generationTruth,
       createdAt: version.createdAt.toISOString(),
     })

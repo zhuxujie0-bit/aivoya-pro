@@ -69,6 +69,24 @@ describe('content asset routes in the real AppModule guard chain', () => {
       .send(body)
       .expect(201)
   })
+
+  it('returns a specific 400 code before enqueue when DIGITAL_HUMAN configuration is missing', async () => {
+    await request(app.getHttpServer())
+      .post('/api/v1/content-assets/generations')
+      .set('Cookie', 'aivoya_session=content-session')
+      .set('Idempotency-Key', 'digital-human-config-preflight')
+      .send({
+        productId: '55555555-5555-4555-8555-555555555555',
+        sourceFileIds: ['66666666-6666-4666-8666-666666666666'],
+        generationType: 'DIGITAL_HUMAN',
+      })
+      .expect(400)
+      .expect(({ body }) => {
+        if (body.code !== 'DIGITAL_HUMAN_LLM_NOT_CONFIGURED') {
+          throw new Error(`unexpected error code: ${String(body.code)}`)
+        }
+      })
+  })
 })
 
 function config(): NodeConfig {

@@ -42,7 +42,7 @@ function artifact(
   return {
     artifactId: randomUUID(),
     jobId,
-    artifactKey: `${kind.toLowerCase()}:${locale ?? 'global'}`,
+    artifactKey: kind === 'GENERATED_IMAGE' ? 'generated-image' : `${kind.toLowerCase()}:${locale ?? 'global'}`,
     kind,
     locale,
     checkpointStep: kind === 'GENERATED_IMAGE'

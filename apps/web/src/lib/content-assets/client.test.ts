@@ -9,6 +9,7 @@ import {
 } from './client'
 
 const productId = '11111111-1111-4111-8111-111111111111'
+const otherProductId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const fileId = '33333333-3333-4333-8333-333333333333'
 const secondFileId = '44444444-4444-4444-8444-444444444444'
 const jobId = '22222222-2222-4222-8222-222222222222'
@@ -27,6 +28,35 @@ describe('browser content asset workflow port', () => {
       .toBe('该产品还没有可用的产品图片，请先上传含图片的资料')
   })
 
+  it('maps fixed-generation configuration codes and hides unknown raw API messages', () => {
+    expect(userFacingError(new ContentAssetClientError('DIGITAL_HUMAN_CONFIG_MISSING')))
+      .toBe('数字人功能需要额外服务配置，暂未开通')
+    expect(userFacingError(new ContentAssetClientError('AIVO_FACTORY_TOUR_PUBLIC_STORAGE_NOT_CONFIGURED')))
+      .toBe('工厂巡礼功能需要额外素材存储配置，暂未开通')
+    expect(userFacingError(new ContentAssetClientError('UNEXPECTED_PROVIDER_CODE', 'HTTP 400')))
+      .toBe('生成失败（错误码 UNEXPECTED_PROVIDER_CODE），请联系我们')
+  })
+
+  it('parses an API error body code before choosing user-facing copy', async () => {
+    const fetchImpl = vi.fn(async () => json({
+      code: 'DIGITAL_HUMAN_CONFIG_MISSING',
+      message: 'HTTP 400',
+    }, 400))
+    const port = createBrowserContentAssetWorkflowPort({
+      apiBaseUrl,
+      fetchImpl,
+      storage: new MemoryStorage(),
+    })
+
+    const error = await port.start({
+      productId,
+      generationType: 'DIGITAL_HUMAN',
+    }, 'digital-human-config').catch((caught: unknown) => caught)
+
+    expect(error).toMatchObject({ code: 'DIGITAL_HUMAN_CONFIG_MISSING', status: 400 })
+    expect(userFacingError(error)).toBe('数字人功能需要额外服务配置，暂未开通')
+  })
+
   it.each([
     { productId, generationType: 'PRODUCT_MANUAL' as const },
     { productId, sourceFileIds: [], generationType: 'PRODUCT_MANUAL' as const },
@@ -41,7 +71,7 @@ describe('browser content asset workflow port', () => {
     const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
 
     await expect(port.start(automaticSubmission, 'automatic-operation')).rejects.toThrow('response lost')
-    await expect(port.resumePending()).resolves.toMatchObject({ jobId, status: 'ACCEPTED' })
+    await expect(port.resumePending(productId)).resolves.toMatchObject({ jobId, status: 'ACCEPTED' })
 
     const expected = JSON.stringify({ productId, generationType: 'PRODUCT_MANUAL' })
     expect(bodies).toEqual([expected, expected])
@@ -125,6 +155,9 @@ describe('browser content asset workflow port', () => {
     expect(port.artifactContentUrl('70000000-0000-4000-8000-000000000003')).toBe(
       `${apiBaseUrl}/content-assets/artifacts/70000000-0000-4000-8000-000000000003/content`,
     )
+    expect(port.posterContentUrl(jobId, 'zh-CN')).toBe(
+      `${apiBaseUrl}/content-assets/jobs/${jobId}/poster/zh-CN`,
+    )
   })
 
   it('persists the submission before the POST and replays it byte-identical after a lost response', async () => {
@@ -148,11 +181,14 @@ describe('browser content asset workflow port', () => {
 
     await expect(firstPort.start(submission, 'recoverable-operation'))
       .rejects.toThrow('connection reset after server commit')
-    expect(storage.getItem('aivoya.content-asset.pending-submission')).toContain(productId)
-    expect(firstPort.hasPendingIntent()).toBe(true)
+    const productPendingKey = `aivoya.content-asset.pending-submission:${productId}`
+    expect(storage.getItem(productPendingKey)).toContain(productId)
+    expect(firstPort.hasPendingIntent(productId)).toBe(true)
+    expect(firstPort.hasPendingIntent(otherProductId)).toBe(false)
 
     const restoredPort = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
-    await expect(restoredPort.resumePending()).resolves.toMatchObject({ jobId, status: 'ACCEPTED' })
+    await expect(restoredPort.resumePending(otherProductId)).resolves.toBeNull()
+    await expect(restoredPort.resumePending(productId)).resolves.toMatchObject({ jobId, status: 'ACCEPTED' })
     expect(generationPosts).toBe(2)
     const expectedBody = JSON.stringify({
       productId,
@@ -164,9 +200,30 @@ describe('browser content asset workflow port', () => {
       { key: 'recoverable-operation', body: expectedBody },
     ])
 
-    restoredPort.clearPendingIntent()
+    restoredPort.clearPendingIntent(productId)
+    expect(storage.getItem(productPendingKey)).toBeNull()
+    expect(restoredPort.hasPendingIntent(productId)).toBe(false)
+  })
+
+  it('migrates a valid legacy pending submission to its own product key without surfacing it for another product', async () => {
+    const storage = new MemoryStorage()
+    storage.setItem('aivoya.content-asset.pending-submission', JSON.stringify({
+      version: 2,
+      operationKey: 'legacy-operation',
+      productId,
+      sourceFileIds: [fileId],
+      generationType: 'POSTER',
+    }))
+    const fetchImpl = vi.fn(async () => json(job('ACCEPTED'), 202))
+    const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
+
+    await expect(port.resumePending(otherProductId)).resolves.toBeNull()
     expect(storage.getItem('aivoya.content-asset.pending-submission')).toBeNull()
-    expect(restoredPort.hasPendingIntent()).toBe(false)
+    expect(storage.getItem(`aivoya.content-asset.pending-submission:${productId}`)).toContain('legacy-operation')
+    expect(fetchImpl).not.toHaveBeenCalled()
+
+    await expect(port.resumePending(productId)).resolves.toMatchObject({ jobId })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
   it('drops a persisted version-1 upload-based submission instead of replaying it against the new route', async () => {
@@ -180,8 +237,8 @@ describe('browser content asset workflow port', () => {
     const fetchImpl = vi.fn<typeof fetch>()
     const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
 
-    await expect(port.resumePending()).resolves.toBeNull()
-    expect(port.hasPendingIntent()).toBe(false)
+    await expect(port.resumePending(productId)).resolves.toBeNull()
+    expect(port.hasPendingIntent(productId)).toBe(false)
     expect(storage.getItem('aivoya.content-asset.pending-submission')).toBeNull()
     expect(fetchImpl).not.toHaveBeenCalled()
   })
@@ -205,6 +262,10 @@ function job(status: 'ACCEPTED' | 'SUCCEEDED') {
         byteSize: '7',
         contentPath: '/api/v1/content-assets/artifacts/70000000-0000-4000-8000-000000000003/content',
       },
+    ] : [],
+    posterArtifacts: status === 'SUCCEEDED' ? [
+      { locale: 'zh-CN', filename: 'poster-zh-CN.png', byteSize: '100' },
+      { locale: 'en-US', filename: 'poster-en-US.png', byteSize: '101' },
     ] : [],
     createdAt: now,
     updatedAt: now,

@@ -61,6 +61,15 @@ describe('mapCanonicalAsset', () => {
     expect(mapped.updated).toBe('2026-08-28')
   })
 
+  it('maps the generated image artifact to the authenticated content endpoint', () => {
+    const artifactId = '66666666-6666-4666-8666-666666666666'
+    const mapped = mapCanonicalAsset(baseAsset({
+      currentVersion: { ...baseAsset().currentVersion, generatedImageArtifactId: artifactId },
+    }))
+
+    expect(mapped.cover).toBe(`/api/v1/content-assets/artifacts/${artifactId}/content`)
+  })
+
   it('does not label DIGITAL_HUMAN as a demo from kind alone', () => {
     const humanA = mapCanonicalAsset(baseAsset({
       id: '44444444-4444-4444-8444-444444444444',

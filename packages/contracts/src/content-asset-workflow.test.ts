@@ -497,7 +497,7 @@ describe('content asset workflow artifacts and manifest', () => {
       sources: [source(evidence, 'EVIDENCE')],
     })
     const image = create({
-      kind: 'GENERATED_IMAGE', locale: null, checkpointStep: 'IMAGE_GENERATION', artifactKey: 'image',
+      kind: 'GENERATED_IMAGE', locale: null, checkpointStep: 'IMAGE_GENERATION', artifactKey: 'generated-image',
       provenance: modelProvenance,
       sources: [...selected.map((entry) => source(entry, 'INPUT')), source(profile, 'EVIDENCE')],
     })

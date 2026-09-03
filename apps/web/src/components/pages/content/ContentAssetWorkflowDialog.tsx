@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/dialog'
 import { Progress } from '@/components/ui/progress'
 import {
+  ContentAssetClientError,
   createBrowserContentAssetWorkflowPort,
   mapContentAssetJobPresentation,
   type ContentAssetArtifact,
@@ -23,8 +24,10 @@ import { listProductFiles, listProducts, type ProductFileView, type ProductView 
 import { generationTypeOptions } from './content-asset-generation-types'
 import { cn } from '@/lib/utils'
 
-const activeJobStorageKey = 'aivoya.content-asset.active-job'
-const activeOperationStorageKey = 'aivoya.content-asset.active-operation'
+const legacyActiveJobStorageKey = 'aivoya.content-asset.active-job'
+const legacyActiveOperationStorageKey = 'aivoya.content-asset.active-operation'
+const activeJobStorageKeyPrefix = `${legacyActiveJobStorageKey}:`
+const activeOperationStorageKeyPrefix = `${legacyActiveOperationStorageKey}:`
 const defaultPort = createBrowserContentAssetWorkflowPort()
 
 interface ContentAssetWorkflowDialogProps {
@@ -60,6 +63,11 @@ export function ContentAssetWorkflowDialog({
   const mountedRef = useRef(true)
   const presentation = job ? mapContentAssetJobPresentation(job.status) : undefined
   const activeJobId = job?.jobId
+  const failureMessage = presentation === 'FAILED'
+    ? job?.errorCode
+      ? userFacingError(new ContentAssetClientError(job.errorCode))
+      : '生成失败，请重试'
+    : ''
   const parsedFiles = useMemo(
     () => productFiles.filter(({ status }) => status === 'PARSED'),
     [productFiles],
@@ -69,17 +77,38 @@ export function ContentAssetWorkflowDialog({
     mountedRef.current = false
   }, [])
 
+  useEffect(() => {
+    if (!open) return
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = previousOverflow
+    }
+  }, [open])
+
   const wasOpenRef = useRef(false)
   // Re-applies the caller's chosen entry type on every closed->open transition (not just at
   // mount), since the caller may pick a different menu item the next time it opens the dialog.
   useEffect(() => {
     if (open && !wasOpenRef.current) {
-      window.localStorage.removeItem(activeOperationStorageKey)
+      window.localStorage.removeItem(legacyActiveJobStorageKey)
+      window.localStorage.removeItem(legacyActiveOperationStorageKey)
+      const openingProductId = initialProductId ?? productId
+      if (openingProductId) window.localStorage.removeItem(activeOperationStorageKey(openingProductId))
       setGenerationType(initialGenerationType ?? 'PRODUCT_MANUAL')
-      if (initialProductId) setProductId(initialProductId)
+      if (initialProductId) {
+        if (productId && productId !== initialProductId) {
+          restoringRef.current = false
+          setJob(null)
+          setErrorMessage('')
+          setRestored(false)
+          setPendingRecoveryFailed(false)
+        }
+        setProductId(initialProductId)
+      }
     }
     wasOpenRef.current = open
-  }, [open, initialGenerationType, initialProductId])
+  }, [open, initialGenerationType, initialProductId, productId])
 
   // The generation request is anchored on a product and its PARSED files, so opening the
   // dialog loads the product list, and picking a product loads its files.
@@ -144,8 +173,8 @@ export function ContentAssetWorkflowDialog({
   }, [port])
 
   useEffect(() => {
-    if (!open || job || restoringRef.current) return
-    const storedJobId = window.localStorage.getItem(activeJobStorageKey)
+    if (!open || !productId || job || restoringRef.current) return
+    const storedJobId = window.localStorage.getItem(activeJobStorageKey(productId))
     restoringRef.current = true
     const controller = new AbortController()
     if (storedJobId) {
@@ -155,9 +184,13 @@ export function ContentAssetWorkflowDialog({
         restoringRef.current = false
       }
     }
-    void port.resumePending(controller.signal).then((recovered) => {
-      if (controller.signal.aborted || !mountedRef.current || !recovered) return
-      window.localStorage.setItem(activeJobStorageKey, recovered.jobId)
+    void port.resumePending(productId, controller.signal).then((recovered) => {
+      if (controller.signal.aborted || !mountedRef.current) return
+      if (!recovered) {
+        setPendingRecoveryFailed(false)
+        return
+      }
+      window.localStorage.setItem(activeJobStorageKey(productId), recovered.jobId)
       setJob(recovered)
       setRestored(true)
       setErrorMessage('')
@@ -165,7 +198,7 @@ export function ContentAssetWorkflowDialog({
     }).catch((error: unknown) => {
       if (!controller.signal.aborted && mountedRef.current) {
         setErrorMessage(userFacingError(error))
-        setPendingRecoveryFailed(port.hasPendingIntent())
+        setPendingRecoveryFailed(port.hasPendingIntent(productId))
       }
     }).finally(() => {
       if (!controller.signal.aborted) restoringRef.current = false
@@ -174,7 +207,7 @@ export function ContentAssetWorkflowDialog({
       controller.abort()
       restoringRef.current = false
     }
-  }, [job, loadJob, open, port])
+  }, [job, loadJob, open, port, productId])
 
   useEffect(() => {
     if (!open || !activeJobId || (presentation !== 'QUEUED' && presentation !== 'RUNNING')) return
@@ -211,26 +244,28 @@ export function ContentAssetWorkflowDialog({
     setRestored(false)
     setPendingRecoveryFailed(false)
     try {
-      const idempotencyKey = window.localStorage.getItem(activeOperationStorageKey) ?? operationId()
-      window.localStorage.setItem(activeOperationStorageKey, idempotencyKey)
+      const idempotencyKey = window.localStorage.getItem(activeOperationStorageKey(productId)) ?? operationId()
+      window.localStorage.setItem(activeOperationStorageKey(productId), idempotencyKey)
       const created = await port.start(
         { productId, generationType },
         idempotencyKey,
       )
-      window.localStorage.setItem(activeJobStorageKey, created.jobId)
+      window.localStorage.setItem(activeJobStorageKey(productId), created.jobId)
       setJob(created)
     } catch (error) {
       setErrorMessage(userFacingError(error))
-      setPendingRecoveryFailed(port.hasPendingIntent())
+      setPendingRecoveryFailed(port.hasPendingIntent(productId))
     } finally {
       setLoading(false)
     }
   }
 
   const reset = () => {
-    window.localStorage.removeItem(activeJobStorageKey)
-    window.localStorage.removeItem(activeOperationStorageKey)
-    port.clearPendingIntent()
+    if (productId) {
+      window.localStorage.removeItem(activeJobStorageKey(productId))
+      window.localStorage.removeItem(activeOperationStorageKey(productId))
+      port.clearPendingIntent(productId)
+    }
     restoringRef.current = false
     setProductId('')
     setProductFiles([])
@@ -248,8 +283,11 @@ export function ContentAssetWorkflowDialog({
   // both empty — their output is a ContentAsset, not job artifacts — so no PDF is "missing".
   const isBrochureJob = (job?.checkpoints.length ?? 0) > 0
     || outputs.png.length > 0 || outputs.html.length > 0 || outputs.pdf.length > 0
-  const missingPdf = presentation === 'COMPLETED' && isBrochureJob
+  const missingPdf = presentation === 'COMPLETED' && generationType === 'PRODUCT_MANUAL' && isBrochureJob
     ? missingPdfLabel(outputs.pdf)
+    : ''
+  const missingPoster = presentation === 'COMPLETED' && generationType === 'POSTER'
+    ? missingPosterLabel(job?.posterArtifacts ?? [])
     : ''
 
   const handleOpenChange = (nextOpen: boolean) => {
@@ -259,7 +297,7 @@ export function ContentAssetWorkflowDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-4xl">
+      <DialogContent data-lenis-prevent className="max-h-[90vh] overflow-y-auto overscroll-contain sm:max-w-4xl">
         <DialogHeader>
           <DialogTitle>生成内容资产</DialogTitle>
           <DialogDescription>
@@ -279,9 +317,9 @@ export function ContentAssetWorkflowDialog({
                 value={productId}
                 disabled={loading}
                 onChange={(event) => {
-                  window.localStorage.removeItem(activeOperationStorageKey)
                   setProductId(event.currentTarget.value)
                   setErrorMessage('')
+                  setPendingRecoveryFailed(false)
                 }}
               >
                 <option value="">选择产品…</option>
@@ -332,7 +370,7 @@ export function ContentAssetWorkflowDialog({
                       checked={generationType === option.value}
                       disabled={loading}
                       onChange={() => {
-                        window.localStorage.removeItem(activeOperationStorageKey)
+                        if (productId) window.localStorage.removeItem(activeOperationStorageKey(productId))
                         setGenerationType(option.value)
                         setErrorMessage('')
                       }}
@@ -388,11 +426,11 @@ export function ContentAssetWorkflowDialog({
                 </Button>
               )}
               {presentation === 'FAILED' && (
-                <p className="text-body-sm text-red-700">{job.statusMessage || '生成失败，请重试'}</p>
+                <p className="text-body-sm text-red-700">{failureMessage}</p>
               )}
             </div>
 
-            {presentation === 'COMPLETED' && !isBrochureJob && (
+            {presentation === 'COMPLETED' && generationType !== 'POSTER' && !isBrochureJob && (
               /* FACTORY_TOUR / DIGITAL_HUMAN: the produced video is materialized as a
                  ContentAsset (no downloadable artifacts on the job), so point at the library. */
               <p className="rounded-md border border-pine-200 bg-pine-50 px-3 py-2 text-body-sm text-pine-800">
@@ -400,7 +438,52 @@ export function ContentAssetWorkflowDialog({
               </p>
             )}
 
-            {presentation === 'COMPLETED' && (
+            {presentation === 'COMPLETED' && generationType === 'POSTER' && (
+              <div className="space-y-5">
+                {missingPoster && (
+                  <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-body-sm text-amber-800">
+                    {missingPoster}
+                  </p>
+                )}
+                {job.posterArtifacts.length > 0 && (
+                  <OutputSection title="海报预览">
+                    <div className="grid gap-4 lg:grid-cols-2">
+                      {job.posterArtifacts.map((poster) => (
+                        <div key={poster.locale} className="space-y-2">
+                          <p className="text-body-sm font-medium text-sand-700">{localeLabel(poster.locale)}</p>
+                          <img
+                            src={port.posterContentUrl(job.jobId, poster.locale)}
+                            alt={`${localeLabel(poster.locale)}海报`}
+                            className="max-h-[60vh] w-full rounded-lg border border-sand-200 bg-white object-contain"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </OutputSection>
+                )}
+                <OutputSection title="PNG 下载">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {(['zh-CN', 'en-US'] as const).map((locale) => {
+                      const poster = job.posterArtifacts.find((candidate) => candidate.locale === locale)
+                      if (!poster) return null
+                      return (
+                        <a
+                          key={locale}
+                          href={port.posterContentUrl(job.jobId, locale)}
+                          download={poster.filename}
+                          className="inline-flex items-center justify-center rounded-md border border-pine-700 bg-white px-4 py-3 text-body-sm font-medium text-pine-800 transition-colors hover:bg-pine-50"
+                        >
+                          <FileDown size={16} className="mr-2" />
+                          下载{localeLabel(locale)} PNG
+                        </a>
+                      )
+                    })}
+                  </div>
+                </OutputSection>
+              </div>
+            )}
+
+            {presentation === 'COMPLETED' && generationType !== 'POSTER' && (
               <div className="space-y-5">
                 {missingPdf && (
                   <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-body-sm text-amber-800">
@@ -517,6 +600,25 @@ function missingPdfLabel(pdf: readonly ContentAssetArtifact[]): string {
     ...(!locales.has('en-US') ? ['英文 PDF'] : []),
   ]
   return missing.length > 0 ? `输出不完整：缺少${missing.join('、')}` : ''
+}
+
+function missingPosterLabel(
+  posters: ContentAssetJob['posterArtifacts'],
+): string {
+  const locales = new Set(posters.map(({ locale }) => locale))
+  const missing = [
+    ...(!locales.has('zh-CN') ? ['中文海报'] : []),
+    ...(!locales.has('en-US') ? ['英文海报'] : []),
+  ]
+  return missing.length > 0 ? `输出不完整：缺少${missing.join('、')}` : ''
+}
+
+function activeJobStorageKey(productId: string): string {
+  return `${activeJobStorageKeyPrefix}${productId}`
+}
+
+function activeOperationStorageKey(productId: string): string {
+  return `${activeOperationStorageKeyPrefix}${productId}`
 }
 
 function localeLabel(locale: ContentAssetArtifact['locale']): string {

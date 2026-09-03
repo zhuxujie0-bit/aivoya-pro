@@ -24,12 +24,17 @@ const CANONICAL_CHANNEL_TO_UI: Readonly<Record<string, ChannelKey>> = {
   LANDING_PAGE: 'landing',
 }
 
+const CONTENT_ASSET_API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/u, '') || '/api/v1'
+
 export function mapCanonicalAsset(asset: AssetView): ContentAsset {
   const version = asset.currentVersion
   const previewLines = version.body
     ? version.body.split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 3)
     : []
   const status = contentAssetLibraryStatusPresentation(asset.status)
+  const cover = version.generatedImageArtifactId
+    ? `${CONTENT_ASSET_API_BASE_URL}/content-assets/artifacts/${encodeURIComponent(version.generatedImageArtifactId)}/content`
+    : undefined
 
   return {
     id: asset.id,
@@ -40,6 +45,7 @@ export function mapCanonicalAsset(asset: AssetView): ContentAsset {
     language: version.language ?? '未设置',
     ...(asset.productId ? { productId: asset.productId } : {}),
     ...(asset.folderId ? { folderId: asset.folderId } : {}),
+    ...(cover ? { cover } : {}),
     ...(previewLines.length > 0 ? { previewLines } : {}),
     usage: 0,
     // 旧卡片底部这一行历来展示"表现"数据；canonical 资产没有该统计，

@@ -165,7 +165,10 @@ export const contentAssetBrochureSpecSchema = z.object({
   // drift from the real content — the same defensive cross-check style as the imageFingerprints
   // check below.
   const overviewPage = spec.pages.find(({ kind }) => kind === 'PRODUCT_OVERVIEW')
-  const shownImages = overviewPage?.imageSlots.length ?? 0
+  // Only UPLOADED slots count: additionalImagesShown describes real customer photos, while
+  // GENERATED slots on the overview page are AI viewing angles topping the gallery up.
+  const shownImages = overviewPage?.imageSlots
+    .filter((slot) => slot.candidates.some(({ role }) => role === 'UPLOADED')).length ?? 0
   if (shownImages !== spec.pageCoverage.additionalImagesShown) {
     context.addIssue({ code: 'custom', path: ['pageCoverage', 'additionalImagesShown'], message: 'does not match PRODUCT_OVERVIEW image slot count' })
   }

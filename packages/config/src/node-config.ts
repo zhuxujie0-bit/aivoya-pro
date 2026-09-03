@@ -68,6 +68,22 @@ export type DigitalHumanNodeConfig = Readonly<{ enabled: false }> | Readonly<{
   }>
 }>
 
+export type DigitalHumanAvailabilityErrorCode =
+  | 'DIGITAL_HUMAN_LLM_NOT_CONFIGURED'
+  | 'DIGITAL_HUMAN_LLM_PROFILE_NOT_CONFIGURED'
+  | 'DIGITAL_HUMAN_HEYGEN_NOT_CONFIGURED'
+  | 'DIGITAL_HUMAN_VOICE_NOT_CONFIGURED'
+  | 'DIGITAL_HUMAN_AVATAR_NOT_CONFIGURED'
+  | 'DIGITAL_HUMAN_CDN_HOST_ALLOWLIST_NOT_CONFIGURED'
+  | 'DIGITAL_HUMAN_CONFIG_INVALID'
+  | 'DIGITAL_HUMAN_AVATAR_NOT_ALLOWED'
+  | 'DIGITAL_HUMAN_LUNA_NOT_ALLOWED'
+
+export type DigitalHumanAvailability = Readonly<{ ready: true }> | Readonly<{
+  ready: false
+  errorCode: DigitalHumanAvailabilityErrorCode
+}>
+
 export function loadSmtpSettings(env: NodeJS.ProcessEnv): SmtpSettings {
   const parsed = SmtpInputSchema.parse(env)
   return { host: parsed.SMTP_HOST, port: parsed.SMTP_PORT, secure: parsed.SMTP_SECURE }
@@ -107,6 +123,7 @@ export interface NodeConfig {
     maintenanceBatchSize: number
   }>
   readonly aivoMedia: Readonly<{
+    provider: 'mock' | 'live'
     baseUrl: string | undefined
     serviceToken: string | undefined
     publicInputHosts: readonly string[]
@@ -155,6 +172,7 @@ export interface NodeConfig {
     requireProvider: boolean
   }>
   readonly digitalHuman: DigitalHumanNodeConfig
+  readonly digitalHumanAvailability: DigitalHumanAvailability
   readonly sentry: Readonly<{
     dsn: string | undefined
     environment: string
@@ -234,6 +252,7 @@ const EnvironmentInputSchema = z.object({
   UPLOAD_MAINTENANCE_INTERVAL_MS: z.coerce.number().int().min(1_000).max(86_400_000).default(60_000),
   UPLOAD_MAINTENANCE_BATCH_SIZE: z.coerce.number().int().positive().max(1_000).default(100),
   AIVO_API_BASE_URL: z.string().url().optional(),
+  AIVO_MEDIA_PROVIDER: z.enum(['mock', 'live']).default('mock'),
   AIVO_SERVICE_TOKEN: z.string().trim().min(1).optional(),
   AIVO_PUBLIC_MEDIA_INPUT_HOSTS: z.string().trim().max(4_096).optional(),
   AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS: z.string().trim().max(4_096).optional(),
@@ -277,13 +296,16 @@ const EnvironmentInputSchema = z.object({
   PRODUCT_VISION_MAX_TRANSPORT_BYTES: z.coerce.number().int().min(4_096).max(4_194_304).default(1_048_576),
   PRODUCT_VISION_MAX_DIMENSION: z.coerce.number().int().min(256).max(4_096).default(1_600),
   PRODUCT_VISION_JPEG_QUALITY: z.coerce.number().int().min(40).max(90).default(82),
+  DIGITAL_HUMAN_LLM_BASE_URL: z.string().url().optional(),
+  DIGITAL_HUMAN_LLM_API_KEY: z.string().min(1).max(4_096).optional(),
+  DIGITAL_HUMAN_LLM_MODEL: z.string().min(1).max(256).optional(),
   DIGITAL_HUMAN_LLM_PROFILE_VERSION: z.string().min(1).max(128).optional(),
   DIGITAL_HUMAN_LLM_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(60_000),
   HEYGEN_BASE_URL: z.string().url().default('https://api.heygen.com'),
   HEYGEN_API_KEY: z.string().min(1).max(4_096).optional(),
   HEYGEN_VOICE_ID: z.string().min(1).max(256).optional(),
   HEYGEN_AVATAR_IMAGE_URL: z.string().url().max(2_048).optional(),
-  HEYGEN_CDN_HOST_ALLOWLIST: z.string().min(1).max(4_096).optional(),
+  HEYGEN_CDN_HOST_ALLOWLIST: z.string().max(4_096).optional(),
   HEYGEN_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(15_000),
   DIGITAL_HUMAN_DOWNLOAD_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(300_000).default(30_000),
   DIGITAL_HUMAN_DOWNLOAD_MAX_BYTES: z.coerce.number().int().min(102_401).max(1_073_741_824).default(536_870_912),
@@ -508,7 +530,8 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
   if (parsed.NODE_ENV === 'production' && parsed.APP_ENV === 'production' && !parsed.AUTH_LOGIN_HMAC_SECRET) {
     throw new Error('AUTH_LOGIN_HMAC_SECRET required in production')
   }
-  const digitalHuman = loadDigitalHumanConfig(parsed, serviceName)
+  const digitalHumanAvailability = loadDigitalHumanAvailability(parsed)
+  const digitalHuman = loadDigitalHumanConfig(parsed, serviceName, digitalHumanAvailability)
   if (productionProcessorRequiresProvider) {
     if (!parsed.OPENAI_API_KEY) {
       throw new Error('OPENAI_API_KEY required for production content-asset providers')
@@ -605,6 +628,7 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       maintenanceBatchSize: parsed.UPLOAD_MAINTENANCE_BATCH_SIZE,
     },
     aivoMedia: {
+      provider: parsed.AIVO_MEDIA_PROVIDER,
       baseUrl: parsed.AIVO_API_BASE_URL,
       serviceToken: parsed.AIVO_SERVICE_TOKEN,
       publicInputHosts: parsePublicInputHosts(parsed.AIVO_PUBLIC_MEDIA_INPUT_HOSTS),
@@ -647,6 +671,7 @@ export function loadNodeConfig(env: NodeJS.ProcessEnv, serviceName: ServiceName)
       requireProvider: productionProcessorRequiresProvider || parsed.CONTENT_ASSET_REQUIRE_PROVIDER,
     },
     digitalHuman,
+    digitalHumanAvailability,
     sentry: {
       dsn: parsed.SENTRY_DSN,
       environment: parsed.SENTRY_ENVIRONMENT ?? parsed.APP_ENV,
@@ -671,48 +696,60 @@ const DIGITAL_HUMAN_AVATAR_ALLOWLIST = new Set([
 function loadDigitalHumanConfig(
   parsed: z.infer<typeof EnvironmentInputSchema>,
   serviceName: ServiceName,
+  availability: DigitalHumanAvailability,
 ): DigitalHumanNodeConfig {
   if (serviceName !== 'worker') return { enabled: false }
   const processorsEnabled = parsed.WORKER_ROLES.split(',')
     .map((role) => role.trim())
     .includes('processors')
   if (!processorsEnabled) return { enabled: false }
-  const settings = [
-    ['LLM_BASE_URL', parsed.LLM_BASE_URL],
-    ['LLM_API_KEY', parsed.LLM_API_KEY],
-    ['LLM_MODEL', parsed.LLM_MODEL],
-    ['DIGITAL_HUMAN_LLM_PROFILE_VERSION', parsed.DIGITAL_HUMAN_LLM_PROFILE_VERSION],
-    ['HEYGEN_API_KEY', parsed.HEYGEN_API_KEY],
-    ['HEYGEN_VOICE_ID', parsed.HEYGEN_VOICE_ID],
-    ['HEYGEN_AVATAR_IMAGE_URL', parsed.HEYGEN_AVATAR_IMAGE_URL],
-    ['HEYGEN_CDN_HOST_ALLOWLIST', parsed.HEYGEN_CDN_HOST_ALLOWLIST],
-  ] as const
-  const explicitlyConfigured = settings.slice(3).some(([, value]) => Boolean(value))
+  const explicitlyConfigured = [
+    parsed.DIGITAL_HUMAN_LLM_BASE_URL,
+    parsed.DIGITAL_HUMAN_LLM_API_KEY,
+    parsed.DIGITAL_HUMAN_LLM_MODEL,
+    parsed.DIGITAL_HUMAN_LLM_PROFILE_VERSION,
+    parsed.HEYGEN_API_KEY,
+    parsed.HEYGEN_VOICE_ID,
+    parsed.HEYGEN_AVATAR_IMAGE_URL,
+    parsed.HEYGEN_CDN_HOST_ALLOWLIST,
+  ].some(Boolean)
   if (!explicitlyConfigured) return { enabled: false }
-  const missing = settings.filter(([, value]) => !value).map(([name]) => name)
-  if (missing.length > 0) throw new Error(`${missing.join(', ')} required for DIGITAL_HUMAN live generation`)
-  if (parsed.LLM_MODEL !== 'gpt-5.6-luna') {
-    throw new Error('DIGITAL_HUMAN requires LLM_MODEL=gpt-5.6-luna')
+  const llmBaseUrl = parsed.DIGITAL_HUMAN_LLM_BASE_URL ?? parsed.LLM_BASE_URL!
+  const llmApiKey = parsed.DIGITAL_HUMAN_LLM_API_KEY ?? parsed.LLM_API_KEY!
+  const llmModel = parsed.DIGITAL_HUMAN_LLM_MODEL ?? parsed.LLM_MODEL!
+  if (!availability.ready) {
+    if (availability.errorCode === 'DIGITAL_HUMAN_LUNA_NOT_ALLOWED') {
+      throw new Error('DIGITAL_HUMAN requires DIGITAL_HUMAN_LLM_MODEL=gpt-5.6-luna and the reviewed script profile')
+    }
+    if (availability.errorCode === 'DIGITAL_HUMAN_AVATAR_NOT_ALLOWED') {
+      throw new Error('HEYGEN_AVATAR_IMAGE_URL is not in the reviewed preset allowlist')
+    }
+    if (availability.errorCode === 'DIGITAL_HUMAN_CONFIG_INVALID') {
+      if (parsed.HEYGEN_VOICE_ID && !isDigitalHumanIdentifier(parsed.HEYGEN_VOICE_ID)) {
+        throw new Error('HEYGEN_VOICE_ID contains unsupported characters')
+      }
+      const allowLoopbackHttp = parsed.NODE_ENV !== 'production' && parsed.APP_ENV !== 'production'
+        && parsed.DIGITAL_HUMAN_ALLOW_LOOPBACK_HTTP
+      validateDigitalHumanBaseUrl(llmBaseUrl, 'DIGITAL_HUMAN_LLM_BASE_URL', allowLoopbackHttp)
+      validateDigitalHumanBaseUrl(parsed.HEYGEN_BASE_URL, 'HEYGEN_BASE_URL', allowLoopbackHttp)
+      parseDigitalHumanCdnHosts(parsed.HEYGEN_CDN_HOST_ALLOWLIST!)
+    }
+    throw new Error(availability.errorCode)
   }
-  if (parsed.DIGITAL_HUMAN_LLM_PROFILE_VERSION !== 'digital-human-script/en-grounded/2') {
-    throw new Error('DIGITAL_HUMAN_LLM_PROFILE_VERSION must be digital-human-script/en-grounded/2')
-  }
-  if (!DIGITAL_HUMAN_AVATAR_ALLOWLIST.has(parsed.HEYGEN_AVATAR_IMAGE_URL!)) {
-    throw new Error('HEYGEN_AVATAR_IMAGE_URL is not in the reviewed preset allowlist')
-  }
-  if (!isDigitalHumanIdentifier(parsed.HEYGEN_VOICE_ID!)) {
-    throw new Error('HEYGEN_VOICE_ID contains unsupported characters')
+  if (llmModel !== 'gpt-5.6-luna'
+    || parsed.DIGITAL_HUMAN_LLM_PROFILE_VERSION !== 'digital-human-script/en-grounded/2') {
+    throw new Error('DIGITAL_HUMAN_LUNA_NOT_ALLOWED')
   }
   const allowLoopbackHttp = parsed.NODE_ENV !== 'production' && parsed.APP_ENV !== 'production'
     && parsed.DIGITAL_HUMAN_ALLOW_LOOPBACK_HTTP
-  validateDigitalHumanBaseUrl(parsed.LLM_BASE_URL!, 'LLM_BASE_URL', allowLoopbackHttp)
+  validateDigitalHumanBaseUrl(llmBaseUrl, 'DIGITAL_HUMAN_LLM_BASE_URL', allowLoopbackHttp)
   validateDigitalHumanBaseUrl(parsed.HEYGEN_BASE_URL, 'HEYGEN_BASE_URL', allowLoopbackHttp)
   const cdnAllowedHosts = parseDigitalHumanCdnHosts(parsed.HEYGEN_CDN_HOST_ALLOWLIST!)
 
   return {
     enabled: true,
     llm: {
-      baseUrl: parsed.LLM_BASE_URL!, apiKey: parsed.LLM_API_KEY!, model: parsed.LLM_MODEL,
+      baseUrl: llmBaseUrl, apiKey: llmApiKey, model: llmModel,
       profileVersion: parsed.DIGITAL_HUMAN_LLM_PROFILE_VERSION,
     },
     heyGen: {
@@ -730,6 +767,52 @@ function loadDigitalHumanConfig(
       pollIntervalMs: parsed.DIGITAL_HUMAN_POLL_INTERVAL_MS,
     },
   }
+}
+
+function loadDigitalHumanAvailability(
+  parsed: z.infer<typeof EnvironmentInputSchema>,
+): DigitalHumanAvailability {
+  const llmBaseUrl = parsed.DIGITAL_HUMAN_LLM_BASE_URL ?? parsed.LLM_BASE_URL
+  const llmApiKey = parsed.DIGITAL_HUMAN_LLM_API_KEY ?? parsed.LLM_API_KEY
+  const llmModel = parsed.DIGITAL_HUMAN_LLM_MODEL ?? parsed.LLM_MODEL
+  if (!llmBaseUrl || !llmApiKey || !llmModel) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_LLM_NOT_CONFIGURED' }
+  }
+  if (!parsed.DIGITAL_HUMAN_LLM_PROFILE_VERSION) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_LLM_PROFILE_NOT_CONFIGURED' }
+  }
+  if (!parsed.HEYGEN_API_KEY) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_HEYGEN_NOT_CONFIGURED' }
+  }
+  if (!parsed.HEYGEN_VOICE_ID) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_VOICE_NOT_CONFIGURED' }
+  }
+  if (!parsed.HEYGEN_AVATAR_IMAGE_URL) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_AVATAR_NOT_CONFIGURED' }
+  }
+  if (!parsed.HEYGEN_CDN_HOST_ALLOWLIST?.trim()) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_CDN_HOST_ALLOWLIST_NOT_CONFIGURED' }
+  }
+  if (llmModel !== 'gpt-5.6-luna'
+    || parsed.DIGITAL_HUMAN_LLM_PROFILE_VERSION !== 'digital-human-script/en-grounded/2') {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_LUNA_NOT_ALLOWED' }
+  }
+  if (!DIGITAL_HUMAN_AVATAR_ALLOWLIST.has(parsed.HEYGEN_AVATAR_IMAGE_URL)) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_AVATAR_NOT_ALLOWED' }
+  }
+  if (!isDigitalHumanIdentifier(parsed.HEYGEN_VOICE_ID)) {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_CONFIG_INVALID' }
+  }
+  const allowLoopbackHttp = parsed.NODE_ENV !== 'production' && parsed.APP_ENV !== 'production'
+    && parsed.DIGITAL_HUMAN_ALLOW_LOOPBACK_HTTP
+  try {
+    validateDigitalHumanBaseUrl(llmBaseUrl, 'DIGITAL_HUMAN_LLM_BASE_URL', allowLoopbackHttp)
+    validateDigitalHumanBaseUrl(parsed.HEYGEN_BASE_URL, 'HEYGEN_BASE_URL', allowLoopbackHttp)
+    parseDigitalHumanCdnHosts(parsed.HEYGEN_CDN_HOST_ALLOWLIST)
+  } catch {
+    return { ready: false, errorCode: 'DIGITAL_HUMAN_CONFIG_INVALID' }
+  }
+  return { ready: true }
 }
 
 function validateDigitalHumanBaseUrl(value: string, field: string, allowLoopbackHttp: boolean): void {

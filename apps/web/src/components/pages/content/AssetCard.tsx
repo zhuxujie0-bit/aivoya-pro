@@ -1,6 +1,7 @@
 /**
  * 资产卡片（content.md §2）：封面按类型区分比例，hover 遮罩操作，多选 checkbox，性能行 + AI 溯源徽章。
  */
+import { useState, type SyntheticEvent } from 'react'
 import { motion } from 'framer-motion'
 import {
   Archive, BadgeCheck, Clapperboard, Eye, FileText, Frame, Image as ImageIcon, Play, RotateCcw, ScanFace,
@@ -36,12 +37,21 @@ interface AssetCardProps {
   selected: boolean
   onToggleSelect: (id: string) => void
   onPreview: (asset: ContentAsset) => void
+  onCardClick?: (asset: ContentAsset) => void
   onArchive: (asset: ContentAsset) => void
   onRestore?: (asset: ContentAsset) => void
+  onImageError?: (asset: ContentAsset, error: unknown) => void
 }
 
-export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, onArchive, onRestore }: AssetCardProps) {
+export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, onCardClick, onArchive, onRestore, onImageError }: AssetCardProps) {
   const TypeIcon = TYPE_ICON[asset.type]
+  const [failedCover, setFailedCover] = useState<string | undefined>()
+  const imageFailed = Boolean(asset.cover && failedCover === asset.cover)
+
+  const handleImageError = (event: SyntheticEvent<HTMLImageElement>) => {
+    setFailedCover(asset.cover)
+    onImageError?.(asset, event.nativeEvent)
+  }
 
   // 演示资产只在本地存在（服务端无记录），不可拖拽改归类。
   // 注意：HTML5 拖拽挂在普通 div 上——framer-motion 会拦截 motion 组件的 onDragStart。
@@ -52,7 +62,7 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ delay: Math.min(index, 11) * 0.05, duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-      onClick={() => onPreview(asset)}
+      onClick={() => onCardClick ? onCardClick(asset) : onPreview(asset)}
       className={cn(
         'group relative cursor-pointer overflow-hidden rounded-lg border bg-white shadow-card transition-all duration-fast',
         'hover:-translate-y-0.5 hover:shadow-raised',
@@ -61,13 +71,19 @@ export function AssetCard({ asset, index, selected, onToggleSelect, onPreview, o
     >
       {/* ================= 封面区 ================= */}
       <div className={cn('relative overflow-hidden', asset.type === 'poster' && 'aspect-[4/5]', asset.type === 'video' && 'aspect-video', (asset.type === 'image' || asset.type === 'dh') && 'aspect-square', (asset.type === 'copy' || asset.type === 'document') && 'h-[132px]')}>
-        {asset.cover ? (
+        {asset.cover && !imageFailed ? (
           <img
             src={asset.cover}
             alt={asset.title}
             className="h-full w-full object-cover transition-transform duration-slow group-hover:scale-[1.04]"
             loading="lazy"
+            onError={handleImageError}
           />
+        ) : asset.cover ? (
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-sand-100 text-sand-500">
+            <ImageIcon size={24} aria-hidden="true" />
+            <span className="text-caption">图片暂时无法加载</span>
+          </div>
         ) : asset.gradientCover ? (
           <div className="flex h-full w-full flex-col justify-between bg-gradient-to-br from-pine-800 to-pine-600 p-4 transition-transform duration-slow group-hover:scale-[1.04]">
             <Frame size={20} className="text-pine-200" />

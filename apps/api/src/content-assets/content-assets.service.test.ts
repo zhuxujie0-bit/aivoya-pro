@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { AuthContext } from '../auth/auth-context.js'
 import {
+  ContentAssetWorkflowError,
   InMemoryContentAssetWorkflow,
   UnavailableContentAssetWorkflow,
   type ContentAssetWorkflowContext,
@@ -163,5 +164,24 @@ describe('ContentAssetsService', () => {
     const service = new ContentAssetsService(new UnavailableContentAssetWorkflow())
 
     await expect(service.createJob(authA, 'request-1', 'unavailable', generationRequest([sourceA]), new AbortController().signal)).rejects.toBeInstanceOf(ServiceUnavailableException)
+  })
+
+  it('maps a specific DIGITAL_HUMAN configuration failure to a user-visible 400 body', async () => {
+    const workflow = new InMemoryContentAssetWorkflow()
+    workflow.createJob = async () => {
+      throw new ContentAssetWorkflowError('DIGITAL_HUMAN_VOICE_NOT_CONFIGURED', 400)
+    }
+    const service = new ContentAssetsService(workflow)
+    const error = await service.createJob(authA, 'request-1', 'digital-human-voice', {
+      productId,
+      sourceFileIds: [sourceA],
+      generationType: 'DIGITAL_HUMAN',
+    }, new AbortController().signal).catch((thrown: unknown) => thrown)
+
+    expect(error).toBeInstanceOf(BadRequestException)
+    expect((error as BadRequestException).getStatus()).toBe(400)
+    expect((error as BadRequestException).getResponse()).toEqual({
+      code: 'DIGITAL_HUMAN_VOICE_NOT_CONFIGURED',
+    })
   })
 })
