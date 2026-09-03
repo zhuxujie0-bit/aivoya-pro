@@ -12,6 +12,8 @@ import {
   getProductJob,
   parseProductFile,
   ProductsApiError,
+  ProductUploadError,
+  type ProductParseFailureReason,
   type ProductsClientOptions,
   uploadProductMaterial,
 } from '@/lib/products/client'
@@ -84,7 +86,14 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
   ): Promise<void> => {
     if (!mounted.current) return
     try {
-      const job = await getProductJob(jobId, clientOptions)
+      const job = await getProductJob(jobId, clientOptions, productId)
+      if (job.errorCode === 'PRODUCT_PARSE_QUEUE_STALLED' || job.errorCode === 'PRODUCT_PARSE_FAILED') {
+        patchItem(itemId, {
+          stage: 'failed', progress: 0,
+          error: parseFailureMessage(job.errorCode, parseFailureReason(job.result)),
+        })
+        return
+      }
       if (job.status === 'SUCCEEDED') {
         const result = job.result as { productId?: unknown; productFileId?: unknown } | null
         if (job.type !== EVIDENCE_JOB_TYPE || result?.productId !== productId || result?.productFileId !== productFileId) {
@@ -100,7 +109,10 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
         return
       }
       if (job.status === 'DEAD' || job.status === 'CANCELLED' || job.status === 'BLOCKED') {
-        patchItem(itemId, { stage: 'failed', progress: 0, error: UPLOAD_FAILURE_MESSAGE })
+        patchItem(itemId, {
+          stage: 'failed', progress: 0,
+          error: parseFailureMessage('PRODUCT_PARSE_FAILED', parseFailureReason(job.result)),
+        })
         return
       }
       patchItem(itemId, {
@@ -274,8 +286,15 @@ function friendlyError(value: unknown): string {
   const responseCode = value instanceof ProductsApiError && isRecord(value.body) && typeof value.body.code === 'string'
     ? value.body.code
     : undefined
-  const code = responseCode ?? (value instanceof ParseJobIntegrityError ? value.message : undefined)
+  const code = responseCode
+    ?? (value instanceof ProductUploadError ? value.code : undefined)
+    ?? (value instanceof ParseJobIntegrityError ? value.message : undefined)
   const messages: Record<string, string> = {
+    UPLOAD_STORAGE_UNREACHABLE: '存储服务不可达，请联系管理员检查对象存储公网地址。',
+    UPLOAD_COMPLETE_FAILED: '文件上传确认失败，请重试；若持续失败，请联系管理员检查 CORS 与 ETag 配置。',
+    PRODUCT_PARSE_NOT_ENTITLED: '当前租户未开通产品资料解析额度，请联系管理员开通 product.parse 权限。',
+    PRODUCT_PARSE_QUEUE_STALLED: '资料已上传，但解析队列长时间未处理，请联系管理员检查 worker 进程。',
+    PRODUCT_PARSE_FAILED: '产品资料解析失败，请重试；若持续失败，请联系管理员检查解析服务。',
     FILE_TYPE_UNSUPPORTED: '该文件格式不受支持，请上传 DOC / DOCX / XLS / XLSX / PDF / ZIP 或常见图片。',
     FILE_TYPE_MISMATCH: '文件扩展名与实际内容不一致。',
     PARSE_DOCUMENT_ENCRYPTED: '文件已加密或受密码保护，无法读取。',
@@ -284,6 +303,30 @@ function friendlyError(value: unknown): string {
   }
   // 未收录的内部码不透传到界面，统一回落为通用文案。
   return (code && messages[code]) ?? (value instanceof ParseJobIntegrityError ? value.message : UPLOAD_FAILURE_MESSAGE)
+}
+
+function parseFailureMessage(code: string, reason: ProductParseFailureReason | undefined): string {
+  if (code === 'PRODUCT_PARSE_QUEUE_STALLED') {
+    return '资料已上传，但解析队列长时间未处理，请联系管理员检查 worker 进程。'
+  }
+  const messages: Partial<Record<ProductParseFailureReason, string>> = {
+    TIMEOUT: '产品资料解析超时，请重试；若持续失败，请联系管理员检查解析 worker。',
+    INPUT_INVALID: '产品资料内容无法解析，请确认文件未损坏或加密后重试。',
+    PROVIDER_UNAVAILABLE: '解析服务暂时不可用，请稍后重试；若持续失败，请联系管理员。',
+    OUTPUT_INVALID: '解析结果未通过校验，请重试；若持续失败，请联系管理员检查解析模型。',
+    WORKER_UNAVAILABLE: '解析 worker 未正常处理任务，请联系管理员检查 worker 角色与队列。',
+    CANCELLED: '产品资料解析任务已取消，请重新上传或重试。',
+    UNKNOWN: '产品资料解析失败，请重试；若持续失败，请联系管理员检查解析服务。',
+  }
+  return (reason && messages[reason]) ?? '产品资料解析失败，请重试；若持续失败，请联系管理员检查解析服务。'
+}
+
+function parseFailureReason(value: unknown): ProductParseFailureReason | undefined {
+  if (!isRecord(value) || typeof value.failureReason !== 'string') return undefined
+  return [
+    'TIMEOUT', 'INPUT_INVALID', 'PROVIDER_UNAVAILABLE', 'OUTPUT_INVALID',
+    'WORKER_UNAVAILABLE', 'CANCELLED', 'UNKNOWN',
+  ].includes(value.failureReason) ? value.failureReason as ProductParseFailureReason : undefined
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

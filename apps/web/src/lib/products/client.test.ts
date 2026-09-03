@@ -7,6 +7,7 @@ import {
   archiveProduct,
   getJob,
   getProductJob,
+  ProductUploadError,
   parseProductFile,
   listProductFiles,
   listProductKnowledge,
@@ -15,6 +16,7 @@ import {
   removeProductFile,
   startProductFileParse,
   updateProductName,
+  uploadProductMaterial,
 } from './client'
 
 const productId = '11111111-1111-4111-8111-111111111111'
@@ -121,6 +123,57 @@ describe('canonical product client', () => {
       .toBeLessThan(calls.findIndex(({ url }) => url === `${base}/products`))
   })
 
+  it('classifies a browser PUT network failure as inaccessible public storage', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === `${base}/uploads`) return json({ id: uploadId, partSize: 4, partCount: 1 }, 201)
+      if (url.endsWith('/parts')) return json({ parts: [{ partNumber: 1, url: 'https://storage.test/part-1' }] })
+      throw new TypeError('secret DNS failure for storage.test')
+    })
+
+    await expect(uploadProductMaterial(
+      new File(['data'], 'manual.pdf', { type: 'application/pdf' }),
+      { apiBaseUrl: base, fetchImpl },
+      'upload-key',
+    )).rejects.toMatchObject<ProductUploadError>({ code: 'UPLOAD_STORAGE_UNREACHABLE' })
+  })
+
+  it('classifies a missing ETag as upload completion failure', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === `${base}/uploads`) return json({ id: uploadId, partSize: 4, partCount: 1 }, 201)
+      if (url.endsWith('/parts')) return json({ parts: [{ partNumber: 1, url: 'https://storage.test/part-1' }] })
+      return new Response(null, { status: 200 })
+    })
+
+    await expect(uploadProductMaterial(
+      new File(['data'], 'manual.pdf', { type: 'application/pdf' }),
+      { apiBaseUrl: base, fetchImpl },
+      'upload-key',
+    )).rejects.toMatchObject<ProductUploadError>({ code: 'UPLOAD_COMPLETE_FAILED' })
+  })
+
+  it('classifies a non-successful complete response after safe replay recovery fails', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === `${base}/uploads`) return json({ id: uploadId, partSize: 4, partCount: 1 }, 201)
+      if (url.endsWith('/parts')) return json({ parts: [{ partNumber: 1, url: 'https://storage.test/part-1' }] })
+      if (url === 'https://storage.test/part-1') return new Response(null, { status: 200, headers: { etag: 'etag-1' } })
+      if (url.endsWith('/complete')) return json({ code: 'STORAGE_INTERNAL_VALUE' }, 503)
+      return json({
+        id: uploadId, originalName: 'manual.pdf', declaredMimeType: 'application/pdf', detectedMimeType: null,
+        declaredSize: '4', verifiedSize: null, sha256: null, status: 'FAILED', partSize: '4', partCount: 1,
+        expiresAt: now, completedAt: null, createdAt: now,
+      })
+    })
+
+    await expect(uploadProductMaterial(
+      new File(['data'], 'manual.pdf', { type: 'application/pdf' }),
+      { apiBaseUrl: base, fetchImpl },
+      'upload-key',
+    )).rejects.toMatchObject<ProductUploadError>({ code: 'UPLOAD_COMPLETE_FAILED' })
+  })
+
   it('polls the canonical job resource and validates PARSED completion payloads', async () => {
     const jobId = '55555555-5555-4555-8555-555555555555'
     const fetchImpl = vi.fn(async () => json({
@@ -221,6 +274,19 @@ describe('canonical product client', () => {
       `${base}/products/${productId}/parse-jobs?limit=100`,
       expect.objectContaining({ credentials: 'include', cache: 'no-store' }),
     )
+  })
+
+  it('accepts the privacy-safe parse failure reason inside the evidence-v2 result envelope', async () => {
+    const failedJob = {
+      id: '55555555-5555-4555-8555-555555555555', type: 'product.prepare-evidence.v2', productFileId: fileId,
+      status: 'DEAD', generation: 0, attempts: 1, progress: 0, errorCode: 'PRODUCT_PARSE_FAILED',
+      createdAt: now, updatedAt: now, result: { productId, productFileId: fileId, failureReason: 'TIMEOUT' },
+    }
+    const fetchImpl = vi.fn(async () => json({ items: [failedJob], nextCursor: null }))
+
+    await expect(listProductParseJobs(productId, { apiBaseUrl: base, fetchImpl })).resolves.toMatchObject({
+      items: [{ errorCode: 'PRODUCT_PARSE_FAILED', result: { failureReason: 'TIMEOUT' } }],
+    })
   })
 
   it('loads persisted knowledge entries with their current evidence from the canonical endpoint', async () => {

@@ -17,7 +17,10 @@ const jobId = '66666666-6666-4666-8666-666666666666'
 const parseJobId = '77777777-7777-4777-8777-777777777777'
 
 function serviceWith(dependencies: {
-  productJobs?: { createEvidencePreparationJob: ReturnType<typeof vi.fn> }
+  productJobs?: {
+    createEvidencePreparationJob: ReturnType<typeof vi.fn>
+    listParseJobs?: ReturnType<typeof vi.fn>
+  }
   quota?: { reserve: ReturnType<typeof vi.fn> }
   audit?: { append: ReturnType<typeof vi.fn> }
   storage?: { headObject: ReturnType<typeof vi.fn>; getObject: ReturnType<typeof vi.fn> }
@@ -34,7 +37,7 @@ function serviceWith(dependencies: {
   const quota = dependencies.quota ?? { reserve: vi.fn(async () => undefined) }
   const audit = dependencies.audit ?? { append: vi.fn(async () => undefined) }
   const storage = dependencies.storage ?? { headObject: vi.fn(), getObject: vi.fn() }
-  const runTransaction = dependencies.runTransaction ?? vi.fn()
+  const runTransaction = dependencies.runTransaction ?? vi.fn(async (_context: unknown, callback: (value: unknown) => Promise<unknown>) => callback(tx))
   return {
     service: new ProductsService(
       { get: vi.fn(), attachFile: vi.fn(), create: vi.fn(), list: vi.fn(), update: vi.fn(), archive: vi.fn(), listFiles: vi.fn() } as never,
@@ -42,7 +45,7 @@ function serviceWith(dependencies: {
       audit as never,
       productJobs as never,
       quota as never,
-      { reliability: { jobAttempts: 3 } } as never,
+      { reliability: { jobAttempts: 3 }, storage: { parseQueueStalledAfterMs: 90_000 } } as never,
       {},
       storage as never,
       runTransaction as never,
@@ -181,5 +184,72 @@ describe('ProductsService product evidence trigger', () => {
       .rejects.toMatchObject({ response: { code: 'PRODUCT_EVIDENCE_ASSET_NOT_FOUND' }, status: 404 })
     expect(storage.headObject).not.toHaveBeenCalled()
     expect(storage.getObject).not.toHaveBeenCalled()
+  })
+})
+
+describe('ProductsService parse-job failure contract', () => {
+  const baseJob = {
+    id: jobId,
+    type: 'product.prepare-evidence.v2',
+    generation: 0,
+    attemptCount: 1,
+    progress: 0,
+    result: null,
+    createdAt: new Date('2026-09-03T08:00:00.000Z'),
+    updatedAt: new Date('2026-09-03T08:00:00.000Z'),
+  }
+
+  it('marks ACCEPTED/QUEUED jobs stale at the configured threshold without leaking a worker value', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-03T08:01:30.000Z'))
+    try {
+      const listParseJobs = vi.fn(async () => ({
+        items: [{ productFileId, resultSnapshot: null, backgroundJob: {
+          ...baseJob, status: 'QUEUED', errorCode: 'redis://secret-worker/queue',
+        } }],
+        nextCursor: null,
+      }))
+      const { service } = serviceWith({
+        productJobs: { createEvidencePreparationJob: vi.fn(), listParseJobs },
+      })
+
+      const result = await service.listParseJobs(auth, 'request-stalled', productId, { limit: 100 })
+
+      expect(result.items[0]).toMatchObject({
+        status: 'QUEUED',
+        errorCode: 'PRODUCT_PARSE_QUEUE_STALLED',
+        result: { failureReason: 'WORKER_UNAVAILABLE' },
+      })
+      expect(JSON.stringify(result)).not.toContain('secret-worker')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([
+    ['LLM_TIMEOUT', 'TIMEOUT'],
+    ['PRODUCT_PARSE_SOURCE_INVALID', 'INPUT_INVALID'],
+    ['PROVIDER_RATE_LIMITED', 'PROVIDER_UNAVAILABLE'],
+    ['JOB_RESULT_TYPE_MISMATCH', 'OUTPUT_INVALID'],
+    ['WORKER_HEARTBEAT_EXPIRED', 'WORKER_UNAVAILABLE'],
+    ['contains /srv/private/path', 'UNKNOWN'],
+  ] as const)('normalizes terminal worker failure %s to PRODUCT_PARSE_FAILED/%s', async (rawCode, failureReason) => {
+    const listParseJobs = vi.fn(async () => ({
+      items: [{ productFileId, resultSnapshot: null, backgroundJob: {
+        ...baseJob, status: 'DEAD', errorCode: rawCode,
+      } }],
+      nextCursor: null,
+    }))
+    const { service } = serviceWith({
+      productJobs: { createEvidencePreparationJob: vi.fn(), listParseJobs },
+    })
+
+    const result = await service.listParseJobs(auth, 'request-failed', productId, { limit: 100 })
+
+    expect(result.items[0]).toMatchObject({
+      errorCode: 'PRODUCT_PARSE_FAILED',
+      result: { failureReason },
+    })
+    expect(JSON.stringify(result)).not.toContain(rawCode)
   })
 })

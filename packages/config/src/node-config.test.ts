@@ -303,6 +303,49 @@ describe('loadNodeConfig', () => {
     }, 'api')).toThrow(/10,000/)
   })
 
+  it('validates the browser-facing object-storage endpoint without exposing its value', () => {
+    expect(loadNodeConfig({ ...base, S3_PUBLIC_ENDPOINT: 'https://media.example.com' }, 'api').storage.publicEndpoint)
+      .toBe('https://media.example.com')
+    expect(loadNodeConfig({ ...base, S3_PUBLIC_ENDPOINT: 'http://127.0.0.1:9000' }, 'api').storage.publicEndpoint)
+      .toBe('http://127.0.0.1:9000')
+
+    expect(() => loadNodeConfig({ ...base, S3_PUBLIC_ENDPOINT: 'http://storage.example.com' }, 'api'))
+      .toThrow('S3_PUBLIC_ENDPOINT')
+    expect(() => loadNodeConfig({ ...base, S3_PUBLIC_ENDPOINT: 'ftp://storage.example.com' }, 'api'))
+      .toThrow('S3_PUBLIC_ENDPOINT')
+  })
+
+  it.each([
+    'http://127.0.0.1:9000',
+    'https://localhost:9000',
+    'https://localhost.',
+    'https://storage.local',
+    'https://storage.invalid',
+    'https://assets.example.localhost',
+  ])('rejects a non-public S3_PUBLIC_ENDPOINT in production without echoing the value: %s', (publicEndpoint) => {
+    let error: unknown
+    try {
+      loadNodeConfig({
+        ...base,
+        NODE_ENV: 'production',
+        APP_ENV: 'development',
+        S3_PUBLIC_ENDPOINT: publicEndpoint,
+      }, 'api')
+    } catch (caught) {
+      error = caught
+    }
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).toContain('S3_PUBLIC_ENDPOINT')
+    expect((error as Error).message).not.toContain(publicEndpoint)
+  })
+
+  it('loads the bounded product parse queue-stall threshold', () => {
+    expect(loadNodeConfig(base, 'api').storage.parseQueueStalledAfterMs).toBe(90_000)
+    expect(loadNodeConfig({ ...base, PRODUCT_PARSE_QUEUE_STALLED_MS: '45000' }, 'api').storage.parseQueueStalledAfterMs)
+      .toBe(45_000)
+    expect(() => loadNodeConfig({ ...base, PRODUCT_PARSE_QUEUE_STALLED_MS: '999' }, 'api')).toThrow()
+  })
+
   it('loads bounded upload maintenance overrides for the Worker runtime', () => {
     const config = loadNodeConfig({
       ...base,

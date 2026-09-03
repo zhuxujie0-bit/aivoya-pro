@@ -9,10 +9,16 @@ const mocks = vi.hoisted(() => {
       super(`Products API request failed with HTTP ${status}`)
     }
   }
+  class TestProductUploadError extends Error {
+    constructor(readonly code: 'UPLOAD_STORAGE_UNREACHABLE' | 'UPLOAD_COMPLETE_FAILED') {
+      super(code)
+    }
+  }
   return {
     uploadProductMaterial: vi.fn(), createProduct: vi.fn(), attachProductFile: vi.fn(),
     parseProductFile: vi.fn(), getProductJob: vi.fn(),
     ProductsApiError: TestProductsApiError,
+    ProductUploadError: TestProductUploadError,
   }
 })
 
@@ -74,6 +80,55 @@ describe('UploadPanel canonical material ingestion', () => {
     fireEvent.change(input, { target: { files: [new File(['bad'], 'manual.pdf', { type: 'application/pdf' })] } })
 
     expect(await screen.findByText('文件扩展名与实际内容不一致。')).toBeTruthy()
+  })
+
+  it.each([
+    ['UPLOAD_STORAGE_UNREACHABLE', '存储服务不可达，请联系管理员检查对象存储公网地址。'],
+    ['UPLOAD_COMPLETE_FAILED', '文件上传确认失败，请重试；若持续失败，请联系管理员检查 CORS 与 ETag 配置。'],
+  ] as const)('shows actionable upload-stage message for %s', async (code, message) => {
+    mocks.uploadProductMaterial.mockRejectedValue(new mocks.ProductUploadError(code))
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+
+    expect(await screen.findByText(message)).toBeTruthy()
+  })
+
+  it('explains a missing product.parse entitlement without exposing the API code', async () => {
+    mocks.parseProductFile.mockRejectedValueOnce(new mocks.ProductsApiError(409, { code: 'PRODUCT_PARSE_NOT_ENTITLED' }))
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+
+    expect(await screen.findByText('当前租户未开通产品资料解析额度，请联系管理员开通 product.parse 权限。')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('PRODUCT_PARSE_NOT_ENTITLED')
+  })
+
+  it('stops polling and identifies a stalled worker queue', async () => {
+    mocks.getProductJob.mockResolvedValueOnce({
+      id: '33333333-3333-4333-8333-333333333333', type: 'product.prepare-evidence.v2',
+      status: 'QUEUED', progress: 0, errorCode: 'PRODUCT_PARSE_QUEUE_STALLED',
+      result: { failureReason: 'WORKER_UNAVAILABLE' },
+    })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+
+    expect(await screen.findByText('资料已上传，但解析队列长时间未处理，请联系管理员检查 worker 进程。')).toBeTruthy()
+    expect(mocks.getProductJob).toHaveBeenCalledTimes(1)
+  })
+
+  it('uses only the sanitized worker failure reason in the parse failure message', async () => {
+    mocks.getProductJob.mockResolvedValueOnce({
+      id: '33333333-3333-4333-8333-333333333333', type: 'product.prepare-evidence.v2',
+      status: 'DEAD', progress: 0, errorCode: 'PRODUCT_PARSE_FAILED', result: { failureReason: 'TIMEOUT' },
+    })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+
+    expect(await screen.findByText('产品资料解析超时，请重试；若持续失败，请联系管理员检查解析 worker。')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('PRODUCT_PARSE_FAILED')
   })
 
   it('fails the row without leaking internal ids when later product creation fails', async () => {
