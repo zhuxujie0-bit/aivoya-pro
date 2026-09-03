@@ -153,6 +153,53 @@ const MAX_LINE_CHARS = 400;
 
 function boundedLine(value, max = MAX_LINE_CHARS) { const t = text(value); return t ? t.slice(0, max) : null; }
 function boundedList(value, map) { return (Array.isArray(value) ? value : []).slice(0, MAX_LIST_ENTRIES).map(map).filter(Boolean); }
+function boundedHttpUrl(value) {
+  const raw = boundedLine(value, 300);
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
+  } catch { return null; }
+}
+function boundedEnum(value, allowed) { const item = boundedLine(value, 80); return item && allowed.includes(item) ? item : null; }
+function sanitizeContact(value) {
+  const input = value && typeof value === 'object' ? value : {};
+  const websiteLabels = ['Company', 'Personal', 'Blog', 'Portfolio', 'Other'];
+  const socialPlatforms = ['X', 'FACEBOOK', 'INSTAGRAM', 'GITHUB', 'YOUTUBE', 'TIKTOK', 'OTHER_SOCIAL', 'WEBSITE_OTHER'];
+  return {
+    profileUrl: canonicalProfile(input.profileUrl),
+    websites: boundedList(input.websites, (item) => item && typeof item === 'object' ? {
+      url: boundedHttpUrl(item.url), label: boundedEnum(item.label, websiteLabels),
+      rawLabel: boundedLine(item.rawLabel, 300), rawText: boundedLine(item.rawText, 300),
+    } : null).filter((item) => item.url),
+    emails: boundedList(input.emails, (item) => item && typeof item === 'object' && (item.source === 'MAILTO' || item.source === 'TEXT') ? {
+      value: boundedLine(item.value, 300), source: item.source,
+    } : null).filter((item) => item.value),
+    phones: boundedList(input.phones, (item) => item && typeof item === 'object' && (item.source === 'TEL' || item.source === 'TEXT') ? {
+      value: boundedLine(item.value, 300), type: boundedEnum(item.type, ['Mobile', 'Work', 'Home']), source: item.source,
+    } : null).filter((item) => item.value),
+    connectedOn: boundedLine(input.connectedOn, 300),
+    instantMessengers: boundedList(input.instantMessengers, (item) => item && typeof item === 'object' ? {
+      type: boundedLine(item.type, 300), id: boundedLine(item.id, 300),
+    } : null).filter((item) => item.type || item.id),
+    socialLinks: boundedList(input.socialLinks, (item) => item && typeof item === 'object' && socialPlatforms.includes(item.platform) ? {
+      platform: item.platform, url: boundedHttpUrl(item.url), handle: boundedLine(item.handle, 300), rawLabel: boundedLine(item.rawLabel, 300),
+    } : null).filter((item) => item.url || item.handle || item.rawLabel),
+    rawLines: (Array.isArray(input.rawLines) ? input.rawLines : []).slice(0, MAX_LIST_ENTRIES).map((item) => item && typeof item === 'object' ? {
+      label: boundedLine(item.label, 300), values: boundedList(item.values, (line) => boundedLine(line, 300)),
+    } : null).filter((item) => item && item.label),
+  };
+}
+function sanitizeOpenToWork(value) {
+  if (!value || typeof value !== 'object') return null;
+  return {
+    titles: boundedList(value.titles, (item) => boundedLine(item, 300)),
+    locationTypes: boundedList(value.locationTypes, (item) => boundedLine(item, 300)),
+    locations: boundedList(value.locations, (item) => boundedLine(item, 300)),
+    startDate: boundedLine(value.startDate, 300),
+    employmentTypes: boundedList(value.employmentTypes, (item) => boundedLine(item, 300)),
+  };
+}
 
 function licdnUrl(value) {
   const raw = text(value);
@@ -181,9 +228,18 @@ function sanitizeRecord(data) {
     /* 顶部卡与徽标 */
     avatar: licdnUrl(data?.avatar),
     followers: typeof data?.followers === 'number' && Number.isFinite(data.followers) ? data.followers : null,
-    connections: boundedLine(data?.connections, 40),
-    verifiedBadge: data?.verifiedBadge === true,
-    openToWorkVisible: data?.openToWorkVisible === true,
+    connections: data?.connections && typeof data.connections === 'object' && Number.isFinite(data.connections.lowerBound) && data.connections.lowerBound >= 0 ? {
+      rawValue: boundedLine(data.connections.rawValue, 300), lowerBound: data.connections.lowerBound, isCapped: data.connections.isCapped === true,
+    } : null,
+    verifiedBadge: data?.verifiedBadge === true ? true : null,
+    openToWorkVisible: data?.openToWorkVisible === true ? true : null,
+    contact: sanitizeContact(data?.contact),
+    wechat: data?.wechat && typeof data.wechat === 'object' ? {
+      id: boundedLine(data.wechat.id, 300),
+      sourceKind: boundedEnum(data.wechat.sourceKind, ['STRUCTURED_CONTACT', 'ABOUT_TEXT', 'HEADLINE_TEXT']),
+      excerpt: boundedLine(data.wechat.excerpt, 300),
+    } : { id: null, sourceKind: null, excerpt: null },
+    openToWork: sanitizeOpenToWork(data?.openToWork),
     /* About */
     aboutText: boundedLine(data?.aboutText, 600),
     topSkills: boundedList(data?.topSkills, (item) => boundedLine(item, 120)),

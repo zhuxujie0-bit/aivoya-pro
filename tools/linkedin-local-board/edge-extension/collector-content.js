@@ -34,9 +34,15 @@
   const ACTIVITY_HEADING_RE = /^(activity|动态|動態|アクティビティ|활동)$/iu;
   const CONTACT_HEADING_RE = /^(contact info|联系方式|聯絡資訊|連絡先|연락처)$/iu;
   const TOPSKILLS_LABEL_RE = /^(top skills|热门技能|熱門技能)$/iu;
-  const WEBSITE_LABEL_RE = /^(website|个人网站|網站)$/iu;
-  const EMAIL_LABEL_RE = /^(email|电子邮件|電子郵件)$/iu;
-  const PHONE_LABEL_RE = /^(phone|电话|電話)$/iu;
+  const WEBSITE_LABEL_RE = /^(?:website|websites|website\(s\)|个人网站|網站|网站)$/iu;
+  const EMAIL_LABEL_RE = /^(?:email|电子邮件|電子郵件)$/iu;
+  const PHONE_LABEL_RE = /^(?:phone|电话|電話)$/iu;
+  const PROFILE_LABEL_RE = /^(?:your\s+profile|profile|个人资料|个人档案|个人檔案)$/iu;
+  const BIRTHDAY_LABEL_RE = /^(?:birthday|生日)$/iu;
+  const CONNECTED_LABEL_RE = /^(?:connected|connected\s+on|已连接|已連接|已连接于|已連接於)$/iu;
+  const IM_LABEL_RE = /^(?:instant\s+messenger|im|即时通讯|即時通訊|即时通讯工具|即時通訊工具)$/iu;
+  const SOCIAL_LABEL_RE = /^(?:twitter|x|facebook|instagram|github|youtube|tiktok)$/iu;
+  const CONTACT_ROW_LABEL_RE = new RegExp(`(?:${WEBSITE_LABEL_RE.source.slice(1, -1)}|${EMAIL_LABEL_RE.source.slice(1, -1)}|${PHONE_LABEL_RE.source.slice(1, -1)}|${PROFILE_LABEL_RE.source.slice(1, -1)}|${BIRTHDAY_LABEL_RE.source.slice(1, -1)}|${CONNECTED_LABEL_RE.source.slice(1, -1)}|${IM_LABEL_RE.source.slice(1, -1)}|${SOCIAL_LABEL_RE.source.slice(1, -1)})`, 'iu');
   const SEE_MORE_RE = /^(?:…\s*)?(?:see more|show more|查看更多|展开|更多|もっと見る|더\s*보기)$/iu;
   const CLOSE_LABEL_RE = /^(?:dismiss|close|关闭|關閉)/iu;
   const PRESENT_RE = /(?:\bpresent\b|至今|现在|現在|目前|재직\s*중)/iu;
@@ -49,10 +55,10 @@
   const RATE_LIMIT_RE = /(commercial use limit|you'?ve reached the (?:monthly|weekly|daily) limit|too many requests|try again later|请稍后再试|访问过于频繁|操作过于频繁)/iu;
   const DATE_LINE_RE = /(?:\d{4}|\d+\s*年)/u;
   const EMPLOYMENT_TYPE_RE = /^(?:full-time|part-time|contract|internship|freelance|self-employed|apprenticeship|seasonal|全职|兼职|合同工|实习|自由职业|季节工)$/iu;
-  const FOLLOWERS_RE = /^([\d][\d,.]*\+?)\s*(?:followers?|位关注者|名关注者|人关注)$/iu;
-  const CONNECTIONS_RE = /^([\d][\d,.]*\+?)\s*(?:connections?|位好友|个人脉|个联系人|位联系人)$/iu;
+  const FOLLOWERS_RE = /([\d][\d,.]*\+?)\s*(?:followers?|位关注者|名关注者|人关注|位粉丝|粉丝)/iu;
+  const CONNECTIONS_RE = /([\d][\d,.]*\+?)\s*(?:connections?|位好友|个人脉|个联系人|位联系人|位人脉|人脉)/iu;
   const VERIFIED_LABEL_RE = /verified|已验证|已認證/iu;
-  const OPEN_TO_WORK_RE = /^#?\s*open\s*to\s*work$/iu;
+  const OPEN_TO_WORK_RE = /#?\s*open[_\s]*to[_\s]*work|寻找新机会/iu;
   const RELATIVE_TIME_RE = /^(?:\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)|just now|刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)(?:前)?)$/iu;
   const INTERACTION_COUNT_RE = /^\d[\d,.]*\+?\s*(?:likes?|comments?|reactions?|reposts?|次赞|条评论|次转发|人点赞)$/iu;
 
@@ -497,6 +503,93 @@
     return Number.isFinite(num) ? num : null;
   }
 
+  function countValue(raw, matcher) {
+    const match = matcher.exec(raw ?? '');
+    if (!match) return null;
+    const lowerBound = parseCount(match[1]);
+    if (lowerBound === null) return null;
+    const rawValue = clean(match[0]);
+    return rawValue ? { rawValue, lowerBound, isCapped: /\+/u.test(match[1]) } : null;
+  }
+
+  /** 只在包含目标身份锚点的最小区块内扫描顶部卡，避免把 aside/推荐卡当成资料字段。 */
+  function profileTopCard(main, heading, targetProfileUrl) {
+    if (!main || !heading) return null;
+    const hasTargetAnchor = (container) => [...container.querySelectorAll('a[href]')].some((node) => {
+      if (isOwnContactInfoLink(node, targetProfileUrl)) return true;
+      return canonicalProfile(node.href) === targetProfileUrl;
+    });
+    let node = heading;
+    while (node && node !== main.parentElement) {
+      if (node !== heading && hasTargetAnchor(node)) return node;
+      node = node.parentElement;
+    }
+    return null;
+  }
+
+  function accessibleAndLeafTexts(scope) {
+    if (!scope) return [];
+    const texts = [...textLines(scope)];
+    for (const node of [scope, ...scope.querySelectorAll('*')]) {
+      for (const attr of ['aria-label', 'title', 'alt']) {
+        const value = clean(node.getAttribute?.(attr));
+        if (value) texts.push(value);
+      }
+    }
+    const combined = clean(scope.textContent);
+    if (combined) texts.push(combined);
+    return [...new Set(texts)].filter(Boolean);
+  }
+
+  function parseOpenToWorkBanner(scope) {
+    if (!scope) return null;
+    const signal = (node) => accessibleAndLeafTexts(node).some((line) => OPEN_TO_WORK_RE.test(line));
+    const candidates = [...scope.querySelectorAll('[role="banner"], [data-test-open-to-work], section, article, [role="region"]')]
+      .filter((node) => signal(node))
+      .filter((node) => !node.querySelector('h1'));
+    const banner = candidates.find((node) => node.matches('[role="banner"], [data-test-open-to-work]'))
+      ?? candidates.find((node) => accessibleAndLeafTexts(node).some((line) => /(?:job title|job titles|职位|location type|地点类型|employment type|雇佣类型)/iu.test(line)))
+      ?? null;
+    if (!banner) return null;
+    const lines = accessibleAndLeafTexts(banner);
+    const valuesAfter = (labelRe) => {
+      const index = lines.findIndex((line) => labelRe.test(line));
+      if (index < 0) return [];
+      const values = [];
+      for (const line of lines.slice(index + 1)) {
+        if (/(?:job title|job titles|职位|location type|地点类型|location|地点|start date|开始日期|employment type|雇佣类型)/iu.test(line)) break;
+        if (line && !OPEN_TO_WORK_RE.test(line)) values.push(line);
+        if (values.length >= 20) break;
+      }
+      return values;
+    };
+    const firstAfter = (labelRe) => valuesAfter(labelRe)[0] ?? null;
+    return {
+      titles: valuesAfter(/(?:job titles?|职位|目标职位)/iu),
+      locationTypes: valuesAfter(/(?:location types?|地点类型)/iu),
+      locations: valuesAfter(/(?:locations?|地点)/iu),
+      startDate: firstAfter(/(?:start date|开始日期)/iu),
+      employmentTypes: valuesAfter(/(?:employment types?|雇佣类型|雇傭類型)/iu),
+    };
+  }
+
+  function wechatFromText(value, sourceKind) {
+    const text = clean(value);
+    if (!text || !/(?:we\s*chat|weixin|微信号?|微\s*信|\bwx\b)/iu.test(text)) return null;
+    const sentences = text.split(/(?<=[。！？.!?\n])/u).map((line) => clean(line)).filter(Boolean);
+    for (const sentence of sentences.length ? sentences : [text]) {
+      const keyword = /(?:we\s*chat|weixin|微信号?|微\s*信|\bwx\b)/iu.exec(sentence);
+      if (!keyword) continue;
+      const windowText = sentence.slice(Math.max(0, keyword.index - 40), keyword.index + keyword[0].length + 40);
+      const candidates = [...windowText.matchAll(/\b[A-Za-z][A-Za-z0-9_-]{5,19}\b/gu)]
+        .map((match) => match[0])
+        .filter((candidate) => !/(?:wechat|weixin)/iu.test(candidate));
+      if (candidates.length) return { id: candidates[0], sourceKind, excerpt: sentence.slice(0, 120) };
+      return { id: null, sourceKind, excerpt: sentence.slice(0, 120) };
+    }
+    return null;
+  }
+
   /** 生成不预设清单的通用区块 RAW dump：main 内每个能识别出标题的 <section>，各自的有界文本行。 */
   function readGenericSections(main, document, fullName) {
     if (!main) return [];
@@ -519,7 +612,7 @@
     const main = document.querySelector('main') ?? document.body;
     const evidence = [];
     const sourceUrl = canonicalProfile(href) ?? href;
-    const record = (field, excerpt) => { if (excerpt) evidence.push({ field, excerpt: excerpt.slice(0, 200), sourceUrl }); };
+    const record = (field, excerpt) => { if (excerpt) evidence.push({ field, excerpt: excerpt.slice(0, 120), sourceUrl }); };
 
     const titleName = clean(document.title?.replace(/\s*[|｜]\s*LinkedIn.*$/iu, ''));
     const heading = [...main.querySelectorAll('h1, h2')].find((node) => clean(node.textContent) === titleName) ?? main.querySelector('h1');
@@ -550,20 +643,24 @@
     const presentConfirmed = Boolean(currentEntry?.present);
 
     // 顶部卡实机结论（2026-09-03）：infoRoot 只是姓名的小文字容器，头像与
-    // 关注者/人脉行都在它外面。头像按路径特征全 main 识别——本人照片是
-    // /profile-displayphoto-，公司 logo 是 /company-logo_，天然区分；
-    // 计数行从 main 前部文本里找（顶部卡永远在最前）。
-    const identityLines = [...textLines(identityScope), ...textLines(main).slice(0, 40)];
-    const avatarImg = [...main.querySelectorAll('img[src]')].find((img) => isLicdnImage(img.src) && /profile-displayphoto|profile-framedphoto/u.test(img.src))
-      ?? [...identityScope.querySelectorAll('img[src]')].find((img) => isLicdnImage(img.src));
+    // 关注者/人脉行可能在其外面；先用姓名 + Contact/profile URL 锁定最小卡片，
+    // 再只在该范围内扫描，避免把 aside/推荐卡算进来。
+    const topCard = profileTopCard(main, heading, sourceUrl);
+    const topTexts = accessibleAndLeafTexts(topCard);
+    const avatarImg = [...(topCard?.querySelectorAll('img[src]') ?? [])].find((img) => isLicdnImage(img.src) && /profile-displayphoto|profile-framedphoto/u.test(img.src))
+      ?? [...(topCard?.querySelectorAll('img[src]') ?? [])].find((img) => isLicdnImage(img.src));
     const avatar = avatarImg ? avatarImg.src : null;
-    const followersLine = identityLines.find((line) => FOLLOWERS_RE.test(line));
-    const followers = followersLine ? parseCount(FOLLOWERS_RE.exec(followersLine)[1]) : null;
-    const connectionsLine = identityLines.find((line) => CONNECTIONS_RE.test(line));
-    const connections = connectionsLine ? clean(CONNECTIONS_RE.exec(connectionsLine)[1]) : null;
-    const verifiedBadge = Boolean(identityScope.querySelector('[aria-label*="verif" i], [title*="verif" i]'));
-    const openToWorkVisible = identityLines.some((line) => OPEN_TO_WORK_RE.test(line.trim()))
-      || Boolean(identityScope.querySelector('[aria-label*="open to work" i], [alt*="open to work" i]'));
+    const followersLine = topTexts.find((line) => FOLLOWERS_RE.test(line));
+    const followerCount = countValue(followersLine, FOLLOWERS_RE);
+    const followers = followerCount?.lowerBound ?? null;
+    const connectionsLine = topTexts.find((line) => CONNECTIONS_RE.test(line));
+    const connections = countValue(connectionsLine, CONNECTIONS_RE);
+    const verifiedBadge = topCard && (
+      topTexts.some((line) => /verif/iu.test(line))
+      || Boolean(topCard.querySelector('[data-test-icon*="verified" i], svg[id*="verified" i], use[href*="verified" i], use[xlink\\:href*="verified" i]'))
+    ) ? true : null;
+    const openToWorkVisible = topCard && topTexts.some((line) => OPEN_TO_WORK_RE.test(line)) ? true : null;
+    const openToWork = parseOpenToWorkBanner(topCard);
 
     const { aboutText, topSkills } = readAbout(main, fullName);
     const education = readEducation(main, fullName);
@@ -580,8 +677,9 @@
     record('avatar', avatar);
     record('followers', followersLine);
     record('connections', connectionsLine);
-    if (verifiedBadge) record('verifiedBadge', 'verified badge present');
-    if (openToWorkVisible) record('openToWorkVisible', 'open to work banner present');
+    if (verifiedBadge === true) record('verifiedBadge', 'verified badge present');
+    if (openToWorkVisible === true) record('openToWorkVisible', topTexts.find((line) => OPEN_TO_WORK_RE.test(line)) ?? 'open to work present');
+    if (openToWork) record('openToWork', topTexts.find((line) => OPEN_TO_WORK_RE.test(line)) ?? 'open to work banner present');
     record('aboutText', aboutText);
     if (topSkills.length) record('topSkills', topSkills.join(', '));
     experience.forEach((item, index) => record(`experience[${index}].title`, item.title));
@@ -603,6 +701,7 @@
       connections,
       verifiedBadge,
       openToWorkVisible,
+      openToWork,
       aboutText,
       topSkills,
       experience,
@@ -612,6 +711,8 @@
       website: null,
       email: null,
       phone: null,
+      contact: emptyContact(sourceUrl),
+      wechat: wechatFromText(aboutText, 'ABOUT_TEXT') ?? wechatFromText(headline, 'HEADLINE_TEXT') ?? emptyWechat(),
       sections,
       evidence
     };
@@ -667,50 +768,250 @@
     return null;
   }
 
-  const CONTACT_LABEL_RE = /^(?:h1|h2|h3|h4|strong|dt)$/iu;
+  const CONTACT_LABEL_RE = /^(?:h1|h2|h3|h4|strong|b|dt)$/iu;
   function isContactLabelNode(node) {
     return Boolean(node) && (CONTACT_LABEL_RE.test(node.tagName ?? '') || node.getAttribute?.('role') === 'heading');
   }
 
+  function isContactDataLabel(node) {
+    const label = clean(node?.textContent);
+    return Boolean(label) && isContactLabelNode(node) && CONTACT_ROW_LABEL_RE.test(label);
+  }
+
+  function emptyWechat() {
+    return { id: null, sourceKind: null, excerpt: null };
+  }
+
+  function emptyContact(profileUrl = null) {
+    return {
+      profileUrl: canonicalProfile(profileUrl),
+      websites: [], emails: [], phones: [], connectedOn: null,
+      instantMessengers: [], socialLinks: [], rawLines: [],
+    };
+  }
+
+  function normalizedHttpUrl(value) {
+    const raw = clean(value);
+    if (!raw || !/^https?:\/\//iu.test(raw)) return null;
+    try {
+      const url = new URL(raw, 'https://www.linkedin.com/');
+      return url.protocol === 'http:' || url.protocol === 'https:' ? raw : null;
+    } catch { return null; }
+  }
+
+  function contactLabelNodes(overlay) {
+    return [...overlay.querySelectorAll('h1, h2, h3, h4, strong, b, dt, [role="heading"]')]
+      .filter(isContactDataLabel);
+  }
+
   /**
-   * 找 label 之后紧邻的值：优先沿 DOM 兄弟节点顺序找（而不是"就近共同祖先容器里第一个链接"——
-   * 浮层里 Website/Email/Phone 常常是平铺的兄弟标签+值，不一定各自包一层 <li>/<div>，
-   * 用共同祖先去 querySelector 会在多个字段间抢到别的字段的值）。
-   * 撞到下一个 label 就停止，说明当前 label 没有紧邻的值。
+   * 取一个 label 到下一个 label 之间的 DOM 值。优先使用「只有一个字段标签」的
+   * 最近容器，兼容真实浮层常见的 <li><h3>Website</h3><a>...</a></li>，
+   * 也兼容 label/value 平铺在同一容器中的结构。
    */
-  function contactRowValue(labelNode) {
-    let node = labelNode.nextElementSibling;
-    while (node) {
-      if (isContactLabelNode(node)) return null;
-      const link = node.matches?.('a[href^="http"]') ? node : node.querySelector?.('a[href^="http"]');
-      if (link) return clean(link.getAttribute('href'));
+  function contactRowAtoms(overlay, labelNode, nextLabel) {
+    const parent = labelNode.parentElement;
+    const parentLabels = parent ? contactLabelNodes(parent).filter((node) => node !== labelNode) : [];
+    const container = parent && !parentLabels.length && labelNode.nextElementSibling ? parent : overlay;
+    const nodes = [container, ...container.querySelectorAll('*')];
+    const atoms = [];
+    for (const node of nodes) {
+      if (node === nextLabel || nextLabel?.contains(node)) break;
+      if (node === labelNode || node === container) continue;
+      if (!(labelNode.compareDocumentPosition(node) & 4)) continue;
+      if (isContactDataLabel(node)) break;
+      if (node.matches?.('button, [type="button"]')) continue;
+      const link = node.matches?.('a[href]') ? node : null;
+      if (link) {
+        atoms.push({ node: link, text: clean(link.textContent) ?? clean(link.getAttribute('aria-label')), href: link.getAttribute('href') });
+        continue;
+      }
+      if (node.querySelector?.('a[href]')) continue;
+      if ([...node.children].some((child) => clean(child.textContent))) continue;
       const text = clean(node.textContent);
-      if (text) return text;
-      node = node.nextElementSibling;
+      if (text) atoms.push({ node, text, href: null });
     }
+    const seen = new Set();
+    return atoms.filter((atom) => {
+      const key = `${atom.href ?? ''}|${atom.text ?? ''}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  function websiteLabel(rawLabel) {
+    const label = clean(rawLabel);
+    if (!label) return null;
+    if (/^company$/iu.test(label)) return 'Company';
+    if (/^personal$/iu.test(label)) return 'Personal';
+    if (/^blog$/iu.test(label)) return 'Blog';
+    if (/^portfolio$/iu.test(label)) return 'Portfolio';
+    if (/^other$/iu.test(label)) return 'Other';
+    return null;
+  }
+
+  function socialPlatform(value) {
+    const raw = clean(value);
+    if (!raw) return null;
+    try {
+      const host = new URL(raw).hostname.toLowerCase().replace(/^www\./u, '');
+      if (host === 'x.com' || host === 'twitter.com') return 'X';
+      if (host === 'facebook.com' || host === 'fb.me' || host === 'fb.com') return 'FACEBOOK';
+      if (host === 'instagram.com') return 'INSTAGRAM';
+      if (host === 'github.com') return 'GITHUB';
+      if (host === 'youtube.com' || host === 'youtu.be') return 'YOUTUBE';
+      if (host === 'tiktok.com') return 'TIKTOK';
+    } catch { /* unknown/short URL stays WEBSITE_OTHER */ }
+    return 'WEBSITE_OTHER';
+  }
+
+  function socialHandle(url, texts, platform) {
+    const textHandle = texts.map((text) => /@[A-Za-z0-9._-]{2,64}/u.exec(text)?.[0]).find(Boolean);
+    if (textHandle) return textHandle;
+    if (platform !== 'X' || !url) return null;
+    try {
+      const part = new URL(url).pathname.split('/').filter(Boolean)[0];
+      return part ? `@${part.replace(/^@/u, '')}` : null;
+    } catch { return null; }
+  }
+
+  function contactPhoneType(texts) {
+    const line = texts.join(' ');
+    if (/\bmobile\b|手机|行動電話/iu.test(line)) return 'Mobile';
+    if (/\bwork\b|办公|工作/iu.test(line)) return 'Work';
+    if (/\bhome\b|住宅|家庭/iu.test(line)) return 'Home';
+    return null;
+  }
+
+  function canonicalMessengerType(value) {
+    if (/wechat|weixin|微信/iu.test(value)) return 'WeChat';
+    if (/whatsapp/iu.test(value)) return 'WhatsApp';
+    if (/skype/iu.test(value)) return 'Skype';
+    if (/\bqq\b/iu.test(value)) return 'QQ';
     return null;
   }
 
   function parseContactOverlay(overlay, sourceUrl) {
-    const result = { website: null, email: null, phone: null };
+    const contact = emptyContact(sourceUrl);
     const contactEvidence = [];
-    if (!overlay) return { ...result, contactEvidence };
+    if (!overlay) return { contact, website: null, email: null, phone: null, contactEvidence };
+    const labels = contactLabelNodes(overlay);
     const push = (field, value) => {
-      if (!value) return;
-      contactEvidence.push({ field, excerpt: value.slice(0, 200), sourceUrl });
+      const excerpt = clean(value)?.slice(0, 120);
+      if (excerpt) contactEvidence.push({ field, excerpt, sourceUrl });
     };
-    for (const labelNode of overlay.querySelectorAll('h1, h2, h3, h4, strong, dt, [role="heading"]')) {
+    const addUnique = (list, value, key = JSON.stringify(value)) => {
+      if (!list.some((item) => JSON.stringify(item) === key)) list.push(value);
+    };
+    labels.forEach((labelNode, index) => {
       const label = clean(labelNode.textContent);
-      if (!label) continue;
-      if (!result.website && WEBSITE_LABEL_RE.test(label)) { result.website = contactRowValue(labelNode); push('website', result.website); }
-      if (!result.email && EMAIL_LABEL_RE.test(label)) { result.email = contactRowValue(labelNode); push('email', result.email); }
-      if (!result.phone && PHONE_LABEL_RE.test(label)) { result.phone = contactRowValue(labelNode); push('phone', result.phone); }
-    }
-    if (!result.website) {
-      const externalLink = [...overlay.querySelectorAll('a[href^="http"]')].find((a) => !/linkedin\.com/u.test(a.href));
-      if (externalLink) { result.website = clean(externalLink.getAttribute('href')); push('website', result.website); }
-    }
-    return { ...result, contactEvidence };
+      const nextLabel = labels[index + 1] ?? null;
+      const atoms = contactRowAtoms(overlay, labelNode, nextLabel);
+      const texts = atoms.map((atom) => atom.text).filter(Boolean);
+      const rawValues = texts.length ? texts : atoms.map((atom) => atom.href).filter(Boolean).map(clean).filter(Boolean);
+      const withheld = BIRTHDAY_LABEL_RE.test(label);
+      contact.rawLines.push({ label, values: (withheld ? ['[withheld]'] : rawValues).slice(0, 20) });
+      push(`contact.rawLines.${label}`, withheld ? '[withheld]' : rawValues.join(' · '));
+      if (withheld) return;
+
+      const httpLinks = atoms.map((atom) => ({ ...atom, url: normalizedHttpUrl(atom.href) })).filter((atom) => atom.url);
+      if (PROFILE_LABEL_RE.test(label)) {
+        const profileLink = httpLinks.map((atom) => canonicalProfile(atom.url)).find(Boolean);
+        if (profileLink) contact.profileUrl = profileLink;
+        push('contact.profileUrl', contact.profileUrl);
+      }
+      if (WEBSITE_LABEL_RE.test(label)) {
+        for (const atom of httpLinks) {
+          if (canonicalProfile(atom.url)) continue;
+          const atomIndex = atoms.findIndex((item) => item.node === atom.node);
+          const rawLabel = atoms.slice(0, atomIndex).reverse().map((item) => websiteLabel(item.text)).find(Boolean) ?? null;
+          const platform = socialPlatform(atom.url);
+          addUnique(contact.websites, { url: atom.url, label: websiteLabel(rawLabel), rawLabel, rawText: atom.text ?? atom.url });
+          if (platform !== 'WEBSITE_OTHER') {
+            addUnique(contact.socialLinks, { platform, url: atom.url, handle: socialHandle(atom.url, texts, platform), rawLabel: rawLabel ?? label });
+          } else if (!rawLabel) {
+            addUnique(contact.socialLinks, { platform, url: atom.url, handle: null, rawLabel: label });
+          }
+          push('contact.websites', atom.text ?? atom.url);
+        }
+        for (const text of texts) {
+          const url = normalizedHttpUrl(text);
+          if (url && !canonicalProfile(url) && !httpLinks.some((atom) => atom.url === url)) {
+            addUnique(contact.websites, { url, label: null, rawLabel: null, rawText: text });
+            push('contact.websites', text);
+          }
+        }
+      }
+      if (EMAIL_LABEL_RE.test(label)) {
+        for (const atom of atoms) {
+          const mail = atom.href?.match(/^mailto:([^?]+)/iu)?.[1];
+          if (mail) addUnique(contact.emails, { value: decodeURIComponent(mail), source: 'MAILTO' }, `${decodeURIComponent(mail)}|MAILTO`);
+          for (const match of (atom.text ?? '').matchAll(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/giu)) {
+            const value = match[0];
+            if (!contact.emails.some((item) => item.value.toLowerCase() === value.toLowerCase())) addUnique(contact.emails, { value, source: 'TEXT' }, `${value}|TEXT`);
+          }
+        }
+        contact.emails.forEach((item) => push('contact.emails', item.value));
+      }
+      if (PHONE_LABEL_RE.test(label)) {
+        const type = contactPhoneType(texts);
+        const phoneKey = (value) => value.replace(/\D/gu, '');
+        for (const atom of atoms) {
+          const atomIndex = atoms.findIndex((item) => item.node === atom.node);
+          const atomType = contactPhoneType(atoms.slice(0, atomIndex + 1).map((item) => item.text).filter(Boolean).slice(-3)) ?? type;
+          const tel = atom.href?.match(/^tel:(.+)$/iu)?.[1];
+          if (tel) addUnique(contact.phones, { value: clean(decodeURIComponent(tel)), type: atomType, source: 'TEL' }, `${phoneKey(tel)}|TEL`);
+          const textMatches = (atom.text ?? '').matchAll(/(?:^|\s)(\+?[\d][\d\s().-]{5,}\d)(?=\s|$)/gu);
+          for (const match of textMatches) {
+            const value = clean(match[1]);
+            if (!contact.phones.some((item) => phoneKey(item.value) === phoneKey(value))) addUnique(contact.phones, { value, type: atomType, source: 'TEXT' }, `${phoneKey(value)}|TEXT`);
+          }
+        }
+        contact.phones.forEach((item) => push('contact.phones', item.value));
+      }
+      if (CONNECTED_LABEL_RE.test(label)) {
+        contact.connectedOn = rawValues[0] ?? null;
+        push('contact.connectedOn', contact.connectedOn);
+      }
+      if (IM_LABEL_RE.test(label) || canonicalMessengerType(label)) {
+        const combined = [label, ...texts].join(' ');
+        const inferredType = texts.length > 1 ? texts[0] : clean(texts[0]?.split(/[:：]/u)[0]);
+        const type = canonicalMessengerType(combined) ?? (inferredType && !IM_LABEL_RE.test(inferredType) ? inferredType : null);
+        if (type) {
+          const afterTypeIndex = combined.toLocaleLowerCase().indexOf(type.toLocaleLowerCase());
+          const tail = afterTypeIndex >= 0 ? combined.slice(afterTypeIndex + type.length) : '';
+          const id = /(?:^|[:：\s])([A-Za-z][A-Za-z0-9_-]{5,19})\b/u.exec(tail)?.[1]
+            ?? texts.map((text) => /\b[A-Za-z][A-Za-z0-9_-]{5,19}\b/u.exec(text)?.[0]).find(Boolean)
+            ?? null;
+          addUnique(contact.instantMessengers, { type, id });
+          push('contact.instantMessengers', [type, id].filter(Boolean).join(': '));
+        }
+      }
+      if (SOCIAL_LABEL_RE.test(label)) {
+        const platformFromLabel = /^x$|twitter/iu.test(label) ? 'X' : label.toUpperCase();
+        for (const atom of httpLinks) {
+          if (canonicalProfile(atom.url)) continue;
+          const platform = socialPlatform(atom.url) === 'WEBSITE_OTHER' ? 'WEBSITE_OTHER' : platformFromLabel;
+          addUnique(contact.socialLinks, { platform, url: atom.url, handle: socialHandle(atom.url, texts, platform), rawLabel: label });
+        }
+        if (!httpLinks.length && (platformFromLabel === 'X')) {
+          const handle = texts.map((text) => /@[A-Za-z0-9._-]{2,64}/u.exec(text)?.[0]).find(Boolean) ?? null;
+          if (handle) addUnique(contact.socialLinks, { platform: 'X', url: null, handle, rawLabel: label });
+        }
+      }
+    });
+    contact.rawLines = contact.rawLines.slice(0, 40);
+    if (contact.websites[0]?.url) push('website', contact.websites[0].url);
+    if (contact.emails[0]?.value) push('email', contact.emails[0].value);
+    if (contact.phones[0]?.value) push('phone', contact.phones[0].value);
+    return {
+      contact,
+      website: contact.websites[0]?.url ?? null,
+      email: contact.emails[0]?.value ?? null,
+      phone: contact.phones[0]?.value ?? null,
+      contactEvidence,
+    };
   }
 
   function createCollector(env = {}) {
@@ -912,9 +1213,13 @@
       }
     }
 
+    function readContactInfoEmpty(targetProfileUrl) {
+      return { contact: emptyContact(targetProfileUrl), website: null, email: null, phone: null, contactEvidence: [] };
+    }
+
     /** 点开 Contact info 浮层读取网站／邮箱／电话，读完立即关闭；找不到入口或超时就返回空值，不强求。 */
     async function readContactInfo(targetProfileUrl) {
-      const empty = { website: null, email: null, phone: null, contactEvidence: [] };
+      const empty = { contact: emptyContact(targetProfileUrl), website: null, email: null, phone: null, contactEvidence: [] };
       const main = document.querySelector('main') ?? document.body;
       const link = [...(main?.querySelectorAll('a[href*="/overlay/contact-info/"]') ?? [])].find((node) => isOwnContactInfoLink(node, targetProfileUrl));
       if (!link || isCheckpointNow()) return empty;
@@ -953,12 +1258,12 @@
 
     async function enrichProfilePage(targetProfileUrl) {
       const snapshots = await scrollToLoadLazyContent(() => readProfile(document, href()));
-      if (isCheckpointNow()) return { website: null, email: null, phone: null, contactEvidence: [], snapshots };
+      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots };
       const main = document.querySelector('main') ?? document.body;
       await expandSeeMoreIn(findSectionByHeading(main, ABOUT_HEADING_RE), 1);
-      if (isCheckpointNow()) return { website: null, email: null, phone: null, contactEvidence: [], snapshots };
+      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots };
       await expandActivitySeeMore();
-      if (isCheckpointNow()) return { website: null, email: null, phone: null, contactEvidence: [], snapshots };
+      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots };
       return { ...(await readContactInfo(targetProfileUrl)), snapshots };
     }
 
@@ -1015,7 +1320,7 @@
       if (!valid.length) return readProfile(document, href());
       const base = { ...valid[valid.length - 1] };
       const listKeys = ['experience', 'education', 'skills', 'activity', 'topSkills', 'sections'];
-      const textKeys = ['aboutText', 'headline', 'location', 'currentTitle', 'currentCompany', 'avatar', 'connections'];
+      const textKeys = ['aboutText', 'headline', 'location', 'currentTitle', 'currentCompany', 'avatar'];
       // 列表取条数最多的；条数相同时以内容体量（序列化长度）大者胜，
       // 这样最终读取（在 see more 展开之后）不会输给展开前的快照。
       const weight = (list) => list.length * 1e6 + JSON.stringify(list).length;
@@ -1030,8 +1335,12 @@
       const numeric = valid.map((item) => item.followers).filter((value) => typeof value === 'number');
       if (numeric.length) base.followers = Math.max(...numeric);
       base.presentConfirmed = valid.some((item) => item.presentConfirmed === true);
-      base.verifiedBadge = valid.some((item) => item.verifiedBadge === true);
-      base.openToWorkVisible = valid.some((item) => item.openToWorkVisible === true);
+      base.verifiedBadge = valid.some((item) => item.verifiedBadge === true) ? true : null;
+      base.openToWorkVisible = valid.some((item) => item.openToWorkVisible === true) ? true : null;
+      const connections = valid.map((item) => item.connections).filter((item) => item && typeof item === 'object' && Number.isFinite(item.lowerBound));
+      if (connections.length) base.connections = connections.sort((a, b) => b.lowerBound - a.lowerBound)[0];
+      const openToWork = valid.find((item) => item.openToWork && typeof item.openToWork === 'object');
+      if (openToWork) base.openToWork = openToWork.openToWork;
       const seen = new Set();
       base.evidence = valid.flatMap((item) => Array.isArray(item.evidence) ? item.evidence : []).filter((ev) => { const k = ev.field + '|' + ev.excerpt; if (seen.has(k)) return false; seen.add(k); return true; });
       return base;
@@ -1053,6 +1362,13 @@
         website: contact.website,
         email: contact.email,
         phone: contact.phone,
+        contact: contact.contact ?? emptyContact(targetProfileUrl),
+        wechat: (() => {
+          const structured = contact.contact?.instantMessengers?.find((item) => /wechat|微信|weixin/iu.test(item.type ?? '') && item.id);
+          return structured
+            ? { id: structured.id, sourceKind: 'STRUCTURED_CONTACT', excerpt: contact.contact.rawLines.find((line) => /instant messenger|im|即时通讯|即時通訊/iu.test(line.label))?.values?.join(' · ').slice(0, 120) ?? null }
+            : (wechatFromText(data.aboutText, 'ABOUT_TEXT') ?? wechatFromText(data.headline, 'HEADLINE_TEXT') ?? emptyWechat());
+        })(),
         evidence: [...data.evidence, ...contact.contactEvidence]
       };
       return envelope('READ_PROFILE', 'OK', null, merged);

@@ -441,10 +441,11 @@ test('存储里只有公开资料字段，没有凭据、Cookie 或 token', asyn
     Object.keys((await scheduler.readRecords())[0]).sort(),
     [
       'aboutText', 'activity', 'avatar', 'collectedAt', 'connections',
+      'contact',
       'currentCompany', 'currentTitle', 'education', 'email', 'evidence',
       'experience', 'followers', 'fullName', 'headline', 'location',
-      'openToWorkVisible', 'phone', 'presentConfirmed', 'profileUrl',
-      'sections', 'skills', 'topSkills', 'verifiedBadge', 'website',
+      'openToWork', 'openToWorkVisible', 'phone', 'presentConfirmed', 'profileUrl',
+      'sections', 'skills', 'topSkills', 'verifiedBadge', 'website', 'wechat',
     ],
   );
 });
@@ -476,6 +477,47 @@ test('富字段有界入库：avatar 只收 licdn，列表被截断，长文本�
   assert.equal(record.sections[0].heading, 'Licenses & certifications');
   assert.deepEqual(record.sections[0].lines, ['PMP', 'CIPS']);
   assert.equal(record.email, null, '页面未展示的联系方式保持 null，不臆造');
+});
+
+test('新增 Contact/WeChat/顶部卡字段按白名单放行并有界清洗', async () => {
+  const stub = createChromeStub({
+    steps: {
+      DETECT_PAGE: ok({ pageType: 'PROFILE', loggedIn: true }),
+      READ_PROFILE: ok({
+        profileUrl: 'https://www.linkedin.com/in/a/', fullName: 'A',
+        connections: { rawValue: '500+ connections', lowerBound: 500, isCapped: true },
+        verifiedBadge: true, openToWorkVisible: true,
+        wechat: { id: 'w'.repeat(500), sourceKind: 'ABOUT_TEXT', excerpt: 'e'.repeat(500) },
+        openToWork: {
+          titles: Array.from({ length: 30 }, (_, i) => `title-${i}-${'x'.repeat(350)}`),
+          locationTypes: ['Remote'], locations: ['Berlin'], startDate: 'Immediately', employmentTypes: ['Full-time'],
+        },
+        contact: {
+          profileUrl: 'https://www.linkedin.com/in/a/',
+          websites: Array.from({ length: 30 }, () => ({ url: 'javascript:alert(1)', label: 'Company', rawLabel: 'x'.repeat(500), rawText: 'y'.repeat(500) })),
+          emails: [{ value: 'a@example.com', source: 'TEXT' }],
+          phones: [{ value: '+1 555 0100', type: 'Mobile', source: 'TEL' }],
+          connectedOn: 'Aug 12, 2024', instantMessengers: [{ type: 'WeChat', id: 'wx_a_123' }],
+          socialLinks: [{ platform: 'X', url: 'https://x.com/a', handle: '@a', rawLabel: 'Twitter' }],
+          rawLines: Array.from({ length: 30 }, () => ({ label: 'x'.repeat(500), values: ['v'.repeat(500)] })),
+        },
+        leaked: 'never-store',
+      }),
+    },
+  });
+  const scheduler = await loadScheduler(stub);
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, { tab: { id: 7 } });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const record = (await scheduler.readRecords())[0];
+  assert.deepEqual(record.connections, { rawValue: '500+ connections', lowerBound: 500, isCapped: true });
+  assert.equal(record.verifiedBadge, true);
+  assert.equal(record.openToWorkVisible, true);
+  assert.equal(record.contact.websites.length, 0, '非 http/https URL 必须丢弃');
+  assert.equal(record.contact.rawLines.length, 20);
+  assert.equal(record.openToWork.titles.length, 20);
+  assert.equal(record.wechat.id.length, 300);
+  assert.equal(record.wechat.excerpt.length, 300);
+  assert.doesNotMatch(JSON.stringify(record), /never-store/u);
 });
 
 test('调度器只编排契约内的六个 step，不发明新动作', async () => {

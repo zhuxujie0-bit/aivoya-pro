@@ -125,8 +125,8 @@ test('读不到的字段返回 null 而不是空串', async () => {
   assert.equal(result.data.avatar, null);
   assert.equal(result.data.followers, null);
   assert.equal(result.data.connections, null);
-  assert.equal(result.data.verifiedBadge, false);
-  assert.equal(result.data.openToWorkVisible, false);
+  assert.equal(result.data.verifiedBadge, null);
+  assert.equal(result.data.openToWorkVisible, null);
   assert.equal(result.data.aboutText, null);
   assert.deepEqual(structuredClone(result.data.topSkills), []);
   assert.deepEqual(structuredClone(result.data.experience), []);
@@ -190,6 +190,7 @@ test('READ_PROFILE 提取头像/关注者/人脉数/认证徽章/开放求职标
       <div><span>500+ connections</span></div>
       <span aria-label="Verified badge">check</span>
       <span aria-label="Open to work">#OPEN_TO_WORK</span>
+      <a href="/in/dana-lin/overlay/contact-info/">Contact info</a>
     </div></section>
   </main>`;
   const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/dana-lin/' });
@@ -198,7 +199,7 @@ test('READ_PROFILE 提取头像/关注者/人脉数/认证徽章/开放求职标
 
   assert.equal(result.data.avatar, 'https://media.licdn.com/dms/image/avatar123.jpg');
   assert.equal(result.data.followers, 1234);
-  assert.equal(result.data.connections, '500+');
+  assert.deepEqual(structuredClone(result.data.connections), { rawValue: '500+ connections', lowerBound: 500, isCapped: true });
   assert.equal(result.data.verifiedBadge, true);
   assert.equal(result.data.openToWorkVisible, true);
 });
@@ -352,6 +353,72 @@ test('READ_PROFILE 找不到 Contact info 入口就返回 null，不强求', asy
   assert.equal(result.data.phone, null);
   // 没有入口就不该有任何一次点击相关的节流停顿来自 Contact info 流程本身。
   assert.ok(state.sleeps.length <= 2);
+});
+
+test('READ_PROFILE 仿真字段尾巴：Contact 多值、顶部卡语义、WeChat 来源与反例', async () => {
+  const api = await loadCollectorApi();
+  const loadFixture = async (slug) => readFile(new URL(`./fixtures/linkedin-sim/in/${slug}/index.html`, import.meta.url), 'utf8');
+
+  const annaDom = new JSDOM(await loadFixture('anna-becker'), {
+    url: 'https://www.linkedin.com/in/anna-becker/', runScripts: 'dangerously'
+  });
+  const anna = (await api.createCollector(fakeEnv(annaDom).env).exec('READ_PROFILE', {})).data;
+  assert.deepEqual(structuredClone(anna.connections), { rawValue: '500+ connections', lowerBound: 500, isCapped: true });
+  assert.equal(anna.followers, 1842);
+  assert.equal(anna.verifiedBadge, true);
+  assert.equal(anna.openToWorkVisible, true);
+  assert.equal(anna.contact.profileUrl, 'https://www.linkedin.com/in/anna-becker/');
+  assert.deepEqual(structuredClone(anna.contact.websites.map((item) => [item.url, item.label])), [
+    ['https://annabecker-procurement.example.com', 'Company'],
+    ['https://anna-becker.example.net/about', 'Personal'],
+  ]);
+  assert.deepEqual(structuredClone(anna.contact.emails), [
+    { value: 'anna.becker@example.com', source: 'MAILTO' },
+    { value: 'anna.alt@example.com', source: 'TEXT' },
+  ]);
+  assert.deepEqual(structuredClone(anna.contact.phones), [
+    { value: '+491701234567', type: 'Mobile', source: 'TEL' },
+    { value: '+49 40 555010', type: 'Mobile', source: 'TEXT' },
+  ]);
+  assert.equal(anna.contact.connectedOn, 'Aug 12, 2024');
+  assert.deepEqual(structuredClone(anna.contact.instantMessengers), [{ type: 'WeChat', id: 'wx_anna_88' }]);
+  assert.ok(anna.contact.socialLinks.some((item) => item.platform === 'X' && item.url === null && item.handle === '@anna_becker'));
+  assert.ok(anna.contact.socialLinks.some((item) => item.platform === 'FACEBOOK' && item.url === 'https://facebook.com/anna.becker'));
+  assert.equal(anna.contact.rawLines.find((line) => line.label === 'Birthday').values[0], '[withheld]');
+  assert.deepEqual(structuredClone(anna.wechat), { id: 'wx_anna_88', sourceKind: 'STRUCTURED_CONTACT', excerpt: 'WeChat · wx_anna_88' });
+  assert.ok(anna.evidence.every((item) => item.excerpt.length <= 120));
+
+  const marcoDom = new JSDOM(await loadFixture('marco-ricci'), {
+    url: 'https://www.linkedin.com/in/marco-ricci/', runScripts: 'dangerously'
+  });
+  const marco = (await api.createCollector(fakeEnv(marcoDom).env).exec('READ_PROFILE', {})).data;
+  assert.deepEqual(structuredClone(marco.connections), { rawValue: '347 connections', lowerBound: 347, isCapped: false });
+  assert.equal(marco.verifiedBadge, null);
+  assert.equal(marco.openToWorkVisible, null);
+  assert.deepEqual(structuredClone(marco.wechat), { id: null, sourceKind: 'ABOUT_TEXT', excerpt: '欢迎加微信' });
+
+  const priyaDom = new JSDOM(await loadFixture('priya-nair'), {
+    url: 'https://www.linkedin.com/in/priya-nair/', runScripts: 'dangerously'
+  });
+  const priya = (await api.createCollector(fakeEnv(priyaDom).env).exec('READ_PROFILE', {})).data;
+  assert.equal(priya.contact.websites.length, 0);
+  assert.equal(priya.contact.emails.length, 0);
+  assert.equal(priya.contact.phones.length, 0);
+  assert.equal(priya.wechat.id, null);
+  assert.equal(priya.wechat.sourceKind, null);
+
+  const aboutDom = new JSDOM(`<!doctype html><title>About ID | LinkedIn</title>${NAV}<main>
+    <section><h1>About ID</h1><a href="/in/about-id/overlay/contact-info/">Contact info</a></section>
+    <section><h2>About</h2><p>WeChat: about_id88</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/about-id/' });
+  const about = (await api.createCollector(fakeEnv(aboutDom).env).exec('READ_PROFILE', {})).data;
+  assert.deepEqual(structuredClone(about.wechat), { id: 'about_id88', sourceKind: 'ABOUT_TEXT', excerpt: 'WeChat: about_id88' });
+
+  const headlineDom = new JSDOM(`<!doctype html><title>Headline ID | LinkedIn</title>${NAV}<main>
+    <section><h1>Headline ID</h1><a href="/in/headline-id/overlay/contact-info/">Contact info</a><p class="text-body-medium break-words">Weixin: head_id88</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/headline-id/' });
+  const headline = (await api.createCollector(fakeEnv(headlineDom).env).exec('READ_PROFILE', {})).data;
+  assert.deepEqual(structuredClone(headline.wechat), { id: 'head_id88', sourceKind: 'HEADLINE_TEXT', excerpt: 'Weixin: head_id88' });
 });
 
 test('READ_PROFILE 通用 sections 兜底捕获未类型化区块并按上限截断', async () => {
