@@ -81,6 +81,26 @@ export type GroundedDigitalHumanSentence = DigitalHumanScriptSentenceCandidate &
   supportingSpanSha256: string
 }>
 
+type InvalidScriptReason =
+  | 'candidate-count'
+  | 'text-span-mismatch'
+  | 'span-not-in-knowledge'
+  | 'sentence-shape'
+  | 'quantitative-context'
+  | 'duplicate-span'
+  | 'word-count'
+  | 'banned-or-non-latin'
+
+type InvalidScriptDetail = Readonly<{
+  count?: number
+  text?: string
+  supportingSpan?: string
+  known?: boolean
+  spanWords?: number
+  endings?: number
+  words?: number
+}>
+
 export async function generateGroundedDigitalHumanScript(input: Readonly<{
   tenantId: string
   requestId: string
@@ -162,7 +182,9 @@ export function validateGroundedDigitalHumanScript(
     }
     const knowledgeVersionId = candidate.knowledgeVersionIds[0]!
     const source = availableById.get(knowledgeVersionId)
-    if (!source || !containsNormalizedSpan(source.body, supportingSpan)) invalidScript('span-not-in-knowledge', { knowledgeVersionId, supportingSpan, known: Boolean(source) })
+    if (!source || !containsNormalizedSpan(source.body, supportingSpan)) {
+      invalidScript('span-not-in-knowledge', { supportingSpan, known: Boolean(source) })
+    }
     const spanWords = supportingSpan.match(/[A-Za-z]+(?:[-'’][A-Za-z]+)*/gu) ?? []
     const sentenceEndings = text.match(/[!?]|\.(?=(?:["'’])?(?:\s|$))/gu) ?? []
     if (spanWords.length < 6 || sentenceEndings.length !== 1 || !/[.!?]["'’]?$/u.test(text)) {
@@ -184,7 +206,7 @@ export function validateGroundedDigitalHumanScript(
   if (words.length < 120 || words.length > 160) invalidScript('word-count', { words: words.length })
   if (/\b(?:guarantee(?:d|s|ing)?|certif(?:ied|y|ies|ication|ications)|best|leading)\b/iu.test(text)
     || [...text.matchAll(/\p{L}/gu)].some(([letter]) => !/[A-Za-z]/u.test(letter))) {
-    invalidScript('banned-or-non-latin', { text: text.slice(0, 200) })
+    invalidScript('banned-or-non-latin', { text })
   }
 
   const knowledgeVersionIds = [...new Set(
@@ -247,15 +269,40 @@ function containsNormalizedSpan(body: string, span: string): boolean {
 function assertQuantitativeContextIsUnchanged(text: string, supportingSpan: string): void {
   const claims = text.match(/\b\d+(?:[.,]\d+)*(?:\s*[A-Za-z%][A-Za-z0-9%/.-]*)?/gu) ?? []
   for (const claim of claims) {
-    if (!supportingSpan.includes(claim)) invalidScript()
+    if (!supportingSpan.includes(claim)) invalidScript('quantitative-context', { text, supportingSpan })
   }
 }
 
-function invalidScript(reason = 'unspecified', detail: Record<string, unknown> = {}): never {
-  // The thrown code is deliberately opaque to callers; the reason goes to stdout telemetry so
-  // a failed script is diagnosable (which gate tripped, on what text) without leaking into results.
-  process.stdout.write(`${JSON.stringify({ event: 'digital_human_script_invalid', reason, ...detail })}\n`)
+function invalidScript(reason: InvalidScriptReason, detail: InvalidScriptDetail = {}): never {
+  // Only fixed codes, counts, and irreversible 12-character hashes are emitted. Model text and
+  // Knowledge spans must never cross the telemetry boundary.
+  process.stdout.write(`${JSON.stringify({
+    event: 'digital_human_script_invalid',
+    reason,
+    ...optionalNumber('count', detail.count),
+    ...sensitiveTextSummary('text', detail.text),
+    ...sensitiveTextSummary('supportingSpan', detail.supportingSpan),
+    ...(detail.known === undefined ? {} : { known: detail.known }),
+    ...optionalNumber('spanWords', detail.spanWords),
+    ...optionalNumber('endings', detail.endings),
+    ...optionalNumber('words', detail.words),
+  })}\n`)
   throw new ContentAssetModuleOutputError('CONTENT_ASSET_OUTPUT_INVALID')
+}
+
+function sensitiveTextSummary(
+  label: 'text' | 'supportingSpan',
+  value: string | undefined,
+): Record<string, string | number> {
+  if (value === undefined) return {}
+  return {
+    [`${label}Length`]: value.length,
+    [`${label}Sha256`]: createHash('sha256').update(value).digest('hex').slice(0, 12),
+  }
+}
+
+function optionalNumber(label: string, value: number | undefined): Record<string, number> {
+  return value === undefined ? {} : { [label]: value }
 }
 
 function hashJson(value: unknown): string {

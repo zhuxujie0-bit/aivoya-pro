@@ -122,7 +122,7 @@ describe('ContentAssetWorkflowDialog', () => {
     expect(screen.queryByText('PDF 下载')).toBeNull()
   })
 
-  it('previews and downloads a fixed-generation video from its materialized asset', async () => {
+  it('does not let a disabled digital-human preselection fetch or preview its materialized asset', async () => {
     localStorage.setItem(activeJobKey, jobId)
     const contentAssetId = '88888888-8888-4888-8888-888888888888'
     const getAssetDownload = vi.fn().mockResolvedValue({
@@ -141,13 +141,10 @@ describe('ContentAssetWorkflowDialog', () => {
       />,
     )
 
-    const video = await screen.findByLabelText('数字人讲解视频')
-    expect(video.tagName).toBe('VIDEO')
-    expect(video.getAttribute('controls')).toBe('')
-    expect(video.getAttribute('src')).toBe('https://signed.test/content-asset.mp4?signature=opaque')
-    expect(getAssetDownload).toHaveBeenCalledWith(contentAssetId, expect.any(AbortSignal))
-    expect(screen.getByRole('link', { name: '下载 MP4' }).getAttribute('href'))
-      .toBe('https://signed.test/content-asset.mp4?signature=opaque')
+    expect(await screen.findByText('已生成并存入内容资产库，关闭本窗口后在内容页查看')).toBeTruthy()
+    expect(screen.queryByLabelText('数字人讲解视频')).toBeNull()
+    expect(screen.queryByRole('link', { name: '下载 MP4' })).toBeNull()
+    expect(getAssetDownload).not.toHaveBeenCalled()
   })
 
   it('locks body scrolling while open and restores the prior overflow value on close', () => {
@@ -180,23 +177,23 @@ describe('ContentAssetWorkflowDialog', () => {
     expect(port.startCalls).toBe(0)
   })
 
-  it('renders enabled generation types and keeps factory tour hidden', async () => {
+  it('renders only enabled generation types and keeps factory tour and digital human hidden', async () => {
     const port = new WorkflowFake([])
     render(
       <ContentAssetWorkflowDialog
         open
         onOpenChange={() => {}}
         port={port}
-        initialGenerationType="FACTORY_TOUR"
+        initialGenerationType="DIGITAL_HUMAN"
       />,
     )
 
     const manualRadio = await screen.findByRole('radio', { name: /产品手册/ })
     expect((manualRadio as HTMLInputElement).checked).toBe(true)
     expect(screen.getByRole('radio', { name: /英文海报/ })).toBeTruthy()
-    expect(screen.getAllByRole('radio')).toHaveLength(3)
+    expect(screen.getAllByRole('radio')).toHaveLength(2)
     expect(screen.queryByRole('radio', { name: /工厂巡礼/ })).toBeNull()
-    expect(screen.getByRole('radio', { name: /数字人讲解/ })).toBeTruthy()
+    expect(screen.queryByRole('radio', { name: /数字人讲解/ })).toBeNull()
   })
 
   it('preselects a canonical product when opened from its detail page', async () => {

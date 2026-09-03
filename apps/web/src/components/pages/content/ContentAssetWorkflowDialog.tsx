@@ -44,7 +44,7 @@ export const CONTENT_ASSET_GENERATION_TYPES = [
   { value: 'PRODUCT_MANUAL', title: '产品手册', description: '英文网页与 PDF', enabled: true },
   { value: 'POSTER', title: '英文海报', description: '英文宣传海报图', enabled: true },
   { value: 'FACTORY_TOUR', title: '工厂巡礼', description: '工厂参观视频', enabled: false },
-  { value: 'DIGITAL_HUMAN', title: '数字人讲解', description: '数字人产品讲解视频', enabled: true },
+  { value: 'DIGITAL_HUMAN', title: '数字人讲解', description: '数字人产品讲解视频', enabled: false },
 ] as const satisfies readonly GenerationTypeOption[]
 
 const enabledGenerationTypes = CONTENT_ASSET_GENERATION_TYPES.filter(({ enabled }) => enabled)

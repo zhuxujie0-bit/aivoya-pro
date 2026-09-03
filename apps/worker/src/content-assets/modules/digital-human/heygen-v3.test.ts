@@ -90,12 +90,15 @@ describe('HeyGenV3Client', () => {
       .resolves.toEqual(expected)
   })
 
-  it('redacts credentials and response bodies while preserving video_id on status errors', async () => {
+  it('redacts credentials and response bodies from HTTP telemetry while preserving status metadata', async () => {
+    const sensitiveKey = 'sk-test-SHOULD-NOT-LEAK'
+    const sensitiveBody = `${sensitiveKey} 假正文 https://username:password@example.test/private?token=secret`
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
     const fetcher = vi.fn<typeof fetch>(async () => jsonResponse({
-      message: 'heygen-test-secret https://username:password@example.test/private',
+      message: sensitiveBody,
     }, 503))
     const client = new HeyGenV3Client({
-      baseUrl: 'https://api.heygen.test', apiKey: 'heygen-test-secret', fetch: fetcher,
+      baseUrl: 'https://api.heygen.test', apiKey: sensitiveKey, fetch: fetcher,
       requestTimeoutMs: 1_000,
     })
 
@@ -110,8 +113,42 @@ describe('HeyGenV3Client', () => {
       code: 'HEYGEN_UNAVAILABLE', stage: 'video_status', retryable: true, videoId: 'video-123',
     })
     expect(String(thrown)).toBe('HeyGenV3ProviderError: HEYGEN_UNAVAILABLE video_id=video-123')
-    expect(String(thrown)).not.toContain('heygen-test-secret')
+    const logged = stdout.mock.calls.map(([chunk]) => String(chunk)).join('')
+    expect(logged).toContain('"stage":"video_status"')
+    expect(logged).toContain('"status":503')
+    expect(logged).toContain('"reason":"HEYGEN_UNAVAILABLE"')
+    expect(logged).not.toContain(sensitiveKey)
+    expect(logged).not.toContain('假正文')
     expect(String(thrown)).not.toContain('password')
+    expect(logged).not.toContain('password')
+    expect(logged).not.toContain('?token=secret')
+    stdout.mockRestore()
+  })
+
+  it('maps unknown transport errors to a stage code without logging Error.message', async () => {
+    const sensitiveKey = 'sk-test-SHOULD-NOT-LEAK'
+    const sensitiveMessage = `${sensitiveKey} 假正文 prompt https://user:pass@example.test/path?key=secret`
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const client = new HeyGenV3Client({
+      baseUrl: 'https://api.heygen.test',
+      apiKey: sensitiveKey,
+      fetch: vi.fn<typeof fetch>(async () => { throw new Error(sensitiveMessage) }),
+      requestTimeoutMs: 1_000,
+    })
+
+    await expect(client.synthesizeSpeech({
+      text: 'Private prompt body.',
+      voiceId: 'voice-01',
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: 'HEYGEN_UNAVAILABLE', stage: 'speech', retryable: true })
+
+    const logged = stdout.mock.calls.map(([chunk]) => String(chunk)).join('')
+    expect(logged).toContain('"reason":"UNKNOWN_SPEECH"')
+    expect(logged).not.toContain(sensitiveKey)
+    expect(logged).not.toContain('假正文')
+    expect(logged).not.toContain('user:pass')
+    expect(logged).not.toContain('?key=secret')
+    stdout.mockRestore()
   })
 
   it('marks an invalid 2xx provider video_id as submission-unknown without logging it', async () => {

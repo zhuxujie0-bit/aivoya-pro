@@ -184,6 +184,34 @@ describe('generateGroundedDigitalHumanScript', () => {
       model: { providerId: 'openai-compatible', modelId: 'gpt-5.6-luna' }, knowledge,
     })).rejects.toMatchObject({ code: 'CONTENT_ASSET_OUTPUT_INVALID' })
   })
+
+  it('logs only irreversible summaries for invalid model text and Knowledge spans', async () => {
+    const sensitiveKey = 'sk-test-SHOULD-NOT-LEAK'
+    const sensitiveText = `${sensitiveKey} 假正文 must stay out of stdout.`
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const llm = modelReturning({
+      sentences: citedSentences({
+        index: 0,
+        text: sensitiveText,
+        supportingSpan: `${sensitiveText} private Knowledge supporting span.`,
+      }),
+    })
+
+    await expect(generateGroundedDigitalHumanScript({
+      tenantId: 'tenant-one', requestId: 'request-one',
+      signal: new AbortController().signal, llm,
+      model: { providerId: 'openai-compatible', modelId: 'gpt-5.6-luna' }, knowledge,
+    })).rejects.toMatchObject({ code: 'CONTENT_ASSET_OUTPUT_INVALID' })
+
+    const logged = stdout.mock.calls.map(([chunk]) => String(chunk)).join('')
+    expect(logged).toContain('"reason":"text-span-mismatch"')
+    expect(logged).toMatch(/"textSha256":"[a-f0-9]{12}"/u)
+    expect(logged).toMatch(/"supportingSpanSha256":"[a-f0-9]{12}"/u)
+    expect(logged).not.toContain(sensitiveKey)
+    expect(logged).not.toContain('假正文')
+    expect(logged).not.toContain('private Knowledge supporting span')
+    stdout.mockRestore()
+  })
 })
 
 describe('validateGroundedDigitalHumanScript', () => {
