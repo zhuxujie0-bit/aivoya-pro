@@ -1041,11 +1041,10 @@ export default function Leads() {
       <ImportCsvDialog
         open={importOpen}
         onOpenChange={setImportOpen}
-        onImport={(imported) => {
+        onImported={() => {
           setSelected(new Set())
           setPage(1)
           void refreshLeadPage()
-          toast.info(`已接收 ${imported.length} 条导入线索，请等待服务端刷新`)
         }}
       />
 

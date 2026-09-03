@@ -239,6 +239,25 @@ describe("manual customer creation", () => {
     expect(JSON.stringify(saveManualCustomer.mock.calls[0]?.[0])).not.toContain("attacker")
   })
 
+  it("normalizes a structured manual customer bare domain before persistence", async () => {
+    const { context, saveManualCustomer } = contextWithManualSave()
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        company: { name: "Northwind", website: "northwind.example/catalog" },
+        contact: { fullName: "Jan Becker" },
+      }),
+    }), context)
+
+    expect(response.status).toBe(201)
+    expect(saveManualCustomer).toHaveBeenCalledWith(expect.objectContaining({
+      customer: expect.objectContaining({
+        company: expect.objectContaining({ website: "https://northwind.example/catalog" }),
+      }),
+    }))
+  })
+
   it("persists only server-derived state for a structured manual customer", async () => {
     const repository = createInMemorySearchLeadsRepository()
     const context = createSearchLeadsServerContext({ actor, repository, now: () => now })
@@ -1113,6 +1132,7 @@ describe("Task 3 search and leads API", () => {
       originPorts: ["Qingdao", "Tianjin"],
       entryPorts: ["Everett, Wa"],
     }))
+    expect(company.tradeCapturedAt).toBe("2026-07-22T08:00:00.000Z")
     // The trade evidence should surface the concrete customs facts.
     const evidence = first.evidence as Array<{ claim: string }>
     expect(evidence.some((e) => /719 total US import shipments/.test(e.claim))).toBe(true)
@@ -1139,10 +1159,20 @@ describe("Task 3 search and leads API", () => {
       }
       return new Response("unexpected", { status: 500 })
     })
+    const repository = createInMemorySearchLeadsRepository()
+    const companyInput = {
+      name: "Enercon Technologies",
+      normalizedName: "enercon technologies",
+      importYetiSlug: "enercon-technologies",
+      domain: "enercon.example",
+      sourceIds: ["source-trade"],
+    }
+    await repository.upsertCompany(companyInput)
     const context = createSearchLeadsServerContext({
       env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "importyeti_secret" },
       fetch: fetchSpy,
       now: () => "2026-09-15T00:00:00.000Z",
+      repository,
     })
 
     const response = await handleSearchLeadsApiRequest(
@@ -1155,6 +1185,7 @@ describe("Task 3 search and leads API", () => {
     expect(body.ok).toBe(true)
     expect(body.detail).toEqual(expect.objectContaining({
       slug: "enercon-technologies",
+      capturedAt: "2026-09-15T00:00:00.000Z",
       lastShipmentDate: "2026-08-15",
       firstShipmentDate: "2015-01-04",
       activeYears: 11,
@@ -1171,6 +1202,37 @@ describe("Task 3 search and leads API", () => {
     const detailCall = fetchSpy.mock.calls.find((c) => String(c[0]).includes("/v1.0/company/")) as unknown as Parameters<SearchLeadsFetch>
     expect((detailCall?.[1]?.headers as Record<string, string>)?.IYApiKey).toBe("importyeti_secret")
     expect(JSON.stringify(body)).not.toContain("importyeti_secret")
+    expect((await repository.upsertCompany(companyInput)).company).toMatchObject({
+      tradeStats: { shipments: 727 },
+      tradeCapturedAt: "2026-09-15T00:00:00.000Z",
+    })
+  })
+
+  it("isolates the 24-hour company-detail cache by tenant and expires stale entries", async () => {
+    let now = "2026-09-15T00:00:00.000Z"
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      data: { title: "Tenant Trade Co", total_shipments: 10 },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const makeContext = (tenantId: string) => createSearchLeadsServerContext({
+      actor: { tenantId, userId: `${tenantId}-user`, role: "admin" },
+      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "configured" },
+      fetch: fetchSpy,
+      now: () => now,
+    })
+    const tenantA = makeContext("tenant-cache-a")
+    const tenantB = makeContext("tenant-cache-b")
+
+    const first = await readJson(await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/tenant-cache-company/trade-detail"), tenantA))
+    const cached = await readJson(await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/tenant-cache-company/trade-detail"), tenantA))
+    await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/tenant-cache-company/trade-detail"), tenantB)
+
+    expect(first.detail).toMatchObject({ capturedAt: "2026-09-15T00:00:00.000Z" })
+    expect(cached.detail).toMatchObject({ capturedAt: "2026-09-15T00:00:00.000Z" })
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+
+    now = "2026-09-16T00:00:01.000Z"
+    await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/tenant-cache-company/trade-detail"), tenantA)
+    expect(fetchSpy).toHaveBeenCalledTimes(3)
   })
 
   it("reports the ImportYeti credit balance, refreshing from a minimal poll on demand", async () => {
@@ -2238,30 +2300,32 @@ describe("Task 3 search and leads API", () => {
     })
   })
 
-  it("imports CSV rows through the same company/contact dedupe and lead scoring path", async () => {
+  it("parses RFC 4180 CSV, imports missing-email rows, and reports duplicates without double-counting", async () => {
     const repository = createInMemorySearchLeadsRepository()
     const context = createSearchLeadsServerContext({
       repository,
       now: () => "2026-07-22T08:00:00.000Z",
     })
 
-    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads/imports", {
+    const csv = [
+      "\uFEFFcompany,website,contact,email,title,phone,country,city,state,source",
+      '"Little Rock HVAC Supply, Inc.",littlerockhvacsupply.example,"Morgan',
+      'Chen",,Procurement Manager,+1 501-555-0100,United States,Little Rock,Arkansas,CSV',
+    ].join("\r\n")
+    const importOnce = () => handleSearchLeadsApiRequest(apiRequest("/api/v1/leads/imports", {
       method: "POST",
       headers: { "Content-Type": "text/csv" },
-      body: [
-        "company,website,contact,email,title,phone,country,city,state,source",
-        "Little Rock HVAC Supply,https://littlerockhvacsupply.example,Morgan Chen,morgan.chen@littlerockhvacsupply.example,Procurement Manager,+1 501-555-0100,United States,Little Rock,Arkansas,CSV",
-        "Little Rock HVAC Supply,https://littlerockhvacsupply.example,Morgan Chen,morgan.chen@littlerockhvacsupply.example,Procurement Manager,+1 501-555-0100,United States,Little Rock,Arkansas,CSV",
-      ].join("\n"),
+      body: csv,
     }), context)
+    const response = await importOnce()
     const body = await readJson(response)
 
     expect(response.status).toBe(201)
-    expect(body.import).toMatchObject({
-      importedCount: 1,
-      duplicateCount: 1,
-      errorCount: 0,
-    })
+    expect(body).toMatchObject({ ok: true, imported: 1, skipped: 0, errors: [] })
+
+    const duplicateResponse = await importOnce()
+    expect(duplicateResponse.status).toBe(200)
+    expect(await readJson(duplicateResponse)).toMatchObject({ ok: true, imported: 0, skipped: 1, errors: [] })
 
     const leadsResponse = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads"), context)
     const leadsBody = await readJson(leadsResponse)
@@ -2269,14 +2333,33 @@ describe("Task 3 search and leads API", () => {
     expect(leadsBody.leads).toHaveLength(1)
     expect(leadsBody.leads).toEqual([
       expect.objectContaining({
-        company: expect.objectContaining({ name: "Little Rock HVAC Supply" }),
+        company: expect.objectContaining({ name: "Little Rock HVAC Supply, Inc.", website: "https://littlerockhvacsupply.example" }),
         contact: expect.objectContaining({ fullName: "Morgan Chen" }),
         stage: "new",
       }),
     ])
+    expect((leadsBody.leads as Array<{ contact: { email?: string } }>)[0].contact.email).toBeUndefined()
+
+    const pageBody = await readJson(await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads/page?page=1&pageSize=20&tab=pool"), context))
+    expect(pageBody.leads).toHaveLength(1)
   })
 
-  it("verifies one lead through the configured email verifier and records stage history", async () => {
+  it("uses an existing tenant email identity when a repeat import changes the company label", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const context = createSearchLeadsServerContext({ repository })
+    const importCsv = (company: string) => handleSearchLeadsApiRequest(apiRequest("/api/v1/leads/imports", {
+      method: "POST",
+      headers: { "Content-Type": "text/csv" },
+      body: `company,contact,email\n${company},Morgan Chen,buyer@identity.example`,
+    }), context)
+
+    expect(await readJson(await importCsv("Identity Co"))).toMatchObject({ imported: 1, skipped: 0 })
+    expect(await readJson(await importCsv("Identity Company Ltd"))).toMatchObject({ imported: 0, skipped: 1 })
+    const listed = await readJson(await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads"), context))
+    expect(listed.leads).toHaveLength(1)
+  })
+
+  it("returns the current three-channel verification result and records stage history", async () => {
     const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
       status: "valid",
       sub_status: "",
@@ -2302,8 +2385,9 @@ describe("Task 3 search and leads API", () => {
         "Little Rock HVAC Supply,https://littlerockhvacsupply.example,Morgan Chen,morgan.chen@littlerockhvacsupply.example,Procurement Manager,United States,Little Rock,Arkansas",
       ].join("\n"),
     }), context)
-    const importBody = await readJson(importResponse)
-    const leadId = ((importBody.leads as Array<{ id: string }>)[0]).id
+    expect(importResponse.status).toBe(201)
+    const importedLeads = await readJson(await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads"), context))
+    const leadId = ((importedLeads.leads as Array<{ id: string }>)[0]).id
 
     const verifyResponse = await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${leadId}/verify`, {
       method: "POST",
@@ -2312,11 +2396,11 @@ describe("Task 3 search and leads API", () => {
     const verifyBody = await readJson(verifyResponse)
 
     expect(verifyResponse.status).toBe(200)
-    expect(verifyBody.verification).toMatchObject({
-      providerId: "zerobounce",
-      channel: "email",
-      status: "verified",
-    })
+    expect(verifyBody.verification).toEqual({ email: "unknown", phone: "unknown", reverseEvidence: "unknown" })
+    expect(verifyBody.errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({ channel: "email" }),
+      expect.objectContaining({ channel: "reverse_evidence" }),
+    ]))
     expect(JSON.stringify(verifyBody)).not.toContain("zerobounce_secret")
 
     const stageResponse = await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${leadId}/stage`, {
@@ -2337,7 +2421,7 @@ describe("Task 3 search and leads API", () => {
     ]))
   })
 
-  it("treats ZeroBounce 2xx error payloads as provider failures", async () => {
+  it("does not route three-channel verification through the retired ZeroBounce setting", async () => {
     const context = createSearchLeadsServerContext({
       env: {
         EMAIL_VERIFICATION_PROVIDER: "zerobounce",
@@ -2359,19 +2443,19 @@ describe("Task 3 search and leads API", () => {
         "Little Rock HVAC Supply,https://littlerockhvacsupply.example,Morgan Chen,morgan.chen@littlerockhvacsupply.example,Procurement Manager,United States,Little Rock,Arkansas",
       ].join("\n"),
     }), context)
-    const importBody = await readJson(importResponse)
-    const leadId = ((importBody.leads as Array<{ id: string }>)[0]).id
+    expect(importResponse.status).toBe(201)
+    const importedLeads = await readJson(await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads"), context))
+    const leadId = ((importedLeads.leads as Array<{ id: string }>)[0]).id
 
     const verifyResponse = await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${leadId}/verify`, {
       method: "POST",
     }), context)
     const verifyBody = await readJson(verifyResponse)
 
-    expect(verifyResponse.status).toBe(401)
-    expect(verifyBody.error).toMatchObject({
-      providerId: "zerobounce",
-      category: "authentication_failed",
-      retryable: false,
-    })
+    expect(verifyResponse.status).toBe(200)
+    expect(verifyBody.verification).toEqual({ email: "unknown", phone: "unknown", reverseEvidence: "unknown" })
+    expect(verifyBody.errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({ channel: "email", message: "Email verification provider is not configured." }),
+    ]))
   })
 })

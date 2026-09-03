@@ -36,6 +36,10 @@ const manualCustomerAuditMigration = join(
   migrationRoot,
   "20260804143000_manual_customer_audit/migration.sql",
 )
+const companyTradeSnapshotMigration = join(
+  migrationRoot,
+  "20260903180000_company_trade_snapshot/migration.sql",
+)
 
 describe("manual customer audit migration", () => {
   const temporaryDirectories: string[] = []
@@ -76,6 +80,30 @@ describe("manual customer audit migration", () => {
       createdByUserId: null,
     })
     expect(indexNames(new DatabaseSync(databasePath), "Lead")).toContain("Lead_tenantId_createdByUserId_idx")
+  })
+
+  it("adds nullable trade snapshot columns without changing existing companies", async () => {
+    const databasePath = await createDatabase(temporaryDirectories)
+    const database = new DatabaseSync(databasePath)
+    database.exec(`CREATE TABLE "Company" (
+      "id" TEXT PRIMARY KEY,
+      "tenantId" TEXT NOT NULL,
+      "dedupKey" TEXT NOT NULL,
+      "name" TEXT NOT NULL,
+      "normalizedName" TEXT NOT NULL,
+      "sourceIds" JSON NOT NULL,
+      "updatedAt" DATETIME NOT NULL
+    )`)
+    database.prepare(`INSERT INTO "Company"
+      ("id", "tenantId", "dedupKey", "name", "normalizedName", "sourceIds", "updatedAt")
+      VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run("company-legacy", "tenant-a", "legacy", "Legacy", "legacy", "[]", NOW)
+
+    applyMigrations(database, [companyTradeSnapshotMigration])
+
+    const company = database.prepare(`SELECT "tradeStats", "tradeCapturedAt" FROM "Company" WHERE id=?`).get("company-legacy")
+    expect(company).toMatchObject({ tradeStats: null, tradeCapturedAt: null })
+    database.close()
   })
 
   it("keeps tenant-scoped raw legacy jobs, sources, and expanded evidence reachable without duplicate writes", async () => {
@@ -189,6 +217,42 @@ describe("manual customer audit migration", () => {
   })
 })
 
+describe("company trade snapshot mapping", () => {
+  it("round-trips and preserves slug and trade stats on sparse rediscovery", async () => {
+    let stored: Record<string, unknown> | null = null
+    const company = {
+      findUnique: async () => stored,
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        stored = { ...data, createdAt: new Date(NOW), updatedAt: new Date(NOW) }
+        return stored
+      },
+      updateMany: async ({ data }: { data: Record<string, unknown> }) => {
+        stored = { ...stored, ...data, updatedAt: new Date(NOW) }
+        return { count: 1 }
+      },
+      findFirstOrThrow: async () => stored,
+    }
+    const prisma = { company } as unknown as PrismaClient
+    const repository = createPrismaSearchLeadsRepositoryFactory(prisma).forTenant("tenant-a")
+
+    const created = await repository.upsertCompany({
+      ...companyInput("trade.example"),
+      importYetiSlug: "trade-example",
+      tradeStats: { shipments: 42, products: ["seat recliners"] },
+      tradeCapturedAt: "2026-09-03T08:00:00.000Z",
+    })
+    const rediscovered = await repository.upsertCompany(companyInput("trade.example"))
+
+    for (const result of [created, rediscovered]) {
+      expect(result.company).toMatchObject({
+        importYetiSlug: "trade-example",
+        tradeStats: { shipments: 42, products: ["seat recliners"] },
+        tradeCapturedAt: "2026-09-03T08:00:00.000Z",
+      })
+    }
+  })
+})
+
 describe("tenant-scoped Prisma search leads repository", () => {
   const temporaryDirectories: string[] = []
   let prisma: PrismaClient
@@ -196,7 +260,7 @@ describe("tenant-scoped Prisma search leads repository", () => {
   beforeEach(async () => {
     const databasePath = await createDatabase(temporaryDirectories)
     const database = new DatabaseSync(databasePath)
-    applyMigrations(database, [...migrationFiles, manualCustomerAuditMigration])
+    applyMigrations(database, [...migrationFiles, manualCustomerAuditMigration, companyTradeSnapshotMigration])
     database.close()
     prisma = new PrismaClient({ adapter: new PrismaLibSql({ url: `file:${databasePath}` }) })
   })

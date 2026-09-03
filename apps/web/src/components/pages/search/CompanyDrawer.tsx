@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
   ArrowDownRight, ArrowUpRight, Building2, CalendarClock, Clipboard, Database, ExternalLink, Facebook, FileSearch,
-  Globe, Instagram, Lightbulb, Linkedin, Mail, MailCheck, Minus, Music2, Search, Send, ShieldCheck, Ship,
+  Globe, Instagram, Lightbulb, Linkedin, Mail, MailCheck, Minus, Music2, RefreshCw, Search, Send, ShieldCheck, Ship,
   Truck, Twitter, Users, Youtube, type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -58,6 +58,11 @@ function formatRecency(months: number | undefined): string {
   if (months < 12) return `${months} 个月前`
   const years = Math.floor(months / 12)
   return `约 ${years} 年前`
+}
+
+function formatCapturedDate(iso: string | undefined): string {
+  const match = iso?.match(/^(\d{4})-(\d{2})-(\d{2})/u)
+  return match ? `${match[1]}年${Number(match[2])}月${Number(match[3])}日` : '时间待确认'
 }
 
 /** Whether the ImportYeti trade detail carries anything worth rendering (vs. an empty shell). */
@@ -126,6 +131,7 @@ export function CompanyDrawer({
   const linkedinContact = profile?.contacts.find((c) => c.channel === 'linkedin')
   const linkedinContactUrl = linkedinContact ? extractLinkedInUrl(linkedinContact.value) : null
   const tradeSlug = profile?.importYetiSlug
+  const tradeSnapshot = profile?.tradeSnapshot
   // Newly-enriched links override the profile's; DB socials (authoritative) sit in between.
   const mergedSocials = { ...profile?.socials, ...(dbSocials ?? {}), ...(enrichedSocials ?? {}) } as CompanySocialLinksDto
   const socialDomain = profile ? (normalizeExternalUrl(profile.website) ? new URL(normalizeExternalUrl(profile.website)!).hostname.replace(/^www\./, '') : '') : ''
@@ -160,29 +166,37 @@ export function CompanyDrawer({
     return () => { cancelled = true }
   }, [open, socialDomain, customer?.id, customer?.company, profile?.socials, onEnrichSocials])
 
-  // Lazy: only spend an ImportYeti credit when a buyer card is actually opened.
+  // A tenant snapshot is the default fact source. Deep detail is fetched only after an explicit refresh.
   useEffect(() => {
-    if (!open || !tradeSlug || !loadTradeDetail) {
+    if (!open || !tradeSlug) {
       setTradeDetail(null)
       setTradeDetailState('idle')
       return
     }
-    let cancelled = false
-    setTradeDetail(null)
-    setTradeDetailState('loading')
-    loadTradeDetail(tradeSlug)
-      .then((detail) => {
-        if (cancelled) return
-        setTradeDetail(detail)
-        setTradeDetailState(detail ? 'done' : 'error')
+    if (tradeSnapshot) {
+      setTradeDetail({
+        slug: tradeSlug,
+        capturedAt: tradeSnapshot.capturedAt,
+        totalShipments: tradeSnapshot.shipments,
       })
-      .catch(() => {
-        if (!cancelled) setTradeDetailState('error')
-      })
-    return () => {
-      cancelled = true
+      setTradeDetailState('done')
+    } else {
+      setTradeDetail(null)
+      setTradeDetailState('idle')
     }
-  }, [open, tradeSlug, loadTradeDetail])
+  }, [open, tradeSlug, tradeSnapshot])
+
+  const refreshTradeDetail = async () => {
+    if (!tradeSlug || !loadTradeDetail || tradeDetailState === 'loading') return
+    setTradeDetailState('loading')
+    try {
+      const detail = await loadTradeDetail(tradeSlug)
+      setTradeDetail(detail)
+      setTradeDetailState(detail ? 'done' : 'error')
+    } catch {
+      setTradeDetailState('error')
+    }
+  }
 
   useEffect(() => {
     if (!linkedinContactUrl) {
@@ -440,6 +454,7 @@ export function CompanyDrawer({
                         href={websiteUrl}
                         target="_blank"
                         rel="noreferrer"
+                        aria-label={`访问 ${customer.company} 官网`}
                         className="inline-flex items-center gap-1 rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700 transition-colors duration-fast hover:bg-pine-100 hover:text-pine-800"
                       >
                         {profile.website}
@@ -499,21 +514,38 @@ export function CompanyDrawer({
               </SectionCard>
             </motion.div>
 
-            {/* 2b. 供应链与采购时效（ImportYeti 深度贸易情报，按需拉取） */}
-            {tradeSlug && tradeDetailState !== 'idle' && (
+            {/* 2b. 供应链与采购时效（租户快照优先，用户显式刷新） */}
+            {tradeSlug && (
               <motion.div custom={2} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
-                <SectionCard title="供应链与采购时效" description="ImportYeti 海关深度数据 · 打开时按需拉取" contentClassName="p-4">
+                <SectionCard
+                  title="供应链与采购时效"
+                  description="海关贸易数据"
+                  actions={loadTradeDetail ? (
+                    <button
+                      type="button"
+                      aria-label="刷新海关贸易数据"
+                      disabled={tradeDetailState === 'loading'}
+                      onClick={() => void refreshTradeDetail()}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 hover:border-pine-600 hover:text-pine-700 disabled:cursor-not-allowed disabled:text-sand-400"
+                    >
+                      <RefreshCw size={12} className={cn(tradeDetailState === 'loading' && 'animate-spin')} />
+                      刷新
+                    </button>
+                  ) : undefined}
+                  contentClassName="p-4"
+                >
                   {tradeDetailState === 'loading' && (
                     <p className="text-caption text-sand-500">正在拉取该买家的海关进口明细…</p>
                   )}
                   {tradeDetailState === 'error' && (
-                    <p className="text-caption text-sand-500">暂无 ImportYeti 数据：未能拉取到该买家的海关进口明细。</p>
+                    <p className="text-caption text-sand-500">暂无海关数据：未能获取该买家的进口明细</p>
                   )}
-                  {tradeDetailState === 'done' && !hasTradeDetailData(tradeDetail) && (
-                    <p className="text-caption text-sand-500">暂无 ImportYeti 数据：该买家暂无可展示的海关进口明细。</p>
+                  {(tradeDetailState === 'idle' || (tradeDetailState === 'done' && !hasTradeDetailData(tradeDetail))) && (
+                    <p className="text-caption text-sand-500">暂无海关数据：未能获取该买家的进口明细</p>
                   )}
                   {tradeDetailState === 'done' && hasTradeDetailData(tradeDetail) && tradeDetail && (
                     <>
+                      <p className="mb-3 text-caption text-sand-500">数据更新于 {formatCapturedDate(tradeDetail.capturedAt)}</p>
                       <div className="grid gap-3 sm:grid-cols-3">
                         <div className="rounded-lg border border-sand-200 bg-white p-3">
                           <div className="flex items-center gap-1.5 text-caption text-sand-500">
@@ -544,10 +576,10 @@ export function CompanyDrawer({
                         </div>
                         <div className="rounded-lg border border-sand-200 bg-white p-3">
                           <div className="flex items-center gap-1.5 text-caption text-sand-500">
-                            <Building2 size={13} className="text-pine-600" /> 进口活跃
+                            <Building2 size={13} className="text-pine-600" /> {tradeDetail.totalShipments !== undefined ? '累计进口' : '进口活跃'}
                           </div>
                           <p className="mt-1 font-display text-[18px] font-bold leading-none text-sand-900">
-                            {tradeDetail.activeYears !== undefined ? `${tradeDetail.activeYears} 年` : '待确认'}
+                            {tradeDetail.totalShipments !== undefined ? `${tradeDetail.totalShipments} 票` : tradeDetail.activeYears !== undefined ? `${tradeDetail.activeYears} 年` : '待确认'}
                           </p>
                           {tradeDetail.chinaShipmentSharePct !== undefined && (
                             <p className="mt-1 text-[11px] text-sand-500">中国采购占比 {tradeDetail.chinaShipmentSharePct}%</p>

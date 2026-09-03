@@ -181,7 +181,7 @@ export function LeadsTable({
                         <div className="flex min-w-0 flex-col">
                           <span className="truncate font-semibold text-sand-900">{lead.company}</span>
                           <span className="truncate text-caption text-sand-500">
-                            {lead.contact.name} · {lead.contact.title}
+                            {lead.contact.name} · {lead.contact.title} · {lead.email?.address ?? '邮箱待补全'}
                           </span>
                         </div>
                       </td>

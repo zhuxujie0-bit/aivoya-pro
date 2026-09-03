@@ -18,7 +18,7 @@ describe("user-facing provider labels", () => {
 
   it("redacts provider names embedded in user-facing evidence", () => {
     expect(
-      redactProviderNames("ImportYeti found the buyer, Outscraper verified the website, Apollo found contacts, ZeroBounce checked email, and OpenAI wrote the summary."),
-    ).toBe("买家信号 found the buyer, 企业资料核验 verified the website, 联系人补全 found contacts, 邮箱验证 checked email, and AI 解读 wrote the summary.")
+      redactProviderNames("ImportYeti, Outscraper, Apollo, Hunter, Serper, Clearbit, RocketReach, Snov.io"),
+    ).toBe("买家信号, 企业资料核验, 联系人补全, 邮箱数据, 公开网页检索, 企业数据, 联系人数据, 邮箱数据")
   })
 })

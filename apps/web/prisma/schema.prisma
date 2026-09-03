@@ -149,6 +149,8 @@ model Company {
   name           String
   normalizedName String
   importYetiSlug String?
+  tradeStats      Json?
+  tradeCapturedAt DateTime?
   domain         String?
   website        String?
   phone          String?

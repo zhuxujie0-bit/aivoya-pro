@@ -104,6 +104,21 @@ describe("Leads", () => {
     expect(String(fetch.mock.calls[1][0])).toContain("q=Nordwind")
   })
 
+  it("keeps imported leads without email visible and labels the missing address", async () => {
+    vi.stubGlobal("fetch", async () => json(pageResponse([
+      persistedManualLead({
+        id: "lead-email-pending",
+        company: { name: "Email Pending Co", country: "Germany" },
+        contact: { fullName: "Jan Becker", title: "采购经理" },
+      }),
+    ])))
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    expect(await screen.findByText("Email Pending Co")).toBeTruthy()
+    expect(screen.getByText(/邮箱待补全/)).toBeTruthy()
+  })
+
   it("reports feedback when mount loading fails", async () => {
     vi.stubGlobal("fetch", async () => json({
       ok: false,

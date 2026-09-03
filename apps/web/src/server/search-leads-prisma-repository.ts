@@ -129,6 +129,39 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return { company: toCompanyRecord(row), duplicate: false }
     },
 
+    async findLeadByImportIdentity(input) {
+      let row: LeadRow | null = null
+      if (input.email) {
+        const contact = await client.contact.findFirst({
+          where: { tenantId, email: input.email.toLowerCase() },
+          select: { id: true },
+        })
+        if (contact) row = await client.lead.findFirst({ where: { tenantId, contactId: contact.id } })
+      }
+      if (!row && input.domain) {
+        const company = await client.company.findFirst({
+          where: { tenantId, domain: normalizeDomain(input.domain) },
+          select: { id: true },
+        })
+        if (company) row = await client.lead.findFirst({ where: { tenantId, companyId: company.id } })
+      }
+      return row ? expandLead(client, tenantId, row) : null
+    },
+
+    async updateCompanyTradeSnapshot(importYetiSlug, tradeStats, capturedAt) {
+      const rows = await client.company.findMany({ where: { tenantId, importYetiSlug } })
+      for (const row of rows) {
+        await client.company.updateMany({
+          where: { tenantId, id: row.id },
+          data: {
+            tradeStats: json({ ...tradeStatsFromRow(row.tradeStats), ...tradeStats }),
+            tradeCapturedAt: new Date(capturedAt),
+          },
+        })
+      }
+      return rows.length
+    },
+
     async upsertContact(input) {
       const dedupKey = contactDedupKey(input)
       const existing = await client.contact.findUnique({ where: { tenantId_dedupKey: { tenantId, dedupKey } } })
@@ -200,15 +233,11 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       // 1,500-row response while source filters still expose the user's original records.
       const take = 1500
       const scopeWhere = await ownershipPrismaWhere(client, tenantId, scope)
-      const emailContactIds = (await client.contact.findMany({
-        where: { tenantId, email: { not: null } },
-        select: { id: true, email: true },
-      })).filter((contact) => contact.email?.trim()).map((contact) => contact.id)
-      const identities = emailContactIds.length ? await client.lead.findMany({
-        where: { tenantId, contactId: { in: emailContactIds }, ...scopeWhere },
+      const identities = await client.lead.findMany({
+        where: { tenantId, ...scopeWhere },
         orderBy: { updatedAt: "desc" },
         select: { id: true, sourceIds: true },
-      }) : []
+      })
       const overseas = identities.filter((row) => stringArray(row.sourceIds).some((id) => id.startsWith("overseas-")))
       const original = identities.filter((row) => !stringArray(row.sourceIds).some((id) => id.startsWith("overseas-")))
       // Reserve 1,000 slots for original/search leads so a 1,000-result customer search remains
@@ -331,8 +360,8 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
           AVG(COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0)) AS "averagePriority",
           COUNT(*) FILTER (WHERE COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0) >= 80) AS "highPriorityCount"
         FROM "Lead" l
-        JOIN "Contact" ct ON ct.id=l."contactId" AND ct."tenantId"=l."tenantId"
-        WHERE l."tenantId"=${tenantId} AND COALESCE(BTRIM(ct.email),'')<>'' ${ownershipAnd}`)
+        LEFT JOIN "Contact" ct ON ct.id=l."contactId" AND ct."tenantId"=l."tenantId"
+        WHERE l."tenantId"=${tenantId} ${ownershipAnd}`)
       const row = rows[0]
       const leadCount = safeCount(row?.leadCount)
       const fullyVerifiedCount = safeCount(row?.fullyVerifiedCount)
@@ -852,6 +881,9 @@ function companyData(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt"
   return {
     name: input.name,
     normalizedName: input.normalizedName,
+    importYetiSlug: input.importYetiSlug ?? null,
+    tradeStats: input.tradeStats ? json(input.tradeStats) : Prisma.JsonNull,
+    tradeCapturedAt: input.tradeCapturedAt ? new Date(input.tradeCapturedAt) : null,
     domain: input.domain ?? null,
     website: input.website ?? null,
     phone: input.phone ?? null,
@@ -877,6 +909,11 @@ function mergedCompanyData(
   const next = companyData(input)
   return {
     ...next,
+    importYetiSlug: next.importYetiSlug ?? existing.importYetiSlug,
+    tradeStats: input.tradeStats
+      ? json(input.tradeStats)
+      : existing.tradeStats != null ? json(existing.tradeStats) : Prisma.JsonNull,
+    tradeCapturedAt: next.tradeCapturedAt ?? existing.tradeCapturedAt,
     domain: next.domain ?? existing.domain,
     website: next.website ?? existing.website,
     phone: next.phone ?? existing.phone,
@@ -1018,6 +1055,8 @@ function toCompanyRecord(row: Awaited<ReturnType<PrismaClient["company"]["findFi
     name: row.name,
     normalizedName: row.normalizedName,
     importYetiSlug: row.importYetiSlug ?? undefined,
+    tradeStats: tradeStatsFromRow(row.tradeStats),
+    tradeCapturedAt: row.tradeCapturedAt?.toISOString(),
     domain: row.domain ?? undefined,
     website: row.website ?? undefined,
     phone: row.phone ?? undefined,
@@ -1046,6 +1085,13 @@ function socialLinksFromRow(value: unknown): CompanySocialLinks {
     if (typeof link === "string" && link.trim()) links[key] = link.trim()
   }
   return links
+}
+
+function tradeStatsFromRow(value: unknown): CompanyRecord["tradeStats"] {
+  const parsed = typeof value === "string" ? safeJsonParse(value) : value
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+    ? parsed as CompanyRecord["tradeStats"]
+    : undefined
 }
 
 function safeJsonParse(value: string): unknown {
@@ -1188,7 +1234,6 @@ function persistedLeadSourceCategory(sourceIds: readonly string[]): LeadPageResu
 function leadPageWhere(tenantId: string, input: LeadPageQuery, ownership?: Prisma.Sql | null): Prisma.Sql {
   const conditions: Prisma.Sql[] = [
     Prisma.sql`l."tenantId"=${tenantId}`,
-    Prisma.sql`COALESCE(BTRIM(ct.email),'')<>''`,
   ]
   if (ownership) conditions.push(ownership)
   if (input.tab === "pending") conditions.push(Prisma.sql`l."verificationStatus" <> 'verified'`)
