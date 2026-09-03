@@ -26,9 +26,10 @@
   const NEXT_LABEL_RE = /^(?:next(?:\s+page)?|下一页|下一頁|次へ|다음)$/iu;
   const PROMO_HEADING_RE = /(people you may know|more profiles for you|people also viewed|similar profiles|others named|you might like|recommended for you|promoted|sponsored|你可能认识|你可能認識|更多推荐|相关推荐|其他人也看了|推广|廣告|赞助)/iu;
   const PROMO_TEXT_RE = /(^|\s)(promoted|sponsored|广告|廣告|赞助|推广)(\s|$)/iu;
-  const EXPERIENCE_HEADING_RE = /^(experience|experiences|工作经历|工作經歷|经历|經歷|職務経歴|职业经历|경력)$/iu;
-  const EDUCATION_HEADING_RE = /^(education|教育经历|教育經歷|学历|學歷)$/iu;
-  const SKILLS_HEADING_RE = /^(skills|技能)$/iu;
+  /* 标题允许尾随计数后缀：真实页面的技能标题是 "Skills (12)"，严格 ^skills$ 会失配（实机踩过）。 */
+  const EXPERIENCE_HEADING_RE = /^(experience|experiences|工作经历|工作經歷|经历|經歷|職務経歴|职业经历|경력)\s*(?:\(\d+\))?$/iu;
+  const EDUCATION_HEADING_RE = /^(education|教育经历|教育經歷|学历|學歷)\s*(?:\(\d+\))?$/iu;
+  const SKILLS_HEADING_RE = /^(skills|技能)\s*(?:\(\d+\))?$/iu;
   const ABOUT_HEADING_RE = /^(about|关于|關於|概要|소개)$/iu;
   const ACTIVITY_HEADING_RE = /^(activity|动态|動態|アクティビティ|활동)$/iu;
   const CONTACT_HEADING_RE = /^(contact info|联系方式|聯絡資訊|連絡先|연락처)$/iu;
@@ -121,11 +122,14 @@
     return lines;
   }
 
+  const SECTION_HEADING_LINE_RE = /^(experience|experiences|education|skills|about|activity|工作经历|教育经历|技能|简介|动态)\s*(?:\(\d+\))?$/iu;
+
   function meaningfulLines(lines, fullName) {
     return lines.filter((line) => line !== fullName
       && !DEGREE_ONLY_RE.test(line)
       && !NOISE_LINE_RE.test(line)
       && !COUNT_LINE_RE.test(line)
+      && !SECTION_HEADING_LINE_RE.test(line)
       && !/^[·•\-–—\s]+$/u.test(line));
   }
 
@@ -314,6 +318,40 @@
     return [...section.querySelectorAll('li')].filter((item) => !item.parentElement?.closest('li'));
   }
 
+  /**
+   * 经历/教育的顶层条目切分。2026-09 真实页面实机结论：
+   * 顶层条目不是 <li>——公司/学校层是普通 div，只有「同一公司多段职位」的
+   * 职位子列表才是 ul>li。按 li 切分会把职位 li 当独立条目，行序变成
+   * [职位, 日期]，公司位被日期占（Andreas Feng 实锤案例）。
+   *
+   * 稳定锚点：每个顶层条目恰好有一个 logo（figure/img），嵌套职位 li 没有。
+   * 所以「每个 logo 的最高独占祖先」= 一个顶层条目；同公司分组天然归成一块。
+   * 区块里没有 logo 时回退旧的 li 切分（兼容仿真页与旧版布局）。
+   */
+  function entryLogosWithin(root) {
+    // figure 算一个 logo；不在 figure 里的裸 img 也算（教育条目有时不用 figure 包）。
+    return [...root.querySelectorAll('figure, img')].filter((node) => node.tagName === 'FIGURE' || !node.closest('figure'));
+  }
+
+  function topLevelEntryBlocks(section) {
+    if (!section) return [];
+    const logos = entryLogosWithin(section);
+    if (!logos.length) return topLevelListItems(section);
+    const blocks = [];
+    for (const logo of logos) {
+      let node = logo;
+      let candidate = logo.parentElement;
+      while (node.parentElement && node.parentElement !== section) {
+        const parent = node.parentElement;
+        if (entryLogosWithin(parent).length > 1) break;
+        candidate = parent;
+        node = parent;
+      }
+      if (candidate && !blocks.includes(candidate)) blocks.push(candidate);
+    }
+    return blocks.length ? blocks : topLevelListItems(section);
+  }
+
   function isDateOrEmploymentLine(line) {
     return DATE_LINE_RE.test(line) || EMPLOYMENT_TYPE_RE.test(line.trim());
   }
@@ -354,7 +392,7 @@
   function readExperience(section, fullName) {
     if (!section) return [];
     const experiences = [];
-    for (const entry of topLevelListItems(section)) {
+    for (const entry of topLevelEntryBlocks(section)) {
       for (const parsed of parseExperienceEntry(entry, fullName)) {
         experiences.push({ title: parsed.title, company: parsed.company, dateLine: parsed.dateLine, present: parsed.present });
         if (experiences.length >= MAX_EXPERIENCE_ENTRIES) return experiences;
@@ -378,7 +416,7 @@
 
   function readEducation(main, fullName) {
     const section = findSectionByHeading(main, EDUCATION_HEADING_RE);
-    const items = topLevelListItems(section).slice(0, MAX_EDUCATION_ENTRIES);
+    const items = topLevelEntryBlocks(section).slice(0, MAX_EDUCATION_ENTRIES);
     return items.map((item) => {
       const lines = meaningfulLines(textLines(item), fullName);
       const school = lines[0] ?? null;
@@ -499,16 +537,20 @@
     const location = clean(main.querySelector('.text-body-small.inline.t-black--light.break-words')?.textContent) ?? nearContact;
 
     const section = experienceSection(main);
-    const topEntries = topLevelListItems(section);
-    const firstParsed = topEntries.length ? parseExperienceEntry(topEntries[0], fullName) : [];
-    const currentEntry = firstParsed[0] ?? null;
+    const experience = readExperience(section, fullName);
+    // 顶层快捷字段直接取修好的 experience 数组：第一个明确 Present 的条目优先。
+    const currentEntry = experience.find((item) => item.present) ?? experience[0] ?? null;
     const currentTitle = currentEntry?.title ?? null;
     const currentCompany = currentEntry?.company ?? null;
     const presentConfirmed = Boolean(currentEntry?.present);
-    const experience = readExperience(section, fullName);
 
-    const identityLines = textLines(identityScope);
-    const avatarImg = [...identityScope.querySelectorAll('img[src]')].find((img) => isLicdnImage(img.src));
+    // 顶部卡实机结论（2026-09-03）：infoRoot 只是姓名的小文字容器，头像与
+    // 关注者/人脉行都在它外面。头像按路径特征全 main 识别——本人照片是
+    // /profile-displayphoto-，公司 logo 是 /company-logo_，天然区分；
+    // 计数行从 main 前部文本里找（顶部卡永远在最前）。
+    const identityLines = [...textLines(identityScope), ...textLines(main).slice(0, 40)];
+    const avatarImg = [...main.querySelectorAll('img[src]')].find((img) => isLicdnImage(img.src) && /profile-displayphoto|profile-framedphoto/u.test(img.src))
+      ?? [...identityScope.querySelectorAll('img[src]')].find((img) => isLicdnImage(img.src));
     const avatar = avatarImg ? avatarImg.src : null;
     const followersLine = identityLines.find((line) => FOLLOWERS_RE.test(line));
     const followers = followersLine ? parseCount(FOLLOWERS_RE.exec(followersLine)[1]) : null;
@@ -528,7 +570,7 @@
     record('headline', headline);
     record('location', location);
     record('currentTitle', currentTitle);
-    record('currentCompany', currentEntry?.companyLine ?? null);
+    record('currentCompany', currentEntry ? [currentEntry.company, currentEntry.dateLine].filter(Boolean).join(' · ') : null);
     record('presentConfirmed', currentEntry?.present ? currentEntry.dateLine : null);
     record('avatar', avatar);
     record('followers', followersLine);
