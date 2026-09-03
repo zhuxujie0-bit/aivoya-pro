@@ -1,5 +1,5 @@
 import {
-  CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION,
+  CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION,
   computeContentAssetBrochureSpecFingerprint,
   validateContentAssetBrochurePair,
   type ContentAssetBrochureBlock,
@@ -162,7 +162,7 @@ export function composeContentAssetBrochureSpec(input: Readonly<{
 
   const unstamped = {
     schemaVersion: 'content-asset-brochure-spec/1' as const,
-    templateVersion: CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION,
+    templateVersion: CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION,
     level: 'LIGHT' as const,
     locale: copy.locale,
     sourceProfileFingerprint: copy.sourceProfileFingerprint,

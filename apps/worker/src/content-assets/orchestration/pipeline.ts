@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 
 import {
-  CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION,
+  CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION,
   contentAssetRegionalCopyInputSchema,
   contentAssetRegionalCopySchema,
   contentAssetStageOneReviewSchema,
@@ -476,7 +476,7 @@ async function runSpecStage(
 ) {
   return await runDeterministicArtifactStage(dependencies, execution, {
     step: specStep(locale),
-    inputFingerprint: hashCanonical({ spec, templateVersion: CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION }),
+    inputFingerprint: hashCanonical({ spec, templateVersion: CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION }),
     artifactKey: specArtifactKey(locale),
     signal,
     retryableOnFailure: false,
@@ -574,7 +574,7 @@ async function runPdfStage(
 ) {
   return await runDeterministicArtifactStage(dependencies, execution, {
     step: pdfStep(locale),
-    inputFingerprint: hashCanonical({ html: htmlArtifact.contentFingerprint, template: CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION }),
+    inputFingerprint: hashCanonical({ html: htmlArtifact.contentFingerprint, template: CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION }),
     artifactKey: pdfArtifactKey(locale),
     signal,
     retryableOnFailure: true,
@@ -1014,7 +1014,7 @@ function provenanceFrom(identity: ContentAssetProviderIdentity): ContentAssetWor
 }
 
 function templateProvenance(): ContentAssetWorkflowArtifactProvenance {
-  return { ...emptyProvenance(), templateVersion: CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION }
+  return { ...emptyProvenance(), templateVersion: CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION }
 }
 
 function emptyProvenance(): ContentAssetWorkflowArtifactProvenance {
