@@ -6,6 +6,7 @@
 main{max-width:1128px;margin:20px auto;padding:0 16px}
 section{background:#fff;border:1px solid #00000014;border-radius:8px;margin-bottom:12px;padding:24px}
 h1{font-size:24px;margin:0}
+.avatar{width:72px;height:72px;border-radius:50%;background:#c9c2b4;display:block;margin-bottom:8px}
 .text-body-medium{font-size:16px;margin-top:4px}
 .text-body-small{font-size:14px;color:#00000099;margin-top:4px}
 h2{font-size:20px;margin:0 0 16px}
@@ -14,6 +15,11 @@ h2{font-size:20px;margin:0 0 16px}
 .exp-title{font-weight:600}
 .exp-company{color:#000000e6;font-size:14px}
 .exp-date{color:#00000099;font-size:14px}
+.see-more{background:none;border:none;color:#0a66c2;padding:0;cursor:pointer;font:inherit}
+.contact-overlay{position:fixed;inset:0;background:#00000066;display:flex;align-items:center;justify-content:center;z-index:200}
+.contact-card{background:#fff;border-radius:8px;padding:24px;min-width:320px}
+.contact-card h3{font-size:14px;margin:16px 0 4px;color:#00000099}
+.contact-card h3:first-of-type{margin-top:0}
 .synthetic{max-width:1128px;margin:12px auto;padding:8px 16px;background:#fff4df;border:1px solid #ecd3a8;border-radius:6px;color:#79500f;font-size:12px}
 </style></head><body>
 <nav class="global-nav">
@@ -25,13 +31,26 @@ h2{font-size:20px;margin:0 0 16px}
 <p class="synthetic">本地合成页面，虚构人物，用于验证采集链路。不是真实 LinkedIn。</p>
 <main>
   <section>
+    <img class="avatar" src="https://media.licdn.com/dms/image/synthetic-marco-ricci.jpg" alt="Marco Ricci">
     <h1>Marco Ricci</h1>
     <div class="text-body-medium break-words">Supply Chain Manager | Automotive Components</div>
     <div class="text-body-small inline t-black--light break-words">Milan, Italy</div>
+    <div style="margin-top:6px"><span>612 followers</span> · <span>500+ connections</span></div>
     <div style="margin-top:8px">
-      <a href="https://www.linkedin.com/in/marco-ricci/overlay/contact-info/">Contact info</a>
+      <a id="contact-info-link" href="https://www.linkedin.com/in/marco-ricci/overlay/contact-info/">Contact info</a>
     </div>
   </section>
+
+  <section id="about">
+    <h2>About</h2>
+    <p>Supply chain manager focused on Tier-1 automotive component sourcing and JIT logistics across Southern Europe.</p>
+    <div style="margin-top:12px;font-weight:600">Top skills</div>
+    <ul>
+      <li>Supplier Auditing</li>
+      <li>JIT Logistics</li>
+    </ul>
+  </section>
+
   <section id="experience">
     <h2>Experience</h2>
     <ul>
@@ -46,6 +65,50 @@ h2{font-size:20px;margin:0 0 16px}
     </ul>
     <a href="https://www.linkedin.com/in/marco-ricci/details/experience/">Show all experiences</a>
   </section>
+
+  <section id="education">
+    <h2>Education</h2>
+    <ul>
+      <li>
+        <div>Politecnico di Milano</div>
+        <div>Master's degree, Industrial Engineering</div>
+        <div>2010 - 2014</div>
+      </li>
+    </ul>
+  </section>
+
+  <section id="skills">
+    <h2>Skills</h2>
+    <ul>
+      <li>Supplier Auditing</li>
+      <li>JIT Logistics</li>
+      <li>Quality Systems</li>
+    </ul>
+  </section>
 </main>
+
+<script>
+// Contact info 在真实 LinkedIn 上是浮层触发器，不是整页导航；这里就地渲染浮层，
+// 不让锚点的真实 href 生效——避免采集脚本点击后真的跳到 linkedin.com。
+document.getElementById('contact-info-link').addEventListener('click', (event) => {
+  event.preventDefault();
+  if (document.getElementById('contact-overlay')) return;
+  const overlay = document.createElement('div');
+  overlay.className = 'contact-overlay';
+  overlay.id = 'contact-overlay';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-label', 'Contact info');
+  overlay.innerHTML = `<div class="contact-card">
+    <h2>Contact Info</h2>
+    <h3>Your Profile</h3>
+    <a href="https://www.linkedin.com/in/marco-ricci/">linkedin.com/in/marco-ricci</a>
+    <div style="margin-top:16px;text-align:right">
+      <button id="contact-dismiss" aria-label="Dismiss">Dismiss</button>
+    </div>
+  </div>`;
+  document.body.appendChild(overlay);
+  document.getElementById('contact-dismiss').addEventListener('click', () => overlay.remove());
+});
+</script>
 <script src="../../_shared.js"></script>
 </body></html>

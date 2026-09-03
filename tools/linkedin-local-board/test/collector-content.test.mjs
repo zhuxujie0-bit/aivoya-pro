@@ -45,6 +45,13 @@ const PROFILE_HTML = (dateLine) => `<!doctype html><title>Ming Sir | LinkedIn</t
       <span><span aria-hidden="true">Old Corp · Full-time</span></span>
       <span><span aria-hidden="true">Jan 2018 - Dec 2019 · 2 yrs</span></span></div></li>
   </ul></section>
+  <div role="dialog" aria-label="Contact info">
+    <h2>Contact Info</h2>
+    <ul>
+      <li><h3>Your Profile</h3><a href="https://www.linkedin.com/in/ming-sir/">linkedin.com/in/ming-sir</a></li>
+    </ul>
+    <button aria-label="Dismiss">Dismiss</button>
+  </div>
   <input type="password" value="never-return">
 </main>`;
 
@@ -115,6 +122,305 @@ test('读不到的字段返回 null 而不是空串', async () => {
   assert.equal(result.data.currentCompany, null);
   assert.equal(result.data.location, null);
   assert.equal(result.data.presentConfirmed, false);
+  assert.equal(result.data.avatar, null);
+  assert.equal(result.data.followers, null);
+  assert.equal(result.data.connections, null);
+  assert.equal(result.data.verifiedBadge, false);
+  assert.equal(result.data.openToWorkVisible, false);
+  assert.equal(result.data.aboutText, null);
+  assert.deepEqual(structuredClone(result.data.topSkills), []);
+  assert.deepEqual(structuredClone(result.data.experience), []);
+  assert.deepEqual(structuredClone(result.data.education), []);
+  assert.deepEqual(structuredClone(result.data.skills), []);
+  assert.deepEqual(structuredClone(result.data.activity), []);
+  assert.equal(result.data.website, null);
+  assert.equal(result.data.email, null);
+  assert.equal(result.data.phone, null);
+  assert.deepEqual(structuredClone(result.data.sections), []);
+});
+
+test('READ_PROFILE 修复同公司多段任职时公司名/职位与日期错位的 bug（Andreas Feng 场景）', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>Andreas Feng | LinkedIn</title>${NAV}<main>
+    <section><div><div><div><h1>Andreas Feng</h1></div></div></div></section>
+    <section id="experience"><h2>Experience</h2><ul>
+      <li><div>
+        <div><span aria-hidden="true">Nordwerk Industrie</span></div>
+        <ul>
+          <li><div>
+            <span aria-hidden="true">Head of Procurement</span>
+            <span><span aria-hidden="true">Full-time</span></span>
+            <span><span aria-hidden="true">Aug 2024 - Present · 1 yr 1 mo</span></span>
+            <span><span aria-hidden="true">Hamburg, Germany</span></span>
+          </div></li>
+          <li><div>
+            <span aria-hidden="true">Senior Buyer</span>
+            <span><span aria-hidden="true">Full-time</span></span>
+            <span><span aria-hidden="true">Jan 2021 - Jul 2024 · 3 yrs 7 mos</span></span>
+          </div></li>
+        </ul>
+      </div></li>
+    </ul></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/andreas-feng/' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  // 根因回归：之前直接取「顶层条目前两行」，同公司多段任职时公司名在外层、
+  // 职位在嵌套层，会把嵌套层的日期行错当成公司名。
+  assert.notEqual(result.data.currentCompany, 'Aug 2024 - Present · 1 yr 1 mo');
+  assert.equal(result.data.currentCompany, 'Nordwerk Industrie');
+  assert.equal(result.data.currentTitle, 'Head of Procurement');
+  assert.equal(result.data.presentConfirmed, true);
+  assert.deepEqual(structuredClone(result.data.experience), [
+    { title: 'Head of Procurement', company: 'Nordwerk Industrie', dateLine: 'Aug 2024 - Present · 1 yr 1 mo', present: true },
+    { title: 'Senior Buyer', company: 'Nordwerk Industrie', dateLine: 'Jan 2021 - Jul 2024 · 3 yrs 7 mos', present: false }
+  ]);
+});
+
+test('READ_PROFILE 提取头像/关注者/人脉数/认证徽章/开放求职标记', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>Dana Lin | LinkedIn</title>${NAV}<main>
+    <section><div>
+      <img src="https://media.licdn.com/dms/image/avatar123.jpg" alt="Dana Lin">
+      <div><div><h1>Dana Lin</h1></div></div>
+      <p class="text-body-medium break-words">VP Product at Helios</p>
+      <div><span class="text-body-small inline t-black--light break-words">Austin, TX</span></div>
+      <div><span>1,234 followers</span></div>
+      <div><span>500+ connections</span></div>
+      <span aria-label="Verified badge">check</span>
+      <span aria-label="Open to work">#OPEN_TO_WORK</span>
+    </div></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/dana-lin/' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.data.avatar, 'https://media.licdn.com/dms/image/avatar123.jpg');
+  assert.equal(result.data.followers, 1234);
+  assert.equal(result.data.connections, '500+');
+  assert.equal(result.data.verifiedBadge, true);
+  assert.equal(result.data.openToWorkVisible, true);
+});
+
+test('READ_PROFILE 只信 licdn 域名的头像地址，其余一律丢弃', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>Fake Avatar | LinkedIn</title>${NAV}<main>
+    <section><div>
+      <img src="https://evil.example.com/avatar.jpg" alt="">
+      <div><div><h1>Fake Avatar</h1></div></div>
+    </div></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/fake-avatar/' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  assert.equal(result.data.avatar, null);
+});
+
+test('READ_PROFILE 展开 About 的 see more 后提取简介与 Top skills', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>Priya Nair | LinkedIn</title>${NAV}<main>
+    <section><div><div><div><h1>Priya Nair</h1></div></div></div></section>
+    <section id="about"><h2>About</h2>
+      <p id="about-text">Procurement leader with 12 years scaling supplier programs.</p>
+      <button id="about-see-more" aria-label="see more">…see more</button>
+      <div>Top skills</div>
+      <ul><li>Strategic Sourcing</li><li>Supplier Negotiation</li><li>Category Management</li></ul>
+    </section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/priya-nair/' });
+  const document = dom.window.document;
+  document.getElementById('about-see-more').addEventListener('click', () => {
+    const extra = document.createElement('p');
+    extra.textContent = 'Also led a $40M dual-sourcing initiative across three regions.';
+    document.getElementById('about-see-more').replaceWith(extra);
+  });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.data.aboutText, 'Procurement leader with 12 years scaling supplier programs. Also led a $40M dual-sourcing initiative across three regions.');
+  assert.deepEqual(structuredClone(result.data.topSkills), ['Strategic Sourcing', 'Supplier Negotiation', 'Category Management']);
+});
+
+test('READ_PROFILE 提取 Education 条目', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>Marco Ricci | LinkedIn</title>${NAV}<main>
+    <section><div><div><div><h1>Marco Ricci</h1></div></div></div></section>
+    <section id="education"><h2>Education</h2><ul>
+      <li><div>
+        <span aria-hidden="true">University of Melbourne</span>
+        <span><span aria-hidden="true">Bachelor of Commerce, Supply Chain Management</span></span>
+        <span><span aria-hidden="true">2014 - 2018</span></span>
+      </div></li>
+    </ul></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/marco-ricci/' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.deepEqual(structuredClone(result.data.education), [
+    { school: 'University of Melbourne', degree: 'Bachelor of Commerce', fieldOfStudy: 'Supply Chain Management', startDate: '2014', endDate: '2018' }
+  ]);
+});
+
+test('READ_PROFILE 提取 Skills 条目，技能分类不臆造保持 null', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>Erin Wu | LinkedIn</title>${NAV}<main>
+    <section><div><div><div><h1>Erin Wu</h1></div></div></div></section>
+    <section id="skills"><h2>Skills</h2><ul>
+      <li><div><span aria-hidden="true">Supplier Negotiation</span><span>Endorsed by 12</span></div></li>
+      <li><div><span aria-hidden="true">Category Management</span></div></li>
+    </ul></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/erin-wu/' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.deepEqual(structuredClone(result.data.skills), [
+    { name: 'Supplier Negotiation', category: null },
+    { name: 'Category Management', category: null }
+  ]);
+});
+
+test('READ_PROFILE 展开动态的 see more 后提取正文/时间/互动计数', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>Lena Hoff | LinkedIn</title>${NAV}<main>
+    <section><div><div><div><h1>Lena Hoff</h1></div></div></div></section>
+    <section id="activity"><h2>Activity</h2><ul>
+      <li>
+        <div id="post-1-body">Excited to share our new supplier onboarding playbook</div>
+        <button id="post-1-more" aria-label="see more">…see more</button>
+        <div>2w</div>
+        <div>128 likes</div>
+        <div>14 comments</div>
+      </li>
+    </ul></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/lena-hoff/' });
+  const document = dom.window.document;
+  document.getElementById('post-1-more').addEventListener('click', () => {
+    document.getElementById('post-1-body').textContent = 'Excited to share our new supplier onboarding playbook, now covering three new plants.';
+    document.getElementById('post-1-more').remove();
+  });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.deepEqual(structuredClone(result.data.activity), [
+    { body: 'Excited to share our new supplier onboarding playbook, now covering three new plants.', time: '2w', interactionCounts: ['128 likes', '14 comments'] }
+  ]);
+});
+
+test('READ_PROFILE 点开 Contact info 浮层读取网站/邮箱后关闭浮层，电话未展示保持 null', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>Elin Kowalski | LinkedIn</title>${NAV}<main>
+    <section><div><div><div><h1>Elin Kowalski</h1></div></div>
+      <div><a id="contact-link" href="/in/elin-kowalski/overlay/contact-info/">Contact info</a></div>
+    </div></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/elin-kowalski/' });
+  const document = dom.window.document;
+  document.getElementById('contact-link').addEventListener('click', (event) => {
+    event.preventDefault();
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.innerHTML = `<h2>Contact Info</h2><ul>
+      <li><h3>Website</h3><a href="https://elinkowalski.example.com">elinkowalski.example.com</a></li>
+      <li><h3>Email</h3><span>elin@example.com</span></li>
+    </ul><button aria-label="Dismiss">Dismiss</button>`;
+    dialog.querySelector('button').addEventListener('click', () => dialog.remove());
+    document.body.appendChild(dialog);
+  });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.data.website, 'https://elinkowalski.example.com');
+  assert.equal(result.data.email, 'elin@example.com');
+  assert.equal(result.data.phone, null);
+  assert.ok(result.data.evidence.some((item) => item.field === 'website' && item.excerpt === 'https://elinkowalski.example.com'));
+  assert.ok(result.data.evidence.some((item) => item.field === 'email' && item.excerpt === 'elin@example.com'));
+  // 读完必须关闭浮层，不留在页面上。
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+});
+
+test('READ_PROFILE 找不到 Contact info 入口就返回 null，不强求', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>No Contact | LinkedIn</title>${NAV}<main><h1>No Contact</h1></main>`, { url: 'https://www.linkedin.com/in/no-contact/' });
+  const { env, state } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  assert.equal(result.data.website, null);
+  assert.equal(result.data.email, null);
+  assert.equal(result.data.phone, null);
+  // 没有入口就不该有任何一次点击相关的节流停顿来自 Contact info 流程本身。
+  assert.ok(state.sleeps.length <= 2);
+});
+
+test('READ_PROFILE 通用 sections 兜底捕获未类型化区块并按上限截断', async () => {
+  const api = await loadCollectorApi();
+  const items = Array.from({ length: 35 }, (_, i) => `<li>Certification ${i + 1}</li>`).join('');
+  const html = `<!doctype html><title>Certi Fied | LinkedIn</title>${NAV}<main>
+    <section><div><div><div><h1>Certi Fied</h1></div></div></div></section>
+    <section id="licenses"><h2>Licenses &amp; certifications</h2><ul>${items}</ul></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/certi-fied/' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  const licenses = result.data.sections.find((item) => item.heading === 'Licenses & certifications');
+  assert.ok(licenses, 'generic sections 应捕获地图标 O1 的 Licenses & certifications');
+  assert.equal(licenses.lines.length, 30);
+  assert.equal(licenses.truncated, true);
+  assert.equal(licenses.lines[0], 'Certification 1');
+});
+
+test('READ_PROFILE 懒加载滚动：内容不再增长就提前停止，不做无限滚动', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>Gigi Grower | LinkedIn</title>${NAV}<main>
+    <section><div><div><div><h1>Gigi Grower</h1></div></div></div></section>
+    <section id="experience"><h2>Experience</h2><ul id="exp-list">
+      <li><div><span aria-hidden="true">Role 1</span><span><span aria-hidden="true">Company 1 · Full-time</span></span><span><span aria-hidden="true">Jan 2020 - Dec 2020</span></span></div></li>
+    </ul></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/gigi-grower/' });
+  const document = dom.window.document;
+  let scrollCalls = 0;
+  const { env } = fakeEnv(dom, {
+    scrollStep: () => {
+      scrollCalls += 1;
+      if (scrollCalls <= 2) {
+        const li = document.createElement('li');
+        li.innerHTML = `<div><span aria-hidden="true">Role ${scrollCalls + 1}</span><span><span aria-hidden="true">Company ${scrollCalls + 1} · Full-time</span></span><span><span aria-hidden="true">Jan 202${scrollCalls} - Dec 202${scrollCalls}</span></span></div>`;
+        document.getElementById('exp-list').appendChild(li);
+      }
+    }
+  });
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(scrollCalls, 4, '两次新增后连续两次没有增长就该停，不是滚到步数上限');
+  assert.equal(result.data.experience.length, 3);
+});
+
+test('READ_PROFILE 懒加载滚动：一直增长也要在步数上限处停止', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>Cap Grower | LinkedIn</title>${NAV}<main>
+    <section><div><div><div><h1>Cap Grower</h1></div></div></div></section>
+    <section id="experience"><h2>Experience</h2><ul id="exp-list">
+      <li><div><span aria-hidden="true">Role 0</span><span><span aria-hidden="true">Company 0 · Full-time</span></span><span><span aria-hidden="true">Jan 2010 - Dec 2010</span></span></div></li>
+    </ul></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/cap-grower/' });
+  const document = dom.window.document;
+  let scrollCalls = 0;
+  const { env } = fakeEnv(dom, {
+    scrollStep: () => {
+      scrollCalls += 1;
+      const li = document.createElement('li');
+      li.innerHTML = `<div><span aria-hidden="true">Role ${scrollCalls}</span><span><span aria-hidden="true">Company ${scrollCalls} · Full-time</span></span><span><span aria-hidden="true">Jan 201${scrollCalls % 10} - Dec 201${scrollCalls % 10}</span></span></div>`;
+      document.getElementById('exp-list').appendChild(li);
+    }
+  });
+  await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(scrollCalls, 6, '即使内容一直增长，也必须在 MAX_SCROLL_STEPS 处硬停，不能无限滚');
 });
 
 test('READ_RESULT_CARDS 读出结果卡并排除推荐卡与侧栏', async () => {
@@ -303,7 +609,10 @@ test('READ_PROFILE 在用户自己打开的资料页上不需要任何导航', a
   const read = await collector.exec('READ_PROFILE', {});
   assert.equal(read.status, 'OK');
   assert.equal(read.data.fullName, 'Ming Sir');
-  assert.equal(state.sleeps.length, 0);
+  // READ_PROFILE 本身会做懒加载滚动、展开与 Contact info 浮层读取，这些都会节流停顿，
+  // 但都是页内动作，不产生任何一次真实文档导航（href 全程不变）。
+  assert.ok(state.sleeps.length > 0);
+  assert.ok(state.sleeps.every((ms) => ms >= 0));
   assert.equal(state.href, 'https://www.linkedin.com/in/ming-sir/');
 });
 
@@ -389,6 +698,34 @@ test('点击入口只接受资料锚点和分页按钮', async () => {
   assert.equal(clicks, 2);
 });
 
+test('展开与 Contact info 点击入口只接受只读展开动作，其余一律拒绝', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`${NAV}<main>
+    <a id="own-contact" href="/in/alice-chen-1/overlay/contact-info/">Contact info</a>
+    <a id="other-contact" href="/in/someone-else/overlay/contact-info/">Contact info</a>
+    <button id="see-more" aria-label="see more">…see more</button>
+    <button id="report" aria-label="Report">Report</button>
+    <button id="dismiss" aria-label="Dismiss">Dismiss</button>
+    <button id="like" aria-label="Like">Like</button>
+  </main>`, { url: 'https://www.linkedin.com/in/alice-chen-1/' });
+  const { env } = fakeEnv(dom);
+  const collector = api.createCollector(env);
+  const document = dom.window.document;
+  let clicks = 0;
+  for (const node of document.querySelectorAll('a, button')) node.addEventListener('click', (event) => { clicks += 1; event.preventDefault(); });
+
+  assert.throws(() => collector.clickExpandButton(document.querySelector('#report')), /AIVOYA_UNSAFE_CLICK/u);
+  assert.throws(() => collector.clickExpandButton(document.querySelector('#like')), /AIVOYA_UNSAFE_CLICK/u);
+  assert.throws(() => collector.clickContactInfoLink(document.querySelector('#other-contact'), 'https://www.linkedin.com/in/alice-chen-1/'), /AIVOYA_UNSAFE_CLICK/u);
+  assert.throws(() => collector.clickOverlayClose(document.querySelector('#like')), /AIVOYA_UNSAFE_CLICK/u);
+  assert.equal(clicks, 0);
+
+  collector.clickExpandButton(document.querySelector('#see-more'));
+  collector.clickContactInfoLink(document.querySelector('#own-contact'), 'https://www.linkedin.com/in/alice-chen-1/');
+  collector.clickOverlayClose(document.querySelector('#dismiss'));
+  assert.equal(clicks, 3);
+});
+
 test('采集脚本不含写操作选择器且暴露六个 step', async () => {
   const api = await loadCollectorApi();
   assert.deepEqual([...api.STEPS], ['DETECT_PAGE', 'READ_RESULT_CARDS', 'OPEN_PROFILE', 'READ_PROFILE', 'NEXT_RESULTS_PAGE', 'GO_BACK']);
@@ -396,7 +733,8 @@ test('采集脚本不含写操作选择器且暴露六个 step', async () => {
   for (const forbidden of ['document.cookie', 'localStorage', 'sessionStorage', 'window.open', '.submit(', 'requestSubmit', 'type="password"', 'invitation', '/mynetwork/invite', 'location.assign', 'location.replace', 'location.href =']) {
     assert.equal(source.includes(forbidden), false, forbidden);
   }
-  assert.equal((source.match(/\.click\(\)/gu) ?? []).length, 2);
+  // 所有真实点击都收敛到唯一的 safeClick 调用点，每种动作各自的白名单判定单独测试覆盖。
+  assert.equal((source.match(/\.click\(\)/gu) ?? []).length, 1);
 });
 
 test('未知 step 被拒绝', async () => {

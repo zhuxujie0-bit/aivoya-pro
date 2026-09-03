@@ -6,14 +6,26 @@
 main{max-width:1128px;margin:20px auto;padding:0 16px}
 section{background:#fff;border:1px solid #00000014;border-radius:8px;margin-bottom:12px;padding:24px}
 h1{font-size:24px;margin:0}
+.avatar{width:72px;height:72px;border-radius:50%;background:#c9c2b4;display:block;margin-bottom:8px}
 .text-body-medium{font-size:16px;margin-top:4px}
 .text-body-small{font-size:14px;color:#00000099;margin-top:4px}
+.badge-row{display:flex;gap:8px;align-items:center;margin-top:6px;font-size:13px;color:#00000099}
+.badge-row [aria-label*="Verified" i]{color:#0a66c2;font-weight:600}
+.badge-row [aria-label*="Open to work" i]{color:#0a66c2;font-weight:600}
 h2{font-size:20px;margin:0 0 16px}
 .exp{display:grid;grid-template-columns:48px minmax(0,1fr);gap:16px;padding:12px 0;border-bottom:1px solid #0000000f}
+.exp ul{margin:8px 0 0;padding:0;list-style:none}
+.exp ul li{padding:8px 0;border-top:1px solid #0000000f}
 .logo{width:48px;height:48px;background:#e9e5df;border-radius:4px}
 .exp-title{font-weight:600}
 .exp-company{color:#000000e6;font-size:14px}
 .exp-date{color:#00000099;font-size:14px}
+.see-more{background:none;border:none;color:#0a66c2;padding:0;cursor:pointer;font:inherit}
+.contact-overlay{position:fixed;inset:0;background:#00000066;display:flex;align-items:center;justify-content:center;z-index:200}
+.contact-overlay[hidden]{display:none}
+.contact-card{background:#fff;border-radius:8px;padding:24px;min-width:320px}
+.contact-card h3{font-size:14px;margin:16px 0 4px;color:#00000099}
+.contact-card h3:first-of-type{margin-top:0}
 .synthetic{max-width:1128px;margin:12px auto;padding:8px 16px;background:#fff4df;border:1px solid #ecd3a8;border-radius:6px;color:#79500f;font-size:12px}
 </style></head><body>
 <nav class="global-nav">
@@ -25,22 +37,51 @@ h2{font-size:20px;margin:0 0 16px}
 <p class="synthetic">本地合成页面，虚构人物，用于验证采集链路。不是真实 LinkedIn。</p>
 <main>
   <section>
+    <img class="avatar" src="https://media.licdn.com/dms/image/synthetic-anna-becker.jpg" alt="Anna Becker">
     <h1>Anna Becker</h1>
     <div class="text-body-medium break-words">Head of Procurement at Nordwerk Industrie</div>
     <div class="text-body-small inline t-black--light break-words">Hamburg, Germany</div>
+    <div class="badge-row">
+      <span>1,842 followers</span>
+      <span>500+ connections</span>
+      <span aria-label="Verified badge">✓ Verified</span>
+    </div>
     <div style="margin-top:8px">
-      <a href="https://www.linkedin.com/in/anna-becker/overlay/contact-info/">Contact info</a>
+      <a id="contact-info-link" href="https://www.linkedin.com/in/anna-becker/overlay/contact-info/">Contact info</a>
     </div>
   </section>
+
+  <section id="about">
+    <h2>About</h2>
+    <p id="about-text-1">Procurement leader with 12+ years scaling supplier programs across EMEA and APAC.</p>
+    <button class="see-more" id="about-see-more" aria-label="see more">…see more</button>
+    <div style="margin-top:12px;font-weight:600">Top skills</div>
+    <ul>
+      <li>Strategic Sourcing</li>
+      <li>Supplier Negotiation</li>
+      <li>Category Management</li>
+    </ul>
+  </section>
+
   <section id="experience">
     <h2>Experience</h2>
     <ul>
       <li class="exp">
         <div class="logo"></div>
         <div>
-          <div class="exp-title">Head of Procurement</div>
-          <div class="exp-company">Nordwerk Industrie · Full-time</div>
-          <div class="exp-date">Mar 2021 - Present · 4 yrs 6 mos</div>
+          <div class="exp-company">Nordwerk Industrie</div>
+          <ul>
+            <li>
+              <div class="exp-title">Head of Procurement</div>
+              <div class="exp-date">Full-time</div>
+              <div class="exp-date">Mar 2023 - Present · 2 yrs 6 mos</div>
+            </li>
+            <li>
+              <div class="exp-title">Procurement Manager</div>
+              <div class="exp-date">Full-time</div>
+              <div class="exp-date">Jan 2021 - Feb 2023 · 2 yrs 2 mos</div>
+            </li>
+          </ul>
         </div>
       </li>
       <li class="exp">
@@ -48,12 +89,81 @@ h2{font-size:20px;margin:0 0 16px}
         <div>
           <div class="exp-title">Senior Buyer</div>
           <div class="exp-company">Hansa Components GmbH · Full-time</div>
-          <div class="exp-date">Jan 2017 - Feb 2021 · 4 yrs 2 mos</div>
+          <div class="exp-date">Jan 2017 - Dec 2020 · 4 yrs</div>
         </div>
       </li>
     </ul>
     <a href="https://www.linkedin.com/in/anna-becker/details/experience/">Show all experiences</a>
   </section>
+
+  <section id="education">
+    <h2>Education</h2>
+    <ul>
+      <li>
+        <div>Universität Hamburg</div>
+        <div>Master of Science, Supply Chain Management</div>
+        <div>2013 - 2016</div>
+      </li>
+    </ul>
+  </section>
+
+  <section id="skills">
+    <h2>Skills</h2>
+    <ul>
+      <li>Strategic Sourcing</li>
+      <li>Supplier Negotiation</li>
+      <li>Category Management</li>
+      <li>SAP Ariba</li>
+    </ul>
+  </section>
+
+  <section id="activity">
+    <h2>Activity</h2>
+    <ul>
+      <li>
+        <div id="post-1-body">Proud to share our team just closed a dual-sourcing agreement</div>
+        <button class="see-more" id="post-1-see-more" aria-label="see more">…see more</button>
+        <div>2w</div>
+        <div>96 likes</div>
+        <div>11 comments</div>
+      </li>
+    </ul>
+  </section>
 </main>
+
+<script>
+document.getElementById('about-see-more').addEventListener('click', () => {
+  const extra = document.createElement('p');
+  extra.textContent = 'Led a €30M dual-sourcing initiative reducing single-supplier risk across three plants.';
+  document.getElementById('about-see-more').replaceWith(extra);
+});
+document.getElementById('post-1-see-more').addEventListener('click', () => {
+  document.getElementById('post-1-body').textContent = 'Proud to share our team just closed a dual-sourcing agreement covering two new categories this quarter.';
+  document.getElementById('post-1-see-more').remove();
+});
+// Contact info 浮层只在真实点击后才挂进 DOM，关闭后整体移除——
+// 贴近真实 LinkedIn 的 SPA 行为，也让采集脚本必须真的点击才能读到它。
+document.getElementById('contact-info-link').addEventListener('click', (event) => {
+  event.preventDefault();
+  if (document.getElementById('contact-overlay')) return;
+  const overlay = document.createElement('div');
+  overlay.className = 'contact-overlay';
+  overlay.id = 'contact-overlay';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-label', 'Contact info');
+  overlay.innerHTML = `<div class="contact-card">
+    <h2>Contact Info</h2>
+    <h3>Your Profile</h3>
+    <a href="https://www.linkedin.com/in/anna-becker/">linkedin.com/in/anna-becker</a>
+    <h3>Website</h3>
+    <a href="https://annabecker-procurement.example.com">annabecker-procurement.example.com</a>
+    <div style="margin-top:16px;text-align:right">
+      <button id="contact-dismiss" aria-label="Dismiss">Dismiss</button>
+    </div>
+  </div>`;
+  document.body.appendChild(overlay);
+  document.getElementById('contact-dismiss').addEventListener('click', () => overlay.remove());
+});
+</script>
 <script src="../../_shared.js"></script>
 </body></html>

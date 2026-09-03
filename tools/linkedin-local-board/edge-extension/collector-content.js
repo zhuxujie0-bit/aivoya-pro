@@ -1,4 +1,4 @@
-/* Aivoya LinkedIn 页面执行层：只读 DOM、只点资料链接与分页按钮、只用后退导航。 */
+/* Aivoya LinkedIn 页面执行层：只读 DOM、只点资料链接/分页按钮/展开控件/Contact info 入口，只用后退导航。 */
 (function installCollector(root) {
   if (root.__aivoyaCollectorInstalled) return;
   root.__aivoyaCollectorInstalled = true;
@@ -6,7 +6,18 @@
   const PACE_MIN_MS = 1500;
   const PACE_MAX_MS = 4000;
   const NAVIGATION_TIMEOUT_MS = 15000;
+  const OVERLAY_TIMEOUT_MS = 8000;
   const POLL_INTERVAL_MS = 120;
+  const MAX_SCROLL_STEPS = 6;
+  const SCROLL_STABLE_LIMIT = 2;
+  const MAX_EXPERIENCE_ENTRIES = 15;
+  const MAX_EDUCATION_ENTRIES = 10;
+  const MAX_SKILLS = 50;
+  const MAX_TOP_SKILLS = 15;
+  const MAX_SECTION_LINES = 30;
+  const MAX_ACTIVITY_POSTS = 5;
+  const MAX_SEE_MORE_PER_ACTIVITY_POST = 1;
+  const ABOUT_TEXT_MAX_CHARS = 600;
 
   const STEPS = Object.freeze(['DETECT_PAGE', 'READ_RESULT_CARDS', 'OPEN_PROFILE', 'READ_PROFILE', 'NEXT_RESULTS_PAGE', 'GO_BACK']);
 
@@ -14,6 +25,17 @@
   const PROMO_HEADING_RE = /(people you may know|more profiles for you|people also viewed|similar profiles|others named|you might like|recommended for you|promoted|sponsored|你可能认识|你可能認識|更多推荐|相关推荐|其他人也看了|推广|廣告|赞助)/iu;
   const PROMO_TEXT_RE = /(^|\s)(promoted|sponsored|广告|廣告|赞助|推广)(\s|$)/iu;
   const EXPERIENCE_HEADING_RE = /^(experience|experiences|工作经历|工作經歷|经历|經歷|職務経歴|职业经历|경력)$/iu;
+  const EDUCATION_HEADING_RE = /^(education|教育经历|教育經歷|学历|學歷)$/iu;
+  const SKILLS_HEADING_RE = /^(skills|技能)$/iu;
+  const ABOUT_HEADING_RE = /^(about|关于|關於|概要|소개)$/iu;
+  const ACTIVITY_HEADING_RE = /^(activity|动态|動態|アクティビティ|활동)$/iu;
+  const CONTACT_HEADING_RE = /^(contact info|联系方式|聯絡資訊|連絡先|연락처)$/iu;
+  const TOPSKILLS_LABEL_RE = /^(top skills|热门技能|熱門技能)$/iu;
+  const WEBSITE_LABEL_RE = /^(website|个人网站|網站)$/iu;
+  const EMAIL_LABEL_RE = /^(email|电子邮件|電子郵件)$/iu;
+  const PHONE_LABEL_RE = /^(phone|电话|電話)$/iu;
+  const SEE_MORE_RE = /^(?:…\s*)?(?:see more|show more|查看更多|展开|更多|もっと見る|더\s*보기)$/iu;
+  const CLOSE_LABEL_RE = /^(?:dismiss|close|关闭|關閉)/iu;
   const PRESENT_RE = /(?:\bpresent\b|至今|现在|現在|目前|재직\s*중)/iu;
   const DEGREE_RE = /(?:^|[^\p{L}\p{N}])(1st|2nd|3rd\+|3rd)(?![\p{L}\p{N}])/iu;
   const DEGREE_CJK_RE = /(?:^|[^0-9])([123])\s*度(?:人脉|人脈)?/u;
@@ -23,6 +45,13 @@
   const COUNT_LINE_RE = /^(?:\d[\d,.]*\+?\s*(?:mutual\s+)?(?:connections?|followers?|位共同|个共同)|.*\bmutual connections?\b.*|共\s*\d+.*|.*位共同(?:关注|好友).*)$/iu;
   const RATE_LIMIT_RE = /(commercial use limit|you'?ve reached the (?:monthly|weekly|daily) limit|too many requests|try again later|请稍后再试|访问过于频繁|操作过于频繁)/iu;
   const DATE_LINE_RE = /(?:\d{4}|\d+\s*年)/u;
+  const EMPLOYMENT_TYPE_RE = /^(?:full-time|part-time|contract|internship|freelance|self-employed|apprenticeship|seasonal|全职|兼职|合同工|实习|自由职业|季节工)$/iu;
+  const FOLLOWERS_RE = /^([\d][\d,.]*\+?)\s*(?:followers?|位关注者|名关注者|人关注)$/iu;
+  const CONNECTIONS_RE = /^([\d][\d,.]*\+?)\s*(?:connections?|位好友|个人脉|个联系人|位联系人)$/iu;
+  const VERIFIED_LABEL_RE = /verified|已验证|已認證/iu;
+  const OPEN_TO_WORK_RE = /^#?\s*open\s*to\s*work$/iu;
+  const RELATIVE_TIME_RE = /^(?:\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|mos|month|months|y|yr|yrs|year|years)|just now|刚刚|\d+\s*(?:秒|分钟|小时|天|周|个月|年)(?:前)?)$/iu;
+  const INTERACTION_COUNT_RE = /^\d[\d,.]*\+?\s*(?:likes?|comments?|reactions?|reposts?|次赞|条评论|次转发|人点赞)$/iu;
 
   function clean(value) {
     if (typeof value !== 'string') return null;
@@ -68,12 +97,17 @@
     return RATE_LIMIT_RE.test(text);
   }
 
-  /** 叶子文本行：只保留没有带文本的子元素的节点，天然去掉包裹层的重复长串。 */
+  /**
+   * 叶子文本行：只保留没有带文本的子元素的节点，天然去掉包裹层的重复长串。
+   * container 自身也纳入候选——像 <li>Strategic Sourcing</li> 这种文本直接挂在容器上、
+   * 没有再包一层子元素的结构，只查 querySelectorAll(后代) 会漏掉它。
+   */
   function textLines(container, skip) {
     if (!container) return [];
     const lines = [];
     const seen = new Set();
-    for (const node of container.querySelectorAll('span, p, div, h1, h2, h3, h4, li, a, time, strong, em')) {
+    const candidates = [container, ...container.querySelectorAll('span, p, div, h1, h2, h3, h4, li, a, time, strong, em')];
+    for (const node of candidates) {
       if (skip && (node === skip || skip.contains(node))) continue;
       if (node.closest('nav, aside, footer, [role="navigation"], [role="complementary"], [role="banner"], [aria-hidden="true"][hidden]')) continue;
       if ([...node.children].some((child) => clean(child.textContent))) continue;
@@ -232,6 +266,18 @@
     return cards;
   }
 
+  function findSectionByHeading(main, re) {
+    if (!main) return null;
+    for (const heading of main.querySelectorAll('h1, h2, h3, [role="heading"]')) {
+      const text = clean(heading.textContent) ?? clean(heading.getAttribute?.('aria-label'));
+      if (!text || !re.test(text)) continue;
+      const container = heading.closest('section') ?? heading.parentElement;
+      if (!container) continue;
+      return container;
+    }
+    return null;
+  }
+
   function experienceSection(main) {
     const detail = main.querySelector('a[href*="/details/experience"]');
     const fromDetail = detail?.closest('section, [data-view-name], div[id]') ?? null;
@@ -260,10 +306,168 @@
     return fromDetail;
   }
 
-  function topExperienceEntry(section) {
-    if (!section) return null;
-    const items = [...section.querySelectorAll('li')].filter((item) => !item.parentElement?.closest('li'));
-    return items[0] ?? null;
+  /** 区块内「顶层」条目：排除已经被别的 li 包裹的嵌套条目，用于 Experience / Education / Skills。 */
+  function topLevelListItems(section) {
+    if (!section) return [];
+    return [...section.querySelectorAll('li')].filter((item) => !item.parentElement?.closest('li'));
+  }
+
+  function isDateOrEmploymentLine(line) {
+    return DATE_LINE_RE.test(line) || EMPLOYMENT_TYPE_RE.test(line.trim());
+  }
+
+  function splitCompanyLine(line) {
+    return line ? clean(line.split(/\s+[·•]\s+/u)[0]) : null;
+  }
+
+  /**
+   * 解析一个 Experience 顶层条目，可能返回 1~N 段任职：
+   * - 单段任职（无嵌套 <li>）：条目本身就是 [职位, 公司, 日期...]。
+   * - 同公司多段任职（LinkedIn 把公司名放外层、各段职位放嵌套 <ul><li> 里）：
+   *   之前的实现直接取「顶层条目前两行」，遇到这种结构会把嵌套层的日期行错当成公司名。
+   *   这里改成：先剔除嵌套 <ul> 得到外层专属文本作为公司名来源，再逐个嵌套 <li> 单独解析职位与日期。
+   */
+  function parseExperienceEntry(entry, fullName) {
+    if (!entry) return [];
+    const nestedList = entry.querySelector('ul');
+    const nestedItems = nestedList ? [...nestedList.querySelectorAll(':scope > li')] : [];
+    if (!nestedItems.length) {
+      const lines = meaningfulLines(textLines(entry), fullName);
+      const title = lines[0] ?? null;
+      const companyLine = lines[1] ?? null;
+      const dateLine = lines.find((line) => DATE_LINE_RE.test(line)) ?? null;
+      return [{ title, company: splitCompanyLine(companyLine), companyLine, dateLine, present: dateLine ? PRESENT_RE.test(dateLine) : false }];
+    }
+    const outerLines = meaningfulLines(textLines(entry, nestedList), fullName);
+    const companyLine = outerLines.find((line) => !isDateOrEmploymentLine(line)) ?? null;
+    const company = splitCompanyLine(companyLine);
+    return nestedItems.map((item) => {
+      const lines = meaningfulLines(textLines(item), fullName);
+      const title = lines.find((line) => !isDateOrEmploymentLine(line)) ?? null;
+      const dateLine = lines.find((line) => DATE_LINE_RE.test(line)) ?? null;
+      return { title, company, companyLine, dateLine, present: dateLine ? PRESENT_RE.test(dateLine) : false };
+    });
+  }
+
+  function readExperience(section, fullName) {
+    if (!section) return [];
+    const experiences = [];
+    for (const entry of topLevelListItems(section)) {
+      for (const parsed of parseExperienceEntry(entry, fullName)) {
+        experiences.push({ title: parsed.title, company: parsed.company, dateLine: parsed.dateLine, present: parsed.present });
+        if (experiences.length >= MAX_EXPERIENCE_ENTRIES) return experiences;
+      }
+    }
+    return experiences;
+  }
+
+  function splitDateRange(line) {
+    if (!line) return [null, null];
+    const parts = line.split(/\s*[-–—]\s*/u);
+    if (parts.length < 2) return [clean(line), null];
+    return [clean(parts[0]), clean(parts.slice(1).join('-'))];
+  }
+
+  function splitDegreeField(text) {
+    if (!text) return [null, null];
+    const parts = text.split(/\s*[,，]\s*/u).filter(Boolean);
+    return [parts[0] ?? null, parts.slice(1).join(', ') || null];
+  }
+
+  function readEducation(main, fullName) {
+    const section = findSectionByHeading(main, EDUCATION_HEADING_RE);
+    const items = topLevelListItems(section).slice(0, MAX_EDUCATION_ENTRIES);
+    return items.map((item) => {
+      const lines = meaningfulLines(textLines(item), fullName);
+      const school = lines[0] ?? null;
+      const rest = lines.slice(1);
+      const dateLine = rest.find((line) => DATE_LINE_RE.test(line)) ?? null;
+      const descriptor = rest.filter((line) => line !== dateLine).join(', ');
+      const [degree, fieldOfStudy] = splitDegreeField(descriptor);
+      const [startDate, endDate] = splitDateRange(dateLine);
+      return { school, degree, fieldOfStudy, startDate, endDate };
+    }).filter((entry) => entry.school);
+  }
+
+  function readSkills(main, fullName) {
+    const section = findSectionByHeading(main, SKILLS_HEADING_RE);
+    if (!section) return [];
+    const items = topLevelListItems(section);
+    if (items.length) {
+      return items.slice(0, MAX_SKILLS).map((item) => {
+        const lines = meaningfulLines(textLines(item), fullName);
+        return { name: lines[0] ?? null, category: null };
+      }).filter((entry) => entry.name);
+    }
+    // 没有 <li> 结构时退化为纯文本行；技能分类标签（All／Industry Knowledge…）只是筛选 tab，
+    // 不与具体技能强绑定，保持 category = null，避免臆造关联（对应地图 skillCategory 为 E2）。
+    const lines = meaningfulLines(textLines(section), fullName).filter((line) => !SKILLS_HEADING_RE.test(line) && !TOPSKILLS_LABEL_RE.test(line));
+    return lines.slice(0, MAX_SKILLS).map((name) => ({ name, category: null }));
+  }
+
+  function readAbout(main, fullName) {
+    const section = findSectionByHeading(main, ABOUT_HEADING_RE);
+    if (!section) return { aboutText: null, topSkills: [] };
+    const lines = meaningfulLines(textLines(section), fullName).filter((line) => !ABOUT_HEADING_RE.test(line));
+    const topSkillsIndex = lines.findIndex((line) => TOPSKILLS_LABEL_RE.test(line));
+    const bodyLines = topSkillsIndex >= 0 ? lines.slice(0, topSkillsIndex) : lines;
+    const aboutText = bodyLines.length ? bodyLines.join(' ').slice(0, ABOUT_TEXT_MAX_CHARS) : null;
+    let topSkills = [];
+    if (topSkillsIndex >= 0) {
+      topSkills = lines.slice(topSkillsIndex + 1).filter((line) => !DATE_LINE_RE.test(line)).slice(0, MAX_TOP_SKILLS);
+    }
+    return { aboutText, topSkills };
+  }
+
+  function activityCards(section) {
+    if (!section) return [];
+    return [...section.querySelectorAll('li, article, [data-urn]')].filter((node) => !node.parentElement?.closest('li, article, [data-urn]'));
+  }
+
+  function readActivity(main, fullName) {
+    const section = findSectionByHeading(main, ACTIVITY_HEADING_RE);
+    if (!section) return [];
+    const cards = activityCards(section).slice(0, MAX_ACTIVITY_POSTS);
+    return cards.map((card) => {
+      const lines = meaningfulLines(textLines(card), fullName);
+      const time = lines.find((line) => RELATIVE_TIME_RE.test(line.trim())) ?? null;
+      const interactionCounts = lines.filter((line) => INTERACTION_COUNT_RE.test(line.trim()));
+      const body = lines.find((line) => line !== time && !INTERACTION_COUNT_RE.test(line) && !ACTIVITY_HEADING_RE.test(line)) ?? null;
+      return { body: body ? body.slice(0, 300) : null, time, interactionCounts };
+    }).filter((post) => post.body || post.time || post.interactionCounts.length);
+  }
+
+  function isLicdnImage(src) {
+    try {
+      const url = new URL(src, 'https://www.linkedin.com/');
+      return url.protocol === 'https:' && /(^|\.)licdn\.com$/u.test(url.hostname);
+    } catch { return false; }
+  }
+
+  function parseCount(raw) {
+    if (!raw) return null;
+    const digits = raw.replace(/[^\d]/gu, '');
+    if (!digits) return null;
+    const num = Number.parseInt(digits, 10);
+    return Number.isFinite(num) ? num : null;
+  }
+
+  /** 生成不预设清单的通用区块 RAW dump：main 内每个能识别出标题的 <section>，各自的有界文本行。 */
+  function readGenericSections(main, document, fullName) {
+    if (!main) return [];
+    const sections = [];
+    const seen = new Set();
+    for (const container of main.querySelectorAll('section')) {
+      if (isExcludedCard(container, document)) continue;
+      const headingNode = container.querySelector('h1, h2, h3, [role="heading"]');
+      const heading = clean(headingNode?.textContent);
+      if (!heading || seen.has(heading)) continue;
+      seen.add(heading);
+      const rawLines = meaningfulLines(textLines(container, headingNode), fullName);
+      const truncated = rawLines.length > MAX_SECTION_LINES;
+      sections.push({ heading, lines: rawLines.slice(0, MAX_SECTION_LINES), truncated });
+    }
+    return sections;
   }
 
   function readProfile(document, href) {
@@ -280,6 +484,7 @@
     while (nameBlock?.parentElement && clean(nameBlock.parentElement.textContent) === fullName) nameBlock = nameBlock.parentElement;
     const infoRoot = nameBlock?.parentElement ?? null;
     const directParagraphs = [...(infoRoot?.children ?? [])].filter((node) => node.tagName === 'P');
+    const identityScope = infoRoot ?? main;
 
     const headline = clean(main.querySelector('.text-body-medium.break-words, [data-generated-suggestion-target]')?.textContent)
       ?? clean(directParagraphs[0]?.textContent);
@@ -292,21 +497,49 @@
     const location = clean(main.querySelector('.text-body-small.inline.t-black--light.break-words')?.textContent) ?? nearContact;
 
     const section = experienceSection(main);
-    const entry = topExperienceEntry(section);
-    const entryLines = entry ? meaningfulLines(textLines(entry), fullName) : [];
-    const currentTitle = entryLines[0] ?? null;
-    const rawCompany = entryLines[1] ?? null;
-    const currentCompany = rawCompany ? clean(rawCompany.split(/\s+[·•]\s+/u)[0]) : null;
-    const dateLines = entryLines.filter((line) => DATE_LINE_RE.test(line));
-    const presentLine = dateLines.find((line) => PRESENT_RE.test(line)) ?? null;
-    const presentConfirmed = Boolean(presentLine);
+    const topEntries = topLevelListItems(section);
+    const firstParsed = topEntries.length ? parseExperienceEntry(topEntries[0], fullName) : [];
+    const currentEntry = firstParsed[0] ?? null;
+    const currentTitle = currentEntry?.title ?? null;
+    const currentCompany = currentEntry?.company ?? null;
+    const presentConfirmed = Boolean(currentEntry?.present);
+    const experience = readExperience(section, fullName);
+
+    const identityLines = textLines(identityScope);
+    const avatarImg = [...identityScope.querySelectorAll('img[src]')].find((img) => isLicdnImage(img.src));
+    const avatar = avatarImg ? avatarImg.src : null;
+    const followersLine = identityLines.find((line) => FOLLOWERS_RE.test(line));
+    const followers = followersLine ? parseCount(FOLLOWERS_RE.exec(followersLine)[1]) : null;
+    const connectionsLine = identityLines.find((line) => CONNECTIONS_RE.test(line));
+    const connections = connectionsLine ? clean(CONNECTIONS_RE.exec(connectionsLine)[1]) : null;
+    const verifiedBadge = Boolean(identityScope.querySelector('[aria-label*="verif" i], [title*="verif" i]'));
+    const openToWorkVisible = identityLines.some((line) => OPEN_TO_WORK_RE.test(line.trim()))
+      || Boolean(identityScope.querySelector('[aria-label*="open to work" i], [alt*="open to work" i]'));
+
+    const { aboutText, topSkills } = readAbout(main, fullName);
+    const education = readEducation(main, fullName);
+    const skills = readSkills(main, fullName);
+    const activity = readActivity(main, fullName);
+    const sections = readGenericSections(main, document, fullName);
 
     record('fullName', fullName);
     record('headline', headline);
     record('location', location);
     record('currentTitle', currentTitle);
-    record('currentCompany', rawCompany);
-    record('presentConfirmed', presentLine);
+    record('currentCompany', currentEntry?.companyLine ?? null);
+    record('presentConfirmed', currentEntry?.present ? currentEntry.dateLine : null);
+    record('avatar', avatar);
+    record('followers', followersLine);
+    record('connections', connectionsLine);
+    if (verifiedBadge) record('verifiedBadge', 'verified badge present');
+    if (openToWorkVisible) record('openToWorkVisible', 'open to work banner present');
+    record('aboutText', aboutText);
+    if (topSkills.length) record('topSkills', topSkills.join(', '));
+    experience.forEach((item, index) => record(`experience[${index}].title`, item.title));
+    education.forEach((item, index) => record(`education[${index}].school`, item.school));
+    skills.forEach((item, index) => record(`skills[${index}].name`, item.name));
+    activity.forEach((item, index) => record(`activity[${index}].body`, item.body));
+    sections.forEach((item) => record(`section:${item.heading}`, item.lines[0] ?? null));
 
     return {
       profileUrl: sourceUrl,
@@ -316,6 +549,21 @@
       currentCompany,
       location: location ?? null,
       presentConfirmed,
+      avatar,
+      followers,
+      connections,
+      verifiedBadge,
+      openToWorkVisible,
+      aboutText,
+      topSkills,
+      experience,
+      education,
+      skills,
+      activity,
+      website: null,
+      email: null,
+      phone: null,
+      sections,
       evidence
     };
   }
@@ -337,6 +585,70 @@
     return Boolean(node.disabled) || node.getAttribute('aria-disabled') === 'true' || node.hasAttribute('disabled');
   }
 
+  function isOwnContactInfoLink(node, targetProfileUrl) {
+    if (!node || node.tagName !== 'A') return false;
+    let url;
+    try { url = new URL(node.href, 'https://www.linkedin.com/'); } catch { return false; }
+    if (!/\/overlay\/contact-info\/?$/u.test(url.pathname)) return false;
+    const ownerPath = url.pathname.replace(/overlay\/contact-info\/?$/u, '');
+    const owner = canonicalProfile(new URL(ownerPath, url).href);
+    return Boolean(owner) && owner === targetProfileUrl;
+  }
+
+  function findContactOverlay(document) {
+    for (const node of document.querySelectorAll('[role="dialog"], [aria-modal="true"], .artdeco-modal, [data-test-modal]')) {
+      const found = [...node.querySelectorAll('h1, h2, h3, [role="heading"]')].some((h) => CONTACT_HEADING_RE.test(clean(h.textContent) ?? ''));
+      if (found) return node;
+    }
+    return null;
+  }
+
+  const CONTACT_LABEL_RE = /^(?:h1|h2|h3|h4|strong|dt)$/iu;
+  function isContactLabelNode(node) {
+    return Boolean(node) && (CONTACT_LABEL_RE.test(node.tagName ?? '') || node.getAttribute?.('role') === 'heading');
+  }
+
+  /**
+   * 找 label 之后紧邻的值：优先沿 DOM 兄弟节点顺序找（而不是"就近共同祖先容器里第一个链接"——
+   * 浮层里 Website/Email/Phone 常常是平铺的兄弟标签+值，不一定各自包一层 <li>/<div>，
+   * 用共同祖先去 querySelector 会在多个字段间抢到别的字段的值）。
+   * 撞到下一个 label 就停止，说明当前 label 没有紧邻的值。
+   */
+  function contactRowValue(labelNode) {
+    let node = labelNode.nextElementSibling;
+    while (node) {
+      if (isContactLabelNode(node)) return null;
+      const link = node.matches?.('a[href^="http"]') ? node : node.querySelector?.('a[href^="http"]');
+      if (link) return clean(link.getAttribute('href'));
+      const text = clean(node.textContent);
+      if (text) return text;
+      node = node.nextElementSibling;
+    }
+    return null;
+  }
+
+  function parseContactOverlay(overlay, sourceUrl) {
+    const result = { website: null, email: null, phone: null };
+    const contactEvidence = [];
+    if (!overlay) return { ...result, contactEvidence };
+    const push = (field, value) => {
+      if (!value) return;
+      contactEvidence.push({ field, excerpt: value.slice(0, 200), sourceUrl });
+    };
+    for (const labelNode of overlay.querySelectorAll('h1, h2, h3, h4, strong, dt, [role="heading"]')) {
+      const label = clean(labelNode.textContent);
+      if (!label) continue;
+      if (!result.website && WEBSITE_LABEL_RE.test(label)) { result.website = contactRowValue(labelNode); push('website', result.website); }
+      if (!result.email && EMAIL_LABEL_RE.test(label)) { result.email = contactRowValue(labelNode); push('email', result.email); }
+      if (!result.phone && PHONE_LABEL_RE.test(label)) { result.phone = contactRowValue(labelNode); push('phone', result.phone); }
+    }
+    if (!result.website) {
+      const externalLink = [...overlay.querySelectorAll('a[href^="http"]')].find((a) => !/linkedin\.com/u.test(a.href));
+      if (externalLink) { result.website = clean(externalLink.getAttribute('href')); push('website', result.website); }
+    }
+    return { ...result, contactEvidence };
+  }
+
   function createCollector(env = {}) {
     const document = env.document ?? root.document;
     const location = env.location ?? root.location;
@@ -346,8 +658,20 @@
     const stamp = env.stamp ?? (() => new Date().toISOString());
     const sleep = env.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     const navigationTimeoutMs = env.navigationTimeoutMs ?? NAVIGATION_TIMEOUT_MS;
+    const overlayTimeoutMs = env.overlayTimeoutMs ?? OVERLAY_TIMEOUT_MS;
+    const scrollStep = env.scrollStep ?? defaultScrollStep;
 
     const href = () => { try { return location.href; } catch { return ''; } };
+
+    function defaultScrollStep() {
+      const view = document.defaultView ?? root;
+      const scrollTarget = document.scrollingElement ?? document.documentElement ?? document.body;
+      try { view.scrollTo?.(0, scrollTarget?.scrollHeight ?? 999999); } catch { /* 部分环境不支持，忽略 */ }
+      const main = document.querySelector('main') ?? document.body;
+      const last = main?.lastElementChild;
+      try { last?.scrollIntoView?.({ block: 'end' }); } catch { /* 忽略 */ }
+      try { view.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
+    }
 
     function envelope(step, status, blockedReason, data) {
       const currentUrl = href();
@@ -374,30 +698,141 @@
       return null;
     }
 
+    function isCheckpointNow() {
+      return detectPageType(document, href()) === 'CHECKPOINT';
+    }
+
     async function pace() {
       const span = PACE_MAX_MS - PACE_MIN_MS;
       await sleep(Math.round(PACE_MIN_MS + (random() * span)));
     }
 
-    async function waitFor(predicate) {
+    async function waitFor(predicate, timeoutMs = navigationTimeoutMs) {
       const started = clock();
       for (;;) {
         try { if (predicate()) return true; } catch { /* 页面切换中 */ }
-        if (clock() - started >= navigationTimeoutMs) return false;
+        if (clock() - started >= timeoutMs) return false;
         await sleep(POLL_INTERVAL_MS);
       }
     }
 
-    /* 唯一允许的点击入口：只接受 /in/ 资料锚点与分页按钮，其余一律抛错。 */
+    /* 唯一的真实点击入口：所有写 DOM 状态的点击都经过这里，调用方各自提供只读展开动作的白名单判定。 */
+    function safeClick(node, isAllowed) {
+      if (!node || !isAllowed(node)) throw new Error('AIVOYA_UNSAFE_CLICK');
+      node.click();
+    }
+
     function clickProfileAnchor(anchor) {
-      if (!anchor || anchor.tagName !== 'A' || !canonicalProfile(anchor.href)) throw new Error('AIVOYA_UNSAFE_CLICK');
-      anchor.click();
+      safeClick(anchor, (node) => node.tagName === 'A' && Boolean(canonicalProfile(node.href)));
     }
 
     function clickPagerButton(button) {
-      const label = clean(button.getAttribute('aria-label')) ?? clean(button.textContent);
-      if (!label || !NEXT_LABEL_RE.test(label) || isDisabled(button)) throw new Error('AIVOYA_UNSAFE_CLICK');
-      button.click();
+      safeClick(button, (node) => {
+        const label = clean(node.getAttribute('aria-label')) ?? clean(node.textContent);
+        return Boolean(label) && NEXT_LABEL_RE.test(label) && !isDisabled(node);
+      });
+    }
+
+    /* 内容展开：只接受「see more/展开」这类按钮，不接受任何导航或写操作按钮。 */
+    function clickExpandButton(button) {
+      safeClick(button, (node) => {
+        if (node.tagName !== 'BUTTON' || isDisabled(node)) return false;
+        const label = clean(node.getAttribute('aria-label')) ?? clean(node.textContent);
+        return Boolean(label) && SEE_MORE_RE.test(label);
+      });
+    }
+
+    /* Contact info 入口：只接受属于当前目标资料自己的 /overlay/contact-info/ 链接。 */
+    function clickContactInfoLink(anchor, targetProfileUrl) {
+      safeClick(anchor, (node) => isOwnContactInfoLink(node, targetProfileUrl));
+    }
+
+    /* 关闭浮层：只接受明确标注 Dismiss/Close 的按钮。 */
+    function clickOverlayClose(button) {
+      safeClick(button, (node) => node.tagName === 'BUTTON' && CLOSE_LABEL_RE.test(clean(node.getAttribute('aria-label')) ?? ''));
+    }
+
+    function findSeeMoreButtons(container, limit) {
+      if (!container) return [];
+      const found = [];
+      for (const node of container.querySelectorAll('button')) {
+        if (isDisabled(node)) continue;
+        const label = clean(node.getAttribute('aria-label')) ?? clean(node.textContent);
+        if (label && SEE_MORE_RE.test(label)) found.push(node);
+        if (found.length >= limit) break;
+      }
+      return found;
+    }
+
+    async function expandSeeMoreIn(container, limit) {
+      if (!container) return;
+      for (const button of findSeeMoreButtons(container, limit)) {
+        if (isCheckpointNow()) return;
+        await pace();
+        clickExpandButton(button);
+        await sleep(POLL_INTERVAL_MS);
+      }
+    }
+
+    /** Experience/Education/Skills 等区块在真实页面上懒加载：滚动触发渲染，内容不再增长或到达步数上限就停止。 */
+    async function scrollToLoadLazyContent() {
+      const signal = () => (document.querySelector('main') ?? document.body)?.querySelectorAll('li, [role="listitem"]').length ?? 0;
+      let previous = signal();
+      let stable = 0;
+      for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
+        if (isCheckpointNow()) return;
+        scrollStep(document);
+        await pace();
+        const current = signal();
+        if (current <= previous) {
+          stable += 1;
+          if (stable >= SCROLL_STABLE_LIMIT) break;
+        } else {
+          stable = 0;
+        }
+        previous = current;
+      }
+    }
+
+    async function expandActivitySeeMore() {
+      const main = document.querySelector('main') ?? document.body;
+      const section = findSectionByHeading(main, ACTIVITY_HEADING_RE);
+      if (!section) return;
+      for (const card of activityCards(section).slice(0, MAX_ACTIVITY_POSTS)) {
+        if (isCheckpointNow()) return;
+        await expandSeeMoreIn(card, MAX_SEE_MORE_PER_ACTIVITY_POST);
+      }
+    }
+
+    /** 点开 Contact info 浮层读取网站／邮箱／电话，读完立即关闭；找不到入口或超时就返回空值，不强求。 */
+    async function readContactInfo(targetProfileUrl) {
+      const empty = { website: null, email: null, phone: null, contactEvidence: [] };
+      const main = document.querySelector('main') ?? document.body;
+      const link = [...(main?.querySelectorAll('a[href*="/overlay/contact-info/"]') ?? [])].find((node) => isOwnContactInfoLink(node, targetProfileUrl));
+      if (!link || isCheckpointNow()) return empty;
+      await pace();
+      try { clickContactInfoLink(link, targetProfileUrl); } catch { return empty; }
+      const appeared = await waitFor(() => Boolean(findContactOverlay(document)), overlayTimeoutMs);
+      if (!appeared || isCheckpointNow()) return empty;
+      const overlay = findContactOverlay(document);
+      const result = parseContactOverlay(overlay, targetProfileUrl);
+      const dismiss = [...(overlay?.querySelectorAll('button') ?? [])].find((btn) => CLOSE_LABEL_RE.test(clean(btn.getAttribute('aria-label')) ?? ''));
+      if (dismiss && !isCheckpointNow()) {
+        await pace();
+        try { clickOverlayClose(dismiss); } catch { /* 关闭失败不影响已读到的数据 */ }
+      }
+      return result;
+    }
+
+    async function enrichProfilePage(targetProfileUrl) {
+      await scrollToLoadLazyContent();
+      if (isCheckpointNow()) return { website: null, email: null, phone: null, contactEvidence: [] };
+      const main = document.querySelector('main') ?? document.body;
+      await expandSeeMoreIn(findSectionByHeading(main, ABOUT_HEADING_RE), 1);
+      if (isCheckpointNow()) return { website: null, email: null, phone: null, contactEvidence: [] };
+      await expandActivitySeeMore();
+      if (isCheckpointNow()) return { website: null, email: null, phone: null, contactEvidence: [] };
+      return readContactInfo(targetProfileUrl);
     }
 
     async function detectPage() {
@@ -448,7 +883,18 @@
     async function readProfileStep() {
       const stop = guard('READ_PROFILE', ['PROFILE']);
       if (stop) return stop;
-      return envelope('READ_PROFILE', 'OK', null, readProfile(document, href()));
+      const targetProfileUrl = canonicalProfile(href());
+      const contact = await enrichProfilePage(targetProfileUrl);
+      if (detectPageType(document, href()) === 'CHECKPOINT') return blocked('READ_PROFILE', 'SECURITY_CHECK', {});
+      const data = readProfile(document, href());
+      const merged = {
+        ...data,
+        website: contact.website,
+        email: contact.email,
+        phone: contact.phone,
+        evidence: [...data.evidence, ...contact.contactEvidence]
+      };
+      return envelope('READ_PROFILE', 'OK', null, merged);
     }
 
     async function nextResultsPage() {
@@ -497,7 +943,7 @@
       }
     }
 
-    return { exec, envelope, clickProfileAnchor, clickPagerButton };
+    return { exec, envelope, clickProfileAnchor, clickPagerButton, clickExpandButton, clickContactInfoLink, clickOverlayClose };
   }
 
   root.AivoyaCollector = Object.freeze({ STEPS, createCollector, canonicalProfile, detectPageType, readResultCards, readProfile });
