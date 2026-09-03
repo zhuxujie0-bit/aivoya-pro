@@ -250,3 +250,15 @@ Sol×2（弹窗域四件、数字人链路）+ Luna×2（缩略图/埋点、工�
 
 ### 未关闭清单（同步在知识库 `AIVOYA-STATUS-20260903-DEFERRED-AFTER-RELEASE-001`）
 数字人封面生成侧修复、数字人/工厂巡礼入口开放、工厂巡礼 e2e（含约 $1.2 Fal 费用授权）、`.env.shared` 历史 key 轮换、既有测试/lint 债、线索广场实施、真实 SMTP 六类人工验收（需真实企业邮箱）、测试账号 `admin@szyqai.com` 与 root SSH 密码轮换、无生成图手册卡的占位文案、worker SIGTERM 不优雅退出（重启会打断在跑任务）。
+
+## 2026-09-03 晚间更新：Winston 两轮合并与暂停部署（21:25）
+
+- Winston 第一轮代码包已全部进入整合分支：A #145、C #146、E 后端 #147 + 前端 #152、F #148、D #157、B1 #158。
+- 部署加固已直接合入整合分支：逐服务健康检查、失败诊断、worker 冷启动重试、稳定重启计数与 PR smoke 生产构建门禁。
+- Winston 第二轮已完成并合入：R2-01 搜索结果用 `?job=` 刷新恢复；R2-02 关键联系人持久化与刷新回读；R2-03 用户界面去供应商名称随 B1 完成。
+- 线索广场 / 我的线索已按本轮最小改动裁决落在 Web legacy schema：关系表、认领、退回、relation 过滤和真实 PostgreSQL 冒烟均完成；canonical 收敛另立项目。
+- 正确 Web 数据库为独立 `aivoya_web`。D、B1、B2 三条 migration 已应用到本地正确库，schema diff 为零；CSV、裸域、square/mine/release/claim 真实冒烟通过且测试数据清零。
+- 一次本地冒烟误将 Web migration 指向 canonical `aivoya`，只污染本机数据库，未影响生产或远端代码；删除性清理未获授权，已记录为 `AIVOYA-STATUS-20260903-LOCAL-CANONICAL-WEB-MIGRATION-POLLUTION-001`。
+- 铭哥最新裁决：当前完成项只合入并推送 `integration/content-pipeline-test-20260901`，保持本地/远端一致；不合 `main`、不部署。当前生产仍是 `main@d845e568`。
+- 邮箱方向改为自建托管：本轮只做托管邮箱服务；自动注册、有效性检测、垃圾标记检测与自动更换延期到后续版本或独立 MCP，见 `AIVOYA-DECISION-20260903-SELF-HOSTED-MAILBOX-001`。
+- Winston 第一轮代码闭环已完成；仍需人工/真实环境验收的项目：实际 SMTP 收发（现有阿里邮箱授权失效）、逐供应商邮箱矩阵、翻译真实 provider、生产侧 B/D 最新代码（因暂停部署尚未上线）。
