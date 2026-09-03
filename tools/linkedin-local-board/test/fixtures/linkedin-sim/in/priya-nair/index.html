@@ -18,8 +18,7 @@ h2{font-size:20px;margin:0 0 16px}
 .exp-date{color:#00000099;font-size:14px}
 .contact-overlay{position:fixed;inset:0;background:#00000066;display:flex;align-items:center;justify-content:center;z-index:200}
 .contact-card{background:#fff;border-radius:8px;padding:24px;min-width:320px}
-.contact-card h3{font-size:14px;margin:16px 0 4px;color:#00000099}
-.contact-card h3:first-of-type{margin-top:0}
+.contact-card p{font-size:14px;margin:4px 0;color:#00000099}
 .synthetic{max-width:1128px;margin:12px auto;padding:8px 16px;background:#fff4df;border:1px solid #ecd3a8;border-radius:6px;color:#79500f;font-size:12px}
 </style></head><body>
 <nav class="global-nav">
@@ -30,16 +29,16 @@ h2{font-size:20px;margin:0 0 16px}
 </nav>
 <p class="synthetic">本地合成页面，虚构人物，用于验证采集链路。不是真实 LinkedIn。</p>
 <main>
-  <section>
+  <section class="profile-top-card">
+    <div class="identity-block">
     <img class="avatar" src="https://media.licdn.com/dms/image/synthetic-priya-nair.jpg" alt="Priya Nair">
-    <h1>Priya Nair</h1>
-    <div class="text-body-medium break-words">Sourcing Lead, Electronics</div>
-    <div class="text-body-small inline t-black--light break-words">Singapore</div>
-    <div class="badge-row"><span aria-label="Open to work">#OPEN_TO_WORK</span></div>
-    <div style="margin-top:6px"><span>3,050 followers</span> · <span>500+ connections</span></div>
-    <div style="margin-top:8px">
+    <h2>Priya Nair</h2>
+    <p class="text-body-medium break-words">Sourcing Lead, Electronics</p>
+    <p class="text-body-small inline t-black--light break-words">Singapore</p>
+    <p>·</p>
       <a id="contact-info-link" href="https://www.linkedin.com/in/priya-nair/overlay/contact-info/">Contact info</a>
     </div>
+    <div class="top-card-stats"><span aria-label="Open to work">#OPEN_TO_WORK</span><p>3,050 followers</p><p>·</p><p>500+</p><p>connections</p><button>Connect</button></div>
   </section>
 
   <section id="about">
@@ -93,15 +92,15 @@ h2{font-size:20px;margin:0 0 16px}
 document.getElementById('contact-info-link').addEventListener('click', (event) => {
   event.preventDefault();
   if (document.getElementById('contact-overlay')) return;
-  const overlay = document.createElement('div');
+  const overlay = document.createElement('dialog');
   overlay.className = 'contact-overlay';
   overlay.id = 'contact-overlay';
+  overlay.open = true;
   overlay.setAttribute('role', 'dialog');
   overlay.setAttribute('aria-label', 'Contact info');
   overlay.innerHTML = `<div class="contact-card">
     <h2>Contact Info</h2>
-    <h3>Your Profile</h3>
-    <a href="https://www.linkedin.com/in/priya-nair/">linkedin.com/in/priya-nair</a>
+    <div class="contact-row"><p>Priya’s profile</p><p><a href="https://www.linkedin.com/in/priya-nair/">linkedin.com/in/priya-nair</a></p></div>
     <div style="margin-top:16px;text-align:right">
       <button id="contact-dismiss" aria-label="Dismiss">Dismiss</button>
     </div>

@@ -37,12 +37,12 @@
   const WEBSITE_LABEL_RE = /^(?:website|websites|website\(s\)|个人网站|網站|网站)$/iu;
   const EMAIL_LABEL_RE = /^(?:email|电子邮件|電子郵件)$/iu;
   const PHONE_LABEL_RE = /^(?:phone|电话|電話)$/iu;
-  const PROFILE_LABEL_RE = /^(?:your\s+profile|profile|个人资料|个人档案|个人檔案)$/iu;
+  const PROFILE_LABEL_RE = /^(?:your\s+profile|.+[’']s\s+profile|profile|个人资料|个人档案|个人檔案)$/iu;
   const BIRTHDAY_LABEL_RE = /^(?:birthday|生日)$/iu;
   const CONNECTED_LABEL_RE = /^(?:connected|connected\s+on|已连接|已連接|已连接于|已連接於)$/iu;
   const IM_LABEL_RE = /^(?:instant\s+messenger|im|即时通讯|即時通訊|即时通讯工具|即時通訊工具)$/iu;
   const SOCIAL_LABEL_RE = /^(?:twitter|x|facebook|instagram|github|youtube|tiktok)$/iu;
-  const CONTACT_ROW_LABEL_RE = new RegExp(`(?:${WEBSITE_LABEL_RE.source.slice(1, -1)}|${EMAIL_LABEL_RE.source.slice(1, -1)}|${PHONE_LABEL_RE.source.slice(1, -1)}|${PROFILE_LABEL_RE.source.slice(1, -1)}|${BIRTHDAY_LABEL_RE.source.slice(1, -1)}|${CONNECTED_LABEL_RE.source.slice(1, -1)}|${IM_LABEL_RE.source.slice(1, -1)}|${SOCIAL_LABEL_RE.source.slice(1, -1)})`, 'iu');
+  const CONTACT_ROW_LABEL_RE = new RegExp(`^(?:${WEBSITE_LABEL_RE.source.slice(1, -1)}|${EMAIL_LABEL_RE.source.slice(1, -1)}|${PHONE_LABEL_RE.source.slice(1, -1)}|${PROFILE_LABEL_RE.source.slice(1, -1)}|${BIRTHDAY_LABEL_RE.source.slice(1, -1)}|${CONNECTED_LABEL_RE.source.slice(1, -1)}|${IM_LABEL_RE.source.slice(1, -1)}|${SOCIAL_LABEL_RE.source.slice(1, -1)})$`, 'iu');
   const SEE_MORE_RE = /^(?:…\s*)?(?:see more|show more|查看更多|展开|更多|もっと見る|더\s*보기)$/iu;
   const CLOSE_LABEL_RE = /^(?:dismiss|close|关闭|關閉)/iu;
   const PRESENT_RE = /(?:\bpresent\b|至今|现在|現在|目前|재직\s*중)/iu;
@@ -512,19 +512,35 @@
     return rawValue ? { rawValue, lowerBound, isCapped: /\+/u.test(match[1]) } : null;
   }
 
-  /** 只在包含目标身份锚点的最小区块内扫描顶部卡，避免把 aside/推荐卡当成资料字段。 */
+  /**
+   * 顶部卡边界按新版资料页真实 DOM 定义：从姓名标题向上最多 8 层，
+   * 找到同时包含 Contact info 触发器与 followers/connections 叶子或动作按钮的祖先。
+   * 若 8 层内没有完整卡，退回最小的「姓名 + Contact info」祖先；计数保持 UNKNOWN。
+   */
   function profileTopCard(main, heading, targetProfileUrl) {
     if (!main || !heading) return null;
-    const hasTargetAnchor = (container) => [...container.querySelectorAll('a[href]')].some((node) => {
-      if (isOwnContactInfoLink(node, targetProfileUrl)) return true;
-      return canonicalProfile(node.href) === targetProfileUrl;
-    });
+    const hasContactTrigger = (container) => [...container.querySelectorAll('a')]
+      .some((node) => isOwnContactInfoLink(node, targetProfileUrl));
+    const hasTopCardSignal = (container) => {
+      const leafText = textLines(container).join(' ');
+      if (FOLLOWERS_RE.test(leafText) || CONNECTIONS_RE.test(leafText)) return true;
+      return [...container.querySelectorAll('button, [role="button"]')].some((button) => {
+        const labels = [clean(button.getAttribute('aria-label')), clean(button.textContent)].filter(Boolean);
+        return labels.some((label) => /^(?:follow|message|connect|关注|发消息|建立联系)$/iu.test(label));
+      });
+    };
+    let fallback = null;
     let node = heading;
-    while (node && node !== main.parentElement) {
-      if (node !== heading && hasTargetAnchor(node)) return node;
+    let hops = 0;
+    while (node && node !== main && node !== main.parentElement && hops < 8) {
+      if (node !== heading && hasContactTrigger(node)) {
+        fallback ??= node;
+        if (hasTopCardSignal(node)) return node;
+      }
       node = node.parentElement;
+      hops += 1;
     }
-    return null;
+    return fallback;
   }
 
   function accessibleAndLeafTexts(scope) {
@@ -615,7 +631,7 @@
     const record = (field, excerpt) => { if (excerpt) evidence.push({ field, excerpt: excerpt.slice(0, 120), sourceUrl }); };
 
     const titleName = clean(document.title?.replace(/\s*[|｜]\s*LinkedIn.*$/iu, ''));
-    const heading = [...main.querySelectorAll('h1, h2')].find((node) => clean(node.textContent) === titleName) ?? main.querySelector('h1');
+    const heading = [...main.querySelectorAll('h1, h2')].find((node) => clean(node.textContent) === titleName) ?? main.querySelector('h1, h2');
     const fullName = clean(heading?.textContent) ?? titleName;
 
     let nameBlock = heading;
@@ -627,7 +643,10 @@
     const headline = clean(main.querySelector('.text-body-medium.break-words, [data-generated-suggestion-target]')?.textContent)
       ?? clean(directParagraphs[0]?.textContent);
 
-    const contactLink = infoRoot?.querySelector('a[href*="/overlay/contact-info/"]') ?? null;
+    // Contact 触发器必须同时满足「精确文本 + overlay href」；不要只按 href 认领
+    // 浮层污染过的 Send/Show all 等普通链接。
+    const contactLink = [...(infoRoot?.querySelectorAll('a') ?? [])]
+      .find((node) => isOwnContactInfoLink(node, sourceUrl)) ?? null;
     const locationContainer = contactLink?.closest('div') ?? null;
     const nearContact = locationContainer
       ? clean(locationContainer.textContent?.replace(contactLink.textContent ?? '', '')?.replace(/[\s·]+$/gu, ''))
@@ -647,14 +666,17 @@
     // 再只在该范围内扫描，避免把 aside/推荐卡算进来。
     const topCard = profileTopCard(main, heading, sourceUrl);
     const topTexts = accessibleAndLeafTexts(topCard);
+    // 真实 DOM 将 500+ 与 connections 拆成两个相邻 <p> 叶子；只拼接顶部卡
+    // 自身的叶子，不能从 main 全局搜索，否则会误读 Activity/推荐区的 followers。
+    const topLeafText = textLines(topCard).join(' ');
     const avatarImg = [...(topCard?.querySelectorAll('img[src]') ?? [])].find((img) => isLicdnImage(img.src) && /profile-displayphoto|profile-framedphoto/u.test(img.src))
       ?? [...(topCard?.querySelectorAll('img[src]') ?? [])].find((img) => isLicdnImage(img.src));
     const avatar = avatarImg ? avatarImg.src : null;
-    const followersLine = topTexts.find((line) => FOLLOWERS_RE.test(line));
-    const followerCount = countValue(followersLine, FOLLOWERS_RE);
+    const followersLine = FOLLOWERS_RE.exec(topLeafText)?.[0] ?? null;
+    const followerCount = countValue(topLeafText, FOLLOWERS_RE);
     const followers = followerCount?.lowerBound ?? null;
-    const connectionsLine = topTexts.find((line) => CONNECTIONS_RE.test(line));
-    const connections = countValue(connectionsLine, CONNECTIONS_RE);
+    const connectionsLine = CONNECTIONS_RE.exec(topLeafText)?.[0] ?? null;
+    const connections = countValue(topLeafText, CONNECTIONS_RE);
     const verifiedBadge = topCard && (
       topTexts.some((line) => /verif/iu.test(line))
       || Boolean(topCard.querySelector('[data-test-icon*="verified" i], svg[id*="verified" i], use[href*="verified" i], use[xlink\\:href*="verified" i]'))
@@ -737,6 +759,8 @@
 
   function isOwnContactInfoLink(node, targetProfileUrl) {
     if (!node || node.tagName !== 'A') return false;
+    const label = clean(node.textContent);
+    if (!label || !CONTACT_HEADING_RE.test(label)) return false;
     let url;
     try { url = new URL(node.href, 'https://www.linkedin.com/'); } catch { return false; }
     if (!/\/overlay\/contact-info\/?$/u.test(url.pathname)) return false;
@@ -768,14 +792,9 @@
     return null;
   }
 
-  const CONTACT_LABEL_RE = /^(?:h1|h2|h3|h4|strong|b|dt)$/iu;
-  function isContactLabelNode(node) {
-    return Boolean(node) && (CONTACT_LABEL_RE.test(node.tagName ?? '') || node.getAttribute?.('role') === 'heading');
-  }
-
   function isContactDataLabel(node) {
     const label = clean(node?.textContent);
-    return Boolean(label) && isContactLabelNode(node) && CONTACT_ROW_LABEL_RE.test(label);
+    return Boolean(label) && node?.tagName === 'P' && CONTACT_ROW_LABEL_RE.test(label);
   }
 
   function emptyWechat() {
@@ -800,36 +819,41 @@
   }
 
   function contactLabelNodes(overlay) {
-    return [...overlay.querySelectorAll('h1, h2, h3, h4, strong, b, dt, [role="heading"]')]
+    return [...overlay.querySelectorAll('p')]
       .filter(isContactDataLabel);
   }
 
   /**
-   * 取一个 label 到下一个 label 之间的 DOM 值。优先使用「只有一个字段标签」的
-   * 最近容器，兼容真实浮层常见的 <li><h3>Website</h3><a>...</a></li>，
-   * 也兼容 label/value 平铺在同一容器中的结构。
+   * 真实浮层的行是同一容器里的「标签 p + 值 p」；值 p 可能包含链接、纯文本、
+   * 多个 span，或者多个嵌套 p。只收集标签 p 后的值 p，避免把下一行或 dialog
+   * 其它文本带进当前字段。
    */
-  function contactRowAtoms(overlay, labelNode, nextLabel) {
+  function contactRowAtoms(labelNode) {
     const parent = labelNode.parentElement;
-    const parentLabels = parent ? contactLabelNodes(parent).filter((node) => node !== labelNode) : [];
-    const container = parent && !parentLabels.length && labelNode.nextElementSibling ? parent : overlay;
-    const nodes = [container, ...container.querySelectorAll('*')];
+    if (!parent) return [];
+    const paragraphs = [...parent.children].filter((node) => node.tagName === 'P');
+    const labelIndex = paragraphs.indexOf(labelNode);
+    if (labelIndex < 0) return [];
+    const valueParagraphs = [];
+    for (const paragraph of paragraphs.slice(labelIndex + 1)) {
+      if (isContactDataLabel(paragraph)) break;
+      const nested = [...paragraph.children].filter((node) => node.tagName === 'P');
+      valueParagraphs.push(...(nested.length ? nested : [paragraph]));
+    }
     const atoms = [];
-    for (const node of nodes) {
-      if (node === nextLabel || nextLabel?.contains(node)) break;
-      if (node === labelNode || node === container) continue;
-      if (!(labelNode.compareDocumentPosition(node) & 4)) continue;
-      if (isContactDataLabel(node)) break;
-      if (node.matches?.('button, [type="button"]')) continue;
-      const link = node.matches?.('a[href]') ? node : null;
-      if (link) {
-        atoms.push({ node: link, text: clean(link.textContent) ?? clean(link.getAttribute('aria-label')), href: link.getAttribute('href') });
-        continue;
+    for (const paragraph of valueParagraphs) {
+      const nodes = [paragraph, ...paragraph.querySelectorAll('*')];
+      for (const node of nodes) {
+        const link = node.matches?.('a[href]') ? node : null;
+        if (link) {
+          atoms.push({ node: link, text: clean(link.textContent) ?? clean(link.getAttribute('aria-label')), href: link.getAttribute('href') });
+          continue;
+        }
+        if (node.querySelector?.('a[href]')) continue;
+        if ([...node.children].some((child) => clean(child.textContent))) continue;
+        const text = clean(node.textContent);
+        if (text) atoms.push({ node, text, href: null });
       }
-      if (node.querySelector?.('a[href]')) continue;
-      if ([...node.children].some((child) => clean(child.textContent))) continue;
-      const text = clean(node.textContent);
-      if (text) atoms.push({ node, text, href: null });
     }
     const seen = new Set();
     return atoms.filter((atom) => {
@@ -904,10 +928,9 @@
     const addUnique = (list, value, key = JSON.stringify(value)) => {
       if (!list.some((item) => JSON.stringify(item) === key)) list.push(value);
     };
-    labels.forEach((labelNode, index) => {
+    labels.forEach((labelNode) => {
       const label = clean(labelNode.textContent);
-      const nextLabel = labels[index + 1] ?? null;
-      const atoms = contactRowAtoms(overlay, labelNode, nextLabel);
+      const atoms = contactRowAtoms(labelNode);
       const texts = atoms.map((atom) => atom.text).filter(Boolean);
       const rawValues = texts.length ? texts : atoms.map((atom) => atom.href).filter(Boolean).map(clean).filter(Boolean);
       const withheld = BIRTHDAY_LABEL_RE.test(label);
@@ -1221,7 +1244,9 @@
     async function readContactInfo(targetProfileUrl) {
       const empty = { contact: emptyContact(targetProfileUrl), website: null, email: null, phone: null, contactEvidence: [] };
       const main = document.querySelector('main') ?? document.body;
-      const link = [...(main?.querySelectorAll('a[href*="/overlay/contact-info/"]') ?? [])].find((node) => isOwnContactInfoLink(node, targetProfileUrl));
+      // 只在点击前找一次真正的触发器：精确文本 + 自己资料的 overlay href。
+      // 浮层打开后不再用 overlay href 选择器扫描页面，避免 LinkedIn 的 href 污染。
+      const link = [...(main?.querySelectorAll('a') ?? [])].find((node) => isOwnContactInfoLink(node, targetProfileUrl));
       if (!link || isCheckpointNow()) return empty;
       await pace();
       try { clickContactInfoLink(link, targetProfileUrl); } catch { return empty; }
@@ -1307,7 +1332,7 @@
       const arrived = await waitFor(() => {
         const current = href();
         if (hasSecurityCheck(document, new URL(current, 'https://www.linkedin.com/').pathname.toLowerCase())) return true;
-        return canonicalProfile(current) === target && Boolean((document.querySelector('main') ?? document.body)?.querySelector('h1'));
+        return canonicalProfile(current) === target && Boolean((document.querySelector('main') ?? document.body)?.querySelector('h1, h2'));
       });
       if (!arrived) return blocked('OPEN_PROFILE', 'NAVIGATION_TIMEOUT', { profileUrl: target });
       if (detectPageType(document, href()) === 'CHECKPOINT') return blocked('OPEN_PROFILE', 'SECURITY_CHECK', { profileUrl: target });

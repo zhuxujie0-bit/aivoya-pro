@@ -47,9 +47,7 @@ const PROFILE_HTML = (dateLine) => `<!doctype html><title>Ming Sir | LinkedIn</t
   </ul></section>
   <div role="dialog" aria-label="Contact info">
     <h2>Contact Info</h2>
-    <ul>
-      <li><h3>Your Profile</h3><a href="https://www.linkedin.com/in/ming-sir/">linkedin.com/in/ming-sir</a></li>
-    </ul>
+    <div><div><p>Your profile</p><p><a href="https://www.linkedin.com/in/ming-sir/">linkedin.com/in/ming-sir</a></p></div></div>
     <button aria-label="Dismiss">Dismiss</button>
   </div>
   <input type="password" value="never-return">
@@ -181,16 +179,17 @@ test('READ_PROFILE 修复同公司多段任职时公司名/职位与日期错位
 test('READ_PROFILE 提取头像/关注者/人脉数/认证徽章/开放求职标记', async () => {
   const api = await loadCollectorApi();
   const html = `<!doctype html><title>Dana Lin | LinkedIn</title>${NAV}<main>
-    <section><div>
+    <section><div id="dana-identity">
       <img src="https://media.licdn.com/dms/image/avatar123.jpg" alt="Dana Lin">
-      <div><div><h1>Dana Lin</h1></div></div>
+      <div><div><h2>Dana Lin</h2></div></div>
       <p class="text-body-medium break-words">VP Product at Helios</p>
       <div><span class="text-body-small inline t-black--light break-words">Austin, TX</span></div>
-      <div><span>1,234 followers</span></div>
-      <div><span>500+ connections</span></div>
-      <span aria-label="Verified badge">check</span>
       <span aria-label="Open to work">#OPEN_TO_WORK</span>
       <a href="/in/dana-lin/overlay/contact-info/">Contact info</a>
+    </div><div id="dana-stats">
+      <p>1,234 followers</p><p>·</p><p>500+</p><p>connections</p>
+      <svg aria-label="View Dana Lin’s verifications"></svg>
+      <button>Follow</button>
     </div></section>
   </main>`;
   const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/dana-lin/' });
@@ -315,6 +314,7 @@ test('READ_PROFILE 点开 Contact info 浮层读取网站/邮箱后关闭浮层�
   const api = await loadCollectorApi();
   const html = `<!doctype html><title>Elin Kowalski | LinkedIn</title>${NAV}<main>
     <section><div><div><div><h1>Elin Kowalski</h1></div></div>
+      <a href="/in/elin-kowalski/overlay/contact-info/">Send</a>
       <div><a id="contact-link" href="/in/elin-kowalski/overlay/contact-info/">Contact info</a></div>
     </div></section>
   </main>`;
@@ -324,10 +324,10 @@ test('READ_PROFILE 点开 Contact info 浮层读取网站/邮箱后关闭浮层�
     event.preventDefault();
     const dialog = document.createElement('div');
     dialog.setAttribute('role', 'dialog');
-    dialog.innerHTML = `<h2>Contact Info</h2><ul>
-      <li><h3>Website</h3><a href="https://elinkowalski.example.com">elinkowalski.example.com</a></li>
-      <li><h3>Email</h3><span>elin@example.com</span></li>
-    </ul><button aria-label="Dismiss">Dismiss</button>`;
+    dialog.innerHTML = `<h2>Contact Info</h2><div>
+      <div><p>Website</p><p><a href="https://elinkowalski.example.com">elinkowalski.example.com</a></p></div>
+      <div><p>Email</p><p>elin@example.com</p></div>
+    </div><button aria-label="Dismiss">Dismiss</button>`;
     dialog.querySelector('button').addEventListener('click', () => dialog.remove());
     document.body.appendChild(dialog);
   });
@@ -368,6 +368,9 @@ test('READ_PROFILE 仿真字段尾巴：Contact 多值、顶部卡语义、WeCha
   assert.equal(anna.verifiedBadge, true);
   assert.equal(anna.openToWorkVisible, true);
   assert.equal(anna.contact.profileUrl, 'https://www.linkedin.com/in/anna-becker/');
+  assert.deepEqual(structuredClone(anna.contact.rawLines.find((line) => line.label === 'Anna’s profile')), {
+    label: 'Anna’s profile', values: ['linkedin.com/in/anna-becker']
+  });
   assert.deepEqual(structuredClone(anna.contact.websites.map((item) => [item.url, item.label])), [
     ['https://annabecker-procurement.example.com', 'Company'],
     ['https://anna-becker.example.net/about', 'Personal'],
@@ -395,6 +398,7 @@ test('READ_PROFILE 仿真字段尾巴：Contact 多值、顶部卡语义、WeCha
   assert.deepEqual(structuredClone(marco.connections), { rawValue: '347 connections', lowerBound: 347, isCapped: false });
   assert.equal(marco.verifiedBadge, null);
   assert.equal(marco.openToWorkVisible, null);
+  assert.deepEqual(structuredClone(marco.contact.rawLines), [{ label: 'Marco’s profile', values: ['linkedin.com/in/marco-ricci'] }]);
   assert.deepEqual(structuredClone(marco.wechat), { id: null, sourceKind: 'ABOUT_TEXT', excerpt: '欢迎加微信' });
 
   const priyaDom = new JSDOM(await loadFixture('priya-nair'), {
@@ -404,6 +408,7 @@ test('READ_PROFILE 仿真字段尾巴：Contact 多值、顶部卡语义、WeCha
   assert.equal(priya.contact.websites.length, 0);
   assert.equal(priya.contact.emails.length, 0);
   assert.equal(priya.contact.phones.length, 0);
+  assert.deepEqual(structuredClone(priya.contact.rawLines), [{ label: 'Priya’s profile', values: ['linkedin.com/in/priya-nair'] }]);
   assert.equal(priya.wechat.id, null);
   assert.equal(priya.wechat.sourceKind, null);
 
