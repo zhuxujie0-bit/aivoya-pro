@@ -26,6 +26,15 @@ function executable(path, content) {
 }
 
 function createFixture({
+  canonicalMigration = 'changed',
+  webMigration = 'same',
+  previousReleaseHasDiagnostic = true,
+  webRuntimeUrl = 'postgresql://web-app:runtime-secret@web-db.example.invalid:5432/aivoya_web',
+  webDirectUrl = 'postgresql://web-migrator:direct-secret@web-db.example.invalid:5432/aivoya_web',
+  canonicalRuntimeUrl = 'postgresql://app:secret@canonical-db.example.invalid:5432/aivoya',
+  canonicalDirectUrl = 'postgresql://migrator:secret@canonical-db.example.invalid:5432/aivoya',
+  webDumpInvalid = false,
+  webMigrationExit = 0,
   healthExit = 0,
   workerRuntimeHealthExit = 0,
   bypass = 'false',
@@ -80,8 +89,9 @@ function createFixture({
   if (symlinkDropIn) symlinkSync(oldDropInTarget, oldDropIn)
   else writeFileSync(oldDropIn, '[Service]\nEnvironment=OLD_DROPIN=1\n')
   writeFileSync(join(backendRoot, 'shared', '.env'), [
-    'DATABASE_DIRECT_URL=postgresql://migrator:secret@localhost/aivoya',
-    'DATABASE_URL=postgresql://app:secret@localhost/aivoya',
+    ...(canonicalDirectUrl === null ? [] : [`DATABASE_DIRECT_URL=${canonicalDirectUrl}`]),
+    `DATABASE_URL=${canonicalRuntimeUrl}`,
+    ...(webDirectUrl === null ? [] : [`WEB_DATABASE_DIRECT_URL=${webDirectUrl}`]),
     'REDIS_URL=redis://:secret@localhost:6379/0',
     'BULLMQ_PREFIX=aivoya:production',
     'AIVOYA_WORKER_PASSWORD=worker-secret',
@@ -90,6 +100,43 @@ function createFixture({
     'LLM_API_KEY=llm-secret',
     'LLM_MODEL=gpt-5.6-luna',
   ].join('\n') + '\n')
+
+  const migrationRoots = [
+    ['packages/database/prisma/migrations', canonicalMigration, 'canonical'],
+    ['apps/web/prisma/migrations', webMigration, 'web'],
+  ]
+  for (const [relativeRoot, state, label] of migrationRoots) {
+    const oldRoot = join(oldBackend, relativeRoot)
+    const releaseRoot = join(source, relativeRoot)
+    mkdirSync(oldRoot, { recursive: true })
+    mkdirSync(releaseRoot, { recursive: true })
+    mkdirSync(join(oldRoot, '00000000000000_base'), { recursive: true })
+    mkdirSync(join(releaseRoot, '00000000000000_base'), { recursive: true })
+    writeFileSync(join(oldRoot, '00000000000000_base', 'migration.sql'), `${label}-base\n`)
+    writeFileSync(join(releaseRoot, '00000000000000_base', 'migration.sql'), `${label}-base\n`)
+    if (state === 'changed' || state === 'both') {
+      mkdirSync(join(releaseRoot, `20260904100000_${label}_change`), { recursive: true })
+      writeFileSync(join(releaseRoot, `20260904100000_${label}_change`, 'migration.sql'), `${label}-change\n`)
+    }
+  }
+  if (canonicalMigration !== 'same' || webMigration !== 'same') {
+    const diagnosticScript = `
+import { createHash } from 'node:crypto'
+export function parseWebTargetUrl(value) {
+  const url = new URL(value)
+  const databaseName = decodeURIComponent(url.pathname.replace(/^\\//u, ''))
+  const port = url.port || '5432'
+  const hostHash = createHash('sha256').update(url.hostname.toLowerCase(), 'utf8').digest('hex')
+  return { databaseName, port, hostHash, targetFingerprint: \`host-sha256:\${hostHash};port=\${port};database=\${databaseName}\` }
+}
+`
+    mkdirSync(join(source, 'scripts'), { recursive: true })
+    writeFileSync(join(source, 'scripts', 'diagnose-web-runtime.mjs'), diagnosticScript)
+    if (previousReleaseHasDiagnostic) {
+      mkdirSync(join(oldBackend, 'scripts'), { recursive: true })
+      writeFileSync(join(oldBackend, 'scripts', 'diagnose-web-runtime.mjs'), diagnosticScript)
+    }
+  }
 
   writeFileSync(join(source, '.release-commit'), `${sha}\n`)
   mkdirSync(join(source, 'node_modules'))
@@ -155,9 +202,30 @@ url="\${!#}"
 if [[ "\${AIVOYA_HEALTH_EXIT:-0}" == 1 || "$url" == "\${AIVOYA_CURL_FAILURE_URL:-}" ]]; then printf 'raw-secret-error\\n' >&2; printf '503'; exit 22; fi
 printf '200'
 `)
-  for (const command of ['npm', 'diff', 'sudo', 'pg_dump', 'pg_restore']) {
-    executable(join(bin, command), `printf '%s %s\\n' '${command}' "$*" >>"$AIVOYA_CALL_LOG"\n`)
-  }
+  executable(join(bin, 'npm'), `
+printf 'npm %s\\n' "$*" >>"$AIVOYA_CALL_LOG"
+if [[ "$*" == *"db:deploy:canonical"* ]]; then
+  printf 'canonical-migrate\\n' >>"$AIVOYA_CALL_LOG"
+  exit "${'${AIVOYA_CANONICAL_MIGRATION_EXIT:-0}'}"
+fi
+if [[ "$*" == *"db:deploy:web"* ]]; then
+  printf 'web-migrate\\n' >>"$AIVOYA_CALL_LOG"
+  exit "${'${AIVOYA_WEB_MIGRATION_EXIT:-0}'}"
+fi
+if [[ "$*" == *"migrate status"* ]]; then printf 'migration-status\\n' >>"$AIVOYA_CALL_LOG"; fi
+if [[ "$*" == *"migrate diff"* ]]; then printf 'schema-diff\\n' >>"$AIVOYA_CALL_LOG"; fi
+`)
+  executable(join(bin, 'sudo'), `printf 'sudo\\n' >>"$AIVOYA_CALL_LOG"\n`)
+  executable(join(bin, 'pg_dump'), `
+printf 'pg_dump\\n' >>"$AIVOYA_CALL_LOG"
+for argument in "$@"; do
+  if [[ "$argument" == --file=* ]]; then : >"${'${argument#--file=}'}"; fi
+done
+`)
+  executable(join(bin, 'pg_restore'), `
+printf 'pg_restore %s\\n' "$*" >>"$AIVOYA_CALL_LOG"
+if [[ "${'${AIVOYA_WEB_DUMP_INVALID:-0}'}" == 1 && "$*" == *"web-database.dump"* ]]; then exit 1; fi
+`)
 
   const env = {
     AIVOYA_CALL_LOG: callLog,
@@ -168,6 +236,10 @@ printf '200'
     AIVOYA_DEPLOY_TEST_BIN: bin,
     AIVOYA_HEALTH_ATTEMPTS: '1',
     AIVOYA_HEALTH_INTERVAL: '0',
+    AIVOYA_CANONICAL_MIGRATION_EXIT: '0',
+    AIVOYA_WEB_MIGRATION_EXIT: String(webMigrationExit),
+    AIVOYA_WEB_DUMP_INVALID: webDumpInvalid ? '1' : '0',
+    AIVOYA_TEST_WEB_RUNTIME_URL: webRuntimeUrl,
     AIVOYA_HEALTH_EXIT: String(healthExit),
     AIVOYA_ROLLBACK_RESTART_EXIT: String(rollbackRestartExit),
     AIVOYA_RESET_FAILED_EXIT: String(resetFailedExit),
@@ -245,13 +317,14 @@ test('inactive unit failure reports fixed systemd state fields', () => {
   assert.doesNotMatch(result.stderr, /raw-unit-secret/u)
 })
 
-test('HTTP health failure reports URL, curl exit code, and status without a response body', () => {
+test('HTTP health failure reports only curl exit code and status without a URL or response body', () => {
   const url = 'http://127.0.0.1:3355/health/ready'
   const fixture = createFixture({ curlFailureUrl: url })
   const result = fixture.run()
 
   assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /health check failed url=http:\/\/127\.0\.0\.1:3355\/health\/ready curlExit=22 httpStatus=503/u)
+  assert.match(result.stderr, /health check failed curlExit=22 httpStatus=503/u)
+  assert.doesNotMatch(result.stderr, /127\.0\.0\.1:3355|https:\/\/aivoya\.szyqai\.com/u)
   assert.doesNotMatch(result.stderr, /response-body-secret|raw-secret-error/u)
 })
 
@@ -386,4 +459,118 @@ test('rollback reset-failed failure emits the stable operator-action marker', ()
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /rollback failed; operator action required/u)
   assert.doesNotMatch(result.stderr, /DATABASE_|password|secret|\/opt\/aivoya\/releases/u)
+})
+
+test('migration matrix: only canonical changes', () => {
+  const fixture = createFixture({ canonicalMigration: 'changed', webMigration: 'same', webDirectUrl: null })
+  const result = fixture.run()
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /canonicalMigration=1 webMigration=0/u)
+  assert.match(fixture.calls(), /db:deploy:canonical/u)
+  assert.doesNotMatch(fixture.calls(), /db:deploy:web|migrate diff/u)
+})
+
+test('migration matrix: only Web changes', () => {
+  const fixture = createFixture({ canonicalMigration: 'same', webMigration: 'changed', canonicalDirectUrl: null })
+  const result = fixture.run()
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /canonicalMigration=0 webMigration=1/u)
+  assert.doesNotMatch(fixture.calls(), /db:deploy:canonical/u)
+  assert.match(fixture.calls(), /db:deploy:web|migrate diff/u)
+})
+
+test('web migration works when the previous release predates the diagnostic script', () => {
+  const fixture = createFixture({ canonicalMigration: 'same', webMigration: 'changed', previousReleaseHasDiagnostic: false })
+  assert.equal(existsSync(join(fixture.oldBackend, 'scripts', 'diagnose-web-runtime.mjs')), false)
+  const result = fixture.run()
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /canonicalMigration=0 webMigration=1/u)
+  assert.match(fixture.calls(), /db:deploy:web/u)
+})
+
+test('migration matrix: both databases change', () => {
+  const fixture = createFixture({ canonicalMigration: 'changed', webMigration: 'changed' })
+  const result = fixture.run()
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /canonicalMigration=1 webMigration=1/u)
+  assert.match(fixture.calls(), /db:deploy:canonical/u)
+  assert.match(fixture.calls(), /db:deploy:web/u)
+})
+
+test('migration matrix: neither database changes', () => {
+  const fixture = createFixture({ canonicalMigration: 'same', webMigration: 'same', canonicalDirectUrl: null, webDirectUrl: null })
+  const result = fixture.run()
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /canonicalMigration=0 webMigration=0/u)
+  assert.doesNotMatch(fixture.calls(), /pg_dump|pg_restore|db:deploy|migrate status|migrate diff/u)
+})
+
+test('Web migration fails closed when its direct URL is missing', () => {
+  const fixture = createFixture({ canonicalMigration: 'same', webMigration: 'changed', webDirectUrl: null })
+  const result = fixture.run()
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /WEB_DATABASE_DIRECT_URL is required/u)
+  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
+})
+
+test('Web direct URL must match the running Web target fingerprint', () => {
+  const fixture = createFixture({
+    canonicalMigration: 'same',
+    webMigration: 'changed',
+    webDirectUrl: 'postgresql://web-migrator:direct-secret@other-db.example.invalid:5432/aivoya_web',
+  })
+  const result = fixture.run()
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Web database target mismatch/u)
+  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
+})
+
+test('Web and canonical targets must be different databases', () => {
+  const fixture = createFixture({
+    canonicalMigration: 'same',
+    webMigration: 'changed',
+    canonicalDirectUrl: null,
+    canonicalRuntimeUrl: 'postgresql://canonical-app:runtime-secret@web-db.example.invalid:5432/aivoya_web',
+  })
+  const result = fixture.run()
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Web and canonical database targets must differ/u)
+  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
+})
+
+test('Web backup must pass pg_restore --list before migration', () => {
+  const fixture = createFixture({ canonicalMigration: 'same', webMigration: 'changed', webDumpInvalid: true })
+  const result = fixture.run()
+  assert.notEqual(result.status, 0)
+  assert.doesNotMatch(fixture.calls(), /db:deploy:web/u)
+  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
+})
+
+test('Web migration failure leaves the old release running', () => {
+  const fixture = createFixture({ canonicalMigration: 'same', webMigration: 'changed', webMigrationExit: 17 })
+  const result = fixture.run()
+  assert.notEqual(result.status, 0)
+  assert.equal(realpathSync(fixture.backendCurrent), realpathSync(fixture.oldBackend))
+  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
+})
+
+test('health failure rolls back application links without database rollback', () => {
+  const fixture = createFixture({ canonicalMigration: 'same', webMigration: 'changed', healthExit: 1 })
+  const result = fixture.run()
+  assert.notEqual(result.status, 0)
+  assert.equal(realpathSync(fixture.backendCurrent), realpathSync(fixture.oldBackend))
+  assert.equal(realpathSync(fixture.websiteCurrent), realpathSync(fixture.oldWebsite))
+  assert.doesNotMatch(fixture.calls(), /rollback\.sql|database restore|pg_restore .*--dbname/u)
+})
+
+test('both migration paths finish before systemctl stop', () => {
+  const fixture = createFixture({ canonicalMigration: 'changed', webMigration: 'changed' })
+  const result = fixture.run()
+  assert.equal(result.status, 0, result.stderr)
+  const calls = fixture.calls()
+  const stop = calls.indexOf('systemctl stop')
+  assert.ok(calls.indexOf('db:deploy:canonical') < stop)
+  assert.ok(calls.indexOf('migrate status') < stop)
+  assert.ok(calls.indexOf('db:deploy:web') < stop)
+  assert.ok(calls.indexOf('migrate diff') < stop)
 })
