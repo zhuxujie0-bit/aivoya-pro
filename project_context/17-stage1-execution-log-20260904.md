@@ -346,3 +346,48 @@ Luna 初版从**旧 release** 取诊断脚本：
 
 已完成且可保留的成果：T0、T1、T1-b、T2、T3（实现与测试）、T4、T5 梯度证据，候选 `cf02ca64` 已推送 integration，
 `main` 与生产均未改动。
+
+---
+
+## T3-b 适配共享数据库 — 已完成
+
+铭哥离席，按主控判断裁决：**接受生产共库现实，本轮不迁移任何业务数据**；
+把"生产 Web 拆独立库"作为工作项 L0 正式写入阶段三计划
+（`project_context/16-long-term-convergence-plan-20260904.md` §1.3）。
+
+理由：三条待上线迁移不涉及库归属，演示前把 Company/Lead/Conversation 等业务数据
+跨库搬迁属于不可逆高风险操作，与"尽快测试、先跑通再加固"的既定裁决冲突。
+
+### 合同变更
+
+| 项 | 变更前 | 变更后 |
+|---|---|---|
+| Web 与 canonical 同库 | 硬失败 `must differ` | **合法形态**，输出 `webSharesCanonicalDatabase=0\|1` |
+| Web runtime vs migrator | 必须一致 | **不变**（这是防"迁错库"的真正安全阀，未放宽） |
+| 备份 | 同库时重复 dump 两份 | 同库且 canonical 已备份时复用，日志标 `databaseBackup=shared` |
+| drift 验收 | 整库 `migrate diff --exit-code` | 同库走**表级**：pending=0 且 failed=0；独立库仍走整库 drift |
+
+共享 `_prisma_migrations` 下整库 `migrate diff` 必然报差异（canonical 与 Web 互相看到对方的表），
+已不再是有效判据，故改为验证"本次要上的迁移确实生效了"。
+
+注意本次实际形态是 `canonicalMigration=0, webMigration=1, shared=1`——
+canonical 无新迁移，因此不会复用共享备份，会独立生成一份 `aivoya` 的 dump。这是正确行为。
+
+### 主控复核
+
+| 检查 | 结果 |
+|---|---|
+| `test:deploy` | **121/121**（T3 时 117） |
+| Web runtime vs migrator 校验 | 仍在 `deploy-prebuilt.sh:284`，未被削弱 |
+| 自动执行 `rollback.sql` / 恢复数据库 | grep 确认无任何调用 |
+| 日志输出连接串 | 无 |
+| 新增测试 | `shared Web and canonical database deploys with table-level verification`、`shared Web migration failure leaves the old release running before switching`、`shared Web migration status fails closed when the table reports a failed migration` |
+
+### 合并后完整梯度（候选 `68b0a0bb`）
+
+| 梯度 | 结果 |
+|---|---|
+| G0 | 工作树干净；`diff --check` ok；四项 verify 全 PASS |
+| G1 | `test:deploy` 121/121；typecheck PASS；build PASS；`verify:phase-one:production` PASS |
+| G2 | 33 失败文件 vs 基线 36，`comm -23` 确认**候选独有失败为空** |
+
