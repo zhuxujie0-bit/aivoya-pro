@@ -51,6 +51,31 @@
 - 工程债作为持续门禁归零，而不是留到最后一次性清理。
 - 每一次切换都有租户级开关、对账证据和可执行回滚。
 
+### 1.3 生产与本地的数据库形态差异（2026-09-04 实测）
+
+生产只读诊断（GitHub run 33835606741）证实：
+
+| 环境 | canonical | Web legacy |
+|---|---|---|
+| 本地 | `aivoya` | `aivoya_web`（独立库） |
+| 生产 | `aivoya` | **`aivoya`（与 canonical 同库）** |
+
+生产 Web 运行时连的就是 canonical 的 `aivoya`，Web 基线表建在其中，两套 schema 的迁移记录
+写在**同一张 `_prisma_migrations` 表**里。阶段一已按此现实调整部署合同（接受共库、改表级验收），
+但那只是让发布走得通，不是目标形态。
+
+由此产生一个本阶段必须处理的工作项，归入 program L：
+
+- [ ] **L0：把生产 Web schema 从共享的 `aivoya` 拆到独立数据库。**
+  这是不可逆的数据迁移（Company、Contact、Lead、Conversation、Message 等业务表），
+  必须停写、完整备份、在脱敏副本上完整演练、并准备可执行回滚后才能做。
+  它同时消除了共享 `_prisma_migrations` 带来的迁移互扰，是 L1 之后 canonical 收敛的前置清理。
+  在它完成前，任何"整库 schema 零 drift"的断言对生产都不成立——不要在别处依赖该断言。
+
+注意：`AIVOYA-STATUS-20260903-LOCAL-CANONICAL-WEB-MIGRATION-POLLUTION-001` 记录的
+"本地 canonical 库被误写入三条 Web migration"在本地属于污染，但在生产恰恰是既有正常形态。
+处理本地污染时不要把生产当作同一类问题。
+
 ### 1.3 必须先裁决的产品冲突
 
 CSV 导入的广场可见性存在明确冲突：旧设计要求导入默认 `HIDDEN`，当前 B2 实现写入 `LISTED`。这是产品语义分歧，不是实现细节。
