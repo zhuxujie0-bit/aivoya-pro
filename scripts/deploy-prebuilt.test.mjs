@@ -19,6 +19,13 @@ import test from 'node:test'
 
 const script = fileURLToPath(new URL('./deploy-prebuilt.sh', import.meta.url))
 const workerDropInName = 'aivoya-worker.service.d/10-runtime-contract.conf'
+const databaseEnvironmentKeys = ['DATABASE_DIRECT_URL', 'WEB_DATABASE_DIRECT_URL', 'DATABASE_URL']
+
+function isolatedEnvironment(overrides = {}) {
+  const environment = { ...process.env }
+  for (const key of databaseEnvironmentKeys) delete environment[key]
+  return { ...environment, ...overrides }
+}
 
 function executable(path, content) {
   writeFileSync(path, `#!/usr/bin/env bash\nset -euo pipefail\n${content}`)
@@ -286,7 +293,7 @@ if [[ "${'${AIVOYA_WEB_DUMP_INVALID:-0}'}" == 1 && "$*" == *"web-database.dump"*
     oldDropInTarget,
     run: () => spawnSync('bash', [script, sha, archive], {
       encoding: 'utf8',
-      env: { ...process.env, ...env },
+      env: isolatedEnvironment(env),
     }),
     systemdDropIn: join(systemdDir, workerDropInName),
     calls: () => existsSync(callLog) ? readFileSync(callLog, 'utf8') : '',
