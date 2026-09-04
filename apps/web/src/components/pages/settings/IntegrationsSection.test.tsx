@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { IntegrationsSection } from './IntegrationsSection'
 
 vi.mock('framer-motion', async () => {
@@ -40,7 +40,58 @@ describe('IntegrationsSection', () => {
     await screen.findByText('真实 WhatsApp 商务账号')
     expect(screen.queryByText('Sales WhatsApp · connected · 今日 4/100')).not.toBeNull()
   })
+
+  it('shows an authentication failure for an errored mailbox record', async () => {
+    stubEmailFetch({ connections: [emailConnection({ status: 'error', lastError: 'EMAIL_AUTHENTICATION_FAILED' })] })
+
+    render(<IntegrationsSection />)
+
+    expect(await screen.findByText('认证失败，请重新配置')).not.toBeNull()
+    expect(within(emailCard()).queryByText('已连接')).toBeNull()
+  })
+
+  it('shows connected only for a connected mailbox record', async () => {
+    stubEmailFetch({ connections: [emailConnection({ status: 'connected', lastError: null })] })
+
+    render(<IntegrationsSection />)
+
+    await waitFor(() => expect(within(emailCard()).queryByText('已连接')).not.toBeNull())
+    expect(within(emailCard()).queryByText('认证失败，请重新配置')).toBeNull()
+  })
+
+  it('shows an unconnected mailbox when there is no account record', async () => {
+    stubEmailFetch({ connections: [] })
+
+    render(<IntegrationsSection />)
+
+    expect((await screen.findAllByText('未连接')).length).toBeGreaterThan(0)
+  })
 })
+
+function emailCard() {
+  return screen.getByText('企业邮箱（SMTP / IMAP）').closest('div.flex') as HTMLElement
+}
+
+function stubEmailFetch(input: { connections: unknown[] }) {
+  const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(request)
+    if (path === '/api/v1/channel-accounts' && init?.method === 'GET') return json({ ok: true, connections: input.connections })
+    if (path === '/api/v1/linkedin/status' && init?.method === 'GET') return json({ ok: true, status: { configured: false, health: 'not_configured' } })
+    if (path === '/api/v1/whatsapp/accounts' && init?.method === 'GET') return json({ ok: true, accounts: [] })
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  vi.stubGlobal('fetch', fetch)
+  return fetch
+}
+
+function emailConnection(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'email-account-1', providerId: 'custom-smtp', email: 'sales@example.com', displayName: 'Sales',
+    status: 'connected', smtpHost: 'smtp.example.com', smtpPort: 465, imapHost: '', imapPort: null,
+    security: 'ssl', dailyLimit: 40, minDelayMinutes: 6, sentToday: 0, lastTestAt: null,
+    replySyncEnabled: false, lastError: null, ...overrides,
+  }
+}
 
 function account() {
   return {

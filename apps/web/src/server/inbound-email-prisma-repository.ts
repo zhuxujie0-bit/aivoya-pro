@@ -4,7 +4,7 @@ import { Prisma, type PrismaClient } from "@prisma/client"
 
 import { prisma as defaultPrisma } from "./db"
 import { ownershipPrismaWhere } from "./lead-ownership"
-import type { ChannelAccountRecord } from "./email-service"
+import type { ChannelAccountRecord, EmailErrorCode } from "./email-service"
 import type { ConversationEvidenceContext } from "./inbound-email-ai"
 import {
   normalizeEmailSubject,
@@ -121,6 +121,7 @@ export class InboundEmailRepositoryError extends Error {
 
 export interface InboundEmailRepository {
   listSyncableAccounts(tenantId: string): Promise<ChannelAccountRecord[]>
+  markChannelAccountError(tenantId: string, accountId: string, errorCode: EmailErrorCode): Promise<void>
   getSyncState(tenantId: string, channelAccountId: string, mailboxName: "INBOX"): Promise<EmailSyncStateRecord | null>
   saveSyncState(state: Omit<EmailSyncStateRecord, "updatedAt">): Promise<void>
   commitSyncProgress(input: {
@@ -329,6 +330,12 @@ export function createPrismaInboundEmailRepository(
         orderBy: { updatedAt: "desc" },
       })
       return rows
+    },
+    async markChannelAccountError(tenantId, accountId, errorCode) {
+      await client.channelAccount.updateMany({
+        where: { tenantId, id: accountId },
+        data: { status: "error", lastError: errorCode },
+      })
     },
 
     async getSyncState(tenantId, channelAccountId, mailboxName) {

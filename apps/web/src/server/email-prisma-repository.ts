@@ -8,6 +8,7 @@ import type {
   RecordSendAttemptInput,
 } from "./email-api"
 import { todayKey, type ChannelAccountRecord } from "./email-service"
+import type { EmailErrorCode } from "./email-service"
 import { AccountProviderConflictError } from "./linkedin-api"
 
 const IMMEDIATE_STEP_ID = "immediate-email"
@@ -21,6 +22,12 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
         orderBy: [{ status: "asc" }, { updatedAt: "desc" }],
       })
       return rows.map(toChannelAccountRecord)
+    },
+    async findChannelAccount(tenantId, email) {
+      const row = await client.channelAccount.findFirst({
+        where: { tenantId, email, provider: { not: "linkedin" } },
+      })
+      return row ? toChannelAccountRecord(row) : null
     },
     async upsertChannelAccount(tenantId, input) {
       const existing = await client.channelAccount.findFirst({
@@ -36,7 +43,7 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
           provider: input.provider,
           email: input.email,
           displayName: input.displayName,
-          status: "connected",
+          status: input.status ?? "connected",
           authMode: input.authMode,
           smtpHost: input.smtpHost,
           smtpPort: input.smtpPort,
@@ -49,13 +56,13 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
           minDelayMinutes: input.minDelayMinutes,
           replySyncEnabled: input.replySyncEnabled,
           timezone: "Asia/Shanghai",
-          lastError: null,
+          lastError: input.lastError ?? null,
           lastTestAt: input.lastTestAt,
         },
         update: {
           provider: input.provider,
           displayName: input.displayName,
-          status: "connected",
+          status: input.status ?? "connected",
           authMode: input.authMode,
           smtpHost: input.smtpHost,
           smtpPort: input.smtpPort,
@@ -67,7 +74,7 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
           dailyLimit: input.dailyLimit,
           minDelayMinutes: input.minDelayMinutes,
           replySyncEnabled: input.replySyncEnabled,
-          lastError: null,
+          lastError: input.lastError ?? null,
           lastTestAt: input.lastTestAt,
         },
       })
@@ -88,7 +95,13 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
     async updateChannelAccountTested(tenantId, accountId, testedAt) {
       await client.channelAccount.updateMany({
         where: { tenantId, id: accountId },
-        data: { lastTestAt: testedAt, lastError: null },
+        data: { status: "connected", lastTestAt: testedAt, lastError: null },
+      })
+    },
+    async markChannelAccountError(tenantId, accountId, errorCode: EmailErrorCode) {
+      await client.channelAccount.updateMany({
+        where: { tenantId, id: accountId },
+        data: { status: "error", lastError: errorCode },
       })
     },
     async incrementSentToday(tenantId, accountId, sentAt, count) {

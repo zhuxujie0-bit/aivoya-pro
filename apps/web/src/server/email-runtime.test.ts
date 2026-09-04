@@ -417,9 +417,11 @@ function account(overrides: Partial<ChannelAccountRecord> = {}): ChannelAccountR
 function emailRepositoryStub() {
   return {
     async listChannelAccounts() { return [] },
+    async findChannelAccount() { return null },
     async upsertChannelAccount() { throw new Error("not implemented") },
     async getConnectedChannelAccount() { return null },
     async updateChannelAccountTested() {},
+    async markChannelAccountError() {},
     async incrementSentToday() {},
     async isSuppressed() { return false },
     async isDuplicateSend() { return false },

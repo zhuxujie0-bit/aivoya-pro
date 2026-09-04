@@ -26,6 +26,7 @@ export interface PublicChannelAccount {
   sentToday: number
   lastTestAt: string | null
   replySyncEnabled: boolean
+  lastError: "EMAIL_AUTHENTICATION_FAILED" | "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE" | "EMAIL_ACCOUNT_NOT_CONNECTED" | null
 }
 
 export interface EmailProviderPreset {
