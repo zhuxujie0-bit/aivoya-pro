@@ -708,3 +708,15 @@ test('the deployer never passes the web diagnostic module as a positional argume
   const deployer = readFileSync(new URL('./deploy-prebuilt.sh', import.meta.url), 'utf8')
   assert.doesNotMatch(deployer, /await import\(process\.argv\[1\]\)/u)
 })
+
+test('the deployer backs up databases by name rather than by connection string', () => {
+  // 传完整连接串会让 pg_dump 以串里的迁移角色连接，而该角色没有表级 SELECT，
+  // 备份会在第一张无权限的表上失败。只传库名则走 peer 认证的 postgres 超级用户。
+  const deployer = readFileSync(new URL('./deploy-prebuilt.sh', import.meta.url), 'utf8')
+  // pg_dumpall --roles-only 不接受库名，只看单库转储。
+  const productionDumps = deployer.match(/sudo -u postgres -- pg_dump --format=custom[^\n]*/gu) ?? []
+  assert.notEqual(productionDumps.length, 0)
+  for (const dump of productionDumps) {
+    assert.match(dump, /--dbname="\$[A-Z_]*DATABASE_NAME"/u)
+  }
+})

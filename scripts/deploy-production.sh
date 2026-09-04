@@ -370,7 +370,11 @@ if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 || "$WEB_MIGRATION_REQUIRED" == 1 ]];
       if [[ "$TEST_MODE" == 1 ]]; then
         pg_dump --format=custom --file="$BACKUP_DIR/web-database.dump" "$WEB_DATABASE_DIRECT_URL"
       else
-        sudo -u postgres -- pg_dump --format=custom --dbname="$WEB_DATABASE_DIRECT_URL" >"$BACKUP_DIR/web-database.dump"
+        # 与 canonical 备份一致，只传库名走 peer 认证：连接串里的迁移角色没有
+        # 表级 SELECT，用它 pg_dump 会在第一张无权限的表上失败。
+        WEB_DATABASE_NAME="$(database_name "$WEB_DATABASE_DIRECT_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs")" \
+          || fail 'invalid Web database name'
+        sudo -u postgres -- pg_dump --format=custom --dbname="$WEB_DATABASE_NAME" >"$BACKUP_DIR/web-database.dump"
       fi
       pg_restore --list "$BACKUP_DIR/web-database.dump" >/dev/null \
         || fail 'Web database backup verification failed'
