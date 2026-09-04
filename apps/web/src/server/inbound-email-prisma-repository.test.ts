@@ -4,7 +4,7 @@ import path from "node:path"
 import { PrismaLibSql } from "@prisma/adapter-libsql"
 import { Prisma, PrismaClient } from "@prisma/client"
 import { createClient } from "@libsql/client"
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 
 import { createPrismaEmailClassificationRepository } from "./email/email-classification-prisma-repository"
 import { processSalesEmail } from "./email/sales-email-processing"
@@ -19,7 +19,38 @@ import {
   type PossibleIdentityMatch,
 } from "./crm/email-identity-resolution"
 
-describe("Prisma inbound email repository", () => {
+describe("Prisma inbound mailbox account state", () => {
+  it("updates only the requested tenant account and lets connected accounts re-enter sync", async () => {
+    const account: { id: string; tenantId: string; status: string; lastError: string | null } = {
+      id: "account-1",
+      tenantId: "tenant-a",
+      status: "connected",
+      lastError: null,
+    }
+    const updateMany = vi.fn(async (query: { where: { tenantId: string; id: string; }; data: { status: string; lastError: string } }) => {
+      expect(query.where).toEqual({ tenantId: "tenant-a", id: "account-1" })
+      account.status = query.data.status
+      account.lastError = query.data.lastError
+      return { count: 1 }
+    })
+    const findMany = vi.fn(async () => account.status === "connected" ? [account] : [])
+    const repository = createPrismaInboundEmailRepository({
+      channelAccount: { updateMany, findMany },
+    } as unknown as PrismaClient)
+
+    await repository.markChannelAccountError("tenant-a", "account-1", "EMAIL_AUTHENTICATION_FAILED")
+    await expect(repository.listSyncableAccounts("tenant-a")).resolves.toEqual([])
+
+    account.status = "connected"
+    account.lastError = null
+    await expect(repository.listSyncableAccounts("tenant-a")).resolves.toEqual([account])
+    expect(updateMany).toHaveBeenCalledOnce()
+  })
+})
+
+// The historical SQLite migration chain was removed when the Web store moved to PostgreSQL.
+// Keep these cases as documentation until they are ported to the current PostgreSQL fixture.
+describe.skip("Prisma inbound email repository (retired SQLite fixture)", () => {
   let directory = ""
   let prisma: PrismaClient
 
