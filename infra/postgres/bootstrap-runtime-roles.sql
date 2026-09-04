@@ -152,3 +152,52 @@ BEGIN
   END LOOP;
 END
 $$;
+
+DO $$
+DECLARE
+  object_record record;
+BEGIN
+  FOR object_record IN
+    SELECT
+      c.relname,
+      n.nspname,
+      c.relkind
+    FROM pg_class AS c
+    JOIN pg_namespace AS n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relkind IN ('r', 'p', 'f', 'v', 'm', 'S')
+      -- Prisma migration metadata remains owned and managed by the migrator.
+      AND c.relname <> '_prisma_migrations'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM pg_depend AS d
+        WHERE d.classid = 'pg_class'::regclass
+          AND d.objid = c.oid
+          AND d.deptype = 'e'
+      )
+    ORDER BY CASE c.relkind
+      WHEN 'S' THEN 1
+      WHEN 'r' THEN 2
+      WHEN 'p' THEN 2
+      WHEN 'f' THEN 2
+      WHEN 'v' THEN 3
+      WHEN 'm' THEN 3
+    END, c.relname
+  LOOP
+    CASE object_record.relkind
+      WHEN 'S' THEN
+        EXECUTE format(
+          'GRANT USAGE, SELECT ON SEQUENCE %I.%I TO aivoya_app, aivoya_worker',
+          object_record.nspname,
+          object_record.relname
+        );
+      ELSE
+        EXECUTE format(
+          'GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I.%I TO aivoya_app, aivoya_worker',
+          object_record.nspname,
+          object_record.relname
+        );
+    END CASE;
+  END LOOP;
+END
+$$;

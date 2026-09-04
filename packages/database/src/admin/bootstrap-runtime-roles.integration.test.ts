@@ -14,7 +14,7 @@ describe('runtime role bootstrap ownership convergence', () => {
   let procedureName: string
   let extensionFunctionBefore: RoutineOwner
   let ownerRelationBefore: string
-  let ownersAfterFirstBootstrap: OwnershipSnapshot
+  let sequenceName: string
 
   beforeAll(async () => {
     fixture = getPostgres16Fixture()
@@ -25,7 +25,7 @@ describe('runtime role bootstrap ownership convergence', () => {
     const tableName = `bootstrap_owned_table_${suffix}`
     const viewName = `bootstrap_owned_view_${suffix}`
     const materializedViewName = `bootstrap_owned_matview_${suffix}`
-    const sequenceName = `bootstrap_owned_sequence_${suffix}`
+    sequenceName = `bootstrap_owned_sequence_${suffix}`
     const ownerTableName = `bootstrap_owner_table_${suffix}`
     privateRelationName = `bootstrap_private_table_${suffix}`
     functionName = `bootstrap_owned_function_${suffix}`
@@ -69,6 +69,60 @@ describe('runtime role bootstrap ownership convergence', () => {
     await admin?.end()
   })
 
+  it('grants runtime roles access to existing public objects created by a legacy role', async () => {
+    const suffix = randomUUID().replaceAll('-', '').slice(0, 16)
+    const legacyTableNames = [
+      `bootstrap_existing_access_table_${suffix}`,
+      `bootstrap_existing_access_table_two_${suffix}`,
+    ]
+    const legacySequenceName = `bootstrap_existing_access_sequence_${suffix}`
+
+    await admin.query(`
+      SET ROLE aivoya_migrator;
+      CREATE TABLE public.${quoteIdentifier(legacyTableNames[0]!)} (id integer PRIMARY KEY);
+      CREATE TABLE public.${quoteIdentifier(legacyTableNames[1]!)} (id integer PRIMARY KEY);
+      CREATE SEQUENCE public.${quoteIdentifier(legacySequenceName)};
+      RESET ROLE;
+    `)
+
+    for (const role of runtimeRoles) {
+      for (const name of legacyTableNames) {
+        expect(await getTablePrivileges(admin, role, name)).toMatchObject(fullTablePrivileges(false))
+      }
+      expect(await getSequencePrivileges(admin, role, legacySequenceName)).toEqual({ usage: false, select: false, update: false })
+    }
+
+    expect((await getRelationOwners(admin, legacyTableNames)).get(legacyTableNames[0]!)).toBe('aivoya_migrator')
+    expect((await getRelationOwners(admin, [legacySequenceName])).get(legacySequenceName)).toBe('aivoya_migrator')
+
+    await runBootstrap(fixture)
+
+    expect((await getRelationOwners(admin, legacyTableNames)).get(legacyTableNames[0]!)).toBe('aivoya_owner')
+    expect((await getRelationOwners(admin, legacyTableNames)).get(legacyTableNames[1]!)).toBe('aivoya_owner')
+    expect((await getRelationOwners(admin, [legacySequenceName])).get(legacySequenceName)).toBe('aivoya_owner')
+
+    for (const role of runtimeRoles) {
+      for (const name of legacyTableNames) {
+        expect(await getTablePrivileges(admin, role, name)).toMatchObject(fullTablePrivileges(true))
+      }
+      expect(await getSequencePrivileges(admin, role, legacySequenceName)).toEqual({ usage: true, select: true, update: false })
+      expect(await getTablePrivileges(admin, role, privateRelationName, privateSchemaName)).toMatchObject(fullTablePrivileges(false))
+      expect(await getTablePrivileges(admin, role, '_prisma_migrations')).toMatchObject({
+        insert: false,
+        update: false,
+        delete: false,
+        truncate: false,
+        references: false,
+        trigger: false,
+      })
+    }
+
+    const privilegesAfterFirstBootstrap = await getRuntimeObjectPrivilegeSnapshot(admin, legacyTableNames[0]!, legacySequenceName)
+    await runBootstrap(fixture)
+    expect(await getRuntimeObjectPrivilegeSnapshot(admin, legacyTableNames[0]!, legacySequenceName)).toEqual(privilegesAfterFirstBootstrap)
+    expect((await getRoutineOwner(admin, 'public.similarity(text,text)')).owner).toBe(extensionFunctionBefore.owner)
+  })
+
   it('converges public tables, views, materialized views, sequences, functions, and procedures', async () => {
     await runBootstrap(fixture)
 
@@ -80,15 +134,23 @@ describe('runtime role bootstrap ownership convergence', () => {
     expect((await getRoutineOwner(admin, `public.${procedureName}()`)).owner).toBe('aivoya_owner')
     expect((await getRelationOwners(admin, [privateRelationName], privateSchemaName)).get(privateRelationName)).toBe('aivoya_migrator')
 
+    for (const role of runtimeRoles) {
+      for (const name of publicRelationNames.filter((relationName) => relationName !== sequenceName)) {
+        expect(await getTablePrivileges(admin, role, name)).toMatchObject(fullTablePrivileges(true))
+      }
+      expect(await getSequencePrivileges(admin, role, sequenceName)).toEqual({ usage: true, select: true, update: false })
+    }
+
     const extensionFunctionAfter = await getRoutineOwner(admin, 'public.similarity(text,text)')
     expect(extensionFunctionAfter).toEqual(extensionFunctionBefore)
 
-    ownersAfterFirstBootstrap = await getOwnershipSnapshot(admin, publicRelationNames, privateRelationName, functionName, procedureName, privateSchemaName)
   })
 
   it('is idempotent and leaves already-owned, private-schema, and extension objects unchanged', async () => {
     await runBootstrap(fixture)
 
+    const ownersAfterFirstBootstrap = await getOwnershipSnapshot(admin, publicRelationNames, privateRelationName, functionName, procedureName, privateSchemaName)
+    await runBootstrap(fixture)
     const ownersAfterSecondBootstrap = await getOwnershipSnapshot(admin, publicRelationNames, privateRelationName, functionName, procedureName, privateSchemaName)
     expect(ownersAfterSecondBootstrap).toEqual(ownersAfterFirstBootstrap)
     expect((await getRoutineOwner(admin, 'public.similarity(text,text)')).owner).toBe(extensionFunctionBefore.owner)
@@ -100,6 +162,24 @@ interface RoutineOwner {
   readonly owner: string
   readonly extensionMember: boolean
 }
+
+interface TablePrivileges {
+  readonly select: boolean
+  readonly insert: boolean
+  readonly update: boolean
+  readonly delete: boolean
+  readonly truncate: boolean
+  readonly references: boolean
+  readonly trigger: boolean
+}
+
+interface SequencePrivileges {
+  readonly usage: boolean
+  readonly select: boolean
+  readonly update: boolean
+}
+
+const runtimeRoles = ['aivoya_app', 'aivoya_worker'] as const
 
 interface OwnershipSnapshot {
   readonly relations: Array<{ name: string; owner: string }>
@@ -131,6 +211,58 @@ async function getRelationOwners(client: Client, names: readonly string[], schem
     [schema, names],
   )
   return new Map(result.rows.map((row) => [row.name, row.owner]))
+}
+
+async function getTablePrivileges(client: Client, role: string, name: string, schema = 'public'): Promise<TablePrivileges> {
+  const qualifiedName = quoteQualifiedIdentifier(schema, name)
+  const result = await client.query<TablePrivileges>(
+    `SELECT has_table_privilege($1, $2, 'SELECT') AS "select",
+            has_table_privilege($1, $2, 'INSERT') AS "insert",
+            has_table_privilege($1, $2, 'UPDATE') AS "update",
+            has_table_privilege($1, $2, 'DELETE') AS "delete",
+            has_table_privilege($1, $2, 'TRUNCATE') AS "truncate",
+            has_table_privilege($1, $2, 'REFERENCES') AS "references",
+            has_table_privilege($1, $2, 'TRIGGER') AS "trigger"`,
+    [role, qualifiedName],
+  )
+  const privileges = result.rows[0]
+  if (!privileges) throw new Error(`table privileges not found: ${schema}.${name}`)
+  return privileges
+}
+
+async function getSequencePrivileges(client: Client, role: string, name: string, schema = 'public'): Promise<SequencePrivileges> {
+  const qualifiedName = quoteQualifiedIdentifier(schema, name)
+  const result = await client.query<SequencePrivileges>(
+    `SELECT has_sequence_privilege($1, $2, 'USAGE') AS "usage",
+            has_sequence_privilege($1, $2, 'SELECT') AS "select",
+            has_sequence_privilege($1, $2, 'UPDATE') AS "update"`,
+    [role, qualifiedName],
+  )
+  const privileges = result.rows[0]
+  if (!privileges) throw new Error(`sequence privileges not found: ${schema}.${name}`)
+  return privileges
+}
+
+function fullTablePrivileges(granted: boolean): TablePrivileges {
+  return {
+    select: granted,
+    insert: granted,
+    update: granted,
+    delete: granted,
+    truncate: false,
+    references: false,
+    trigger: false,
+  }
+}
+
+async function getRuntimeObjectPrivilegeSnapshot(client: Client, tableName: string, sequenceName: string): Promise<Record<string, { table: TablePrivileges; sequence: SequencePrivileges }>> {
+  return Object.fromEntries(await Promise.all(runtimeRoles.map(async (role) => [
+    role,
+    {
+      table: await getTablePrivileges(client, role, tableName),
+      sequence: await getSequencePrivileges(client, role, sequenceName),
+    },
+  ])))
 }
 
 async function getRoutineOwner(client: Client, signature: string): Promise<RoutineOwner> {
@@ -174,4 +306,8 @@ async function getOwnershipSnapshot(
 
 function quoteIdentifier(identifier: string): string {
   return `"${identifier.replaceAll('"', '""')}"`
+}
+
+function quoteQualifiedIdentifier(schema: string, name: string): string {
+  return `${quoteIdentifier(schema)}.${quoteIdentifier(name)}`
 }
