@@ -18,6 +18,13 @@ import test from 'node:test'
 
 const script = fileURLToPath(new URL('./deploy-production.sh', import.meta.url))
 const scriptSource = readFileSync(script, 'utf8')
+const databaseEnvironmentKeys = ['DATABASE_DIRECT_URL', 'WEB_DATABASE_DIRECT_URL', 'DATABASE_URL']
+
+function isolatedEnvironment(overrides = {}) {
+  const environment = { ...process.env }
+  for (const key of databaseEnvironmentKeys) delete environment[key]
+  return { ...environment, ...overrides }
+}
 
 function executable(path, content) {
   writeFileSync(path, `#!/usr/bin/env bash\nset -euo pipefail\n${content}`)
@@ -27,7 +34,7 @@ function executable(path, content) {
 function runDeploy(args, env = {}) {
   return spawnSync('bash', [script, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, ...env },
+    env: isolatedEnvironment(env),
   })
 }
 
