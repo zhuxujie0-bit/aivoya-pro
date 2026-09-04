@@ -198,6 +198,27 @@ SELECT
     AS "pendingMigrationCount",
   (SELECT COUNT(*)::int FROM migration_state WHERE failed) AS "failedMigrationCount"`
 
+export async function readWebMigrationStatusWithClient(client, expectedMigrations) {
+  if (client === null || typeof client?.query !== 'function'
+    || !Array.isArray(expectedMigrations)
+    || !expectedMigrations.every(isValidMigrationName)) {
+    fail('MIGRATION_STATUS_INPUT_INVALID')
+  }
+
+  const migrationResult = await client.query(MIGRATION_STATUS_SQL, [expectedMigrations])
+  const migrationStatus = migrationResult.rows?.[0]
+  const pendingMigrationCount = parseNonNegativeInteger(migrationStatus?.pendingMigrationCount)
+  const failedMigrationCount = parseNonNegativeInteger(migrationStatus?.failedMigrationCount)
+  if (pendingMigrationCount === null || failedMigrationCount === null) {
+    fail('MIGRATION_STATUS_INVALID')
+  }
+  return {
+    lastAppliedMigration: safeMigration(migrationStatus?.lastAppliedMigration),
+    pendingMigrationCount,
+    failedMigrationCount,
+  }
+}
+
 export async function diagnoseWebDatabaseWithClient(client, {
   databaseUrl,
   target,
@@ -227,13 +248,10 @@ export async function diagnoseWebDatabaseWithClient(client, {
     const webBaselinePresent = parseBoolean(baselineResult.rows?.[0]?.webBaselinePresent)
     if (webBaselinePresent !== true) fail('WEB_BASELINE_MISSING')
 
-    const migrationResult = await client.query(MIGRATION_STATUS_SQL, [expectedMigrations])
-    const migrationStatus = migrationResult.rows?.[0]
-    const pendingMigrationCount = parseNonNegativeInteger(migrationStatus?.pendingMigrationCount)
-    const failedMigrationCount = parseNonNegativeInteger(migrationStatus?.failedMigrationCount)
-    if (pendingMigrationCount === null || failedMigrationCount === null) {
-      fail('MIGRATION_STATUS_INVALID')
-    }
+    const { lastAppliedMigration, pendingMigrationCount, failedMigrationCount } = await readWebMigrationStatusWithClient(
+      client,
+      expectedMigrations,
+    )
 
     return {
       serviceActive: true,
@@ -242,7 +260,7 @@ export async function diagnoseWebDatabaseWithClient(client, {
       databaseName,
       runtimeRole: safeRole(identity?.runtimeRole),
       webBaselinePresent,
-      lastAppliedMigration: safeMigration(migrationStatus?.lastAppliedMigration),
+      lastAppliedMigration,
       pendingMigrationCount,
       failedMigrationCount,
     }

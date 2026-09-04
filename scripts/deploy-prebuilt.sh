@@ -47,6 +47,7 @@ OLD_WEBSITE=
 BACKUP_DIR=
 CANONICAL_MIGRATION_REQUIRED=0
 WEB_MIGRATION_REQUIRED=0
+WEB_SHARES_CANONICAL_DATABASE=0
 
 fail() {
   printf '%s\n' "$1" >&2
@@ -219,6 +220,42 @@ if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 || "$WEB_MIGRATION_REQUIRED" == 1 ]];
     ' "$diagnostic_script"
   }
 
+  verify_web_migration_state() {
+    local database_url="$1" diagnostic_script="$2" migration_root="$3"
+    (cd "$BACKEND_RELEASE" && run_as_application env \
+      DATABASE_URL="$database_url" \
+      DIAGNOSTIC_SCRIPT="$diagnostic_script" \
+      WEB_MIGRATIONS_ROOT="$migration_root" \
+      node --input-type=module -e '
+        import { readdirSync } from "node:fs"
+        import { createRequire } from "node:module"
+        import { join } from "node:path"
+        const { readWebMigrationStatusWithClient } = await import(process.env.DIAGNOSTIC_SCRIPT)
+        const expectedMigrations = readdirSync(process.env.WEB_MIGRATIONS_ROOT, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory() && /^[0-9]{14}_[A-Za-z0-9][A-Za-z0-9_-]*$/.test(entry.name))
+          .map((entry) => entry.name)
+          .sort()
+        if (expectedMigrations.length === 0) process.exit(1)
+        const { Client } = createRequire(join(process.cwd(), "package.json"))("pg")
+        const client = new Client({ connectionString: process.env.DATABASE_URL })
+        let connected = false
+        let transactionStarted = false
+        let statusClean = false
+        try {
+          await client.connect()
+          connected = true
+          await client.query("BEGIN READ ONLY")
+          transactionStarted = true
+          const status = await readWebMigrationStatusWithClient(client, expectedMigrations)
+          statusClean = status.pendingMigrationCount === 0 && status.failedMigrationCount === 0
+        } finally {
+          if (transactionStarted) await client.query("ROLLBACK").catch(() => undefined)
+          if (connected) await client.end().catch(() => undefined)
+        }
+        if (!statusClean) process.exit(1)
+      ' 2>/dev/null)
+  }
+
   run_web_runtime_target() {
     if [[ "$TEST_MODE" == 1 && -n "${AIVOYA_TEST_WEB_RUNTIME_URL:-}" ]]; then
       target_fingerprint "$AIVOYA_TEST_WEB_RUNTIME_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs"
@@ -250,8 +287,11 @@ if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 || "$WEB_MIGRATION_REQUIRED" == 1 ]];
     [[ -n "$CANONICAL_REFERENCE_URL" ]] || fail 'canonical database runtime URL is required'
     CANONICAL_FINGERPRINT="$(target_fingerprint "$CANONICAL_REFERENCE_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs")" \
       || fail 'invalid canonical database URL'
-    [[ "$WEB_DIRECT_FINGERPRINT" != "$CANONICAL_FINGERPRINT" ]] \
-      || fail 'Web and canonical database targets must differ'
+    if [[ "$WEB_DIRECT_FINGERPRINT" == "$CANONICAL_FINGERPRINT" ]]; then
+      WEB_SHARES_CANONICAL_DATABASE=1
+    fi
+    printf 'deployment webSharesCanonicalDatabase=%s stage=%s sha=%s\n' \
+      "$WEB_SHARES_CANONICAL_DATABASE" "$STAGE" "$SHA"
   fi
 
   if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 ]]; then
@@ -269,14 +309,19 @@ if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 || "$WEB_MIGRATION_REQUIRED" == 1 ]];
   fi
 
   if [[ "$WEB_MIGRATION_REQUIRED" == 1 ]]; then
-    if [[ "$TEST_MODE" == 1 ]]; then
-      pg_dump --format=custom --file="$BACKUP_DIR/web-database.dump" "$WEB_DATABASE_DIRECT_URL"
+    if [[ "$WEB_SHARES_CANONICAL_DATABASE" == 1 && "$CANONICAL_MIGRATION_REQUIRED" == 1 ]]; then
+      printf 'deployment databaseBackup=shared canonicalAndWeb=1 stage=%s sha=%s\n' \
+        "$STAGE" "$SHA"
     else
-      sudo -u postgres -- pg_dump --format=custom --dbname="$WEB_DATABASE_DIRECT_URL" >"$BACKUP_DIR/web-database.dump"
+      if [[ "$TEST_MODE" == 1 ]]; then
+        pg_dump --format=custom --file="$BACKUP_DIR/web-database.dump" "$WEB_DATABASE_DIRECT_URL"
+      else
+        sudo -u postgres -- pg_dump --format=custom --dbname="$WEB_DATABASE_DIRECT_URL" >"$BACKUP_DIR/web-database.dump"
+      fi
+      pg_restore --list "$BACKUP_DIR/web-database.dump" >/dev/null \
+        || fail 'Web database backup verification failed'
+      chmod 600 "$BACKUP_DIR/web-database.dump"
     fi
-    pg_restore --list "$BACKUP_DIR/web-database.dump" >/dev/null \
-      || fail 'Web database backup verification failed'
-    chmod 600 "$BACKUP_DIR/web-database.dump"
   fi
 
   run_database_command() {
@@ -309,7 +354,15 @@ if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 || "$WEB_MIGRATION_REQUIRED" == 1 ]];
     printf 'deployment canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
       "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "$SHA"
     run_database_command web "$WEB_DATABASE_DIRECT_URL" exec -- prisma migrate status --config apps/web/prisma.config.ts
-    run_database_command web "$WEB_DATABASE_DIRECT_URL" exec -- prisma migrate diff --config apps/web/prisma.config.ts --from-config-datasource --to-schema apps/web/prisma/schema.prisma --exit-code
+    if [[ "$WEB_SHARES_CANONICAL_DATABASE" == 1 ]]; then
+      verify_web_migration_state "$WEB_DATABASE_DIRECT_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs" \
+        "$BACKEND_RELEASE/$WEB_MIGRATIONS" \
+        || fail 'Web migration table state verification failed'
+      printf 'deployment webMigrationVerification=table pending=0 failed=0 stage=%s sha=%s\n' \
+        "$STAGE" "$SHA"
+    else
+      run_database_command web "$WEB_DATABASE_DIRECT_URL" exec -- prisma migrate diff --config apps/web/prisma.config.ts --from-config-datasource --to-schema apps/web/prisma/schema.prisma --exit-code
+    fi
   fi
 fi
 
