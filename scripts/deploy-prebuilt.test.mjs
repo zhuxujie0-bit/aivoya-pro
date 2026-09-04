@@ -35,6 +35,8 @@ function createFixture({
   canonicalDirectUrl = 'postgresql://migrator:secret@canonical-db.example.invalid:5432/aivoya',
   webDumpInvalid = false,
   webMigrationExit = 0,
+  webPendingMigrationCount = 0,
+  webFailedMigrationCount = 0,
   healthExit = 0,
   workerRuntimeHealthExit = 0,
   bypass = 'false',
@@ -129,6 +131,10 @@ export function parseWebTargetUrl(value) {
   const hostHash = createHash('sha256').update(url.hostname.toLowerCase(), 'utf8').digest('hex')
   return { databaseName, port, hostHash, targetFingerprint: \`host-sha256:\${hostHash};port=\${port};database=\${databaseName}\` }
 }
+export async function readWebMigrationStatusWithClient(client) {
+  const result = await client.query('WITH expected_migrations')
+  return result.rows[0]
+}
 `
     mkdirSync(join(source, 'scripts'), { recursive: true })
     writeFileSync(join(source, 'scripts', 'diagnose-web-runtime.mjs'), diagnosticScript)
@@ -140,6 +146,27 @@ export function parseWebTargetUrl(value) {
 
   writeFileSync(join(source, '.release-commit'), `${sha}\n`)
   mkdirSync(join(source, 'node_modules'))
+  mkdirSync(join(source, 'node_modules', 'pg'))
+  writeFileSync(join(source, 'package.json'), '{"name":"fixture","private":true}\n')
+  writeFileSync(join(source, 'node_modules', 'pg', 'package.json'), '{"type":"commonjs"}\n')
+  writeFileSync(join(source, 'node_modules', 'pg', 'index.js'), `
+const fs = require('node:fs')
+class Client {
+  async connect() {}
+  async end() {}
+  async query(sql) {
+    if (sql.includes('WITH expected_migrations')) {
+      fs.appendFileSync(process.env.AIVOYA_CALL_LOG, 'web-migration-table-status\\n')
+      return { rows: [{
+        pendingMigrationCount: Number(process.env.AIVOYA_WEB_PENDING_MIGRATION_COUNT || 0),
+        failedMigrationCount: Number(process.env.AIVOYA_WEB_FAILED_MIGRATION_COUNT || 0),
+      }] }
+    }
+    return { rows: [] }
+  }
+}
+module.exports = { Client }
+`)
   writeFileSync(join(source, 'apps', 'web', 'dist', 'index.html'), '<!doctype html>\n')
   writeFileSync(join(source, 'apps', 'worker', 'dist', 'main.js'), 'process.exit(0)\n')
   const workerHealthPayload = workerRuntimeHealthPayload ?? (workerRuntimeHealthExit === 0
@@ -238,6 +265,8 @@ if [[ "${'${AIVOYA_WEB_DUMP_INVALID:-0}'}" == 1 && "$*" == *"web-database.dump"*
     AIVOYA_HEALTH_INTERVAL: '0',
     AIVOYA_CANONICAL_MIGRATION_EXIT: '0',
     AIVOYA_WEB_MIGRATION_EXIT: String(webMigrationExit),
+    AIVOYA_WEB_PENDING_MIGRATION_COUNT: String(webPendingMigrationCount),
+    AIVOYA_WEB_FAILED_MIGRATION_COUNT: String(webFailedMigrationCount),
     AIVOYA_WEB_DUMP_INVALID: webDumpInvalid ? '1' : '0',
     AIVOYA_TEST_WEB_RUNTIME_URL: webRuntimeUrl,
     AIVOYA_HEALTH_EXIT: String(healthExit),
@@ -495,6 +524,8 @@ test('migration matrix: both databases change', () => {
   assert.match(result.stdout, /canonicalMigration=1 webMigration=1/u)
   assert.match(fixture.calls(), /db:deploy:canonical/u)
   assert.match(fixture.calls(), /db:deploy:web/u)
+  assert.equal((fixture.calls().match(/^pg_dump$/gmu) ?? []).length, 2)
+  assert.match(fixture.calls(), /schema-diff/u)
 })
 
 test('migration matrix: neither database changes', () => {
@@ -525,16 +556,55 @@ test('Web direct URL must match the running Web target fingerprint', () => {
   assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
 })
 
-test('Web and canonical targets must be different databases', () => {
+test('shared Web and canonical database deploys with table-level verification', () => {
   const fixture = createFixture({
-    canonicalMigration: 'same',
+    canonicalMigration: 'changed',
     webMigration: 'changed',
-    canonicalDirectUrl: null,
-    canonicalRuntimeUrl: 'postgresql://canonical-app:runtime-secret@web-db.example.invalid:5432/aivoya_web',
+    canonicalRuntimeUrl: 'postgresql://canonical-app:runtime-secret@shared-db.example.invalid:5432/shared_db',
+    canonicalDirectUrl: 'postgresql://canonical-migrator:direct-secret@shared-db.example.invalid:5432/shared_db',
+    webRuntimeUrl: 'postgresql://web-app:runtime-secret@shared-db.example.invalid:5432/shared_db',
+    webDirectUrl: 'postgresql://web-migrator:direct-secret@shared-db.example.invalid:5432/shared_db',
+  })
+  const result = fixture.run()
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /webSharesCanonicalDatabase=1/u)
+  assert.match(result.stdout, /databaseBackup=shared canonicalAndWeb=1/u)
+  assert.match(result.stdout, /webMigrationVerification=table pending=0 failed=0/u)
+  assert.match(fixture.calls(), /web-migration-table-status/u)
+  assert.doesNotMatch(fixture.calls(), /schema-diff/u)
+  assert.equal((fixture.calls().match(/^pg_dump$/gmu) ?? []).length, 1)
+})
+
+test('shared Web migration failure leaves the old release running before switching', () => {
+  const fixture = createFixture({
+    canonicalMigration: 'changed',
+    webMigration: 'changed',
+    webMigrationExit: 17,
+    canonicalRuntimeUrl: 'postgresql://canonical-app:runtime-secret@shared-db.example.invalid:5432/shared_db',
+    canonicalDirectUrl: 'postgresql://canonical-migrator:direct-secret@shared-db.example.invalid:5432/shared_db',
+    webRuntimeUrl: 'postgresql://web-app:runtime-secret@shared-db.example.invalid:5432/shared_db',
+    webDirectUrl: 'postgresql://web-migrator:direct-secret@shared-db.example.invalid:5432/shared_db',
   })
   const result = fixture.run()
   assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /Web and canonical database targets must differ/u)
+  assert.equal(realpathSync(fixture.backendCurrent), realpathSync(fixture.oldBackend))
+  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
+})
+
+test('shared Web migration status fails closed when the table reports a failed migration', () => {
+  const fixture = createFixture({
+    canonicalMigration: 'changed',
+    webMigration: 'changed',
+    webFailedMigrationCount: 1,
+    canonicalRuntimeUrl: 'postgresql://canonical-app:runtime-secret@shared-db.example.invalid:5432/shared_db',
+    canonicalDirectUrl: 'postgresql://canonical-migrator:direct-secret@shared-db.example.invalid:5432/shared_db',
+    webRuntimeUrl: 'postgresql://web-app:runtime-secret@shared-db.example.invalid:5432/shared_db',
+    webDirectUrl: 'postgresql://web-migrator:direct-secret@shared-db.example.invalid:5432/shared_db',
+  })
+  const result = fixture.run()
+  assert.notEqual(result.status, 0)
+  assert.equal(realpathSync(fixture.backendCurrent), realpathSync(fixture.oldBackend))
+  assert.match(result.stderr, /Web migration table state verification failed/u)
   assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
 })
 
