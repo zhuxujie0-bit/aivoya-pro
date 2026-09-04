@@ -286,6 +286,7 @@ if [[ "${'${AIVOYA_WEB_DUMP_INVALID:-0}'}" == 1 && "$*" == *"web-database.dump"*
 
   const oldDropInContents = readFileSync(oldDropInTarget, 'utf8')
   return {
+    archive,
     backendCurrent,
     oldBackend,
     oldDropIn,
@@ -301,6 +302,18 @@ if [[ "${'${AIVOYA_WEB_DUMP_INVALID:-0}'}" == 1 && "$*" == *"web-database.dump"*
     oldWebsite,
   }
 }
+
+test('superseded releases and extracted archives are pruned after a healthy deployment', () => {
+  const fixture = createFixture()
+  const result = fixture.run()
+
+  assert.equal(result.status, 0, result.stderr)
+
+  // 保留策略默认 keep=1：被取代的 release 与已解压的归档都不再占用磁盘。
+  assert.equal(existsSync(fixture.oldBackend), false, 'superseded release must be pruned')
+  assert.equal(existsSync(fixture.archive), false, 'extracted archive must be removed')
+  assert.equal(existsSync(realpathSync(fixture.backendCurrent)), true, 'current release must survive')
+})
 
 test('successful deployment installs the versioned worker systemd drop-in', () => {
   const fixture = createFixture()

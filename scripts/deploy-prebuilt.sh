@@ -66,6 +66,16 @@ atomic_link() {
   fi
 }
 
+prune_releases() {
+  local root="$1" keep="$2" current dir
+  [[ -d "$root/releases" ]] || return 0
+  current="$(realpath "$root/current" 2>/dev/null)" || return 0
+  for dir in $(ls -1dt "$root"/releases/*/ 2>/dev/null | tail -n +$((keep + 1))); do
+    [[ "$(realpath "$dir")" == "$current" ]] && continue
+    rm -rf -- "$dir"
+  done
+}
+
 rollback() {
   local rollback_failed=0
 
@@ -128,6 +138,16 @@ OLD_BACKEND="$(realpath "$BACKEND_CURRENT")"
 OLD_WEBSITE="$(realpath "$WEBSITE_CURRENT")"
 [[ -d "$OLD_BACKEND" && -d "$OLD_WEBSITE" ]] || fail 'current release targets are missing'
 [[ -f "$ENV_FILE" ]] || fail 'production environment file is missing'
+# 健康检查的公开地址必须随环境变化，否则第二个环境会去验证第一个环境。
+# 未配置时回落到历史硬编码值，保证既有部署不因这次改动而中断。
+PUBLIC_BASE_URL="$(sed -n 's/^PUBLIC_BASE_URL=//p' "$ENV_FILE" | tail -1 | tr -d '\042\047')"
+if [[ -z "$PUBLIC_BASE_URL" ]]; then
+  PUBLIC_BASE_URL=https://aivoya.szyqai.com
+  printf '%s\n' 'PUBLIC_BASE_URL is unset; falling back to the historical production host' >&2
+fi
+[[ "$PUBLIC_BASE_URL" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || fail 'invalid PUBLIC_BASE_URL'
+RELEASES_KEEP="${AIVOYA_RELEASES_KEEP:-1}"
+[[ "$RELEASES_KEEP" =~ ^[1-9][0-9]*$ ]] || fail 'invalid release retention count'
 if [[ "$TEST_MODE" != 1 ]]; then
   id aivoya >/dev/null 2>&1 || fail 'application user is missing'
   id www-data >/dev/null 2>&1 || fail 'website user is missing'
@@ -510,8 +530,8 @@ health_check() {
   done
   http_health_check http://127.0.0.1:3355/health/live || status=$?
   http_health_check http://127.0.0.1:3355/health/ready || status=$?
-  http_health_check https://aivoya.szyqai.com/system/ || status=$?
-  http_health_check https://aivoya.szyqai.com/ || status=$?
+  http_health_check "$PUBLIC_BASE_URL/system/" || status=$?
+  http_health_check "$PUBLIC_BASE_URL/" || status=$?
   if { [[ "$TEST_MODE" != 1 ]] || [[ "$TEST_WORKER_HEALTH" == 1 ]]; } \
     && [[ "$status" == 0 && "$INTEGRATION_WORKER_HEALTH_BYPASS" == false ]]; then
     worker_runtime_health_check || status=$?
@@ -523,6 +543,15 @@ STAGE=health
 for ((attempt = 1; attempt <= HEALTH_ATTEMPTS; attempt += 1)); do
   if health_check; then
     SWITCHED=0
+    # 只在健康检查通过后清理：在此之前旧 release 仍是 rollback 的目标。
+    # 清理失败不能让一次健康的部署以非零码退出，因此整段吞掉错误。
+    STAGE=prune
+    {
+      prune_releases "$DEPLOY_ROOT" "$RELEASES_KEEP"
+      prune_releases "$WEBSITE_ROOT" "$RELEASES_KEEP"
+      rm -f -- "$DEPLOY_ROOT"/incoming/*-prebuilt.tar.gz
+      for stale in $(ls -1dt "$DEPLOY_ROOT"/backups/*/ 2>/dev/null | tail -n +6); do rm -rf -- "$stale"; done
+    } >/dev/null 2>&1 || true
     printf 'deployment succeeded canonicalMigration=%s webMigration=%s stage=complete sha=%s\n' \
       "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$SHA"
     exit 0
