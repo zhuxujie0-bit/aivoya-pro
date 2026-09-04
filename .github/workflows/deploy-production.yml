@@ -10,11 +10,6 @@ on:
         required: true
         type: boolean
         default: false
-      diagnose_web_database:
-        description: Run redacted Web database diagnostics on the exact integration branch
-        required: true
-        type: boolean
-        default: false
       diagnose_tenant_id:
         description: Tenant UUID for exact production job diagnostics
         required: false
@@ -65,7 +60,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.event_name == 'push' || (inputs.diagnose_worker_runtime != true && inputs.diagnose_web_database != true)
+    if: github.event_name == 'push' || inputs.diagnose_worker_runtime != true
     environment: VPS_HOST
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -375,78 +370,3 @@ jobs:
               "set -euo pipefail; trap \"rm -f '$REMOTE_RUNTIME_PATH' '$REMOTE_JOB_PATH'\" EXIT; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sudo -n node '$REMOTE_RUNTIME_PATH'; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin node '$REMOTE_RUNTIME_PATH' --shared-provider-config"
           fi
 
-  diagnose_web_database:
-    if: github.event_name == 'workflow_dispatch' && inputs.diagnose_web_database == true
-    environment: VPS_HOST
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - name: Check out triggering commit
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      - name: Validate diagnostic request
-        env:
-          DIAGNOSE_WEB_DATABASE: ${{ inputs.diagnose_web_database }}
-          DIAGNOSE_WORKER_RUNTIME: ${{ inputs.diagnose_worker_runtime }}
-          PROVISION_INTEGRATION_CONTENT_QUOTA: ${{ inputs.provision_integration_content_quota }}
-          CONTENT_QUOTA_TENANT_ID: ${{ inputs.content_quota_tenant_id }}
-          CONTENT_QUOTA_TENANT_SLUG: ${{ inputs.content_quota_tenant_slug }}
-          CONTENT_QUOTA_REQUEST_ID: ${{ inputs.content_quota_request_id }}
-          DIAGNOSE_TENANT_ID: ${{ inputs.diagnose_tenant_id }}
-          DIAGNOSE_JOB_ID: ${{ inputs.diagnose_job_id }}
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
-          GITHUB_REF: ${{ github.ref }}
-          GITHUB_RUN_ID: ${{ github.run_id }}
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] || { echo "diagnostics require workflow_dispatch" >&2; exit 1; }
-          [[ "$DIAGNOSE_WEB_DATABASE" == true ]] || { echo "Web database diagnostic flag is required" >&2; exit 1; }
-          [[ "$DIAGNOSE_WORKER_RUNTIME" == false ]] || { echo "Web database diagnostics cannot run with worker diagnostics" >&2; exit 1; }
-          [[ "$GITHUB_REF" == refs/heads/integration/content-pipeline-test-20260901 ]] || { echo "Web database diagnostics require the integration branch" >&2; exit 1; }
-          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]] || { echo "invalid workflow run id" >&2; exit 1; }
-          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid VPS_HOST" >&2; exit 1; }
-          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
-          [[ -n "$VPS_SSH_KEY" && "$VPS_SSH_KEY" == *"PRIVATE KEY"* ]] || { echo "invalid VPS_SSH_KEY" >&2; exit 1; }
-          [[ "$PROVISION_INTEGRATION_CONTENT_QUOTA" == false ]] || { echo "diagnostics cannot provision quota" >&2; exit 1; }
-          [[ -z "$CONTENT_QUOTA_TENANT_ID" && -z "$CONTENT_QUOTA_TENANT_SLUG" && -z "$CONTENT_QUOTA_REQUEST_ID" ]] || { echo "quota inputs must be empty for diagnostics" >&2; exit 1; }
-          [[ -z "$DIAGNOSE_TENANT_ID" && -z "$DIAGNOSE_JOB_ID" ]] || { echo "production job IDs must be empty for Web database diagnostics" >&2; exit 1; }
-
-      - name: Upload and run redacted Web database diagnostic script
-        env:
-          GITHUB_RUN_ID: ${{ github.run_id }}
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER }}
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]] || { echo "invalid workflow run id" >&2; exit 1; }
-          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid VPS_HOST" >&2; exit 1; }
-          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
-          [[ -n "$VPS_SSH_KEY" && "$VPS_SSH_KEY" == *"PRIVATE KEY"* ]] || { echo "invalid VPS_SSH_KEY" >&2; exit 1; }
-          TEMP_DIR="$(mktemp -d)"
-          KEY_FILE="$TEMP_DIR/deploy-key"
-          KNOWN_HOSTS="$TEMP_DIR/known-hosts"
-          REMOTE_RUNTIME_PATH="/tmp/aivoya-web-runtime-diagnose-${GITHUB_RUN_ID}.mjs"
-          TARGET="$VPS_USER@$VPS_HOST"
-          SSH_OPTIONS=(-q -i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS")
-          cleanup() {
-            ssh "${SSH_OPTIONS[@]}" "$TARGET" "rm -f '$REMOTE_RUNTIME_PATH'" >/dev/null 2>&1 || true
-            rm -f "$KEY_FILE" "$KNOWN_HOSTS"
-            rmdir "$TEMP_DIR" 2>/dev/null || true
-          }
-          trap cleanup EXIT
-          printf '%s\n' "$VPS_SSH_KEY" >"$KEY_FILE"
-          chmod 600 "$KEY_FILE"
-          ssh-keyscan -H "$VPS_HOST" >"$KNOWN_HOSTS" 2>/dev/null
-          chmod 600 "$KNOWN_HOSTS"
-          scp "${SSH_OPTIONS[@]}" scripts/diagnose-web-runtime.mjs "$TARGET:$REMOTE_RUNTIME_PATH"
-          ssh "${SSH_OPTIONS[@]}" "$TARGET" \
-            "set -euo pipefail; trap \"rm -f '$REMOTE_RUNTIME_PATH'\" EXIT; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sudo -n node '$REMOTE_RUNTIME_PATH'"

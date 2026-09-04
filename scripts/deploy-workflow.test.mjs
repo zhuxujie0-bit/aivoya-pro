@@ -33,12 +33,6 @@ test('production workflow deploys main through the protected VPS environment', (
       type: 'boolean',
       default: false,
     },
-    diagnose_web_database: {
-      description: 'Run redacted Web database diagnostics on the exact integration branch',
-      required: true,
-      type: 'boolean',
-      default: false,
-    },
     diagnose_tenant_id: {
       description: 'Tenant UUID for exact production job diagnostics',
       required: false,
@@ -278,7 +272,7 @@ test('the release archive excludes local environment files', () => {
 })
 
 test('worker diagnostics are a workflow-dispatch-only exact-integration job', () => {
-  assert.equal(deploy.if, "github.event_name == 'push' || (inputs.diagnose_worker_runtime != true && inputs.diagnose_web_database != true)")
+  assert.equal(deploy.if, "github.event_name == 'push' || inputs.diagnose_worker_runtime != true")
   const diagnose = workflow.jobs.diagnose_worker_runtime
   assert.equal(diagnose.if, "github.event_name == 'workflow_dispatch' && inputs.diagnose_worker_runtime == true")
   assert.equal(diagnose.environment, 'VPS_HOST')
@@ -329,46 +323,6 @@ test('worker diagnostics use one cleanup-safe remote step and never dangerous wo
   assert.match(run, /rm -f/u)
   assert.doesNotMatch(run, /systemctl\s+(restart|stop|start)/u)
   assert.doesNotMatch(run, /journalctl|psql|prisma|npm\s+run\s+db/u)
-  assert.doesNotMatch(run, /set -x|printenv|env\s*$/mu)
-  for (const step of diagnose.steps) {
-    if (!step.run) continue
-    assert.equal((JSON.stringify(step.run).match(/\$\{\{\s*inputs\.[^}]+\}\}/gu) ?? []).length, 0)
-  }
-  const envJson = JSON.stringify(diagnose.steps)
-  assert.match(envJson, /secrets\.VPS_HOST/u)
-  assert.match(envJson, /secrets\.VPS_USER/u)
-  assert.match(envJson, /secrets\.VPS_SSH_KEY/u)
-  assert.doesNotMatch(run, /secrets\.VPS_/u)
-})
-
-test('Web database diagnostics skip deployment and use one cleanup-safe read-only remote step', () => {
-  assert.equal(deploy.if, "github.event_name == 'push' || (inputs.diagnose_worker_runtime != true && inputs.diagnose_web_database != true)")
-  const diagnose = workflow.jobs.diagnose_web_database
-  assert.equal(diagnose.if, "github.event_name == 'workflow_dispatch' && inputs.diagnose_web_database == true")
-  assert.equal(diagnose.environment, 'VPS_HOST')
-  assert.deepEqual(diagnose.permissions, { contents: 'read' })
-  const checkout = diagnose.steps.find((step) => step.uses === 'actions/checkout@v4')
-  assert.equal(checkout.with.ref, '${{ github.ref }}')
-  assert.equal(checkout.with['persist-credentials'], false)
-
-  const guards = diagnose.steps.find((step) => step.name === 'Validate diagnostic request')
-  assert.ok(guards)
-  assert.match(guards.run, /workflow_dispatch/u)
-  assert.match(guards.run, /DIAGNOSE_WEB_DATABASE/u)
-  assert.match(guards.run, /refs\/heads\/integration\/content-pipeline-test-20260901/u)
-  assert.match(guards.run, /PROVISION_INTEGRATION_CONTENT_QUOTA.*false/u)
-  assert.match(guards.run, /DIAGNOSE_WORKER_RUNTIME.*false/u)
-  assert.match(guards.run, /quota inputs must be empty/u)
-  assert.match(guards.run, /production job IDs must be empty/u)
-
-  const run = diagnose.steps.filter((step) => step.run).map((step) => step.run).join('\n')
-  assert.equal(diagnose.steps.filter((step) => step.name === 'Upload and run redacted Web database diagnostic script').length, 1)
-  assert.match(run, /diagnose-web-runtime\.mjs/u)
-  assert.match(run, /env -i PATH=.*sudo -n node/u)
-  assert.match(run, /rm -f/u)
-  assert.doesNotMatch(run, /source\s+\/opt\/aivoya\/shared\/\.env/u)
-  assert.doesNotMatch(run, /systemctl\s+(restart|stop|start)/u)
-  assert.doesNotMatch(run, /prisma|npm\s+run\s+db|deploy-prebuilt|deploy-production|symlink|ln\s+-s/u)
   assert.doesNotMatch(run, /set -x|printenv|env\s*$/mu)
   for (const step of diagnose.steps) {
     if (!step.run) continue

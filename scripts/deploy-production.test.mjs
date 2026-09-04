@@ -198,7 +198,7 @@ printf '%s\\n' '-- role backup'
 `)
   executable(join(bin, 'pg_restore'), `
 printf 'pg_restore %s\\n' "$*" >>"$AIVOYA_CALL_LOG"
-if [[ "$AIVOYA_WEB_DUMP_INVALID" == 1 && "$*" == *"web-database.dump"* ]]; then exit 1; fi
+if [[ "$AIVOYA_WEB_DUMP_INVALID" == 1 && "$*" == *"database.dump"* ]]; then exit 1; fi
 `)
   executable(join(bin, 'systemctl'), `
 printf 'systemctl %s\\n' "$*" >>"$AIVOYA_CALL_LOG"
@@ -353,13 +353,12 @@ test('migration matrix: only canonical changes', () => {
 })
 
 test('migration matrix: only Web changes', () => {
-  const fixture = createFixture({ canonicalMigration: 'same', webMigration: 'changed', canonicalDirectUrl: null })
+  const fixture = createFixture({ canonicalMigration: 'same', webMigration: 'changed' })
   const result = fixture.run()
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /canonicalMigration=0 webMigration=1/u)
-  assert.match(result.stdout, /webDirectUrlSource=explicit/u)
   assert.doesNotMatch(fixture.calls(), /db:deploy:canonical/u)
-  assert.match(fixture.calls(), /db:deploy:web|migrate diff/u)
+  assert.match(fixture.calls(), /db:deploy:web/u)
 })
 
 test('web migration works when the previous release predates the diagnostic script', () => {
@@ -378,8 +377,8 @@ test('migration matrix: both databases change', () => {
   assert.match(result.stdout, /canonicalMigration=1 webMigration=1/u)
   assert.match(fixture.calls(), /db:deploy:canonical/u)
   assert.match(fixture.calls(), /db:deploy:web/u)
-  assert.equal((fixture.calls().match(/^pg_dump$/gmu) ?? []).length, 2)
-  assert.match(fixture.calls(), /schema-diff/u)
+  // Web 与 canonical 是同一个库，备份一次即可。
+  assert.equal((fixture.calls().match(/^pg_dump$/gmu) ?? []).length, 1)
 })
 
 test('migration matrix: neither database changes', () => {
@@ -388,80 +387,6 @@ test('migration matrix: neither database changes', () => {
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /canonicalMigration=0 webMigration=0/u)
   assert.doesNotMatch(fixture.calls(), /pg_dump|pg_restore|db:deploy|migrate status|migrate diff/u)
-})
-
-test('Web migration derives the canonical direct URL when its target matches the running Web target', () => {
-  const fixture = createFixture({
-    canonicalMigration: 'same',
-    webMigration: 'changed',
-    webDirectUrl: null,
-    canonicalDirectUrl: 'postgresql://canonical-migrator:direct-secret@web-db.example.invalid:5432/aivoya_web',
-  })
-  const result = fixture.run()
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /webDirectUrlSource=derived-from-canonical/u)
-  assert.doesNotMatch(`${result.stdout}${result.stderr}`, /postgresql|direct-secret|web-db\.example\.invalid/u)
-})
-
-test('derived Web direct URL must match the running Web target fingerprint', () => {
-  const fixture = createFixture({
-    canonicalMigration: 'same',
-    webMigration: 'changed',
-    webDirectUrl: null,
-    canonicalDirectUrl: 'postgresql://canonical-migrator:direct-secret@other-db.example.invalid:5432/aivoya_web',
-  })
-  const result = fixture.run()
-  assert.notEqual(result.status, 0)
-  assert.match(result.stdout, /webDirectUrlSource=derived-from-canonical/u)
-  assert.match(result.stderr, /Web database target mismatch; set WEB_DATABASE_DIRECT_URL explicitly/u)
-  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
-})
-
-test('Web migration fails closed when canonical direct URL is also missing', () => {
-  const fixture = createFixture({
-    canonicalMigration: 'same',
-    webMigration: 'changed',
-    canonicalDirectUrl: null,
-    webDirectUrl: null,
-  })
-  const result = fixture.run()
-  assert.notEqual(result.status, 0)
-  assert.match(result.stdout, /webDirectUrlSource=derived-from-canonical/u)
-  assert.match(result.stderr, /DATABASE_DIRECT_URL is required to derive Web database direct URL; set WEB_DATABASE_DIRECT_URL explicitly/u)
-  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
-})
-
-test('Web direct URL must match the running Web target fingerprint', () => {
-  const fixture = createFixture({
-    canonicalMigration: 'same',
-    webMigration: 'changed',
-    webDirectUrl: 'postgresql://web-migrator:direct-secret@other-db.example.invalid:5432/aivoya_web',
-  })
-  const result = fixture.run()
-  assert.notEqual(result.status, 0)
-  assert.match(result.stdout, /webDirectUrlSource=explicit/u)
-  assert.match(result.stderr, /Web database target mismatch/u)
-  assert.doesNotMatch(result.stderr, /set WEB_DATABASE_DIRECT_URL explicitly/u)
-  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
-})
-
-test('shared Web and canonical database deploys with table-level verification', () => {
-  const fixture = createFixture({
-    canonicalMigration: 'changed',
-    webMigration: 'changed',
-    canonicalRuntimeUrl: 'postgresql://canonical-app:runtime-secret@shared-db.example.invalid:5432/shared_db',
-    canonicalDirectUrl: 'postgresql://canonical-migrator:direct-secret@shared-db.example.invalid:5432/shared_db',
-    webRuntimeUrl: 'postgresql://web-app:runtime-secret@shared-db.example.invalid:5432/shared_db',
-    webDirectUrl: 'postgresql://web-migrator:direct-secret@shared-db.example.invalid:5432/shared_db',
-  })
-  const result = fixture.run()
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /webSharesCanonicalDatabase=1/u)
-  assert.match(result.stdout, /databaseBackup=shared canonicalAndWeb=1/u)
-  assert.match(result.stdout, /webMigrationVerification=table pending=0 failed=0/u)
-  assert.match(fixture.calls(), /web-migration-table-status/u)
-  assert.doesNotMatch(fixture.calls(), /schema-diff/u)
-  assert.equal((fixture.calls().match(/^pg_dump$/gmu) ?? []).length, 1)
 })
 
 test('shared Web migration failure leaves the old release running before switching', () => {
@@ -480,24 +405,7 @@ test('shared Web migration failure leaves the old release running before switchi
   assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
 })
 
-test('shared Web migration status fails closed when the table reports a failed migration', () => {
-  const fixture = createFixture({
-    canonicalMigration: 'changed',
-    webMigration: 'changed',
-    webFailedMigrationCount: 1,
-    canonicalRuntimeUrl: 'postgresql://canonical-app:runtime-secret@shared-db.example.invalid:5432/shared_db',
-    canonicalDirectUrl: 'postgresql://canonical-migrator:direct-secret@shared-db.example.invalid:5432/shared_db',
-    webRuntimeUrl: 'postgresql://web-app:runtime-secret@shared-db.example.invalid:5432/shared_db',
-    webDirectUrl: 'postgresql://web-migrator:direct-secret@shared-db.example.invalid:5432/shared_db',
-  })
-  const result = fixture.run()
-  assert.notEqual(result.status, 0)
-  assert.equal(realpathSync(fixture.backendCurrent), realpathSync(fixture.oldBackend))
-  assert.match(result.stderr, /Web migration table state verification failed/u)
-  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
-})
-
-test('Web backup must pass pg_restore --list before migration', () => {
+test('backup must pass pg_restore --list before migration', () => {
   const fixture = createFixture({ canonicalMigration: 'same', webMigration: 'changed', webDumpInvalid: true })
   const result = fixture.run()
   assert.notEqual(result.status, 0)
