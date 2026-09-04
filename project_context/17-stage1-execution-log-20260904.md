@@ -76,3 +76,98 @@ refs/remotes/forge/agent/project-knowledge 2            (空目录)
 T4 额外禁止新增 migration（复用既有 `ChannelAccount.status` 与 `lastError`）。
 
 主控保留：T1 的真实 workflow 触发与生产诊断、T2/T3 的启动、T6 的 main 合并、T7 的生产验收。
+
+## T1 生产 Web 数据库只读诊断 — 已完成 `eee99633`
+
+新增 `scripts/diagnose-web-runtime.mjs`（314 行）与 `scripts/diagnose-web-runtime.test.mjs`（216 行），
+修改 `.github/workflows/deploy-production.yml`、`scripts/deploy-workflow.test.mjs`、`package.json`。
+
+主控独立复核（不采信工人自报）：
+
+- `scripts/use-node24 npm run test:deploy` → **87/87 通过**。
+- 目标指纹格式为 `host-sha256:<hash>;port=<port>;database=<name>`，host 原文、用户名、密码均不进入输出。
+- 额外用 `current_database()` 反查校验，与 URL 解析出的 database 不一致即 fail closed。
+- 只读事务确认：`BEGIN READ ONLY` + 异常路径 `ROLLBACK`。
+- workflow 第 68 行 deploy 条件已同时排除两种诊断模式：
+  `if: github.event_name == 'push' || (inputs.diagnose_worker_runtime != true && inputs.diagnose_web_database != true)`。
+
+fail-closed 覆盖：service 不活跃、MainPID 无效、URL 非 PostgreSQL、目标不可连接、Web 基线表缺失。
+
+**尚未执行**：针对真实生产的诊断需要触发一次 `workflow_dispatch(diagnose_web_database=true)`，属外部动作，由主控在发布窗口执行。
+
+## T2 Web migration 命令与配置合同 — 已完成 `0c38de0d`
+
+修改 `apps/web/package.json`、根 `package.json`、`.env.example`、`AGENTS.md`，
+新增 `docs/operations/production-database-migrations.md`（116 行）。
+
+命令分名后的实际形态：
+
+```text
+db:deploy:canonical  → @aivoya/database
+db:deploy:web        → @aivoya/web
+db:deploy            → db:deploy:canonical（兼容别名，现有部署脚本继续可用）
+```
+
+主控独立复核：
+
+- `npx prisma validate --config apps/web/prisma.config.ts` 通过。
+- `npm run db:deploy` 实测仍路由到 canonical，既有部署脚本不受影响。
+- `.env.example` 与 `AGENTS.md` 中"Web 与 canonical 共库 / Web 是 SQLite"的陈旧说明已修正为
+  "Web 使用独立 PostgreSQL database"，并新增 `WEB_DATABASE_URL`、`WEB_DATABASE_DIRECT_URL` 两个空变量位。
+- 全文件扫描确认未写入任何真实 host、库名、用户名或密码。
+
+## T4 SMTP/IMAP 认证失败安全降级 — 已完成 `0f71ea28`
+
+修改 14 个文件（7 个实现 + 7 个测试），覆盖 `email-service`、`email-api`、`email-runtime`、
+`email-prisma-repository`、`inbound-email-sync`、`inbound-email-prisma-repository`、
+`lib/email/client` 与 `IntegrationsSection`。**未新增 migration**，复用既有 `ChannelAccount.status` 与 `lastError`。
+
+固定错误码三选一，不落服务商原文：
+
+```text
+EMAIL_AUTHENTICATION_FAILED
+EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE
+EMAIL_ACCOUNT_NOT_CONNECTED
+```
+
+DTO 层额外做了收敛：`email-service.ts:344` 用 `isEmailErrorCode(record.lastError) ? record.lastError : null`，
+即使数据库里存在历史自由文本也不会外泄。
+
+主控独立复核：
+
+| 项 | 结果 |
+|---|---|
+| 聚焦测试（6 文件） | 61 passed / 27 skipped，退出码 0 |
+| `typecheck --workspace @aivoya/web` | 通过 |
+| lint 相对基线 | 17 errors / 8 warnings → **14 errors / 8 warnings**，无新增 |
+| 新增 migration | 无（符合硬约束） |
+
+### 关于 27 个 skipped 测试的核查
+
+T4 对 `inbound-email-prisma-repository.test.ts` 增加了
+`describe.skip("Prisma inbound email repository (retired SQLite fixture)")`。
+表面看是"把测试关掉换绿灯"，因此单独在基线 `86eec387` 复跑该文件核实：
+
+```text
+FAIL  src/server/inbound-email-prisma-repository.test.ts
+Error: ENOENT: no such file or directory,
+       open 'prisma/migrations/20260723063040_init_task4/migration.sql'
+Test Files  1 failed (1)
+     Tests  27 skipped (27)
+```
+
+基线上这 27 个测试**本来就一个都没跑起来**——`beforeAll` 读取已被移除的 SQLite migration 链直接抛错，
+整个文件是恒红状态。T4 把恒红改成显式 skip，并在同文件补了新的账号状态测试（通过）。
+净效果是移除一个基线失败，不是掩盖通过的测试。
+
+**遗留债务**：该套件需要按 PostgreSQL 重写才能恢复真实集成覆盖。归入阶段三技术债，本阶段不做。
+
+## 波次 2 派工 — 进行中
+
+| 任务 | 分支 | 基线 | worktree |
+|---|---|---|---|
+| T3 部署脚本双库备份与迁移 | `fix/stage1-t3-dual-db-deploy` | `0c38de0d`（含 T1+T2） | `.worktrees/winston-e-analytics-20260903` |
+
+派单写死 8 条实现合同与 11 个必须覆盖的测试场景，其中三条是安全底线：
+迁移失败不切版本、Web 与 canonical 同库必须 fail closed、
+迁移后健康检查失败只回滚 symlink 而绝不自动执行 `rollback.sql` 或恢复数据库。
