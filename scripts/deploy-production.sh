@@ -230,22 +230,22 @@ if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 || "$WEB_MIGRATION_REQUIRED" == 1 ]];
   set +a
   target_fingerprint() {
     local target_url="$1" diagnostic_script="$2"
-    TARGET_URL="$target_url" node --input-type=module -e '
-      const { parseWebTargetUrl } = await import(process.argv[1])
+    DIAGNOSTIC_SCRIPT="$diagnostic_script" TARGET_URL="$target_url" node --input-type=module -e '
+      const { parseWebTargetUrl } = await import(process.env.DIAGNOSTIC_SCRIPT)
       const target = parseWebTargetUrl(process.env.TARGET_URL)
       if (target === null) process.exit(1)
       process.stdout.write(target.targetFingerprint)
-    ' "$diagnostic_script"
+    '
   }
 
   database_name() {
     local target_url="$1" diagnostic_script="$2"
-    TARGET_URL="$target_url" node --input-type=module -e '
-      const { parseWebTargetUrl } = await import(process.argv[1])
+    DIAGNOSTIC_SCRIPT="$diagnostic_script" TARGET_URL="$target_url" node --input-type=module -e '
+      const { parseWebTargetUrl } = await import(process.env.DIAGNOSTIC_SCRIPT)
       const target = parseWebTargetUrl(process.env.TARGET_URL)
       if (target === null) process.exit(1)
       process.stdout.write(target.databaseName)
-    ' "$diagnostic_script"
+    '
   }
 
   verify_web_migration_state() {

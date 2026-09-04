@@ -533,3 +533,11 @@ test('both migration paths finish before systemctl stop', () => {
   assert.ok(calls.indexOf('db:deploy:web') < stop)
   assert.ok(calls.indexOf('migrate diff') < stop)
 })
+
+test('the deployer never passes the web diagnostic module as a positional argument', () => {
+  // diagnose-web-runtime.mjs 在 process.argv[1] 解析到自身时会执行 main()，
+  // 把整份 JSON 报告打进 stdout。指纹比较捕获的正是 stdout，被污染后
+  // 与运行时指纹永不相等，生产部署因此必然停在 stage=backup。
+  const deployer = readFileSync(new URL('./deploy-production.sh', import.meta.url), 'utf8')
+  assert.doesNotMatch(deployer, /await import\(process\.argv\[1\]\)/u)
+})
