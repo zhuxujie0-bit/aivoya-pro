@@ -4,6 +4,7 @@ import test from 'node:test'
 
 import {
   collectWebRuntimeDiagnosis,
+  CURRENT_RELEASE_PATH,
   diagnoseWebDatabaseWithClient,
   parseWebTargetUrl,
   WebRuntimeDiagnosisError,
@@ -60,10 +61,12 @@ function makeActiveRuntime(overrides = {}) {
       return value
     },
     realpathSyncImpl(path) {
-      if (path === '/proc/4242/cwd' || path === '/opt/aivoya/current') return '/opt/aivoya/current'
+      if (path === '/proc/4242/cwd') return `${CURRENT_RELEASE_PATH}/apps/web`
+      if (path === CURRENT_RELEASE_PATH) return CURRENT_RELEASE_PATH
       throw new Error(`unexpected realpath: ${path}`)
     },
-    readdirSyncImpl() {
+    readdirSyncImpl(path) {
+      assert.equal(path, `${CURRENT_RELEASE_PATH}/apps/web/prisma/migrations`)
       return [
         { name: '20260824200000_postgresql_baseline', isDirectory: () => true },
         { name: '20260904000000_pending_fixture', isDirectory: () => true },
@@ -187,6 +190,7 @@ test('successful read-only diagnosis reports non-zero pending and failed migrati
   assert.deepEqual(diagnosis, {
     serviceActive: true,
     releaseCommit: RELEASE_COMMIT,
+    processCwdMatchesCurrentRelease: true,
     targetFingerprint: `host-sha256:${createHash('sha256').update('web-db.invalid').digest('hex')};port=5433;database=web_fixture`,
     databaseName: 'web_fixture',
     runtimeRole: 'web_runtime',
@@ -197,6 +201,84 @@ test('successful read-only diagnosis reports non-zero pending and failed migrati
   })
   const serialized = JSON.stringify(diagnosis)
   assert.doesNotMatch(serialized, /web-db\.invalid|opaque-password|runtime_user|sslmode|OTHER_SECRET/u)
+})
+
+test('current release marker succeeds when Web cwd is a child directory', async () => {
+  const diagnosis = await collectWebRuntimeDiagnosis(makeActiveRuntime())
+  assert.equal(diagnosis.releaseCommit, RELEASE_COMMIT)
+  assert.equal(diagnosis.processCwdMatchesCurrentRelease, true)
+})
+
+test('current release marker succeeds when Web cwd is another release', async () => {
+  const diagnosis = await collectWebRuntimeDiagnosis(makeActiveRuntime({
+    realpathSyncImpl(path) {
+      if (path === '/proc/4242/cwd') return '/opt/aivoya/releases/other/apps/web'
+      if (path === CURRENT_RELEASE_PATH) return CURRENT_RELEASE_PATH
+      throw new Error(`unexpected realpath: ${path}`)
+    },
+  }))
+  assert.equal(diagnosis.releaseCommit, RELEASE_COMMIT)
+  assert.equal(diagnosis.processCwdMatchesCurrentRelease, false)
+})
+
+test('missing current release marker fails closed', async () => {
+  await assert.rejects(
+    collectWebRuntimeDiagnosis(makeActiveRuntime({
+      readFileSyncImpl(path) {
+        if (path === '/proc/4242/environ') return Buffer.from(`DATABASE_URL=${DATABASE_URL}\0`)
+        throw new Error('marker missing')
+      },
+    })),
+    (error) => {
+      expectDiagnosticError(error, 'RELEASE_MARKER_INVALID')
+      return true
+    },
+  )
+})
+
+test('malformed current release marker fails closed', async () => {
+  await assert.rejects(
+    collectWebRuntimeDiagnosis(makeActiveRuntime({
+      readFileSyncImpl(path) {
+        if (path === '/proc/4242/environ') return Buffer.from(`DATABASE_URL=${DATABASE_URL}\0`)
+        return 'not-a-commit\n'
+      },
+    })),
+    (error) => {
+      expectDiagnosticError(error, 'RELEASE_MARKER_INVALID')
+      return true
+    },
+  )
+})
+
+test('unresolvable current release fails closed', async () => {
+  await assert.rejects(
+    collectWebRuntimeDiagnosis(makeActiveRuntime({
+      realpathSyncImpl(path) {
+        if (path === CURRENT_RELEASE_PATH) throw new Error('current release unavailable')
+        if (path === '/proc/4242/cwd') return `${CURRENT_RELEASE_PATH}/apps/web`
+        throw new Error(`unexpected realpath: ${path}`)
+      },
+    })),
+    (error) => {
+      expectDiagnosticError(error, 'RELEASE_MARKER_INVALID')
+      return true
+    },
+  )
+})
+
+test('expected Web migrations are read from the current release', async () => {
+  const migrationPaths = []
+  const diagnosis = await collectWebRuntimeDiagnosis(makeActiveRuntime({
+    readdirSyncImpl(path) {
+      migrationPaths.push(path)
+      return [
+        { name: '20260824200000_postgresql_baseline', isDirectory: () => true },
+      ]
+    },
+  }))
+  assert.equal(diagnosis.processCwdMatchesCurrentRelease, true)
+  assert.deepEqual(migrationPaths, [`${CURRENT_RELEASE_PATH}/apps/web/prisma/migrations`])
 })
 
 test('database connection failure is a safe diagnostic failure', async () => {

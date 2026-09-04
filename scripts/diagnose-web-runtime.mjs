@@ -3,8 +3,9 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 
+// Keep aligned with diagnose-worker-runtime.mjs: both diagnose the deployed current release.
 export const CURRENT_RELEASE_PATH = '/opt/aivoya/current'
 export const WEB_SYSTEMD_UNIT = 'aivoya-web-runtime.service'
 export const WEB_BASELINE_TABLE = 'SearchJob'
@@ -158,6 +159,11 @@ function readExpectedWebMigrations(readdirSyncImpl, releasePath) {
   }
 }
 
+function isPathWithinRelease(releasePath, candidatePath) {
+  const relativePath = relative(releasePath, candidatePath)
+  return relativePath === '' || (!relativePath.startsWith('..') && !isAbsolute(relativePath))
+}
+
 function defaultClientFactory(connectionString) {
   const requireFromRelease = createRequire(join(CURRENT_RELEASE_PATH, 'package.json'))
   const { Client } = requireFromRelease('pg')
@@ -275,14 +281,21 @@ export async function collectWebRuntimeDiagnosis({
     fail('DATABASE_URL_INVALID')
   }
 
-  let releasePath
+  let currentReleasePath
   try {
-    releasePath = realpathSyncImpl(`/proc/${pid}/cwd`)
+    currentReleasePath = realpathSyncImpl(CURRENT_RELEASE_PATH)
   } catch {
     fail('RELEASE_MARKER_INVALID')
   }
-  const releaseCommit = readStrictReleaseCommit(readFileSyncImpl, releasePath)
-  const expectedMigrations = readExpectedWebMigrations(readdirSyncImpl, releasePath)
+  const releaseCommit = readStrictReleaseCommit(readFileSyncImpl, currentReleasePath)
+  const expectedMigrations = readExpectedWebMigrations(readdirSyncImpl, currentReleasePath)
+
+  let processCwd = null
+  try {
+    processCwd = realpathSyncImpl(`/proc/${pid}/cwd`)
+  } catch {
+    // The process may exit while being diagnosed; cwd identity is informational.
+  }
 
   let client
   try {
@@ -290,12 +303,17 @@ export async function collectWebRuntimeDiagnosis({
   } catch {
     fail('DATABASE_UNAVAILABLE')
   }
-  return diagnoseWebDatabaseWithClient(client, {
+  const diagnosis = await diagnoseWebDatabaseWithClient(client, {
     databaseUrl,
     target,
     releaseCommit,
     expectedMigrations,
   })
+  return {
+    ...diagnosis,
+    processCwdMatchesCurrentRelease: processCwd !== null
+      && isPathWithinRelease(currentReleasePath, processCwd),
+  }
 }
 
 export async function main() {
