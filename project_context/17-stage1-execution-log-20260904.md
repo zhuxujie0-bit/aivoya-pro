@@ -259,3 +259,90 @@ Luna 初版从**旧 release** 取诊断脚本：
 
 另：本工作树的 Prisma client 曾陈旧（缺 B2 迁移新增的 `userLeadRelation`、`squareStatus`），
 导致首次 typecheck 报 20+ 个 TS2339。执行 `db:generate` 后 PASS。这是既有的已知干扰项，不是代码缺陷。
+
+## T1-b release marker 路径修正 — 已完成 `cf02ca64`
+
+首次生产诊断（run 33834767700）SSH、上传、`sudo -n node` 全部成功，但返回
+`{"errorCode":"RELEASE_MARKER_INVALID"}`。
+
+根因：脚本从 **Web 进程 cwd** 找 `.release-commit`，而 marker 写在 **release 根目录**
+（`scripts/deploy-prebuilt.sh:144` 写入 `$BACKEND_RELEASE/.release-commit`），
+`aivoya-web-runtime.service` 跑的是 `vite preview`，cwd 是 `apps/web` 子目录。
+
+修正为从 `CURRENT_RELEASE_PATH = '/opt/aivoya/current'` 读取（与已在生产稳定工作的
+`diagnose-worker-runtime.mjs` 同一口径）；cwd 校验降级为诊断字段
+`processCwdMatchesCurrentRelease`，判定改为"位于该 release 之内"而非"等于 release 根"。
+新增 6 条测试。主控复跑：诊断脚本 13/13，`test:deploy` **117/117**。
+
+---
+
+# ⛔ 阶段一停止点：生产 Web 与 canonical 共用同一个数据库
+
+第二次生产诊断成功（GitHub run 33835606741，只读，`deploy` job 正确 skipped）。
+真实返回：
+
+```json
+{
+  "serviceActive": true,
+  "releaseCommit": "d845e5680cf4aede38ca0c5149f68f3fd60e7282",
+  "targetFingerprint": "host-sha256:12ca17b4…4071a0;port=5432;database=aivoya",
+  "databaseName": "aivoya",
+  "runtimeRole": "aivoya_app",
+  "webBaselinePresent": true,
+  "lastAppliedMigration": "20260903164800_agent_run_read_functions",
+  "pendingMigrationCount": 0,
+  "failedMigrationCount": 0,
+  "processCwdMatchesCurrentRelease": true
+}
+```
+
+## 事实
+
+1. 生产 Web 进程连的是 **`aivoya`**，即 canonical 数据库本身，**不是**独立的 `aivoya_web`。
+2. `webBaselinePresent: true` —— Web 的基线表确实建在这个共享库里。
+3. `lastAppliedMigration` 是 `20260903164800_agent_run_read_functions`，这是 **canonical** 的迁移名。
+   说明两套 schema 的迁移记录写在**同一张 `_prisma_migrations` 表**里。
+4. `pendingMigrationCount: 0` —— 当前 release（main@d845e568）的 4 条 Web 迁移
+   （`20260824200000_postgresql_baseline`、`20260831000000_workspace_member_user_id`、
+   `20260901000000_campaign_created_by_user_id`、`20260901010000_content_asset_folders`）
+   全部已应用在这个共享库上。生产一直就是这么跑的。
+
+## 与本地的结构性差异
+
+| 环境 | canonical | Web legacy |
+|---|---|---|
+| 本地 | `aivoya` | **`aivoya_web`**（独立库） |
+| 生产 | `aivoya` | **`aivoya`**（同一个库） |
+
+`scripts/dev-local.sh:6` 与 `scripts/dev-local-6970.sh:4` 都明确假设 Web 用独立的 `aivoya_web`。
+这个假设对本地成立，对生产**不成立**。
+
+此外这也重新定性了 `AIVOYA-STATUS-20260903-LOCAL-CANONICAL-WEB-MIGRATION-POLLUTION-001`
+所记的"本地 canonical 库被误写入三条 Web migration"：那在本地属于污染，但在生产恰恰是**既有正常形态**。
+
+## 为什么必须停
+
+本停止点同时命中三处已写明的边界：
+
+1. 阶段目标（`.goal.md`，lane `release`）的退出条件之一：
+   「Web 与 canonical 被发现指向同一个数据库，或 runtime 与 migrator 目标不一致」。
+2. 计划 §1.5 的 H2 门禁要求"Web 目标与 canonical database **不同**"。
+3. 计划 §7.2 立即停止条件："Web 与 canonical 目标相同"。
+
+而 T3 已按该假设实现了硬校验：
+
+```bash
+[[ "$WEB_DIRECT_FINGERPRINT" != "$CANONICAL_FINGERPRINT" ]] \
+  || fail 'Web and canonical database targets must differ'
+```
+
+**按当前候选直接部署，会在迁移前 fail closed 中止**（安全，不会损坏数据，但发布走不通）。
+
+## 待裁决
+
+三条 Web 迁移（`20260903173000_unibox_actions`、`20260903180000_company_trade_snapshot`、
+`20260903210000_lead_square_relations`）需要应用到生产，但应用到**哪个库、用什么合同**取决于架构裁决。
+选项与风险留待铭哥决定，本阶段在此暂停，不擅自放宽校验、不擅自迁移数据。
+
+已完成且可保留的成果：T0、T1、T1-b、T2、T3（实现与测试）、T4、T5 梯度证据，候选 `cf02ca64` 已推送 integration，
+`main` 与生产均未改动。
