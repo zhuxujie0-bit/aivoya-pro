@@ -112,6 +112,7 @@ test('validation completes before the exact commit is uploaded and deployed', ()
     'npm --prefix website ci --include=dev',
     'npm --prefix website run build',
     'npm run test:deploy',
+    'node scripts/strip-desktop-deps.mjs',
   ])
   const required = [
     'npm --prefix website run build',
@@ -249,6 +250,16 @@ test('remote deployment uses a clean fixed-path environment and cannot activate 
 test('the desktop client never reaches the production server', () => {
   const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
   assert.match(deployment.run, /--exclude='\.\/apps\/desktop'/u)
+
+  // 排除源码目录并不排除依赖：npm workspaces 把 apps/desktop 的依赖提升到根
+  // node_modules，electron/playwright 等会照样随产物上传。发布前必须显式剥离。
+  const strip = deploy.steps.find((step) => step.run?.includes('strip-desktop-deps.mjs'))
+  assert.ok(strip, 'desktop-only dependencies must be stripped from the release payload')
+  const order = deploy.steps.map((step) => step.name)
+  assert.ok(
+    order.indexOf(strip.name) < order.indexOf('Deploy exact commit'),
+    'dependency stripping must run before the archive is built',
+  )
 
   // The desktop app is distributed as signed mac/windows installers by
   // desktop-release.yml. It must stay out of the root build fanout so an
