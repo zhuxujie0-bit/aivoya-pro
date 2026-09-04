@@ -317,3 +317,38 @@ Sol×2（弹窗域四件、数字人链路）+ Luna×2（缩略图/埋点、工�
 
 - 自建托管邮箱作为独立基础设施工作包实施，优先验证独立 IP、独立邮件子域名和主流收件方送达率，再接入 Aivoya tenant/user。
 - 完整 CRM、canonical Lead 收敛、邮箱自动化、数字人效果优化、工厂巡礼、历史密钥/密码轮换及既有 lint/test 债按已确认边界继续留在后续池。
+
+## 2026-09-04 三阶段任务编排（只规划，未实施）
+
+按“尽快测试，不以自建 SMTP 为部署前提”的裁决，后续工作拆成三个连续阶段，各自成文：
+
+| 阶段 | 文件 | 目标 | 状态 |
+|---|---|---|---|
+| 一 | `project_context/14-demo-release-plan-20260904.md` | 演示版安全发布与线上验收，四处 SHA 对齐 | 本次唯一当前目标，尚未实施 |
+| 二 | `project_context/15-managed-mail-hosting-plan-20260904.md` | 自建托管邮箱基础能力（Stalwart 为候选，非既定方案） | 待阶段一验收后启动 |
+| 三 | `project_context/16-long-term-convergence-plan-20260904.md` | canonical Lead 收敛、完整 CRM、邮箱自动化与技术债 | 拆成四条独立 lane，待阶段二结论 |
+
+### 编排要点
+
+- 阶段一有两个发布阻断：Web legacy 迁移未进入部署链；SMTP/IMAP 认证失败未状态化，设置页可能误显示“已连接”。两者修复后才可合 main。
+- 正式统一只能通过 integration 合入 `main` 产生的 merge commit `R`；直接部署 integration 会被下一次 main push 覆盖。
+- 阶段二的 Stalwart 必须先在隔离实验室通过 submission、IMAP、queue 事件、DSN 重放、open-relay 拒绝、备份恢复和一次升级回退，才允许投产；失败则转 Postfix+Dovecot+Rspamd 评估。
+- 阶段三禁止大爆炸迁移：两库之间没有分布式事务，只能用 durable outbox + 幂等 projector 影子双写，再按租户 flag 灰度；本阶段不物理删除 legacy 表。
+- 阶段三存在一个未裁决的产品冲突：CSV 导入的 Lead 默认可见性，旧设计要求 `HIDDEN`，当前 B2 实现写 `LISTED`。需铭哥裁决后才能开始 canonical Lead 扩展。
+
+### 已排除的路线（不重走）
+
+1. 先自建 SMTP 再发布。
+2. 用 workflow_dispatch 直接部署 integration 当作版本统一。
+3. 只迁 canonical 数据库、不管 Web legacy 迁移。
+4. 邮箱授权失败就暂停整个版本发布。
+5. 一次性完成 canonical 收敛、CRM 与邮箱自动化。
+6. 继续按 13 号作战计划或 `~/.claude/plans/eager-seeking-feigenbaum.md` 执行（均为历史阶段产物，不构成当前授权）。
+
+### 目标状态记录
+
+mission / daily / stage 已写入本工作树的 `.goal.md` 与 `.goal-log.jsonl`（lane=`release`）。这两个文件被 `.git/info/exclude` 排除，**只存在于本机**，不随仓库分发；跨机器或重装后需按本节重建。
+
+### 工作树遗留
+
+`apps/web/src/components/pages/content/ProductFolders 2.tsx` 与 `ProductFolders.test 2.tsx` 是未跟踪副本。实测：test 副本与正式文件内容完全一致（同 SHA-256），组件副本与正式文件不同。来源待确认，任何 Agent 不得提交或删除；release 验收使用另建的干净 worktree。
