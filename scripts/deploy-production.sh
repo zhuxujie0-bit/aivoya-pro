@@ -370,11 +370,20 @@ if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 || "$WEB_MIGRATION_REQUIRED" == 1 ]];
       if [[ "$TEST_MODE" == 1 ]]; then
         pg_dump --format=custom --file="$BACKUP_DIR/web-database.dump" "$WEB_DATABASE_DIRECT_URL"
       else
-        # 与 canonical 备份一致，只传库名走 peer 认证：连接串里的迁移角色没有
-        # 表级 SELECT，用它 pg_dump 会在第一张无权限的表上失败。
-        WEB_DATABASE_NAME="$(database_name "$WEB_DATABASE_DIRECT_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs")" \
-          || fail 'invalid Web database name'
-        sudo -u postgres -- pg_dump --format=custom --dbname="$WEB_DATABASE_NAME" >"$BACKUP_DIR/web-database.dump"
+        # 备份必须读到每一张表，而迁移角色只对其中一部分有 SELECT。改用 bootstrap
+        # 凭据，它是这套角色里唯一具备全库读取权限的登录角色。
+        WEB_BACKUP_URL="${WEB_DATABASE_BOOTSTRAP_URL:-}"
+        if [[ -z "$WEB_BACKUP_URL" && "$WEB_SHARES_CANONICAL_DATABASE" == 1 ]]; then
+          WEB_BACKUP_URL="${DATABASE_BOOTSTRAP_URL:-}"
+        fi
+        [[ -n "$WEB_BACKUP_URL" ]] \
+          || fail 'Web database backup credentials are unavailable; set WEB_DATABASE_BOOTSTRAP_URL'
+        # 凭据可能指向另一个库，备份错库比不备份更危险，所以按指纹核对。
+        WEB_BACKUP_FINGERPRINT="$(target_fingerprint "$WEB_BACKUP_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs")" \
+          || fail 'invalid Web database backup URL'
+        [[ "$WEB_BACKUP_FINGERPRINT" == "$WEB_DIRECT_FINGERPRINT" ]] \
+          || fail 'Web database backup credentials target a different database'
+        sudo -u postgres -- pg_dump --format=custom --dbname="$WEB_BACKUP_URL" >"$BACKUP_DIR/web-database.dump"
       fi
       pg_restore --list "$BACKUP_DIR/web-database.dump" >/dev/null \
         || fail 'Web database backup verification failed'

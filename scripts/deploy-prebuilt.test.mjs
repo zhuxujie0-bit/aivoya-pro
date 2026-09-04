@@ -709,14 +709,14 @@ test('the deployer never passes the web diagnostic module as a positional argume
   assert.doesNotMatch(deployer, /await import\(process\.argv\[1\]\)/u)
 })
 
-test('the deployer backs up databases by name rather than by connection string', () => {
-  // 传完整连接串会让 pg_dump 以串里的迁移角色连接，而该角色没有表级 SELECT，
-  // 备份会在第一张无权限的表上失败。只传库名则走 peer 认证的 postgres 超级用户。
+test('database backups never authenticate as the migrator role', () => {
+  // 迁移角色只对部分表有 SELECT（生产上 165 张里 117 张），用它 pg_dump 会在
+  // 第一张读不到的表上中止。canonical 走库名下的 peer 认证，web 走 bootstrap 凭据。
   const deployer = readFileSync(new URL('./deploy-prebuilt.sh', import.meta.url), 'utf8')
-  // pg_dumpall --roles-only 不接受库名，只看单库转储。
-  const productionDumps = deployer.match(/sudo -u postgres -- pg_dump --format=custom[^\n]*/gu) ?? []
-  assert.notEqual(productionDumps.length, 0)
-  for (const dump of productionDumps) {
-    assert.match(dump, /--dbname="\$[A-Z_]*DATABASE_NAME"/u)
+  const dumps = deployer.match(/sudo -u postgres -- pg_dump --format=custom[^\n]*/gu) ?? []
+  assert.notEqual(dumps.length, 0)
+  for (const dump of dumps) {
+    assert.doesNotMatch(dump, /DATABASE_DIRECT_URL/u)
+    assert.match(dump, /--dbname="\$(?:[A-Z_]*DATABASE_NAME|WEB_BACKUP_URL)"/u)
   }
 })
