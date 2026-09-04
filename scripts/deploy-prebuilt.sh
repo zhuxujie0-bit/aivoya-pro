@@ -67,11 +67,26 @@ atomic_link() {
 }
 
 prune_releases() {
-  local root="$1" keep="$2" current dir
+  local root="$1" keep="$2" current dir resolved retained
   [[ -d "$root/releases" ]] || return 0
   current="$(realpath "$root/current" 2>/dev/null)" || return 0
-  for dir in $(ls -1dt "$root"/releases/*/ 2>/dev/null | tail -n +$((keep + 1))); do
-    [[ "$(realpath "$dir")" == "$current" ]] && continue
+
+  # 先把当前版本排除在候选之外，再按新旧保留 keep-1 个。这样默认的 keep=1
+  # 完全不依赖排序：两个 release 在同一秒创建时 mtime 相同，`ls -t` 的顺序不确定，
+  # 曾导致旧版本被误判为最新而一个都删不掉。
+  local -a candidates=()
+  for dir in $(ls -1dt "$root"/releases/*/ 2>/dev/null); do
+    resolved="$(realpath "$dir" 2>/dev/null)" || continue
+    [[ "$resolved" == "$current" ]] && continue
+    candidates+=("$dir")
+  done
+
+  retained=0
+  for dir in "${candidates[@]}"; do
+    if (( retained < keep - 1 )); then
+      retained=$((retained + 1))
+      continue
+    fi
     rm -rf -- "$dir"
   done
 }
