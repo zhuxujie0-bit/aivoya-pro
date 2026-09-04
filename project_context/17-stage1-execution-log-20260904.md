@@ -171,3 +171,91 @@ Test Files  1 failed (1)
 派单写死 8 条实现合同与 11 个必须覆盖的测试场景，其中三条是安全底线：
 迁移失败不切版本、Web 与 canonical 同库必须 fail closed、
 迁移后健康检查失败只回滚 symlink 而绝不自动执行 `rollback.sql` 或恢复数据库。
+
+## T3 部署脚本双库备份与迁移 — 已完成 `d2f014f1`
+
+修改 `scripts/deploy-prebuilt.sh`、`scripts/deploy-production.sh` 及两者的合同测试。
+
+### 主控复核发现并已修正的缺陷：首次部署死锁
+
+Luna 初版从**旧 release** 取诊断脚本：
+
+```bash
+[[ -f "$OLD_BACKEND/scripts/diagnose-web-runtime.mjs" ]] || fail 'Web runtime diagnostic is unavailable'
+```
+
+但该脚本是 T1 本次新增的。实测 `git cat-file -e personal/main:scripts/diagnose-web-runtime.mjs` 确认
+当前生产 `main@d845e568` **不存在**此文件，而本次发布恰好 `WEB_MIGRATION_REQUIRED=1`。
+结果是首次部署必然命中 fail closed 并中止——安全，但这条路径永远走不通，等于把发布锁死。
+
+修正为取自新 release `$BACKEND_RELEASE`。该脚本读的是**运行中进程**的 `/proc/<pid>/environ`，
+不依赖自身所在 release 的状态，因此放在新 release 语义正确，且用的是本次被测过的那一份。
+两套部署脚本各新增一条测试钉住该场景：
+`web migration works when the previous release predates the diagnostic script`
+（fixture 显式断言旧 release 目录中不存在该脚本）。
+
+### 三条安全底线（主控逐条 grep 复核）
+
+| 底线 | 复核结果 |
+|---|---|
+| 健康失败绝不自动执行 `rollback.sql` 或恢复数据库 | 脚本中无任何自动恢复调用 |
+| Web 与 canonical 指向同库必须 fail closed | `[[ "$WEB_DIRECT_FINGERPRINT" != "$CANONICAL_FINGERPRINT" ]] \|\| fail` |
+| 日志不得输出连接串 | 仅输出 `canonicalMigration/webMigration/stage/sha` |
+
+执行顺序确认：所有校验、备份、canonical 迁移与 Web 迁移**均在 `systemctl stop` 之前**完成，
+由测试 `both migration paths finish before systemctl stop` 钉住。
+
+主控独立复跑 `test:deploy`：**111/111**（基线 87/87，净增 24 条）。
+
+## T5 单一候选与测试梯度 — 已完成
+
+候选 SHA：`93506a476a6cf78c170c36289c8c8f5e736d8f1d`
+
+合成方式（两个 merge commit，保留各自谱系）：
+
+```text
+93506a47  merge: stage-1 dual-database deployment contract (T1-T3)
+7c874055  merge: stage-1 mailbox authentication degradation (T4)
+```
+
+### 梯度结果
+
+| 梯度 | 结果 |
+|---|---|
+| G0 静态与边界 | 工作树干净；`diff --check` 无问题；`verify:runtime`、`verify:web`、`verify:memory-boundary`、`db:validate` 全部 PASS |
+| G1 发布合同与构建 | `test:deploy` 111/111；`typecheck` PASS；`build` PASS；`verify:phase-one:production` PASS；website build PASS |
+| G2 Winston B/D 与邮箱聚焦回归 | 见下方对照 |
+| G3 隔离 PG16 迁移演练 | **未执行**，需生产 Web 库脱敏副本，等 T1 生产诊断后进行 |
+| G4 全仓回归 | 见下方对照 |
+
+### 与基线 `86eec387` 的逐项 delta
+
+| 项目 | 基线 | 候选 | 结论 |
+|---|---|---|---|
+| `test:deploy` | 87/87 | 111/111 | 净增 24 条，零失败 |
+| node --test 全仓 | 293 tests / 292 pass / 1 fail | 325 tests / 324 pass / 1 fail | 净增 32 条，同一个预存在失败 |
+| G2 vitest 失败文件 | 36 | 33 | **零新增**，修复 3 条 |
+| web lint | 17 errors / 8 warnings | 14 errors / 8 warnings | 减少 3 个错误 |
+| worker lint | 4 errors | 4 errors | 持平 |
+
+`comm -23` 对比失败集合确认：**候选独有的失败为空**，即零新增回归。
+候选修复的三条基线失败为 `inbound-email-prisma-repository.test.ts` 整体
+与 `inbound-email-sync.test.ts` 的两条。
+
+### 预存在失败（非候选引入，本阶段不修）
+
+`scripts/verify-phase-one-security.test.mjs` 的
+`current repository security smoke and exact package script` 抛 `SECURITY_BINARY_FILE`。
+在基线 `86eec387` 上复跑同样失败（91 tests / 90 pass / 1 fail），确认预存在。归入技术债。
+
+### 两个本机环境问题（非代码缺陷，已排除）
+
+1. `npm run build` 在 `apps/web` 的 `prebuild: prisma generate` 处失败，报
+   `PrismaConfigEnvError: Cannot resolve environment variable: DATABASE_URL`。
+   `prebuild` 是基线既有、T2 未改动；注入 `DATABASE_URL` 后 build PASS。CI 与生产均提供该变量。
+2. `npm --prefix website run build` 报 gsap / react-router-dom 模块缺失。
+   实为 `website/node_modules` 未安装依赖；`npm --prefix website install` 后 build PASS。
+   候选未触碰 `website/` 下任何文件。
+
+另：本工作树的 Prisma client 曾陈旧（缺 B2 迁移新增的 `userLeadRelation`、`squareStatus`），
+导致首次 typecheck 报 20+ 个 TS2339。执行 `db:generate` 后 PASS。这是既有的已知干扰项，不是代码缺陷。
