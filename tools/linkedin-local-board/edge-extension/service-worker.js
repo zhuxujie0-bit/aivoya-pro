@@ -43,10 +43,12 @@ const MAX_RECENT = 20;
 /* ---- 导航容错：真实文档导航会销毁 content script ---- */
 /** 等 OPEN_PROFILE / GO_BACK 响应的上限；超时不算失败，靠 DETECT_PAGE 判落点。 */
 const NAVIGATION_TIMEOUT_MS = 9_000;
+const STEP_PORT_TIMEOUT_MS = 90_000;
 const SETTLE_ATTEMPTS = 4;
 const SETTLE_RETRY_MS = 700;
 /** 导航后重新注入的内容脚本清单，顺序与 manifest 一致。 */
 const COLLECTOR_FILES = ['content-auth.js', 'collector-content.js', 'linkedin-content.js', 'panel.bundle.js'];
+const PORT_STEPS = new Set(['READ_PROFILE', 'READ_RESULT_CARDS', 'OPEN_PROFILE', 'NEXT_RESULTS_PAGE']);
 
 /** 软节流信号：页面变慢、锚点读不到，账号可能已被标记但还没被限制。 */
 const SOFT_THROTTLE_REASONS = new Set(['NAVIGATION_TIMEOUT', 'ANCHOR_NOT_FOUND']);
@@ -68,6 +70,7 @@ const BLOCKED_LABELS = {
   ANCHOR_NOT_FOUND: '页面结构没找到锚点，需要你确认页面',
   ANCHOR_NOT_UNIQUE: '页面锚点不唯一，需要你确认页面',
   NAVIGATION_TIMEOUT: '页面跳转超时，需要你确认页面',
+  CONTENT_BRIDGE_UNAVAILABLE: '页面执行层连接已断开，请确认页面',
   PAGE_TYPE_MISMATCH: '当前页面不是可采集的页面，请打开搜索结果页或某个人的资料页',
   RATE_LIMITED: 'LinkedIn 提示访问过于频繁，请稍后再试',
   RATE_LIMIT_SUSPECTED: THROTTLE_NOTICE,
@@ -303,11 +306,79 @@ function normalizeResponse(response, step) {
   };
 }
 
+let stepPortSequence = 0;
+
+async function activateCollectionTab(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const activated = await chrome.tabs.update(tabId, { active: true }).catch(() => null);
+  const windowId = tab?.windowId ?? activated?.windowId;
+  if (typeof windowId === 'number') {
+    try { await chrome.windows?.update?.(windowId, { focused: true }); } catch { /* 窗口聚焦失败不阻断采集 */ }
+  }
+  await trace('COLLECT_TAB_ACTIVATED', { tabId, ...(typeof windowId === 'number' ? { windowId } : {}) });
+}
+
+function contentBridgeUnavailable(step, note = '页面执行层连接已断开') {
+  return {
+    ok: false,
+    step,
+    status: 'BLOCKED',
+    blockedReason: 'CONTENT_BRIDGE_UNAVAILABLE',
+    pageType: null,
+    currentUrl: null,
+    data: {},
+    note,
+  };
+}
+
+/** 长步骤用 Port 保持消息通道存活；心跳只作保活/进度信号，不是步骤响应。 */
+async function execStepViaPort(tabId, step, input = {}, { timeoutMs = STEP_PORT_TIMEOUT_MS } = {}) {
+  const stepId = `${step}-${++stepPortSequence}`;
+  await activateCollectionTab(tabId);
+  let port;
+  try {
+    port = chrome.tabs.connect(tabId, { name: 'aivoya-step' });
+  } catch {
+    return contentBridgeUnavailable(step, '无法建立页面执行层端口');
+  }
+  if (!port?.onMessage?.addListener || !port?.onDisconnect?.addListener || typeof port.postMessage !== 'function') {
+    return contentBridgeUnavailable(step, '页面执行层端口接口不可用');
+  }
+  await trace('STEP_PORT_OPENED', { tabId, step });
+  return new Promise((resolve) => {
+    let settled = false;
+    let responseReceived = false;
+    const timer = setTimeout(() => finish(contentBridgeUnavailable(step, '页面执行层端口超时')), timeoutMs);
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { port.disconnect?.(); } catch { /* 端口已经断开 */ }
+      resolve(result);
+    };
+    port.onMessage.addListener((message) => {
+      if (!message || message.stepId !== stepId || message.heartbeat === true || !Object.hasOwn(message, 'response')) return;
+      responseReceived = true;
+      finish(normalizeResponse(message.response, step));
+    });
+    port.onDisconnect.addListener(() => {
+      void trace('STEP_PORT_DISCONNECTED', { tabId, step, reason: responseReceived ? 'COMPLETED' : 'UNAVAILABLE' });
+      if (!responseReceived) finish(contentBridgeUnavailable(step));
+    });
+    try {
+      port.postMessage({ stepId, step, input });
+    } catch {
+      finish(contentBridgeUnavailable(step, '页面执行层端口发送失败'));
+    }
+  });
+}
+
 /**
  * 调用页面执行层。页面层尚未实现某个 step（例如 NEXT_RESULTS_PAGE / GO_BACK）时，
  * 会返回未知形状或直接抛错，这里统一降级成 NO_MORE，绝不让调度崩掉。
  */
 async function execStep(tabId, step, input = {}) {
+  if (PORT_STEPS.has(step)) return execStepViaPort(tabId, step, input);
   try {
     const response = await chrome.tabs.sendMessage(tabId, { type: 'AIVOYA_EXEC_STEP', step, input });
     return normalizeResponse(response, step);
@@ -324,11 +395,17 @@ async function execStep(tabId, step, input = {}) {
  * 统一由随后的 DETECT_PAGE 确认真实落点。这是唯一可靠的判断方式。
  */
 async function navigateStep(tabId, step, input = {}) {
-  await Promise.race([
-    chrome.tabs.sendMessage(tabId, { type: 'AIVOYA_EXEC_STEP', step, input }).catch(() => undefined),
-    // 唯一允许的等待：导航结果的上限守卫，不是节奏停顿。
-    new Promise((resolve) => { setTimeout(resolve, NAVIGATION_TIMEOUT_MS); }),
-  ]);
+  if (PORT_STEPS.has(step)) {
+    await execStepViaPort(tabId, step, input);
+  } else {
+    await Promise.race([
+      chrome.tabs.sendMessage(tabId, { type: 'AIVOYA_EXEC_STEP', step, input }).catch(() => undefined),
+      // 唯一允许的等待：导航结果的上限守卫，不是节奏停顿。
+      new Promise((resolve) => { setTimeout(resolve, NAVIGATION_TIMEOUT_MS); }),
+    ]);
+  }
+  // 沿用原有导航型语义：无论页面执行层响应、超时还是断开，都交给 settle()
+  // 确认真实落点，避免把导航过程中的通道变化误当成业务失败。
   return settle(tabId);
 }
 
@@ -961,6 +1038,7 @@ async function handleActionClick(tab) {
 
 globalThis.AivoyaScheduler = {
   runLoop, handleTaskMessage, projectState, readTask, writeTask, readRecords, saveRecord, emptyTask, readQuota, localDateKey, settle,
+  execStep, execStepViaPort, navigateStep, activateCollectionTab,
   MAX_TASK_TARGET, DAILY_PROFILE_QUOTA, SOFT_THROTTLE_STREAK,
   resolveLinkedInTabId, sanitizeKeyword, buildSearchUrl, navigateToSearchThenRun,
   openOrFocusPopupWindow, handleActionClick, readPopupWindowSize, rememberPopupWindowSize,
@@ -968,7 +1046,7 @@ globalThis.AivoyaScheduler = {
   handlePanelPopout, handlePanelRetract, retractToPage,
   POPUP_WINDOW_ID_KEY, POPUP_WINDOW_SIZE_KEY, DEFAULT_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT,
   POPUP_DOCK_RIGHT_MARGIN_PX, POPUP_DOCK_TOP_OFFSET_PX,
-  PANEL_VISIBLE_KEY, PANEL_HOST_KEY, SEARCH_URL_PREFIX, MAX_KEYWORD_LENGTH,
+  PANEL_VISIBLE_KEY, PANEL_HOST_KEY, SEARCH_URL_PREFIX, MAX_KEYWORD_LENGTH, STEP_PORT_TIMEOUT_MS,
 };
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -1086,7 +1164,7 @@ let traceChain = Promise.resolve();
 
 function trace(stage, details = {}) {
   const allowed = {};
-  for (const key of ['tabId', 'statusCode', 'authStatus', 'accountPresent', 'errorCode', 'windowId', 'bounds', 'host', 'visible', 'reason']) if (Object.hasOwn(details, key)) allowed[key] = details[key];
+  for (const key of ['tabId', 'step', 'statusCode', 'authStatus', 'accountPresent', 'errorCode', 'windowId', 'bounds', 'host', 'visible', 'reason']) if (Object.hasOwn(details, key)) allowed[key] = details[key];
   const entry = { stage, observedAt: new Date().toISOString(), ...allowed };
   const run = traceChain.then(async () => {
     const stored = await chrome.storage.session.get('aivoyaDiagnostics').catch(() => ({}));

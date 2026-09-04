@@ -8,7 +8,24 @@ const SOURCE_URL = new URL('../edge-extension/collector-content.js', import.meta
 
 async function loadCollectorApi() {
   const source = await readFile(SOURCE_URL, 'utf8');
-  const context = vm.createContext({ globalThis: {}, URL, setTimeout, console });
+  const context = vm.createContext({ URL, setTimeout, clearTimeout, console });
+  context.globalThis = context;
+  vm.runInContext(source, context);
+  return context.globalThis.AivoyaCollector;
+}
+
+async function loadCollectorWithRuntime(dom, runtime, intervals, timeouts = []) {
+  const source = await readFile(SOURCE_URL, 'utf8');
+  const context = vm.createContext({
+    document: dom.window.document,
+    location: { href: dom.window.location.href },
+    chrome: { runtime }, URL, console,
+    setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
+    clearInterval: () => {},
+    setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); return timeouts.length; },
+    clearTimeout: () => {},
+  });
+  context.globalThis = context;
   vm.runInContext(source, context);
   return context.globalThis.AivoyaCollector;
 }
@@ -267,6 +284,120 @@ test('新版 SDUI 资料页恢复顶部卡、About、Experience、Skills 与 Act
   assert.equal(data.activity[0].body, 'Hiring works best when candidates can see the humans behind the process.');
   assert.deepEqual(structuredClone(data.activity[0].interactionCounts), ['12 reactions', '3 comments', '1 reposts']);
   assert.equal(data.activity[0].countsSource, 'LABELED');
+});
+
+test('虚拟滚动使用六字段轻量快照，最终完整读取仍保留顶部卡与证据', async () => {
+  const api = await loadCollectorApi();
+  const html = await readFile(new URL('./fixtures/linkedin-sim/in/sdui-sample/index.html', import.meta.url), 'utf8');
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/luna-sample/', runScripts: 'dangerously' });
+  const snapshot = api.readSectionsSnapshot(dom.window.document);
+
+  assert.deepEqual(Object.keys(snapshot).sort(), ['aboutText', 'activity', 'education', 'experience', 'skills', 'topSkills']);
+  assert.equal(Object.hasOwn(snapshot, 'followers'), false);
+  assert.equal(Object.hasOwn(snapshot, 'evidence'), false);
+  assert.equal(Object.hasOwn(snapshot, 'contact'), false);
+  assert.equal(snapshot.experience.length, 5);
+  assert.equal(snapshot.skills.length, 2);
+
+  const result = await api.createCollector(fakeEnv(dom).env).exec('READ_PROFILE', {});
+  assert.equal(result.data.followers, 114713);
+  assert.equal(result.data.experience.length, 5);
+  assert.match(result.data.aboutText, /humane hiring systems/);
+  assert.ok(result.data.evidence.length > 0);
+});
+
+test('content script 的 aivoya-step Port 返回 stepId/response，并用 nextTick 发送心跳', async () => {
+  const dom = new JSDOM(`<!doctype html><title>Port User | LinkedIn</title>${NAV}<main><h1>Port User</h1></main>`, { url: 'https://www.linkedin.com/in/port-user/' });
+  const connectListeners = [];
+  const incoming = [];
+  const outgoing = [];
+  const intervals = [];
+  const timeouts = [];
+  const runtime = {
+    onMessage: { addListener: () => {} },
+    onConnect: { addListener: (fn) => connectListeners.push(fn) },
+  };
+  const port = {
+    name: 'aivoya-step',
+    onMessage: { addListener: (fn) => incoming.push(fn) },
+    onDisconnect: { addListener: () => {} },
+    postMessage: (message) => outgoing.push(message),
+  };
+  await loadCollectorWithRuntime(dom, runtime, intervals, timeouts);
+  assert.equal(connectListeners.length, 1);
+
+  connectListeners[0](port);
+  incoming.forEach((fn) => fn({ stepId: 'step-1', step: 'DETECT_PAGE', input: {} }));
+  assert.equal(intervals.length, 0, 'Port 心跳不能依赖会被后台标签页节流的 setInterval');
+  const heartbeatTimeout = timeouts.find((item) => item.ms === 10_000);
+  assert.ok(heartbeatTimeout, 'nextTick 应挂起可触发的 10 秒心跳守卫');
+  heartbeatTimeout.fn();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.ok(outgoing.some((message) => message.stepId === 'step-1' && message.heartbeat === true));
+  const response = outgoing.find((message) => message.stepId === 'step-1' && message.response);
+  assert.equal(response.response.status, 'OK');
+});
+
+test('READ_PROFILE 总超时返回 NAVIGATION_TIMEOUT，并保留懒加载阶段已抓到的 partial 快照', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Partial User | LinkedIn</title>${NAV}<main>
+    <section><h1>Partial User</h1></section>
+    <section id="experience"><h2>Experience</h2><ul><li><span>Role already visible</span></li></ul></section>
+  </main>`, { url: 'https://www.linkedin.com/in/partial-user/' });
+  const { env } = fakeEnv(dom, {
+    now: () => Date.now(),
+    sleep: () => new Promise(() => {}),
+    stepTimeoutMs: 20,
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'NAVIGATION_TIMEOUT');
+  assert.equal(result.data.timeoutAt, 'LAZY_LOAD');
+  assert.ok(Array.isArray(result.data.snapshots));
+  assert.ok(result.data.snapshots.length >= 1);
+  assert.equal(result.data.snapshots[0].experience[0].title, 'Role already visible');
+});
+
+test('nextTick 在 MessageChannel 快通道中持续按 now 判断，不依赖 setTimeout 回调', async () => {
+  let currentNow = 0;
+  let postCount = 0;
+  class FakeMessageChannel {
+    constructor() {
+      this.port1 = { onmessage: null, close() {} };
+      this.port2 = {
+        postMessage: () => {
+          postCount += 1;
+          queueMicrotask(() => {
+            currentNow = postCount === 1 ? 10 : 60;
+            this.port1.onmessage?.();
+          });
+        },
+        close() {},
+      };
+    }
+  }
+  const source = await readFile(SOURCE_URL, 'utf8');
+  const timers = [];
+  const context = vm.createContext({
+    URL, console, MessageChannel: FakeMessageChannel,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout: () => {},
+  });
+  context.globalThis = context;
+  vm.runInContext(source, context);
+  const collector = context.globalThis.AivoyaCollector.createCollector({ now: () => currentNow });
+  await Promise.race([
+    collector.nextTick(50),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('MessageChannel did not continue')), 100)),
+  ]);
+
+  assert.equal(postCount, 2);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 50);
 });
 
 test('新版 SDUI Contact info 行异步出现后才解析 rawLines', async () => {
@@ -562,7 +693,8 @@ test('READ_PROFILE 懒加载滚动：内容不再增长就提前停止，不做�
   const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/gigi-grower/' });
   const document = dom.window.document;
   let scrollCalls = 0;
-  const { env } = fakeEnv(dom, {
+  const { env, state } = fakeEnv(dom, {
+    random: () => 0,
     scrollStep: () => {
       scrollCalls += 1;
       if (scrollCalls <= 2) {
@@ -575,7 +707,28 @@ test('READ_PROFILE 懒加载滚动：内容不再增长就提前停止，不做�
   const result = await api.createCollector(env).exec('READ_PROFILE', {});
 
   assert.equal(scrollCalls, 4, '两次新增后连续两次没有增长就该停，不是滚到步数上限');
+  assert.equal(state.sleeps.filter((ms) => ms === 350).length, 4, '滚动步间停顿必须使用 scrollPace 的 350ms 下限');
   assert.equal(result.data.experience.length, 3);
+});
+
+test('READ_PROFILE 懒加载滚动超过 12 秒预算就提前退出并标记 budgetExhausted', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Budget User | LinkedIn</title>${NAV}<main>
+    <section><h1>Budget User</h1></section>
+    <section id="experience"><h2>Experience</h2><ul id="exp-list"><li><span>Role 0</span></li></ul></section>
+  </main>`, { url: 'https://www.linkedin.com/in/budget-user/' });
+  let scrollCalls = 0;
+  const { env, state } = fakeEnv(dom, {
+    random: () => 0,
+    sleep: (ms) => { state.now += 6000; state.sleeps.push(ms); return Promise.resolve(); },
+    scrollStep: () => { scrollCalls += 1; },
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(scrollCalls, 2, '12 秒预算耗尽后不应开始第三次滚动');
+  assert.equal(result.data.budgetExhausted, true);
+  assert.ok(state.sleeps.every((ms) => ms === 350));
 });
 
 test('READ_PROFILE 懒加载滚动：一直增长也要在步数上限处停止', async () => {
@@ -590,6 +743,7 @@ test('READ_PROFILE 懒加载滚动：一直增长也要在步数上限处停止'
   const document = dom.window.document;
   let scrollCalls = 0;
   const { env } = fakeEnv(dom, {
+    random: () => 0,
     scrollStep: () => {
       scrollCalls += 1;
       const li = document.createElement('li');
@@ -653,7 +807,8 @@ test('READ_RESULT_CARDS 滚动预加载：卡片数连续两次不再增长就�
   const document = dom.window.document;
   let scrollCalls = 0;
   let scrolledToTop = false;
-  const { env } = fakeEnv(dom, {
+  const { env, state } = fakeEnv(dom, {
+    random: () => 0,
     scrollStep: () => {
       scrollCalls += 1;
       if (scrollCalls <= 2) {
@@ -667,6 +822,7 @@ test('READ_RESULT_CARDS 滚动预加载：卡片数连续两次不再增长就�
   const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
 
   assert.equal(scrollCalls, 4, '两次新增后连续两次没有增长就该停，不是滚到步数上限');
+  assert.equal(state.sleeps.filter((ms) => ms === 350).length, 4, '结果卡滚动也必须使用 scrollPace');
   assert.equal(result.data.cards.length, 3);
   assert.equal(scrolledToTop, true, '读完要滚回顶部，后面点第一个候选需要它在可见区域内');
 });

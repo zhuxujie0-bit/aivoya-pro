@@ -6,16 +6,19 @@ import vm from 'node:vm';
 const SOURCE_URL = new URL('../edge-extension/service-worker.js', import.meta.url);
 
 /** 内存版 chrome.storage.local；storage.session 单独存，用来证明任务状态没写进去。 */
-function createChromeStub({ steps = {}, tabId = 7, windows = [], lastFocusedWindow = { left: 100, top: 50, width: 1400, height: 900 } } = {}) {
+function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows = [], lastFocusedWindow = { left: 100, top: 50, width: 1400, height: 900 } } = {}) {
   const local = new Map();
   const session = new Map();
   const sent = [];
+  const portRequests = [];
+  const portEvents = [];
   const injections = [];
   const area = (map) => ({
     get: async (key) => (map.has(key) ? { [key]: structuredClone(map.get(key)) } : {}),
     set: async (entries) => { for (const [key, value] of Object.entries(entries)) map.set(key, structuredClone(value)); },
   });
   const listeners = [];
+  const connectListeners = [];
   const storageChangeListeners = [];
   const actionListeners = [];
   const windowListeners = { onRemoved: [], onBoundsChanged: [] };
@@ -29,6 +32,7 @@ function createChromeStub({ steps = {}, tabId = 7, windows = [], lastFocusedWind
   const chrome = {
     runtime: {
       onMessage: { addListener: (fn) => listeners.push(fn) },
+      onConnect: { addListener: (fn) => connectListeners.push(fn) },
       getURL: (path) => `chrome-extension://ext-id/${path}`,
     },
     storage: {
@@ -49,6 +53,59 @@ function createChromeStub({ steps = {}, tabId = 7, windows = [], lastFocusedWind
         if (!handler) throw new Error(`unknown step ${message.step}`);
         const call = sent.filter((item) => item.step === message.step).length - 1;
         return typeof handler === 'function' ? handler(call, message.input) : handler;
+      },
+      connect: (id, { name }) => {
+        const messageListeners = [];
+        const disconnectListeners = [];
+        let disconnected = false;
+        const port = {
+          name,
+          onMessage: { addListener: (fn) => messageListeners.push(fn) },
+          onDisconnect: { addListener: (fn) => disconnectListeners.push(fn) },
+          postMessage: (message) => {
+            if (disconnected) throw new Error('port is disconnected');
+            portRequests.push({ tabId: id, name, message: structuredClone(message) });
+            if (!message?.step) return;
+            sent.push({ tabId: id, step: message.step, input: message.input, via: 'port' });
+            const handler = steps[message.step];
+            const behavior = typeof portBehaviors[message.step] === 'string'
+              ? { type: portBehaviors[message.step] }
+              : (portBehaviors[message.step] ?? {});
+            if (behavior.heartbeat) {
+              portEvents.push({ stepId: message.stepId, heartbeat: true });
+              messageListeners.forEach((fn) => fn({ stepId: message.stepId, heartbeat: true }));
+            }
+            if (behavior.type === 'timeout') return;
+            if (behavior.type === 'disconnect') { port.disconnect(); return; }
+            let response;
+            try {
+              const call = sent.filter((item) => item.step === message.step).length - 1;
+              response = !handler
+                ? { ok: false, status: 'NO_MORE', blockedReason: null, data: {}, note: `unknown step ${message.step}` }
+                : (typeof handler === 'function' ? handler(call, message.input) : handler);
+            } catch {
+              port.disconnect();
+              return;
+            }
+            Promise.resolve(response).then((value) => {
+              if (disconnected) return;
+              const deliver = () => {
+                if (disconnected) return;
+                portEvents.push({ stepId: message.stepId, response: structuredClone(value) });
+                messageListeners.forEach((fn) => fn({ stepId: message.stepId, response: value }));
+              };
+              if (behavior.delayMs) setTimeout(deliver, behavior.delayMs);
+              else deliver();
+            }, () => port.disconnect());
+          },
+          disconnect: () => {
+            if (disconnected) return;
+            disconnected = true;
+            disconnectListeners.forEach((fn) => fn(port));
+          },
+        };
+        connectListeners.forEach((fn) => fn(port));
+        return port;
       },
     },
     scripting: { executeScript: async ({ files }) => { injections.push(files); } },
@@ -87,7 +144,7 @@ function createChromeStub({ steps = {}, tabId = 7, windows = [], lastFocusedWind
       onBoundsChanged: { addListener: (fn) => windowListeners.onBoundsChanged.push(fn) },
     },
   };
-  return { chrome, local, session, sent, listeners, injections, storageChangeListeners, actionListeners, windowListeners, windowsMap, windowGetCalls, lastFocusedCalls, windowCreateCalls, windowUpdateCalls };
+  return { chrome, local, session, sent, portRequests, portEvents, listeners, connectListeners, injections, storageChangeListeners, actionListeners, windowListeners, windowsMap, windowGetCalls, lastFocusedCalls, windowCreateCalls, windowUpdateCalls };
 }
 
 async function loadScheduler(stub) {
@@ -99,6 +156,101 @@ async function loadScheduler(stub) {
 }
 
 const ok = (data, extra = {}) => ({ ok: true, status: 'OK', blockedReason: null, data, ...extra });
+
+test('长步骤通过 aivoya-step Port，收到 response 后正常收尾', async () => {
+  const stub = createChromeStub({ steps: { READ_PROFILE: ok({ fullName: 'Port User' }) } });
+  const scheduler = await loadScheduler(stub);
+
+  const result = await scheduler.execStepViaPort(7, 'READ_PROFILE', { profileUrl: 'https://www.linkedin.com/in/port-user/' }, { timeoutMs: 100 });
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.fullName, 'Port User');
+  assert.equal(stub.portRequests.length, 1);
+  assert.equal(stub.portRequests[0].name, 'aivoya-step');
+  assert.equal(stub.sent[0].via, 'port');
+});
+
+test('Port heartbeat 不会被误当成步骤 response', async () => {
+  const stub = createChromeStub({
+    steps: { READ_PROFILE: ok({ fullName: 'Heartbeat User' }) },
+    portBehaviors: { READ_PROFILE: { heartbeat: true, delayMs: 5 } },
+  });
+  const scheduler = await loadScheduler(stub);
+
+  const result = await scheduler.execStepViaPort(7, 'READ_PROFILE', {}, { timeoutMs: 100 });
+
+  assert.equal(result.status, 'OK');
+  assert.ok(stub.portEvents.some((event) => event.heartbeat === true));
+  assert.ok(stub.portEvents.some((event) => event.response));
+});
+
+test('Port 未收到 response 就断开时返回 CONTENT_BRIDGE_UNAVAILABLE', async () => {
+  const stub = createChromeStub({
+    steps: { READ_PROFILE: ok({ fullName: 'Never Returned' }) },
+    portBehaviors: { READ_PROFILE: 'disconnect' },
+  });
+  const scheduler = await loadScheduler(stub);
+
+  const result = await scheduler.execStepViaPort(7, 'READ_PROFILE', {}, { timeoutMs: 100 });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'CONTENT_BRIDGE_UNAVAILABLE');
+});
+
+test('Port 超时返回统一的 CONTENT_BRIDGE_UNAVAILABLE envelope', async () => {
+  const stub = createChromeStub({ portBehaviors: { READ_PROFILE: 'timeout' } });
+  const scheduler = await loadScheduler(stub);
+
+  const result = await scheduler.execStepViaPort(7, 'READ_PROFILE', {}, { timeoutMs: 10 });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'CONTENT_BRIDGE_UNAVAILABLE');
+  assert.deepEqual(Object.keys(result.data), []);
+});
+
+test('短步骤仍走 sendMessage，不建立 Port', async () => {
+  const stub = createChromeStub({ steps: { DETECT_PAGE: ok({ pageType: 'PROFILE', loggedIn: true }) } });
+  const scheduler = await loadScheduler(stub);
+
+  const result = await scheduler.execStep(7, 'DETECT_PAGE');
+
+  assert.equal(result.status, 'OK');
+  assert.equal(stub.sent[0].via, undefined);
+  assert.equal(stub.portRequests.length, 0);
+});
+
+test('长步骤执行前激活采集标签页并聚焦其窗口', async () => {
+  const stub = createChromeStub({ steps: { READ_PROFILE: ok({ fullName: 'Visible User' }) } });
+  const activationCalls = [];
+  stub.chrome.tabs.get = async (id) => ({ id, windowId: 88, url: 'https://www.linkedin.com/in/visible-user/' });
+  stub.chrome.tabs.update = async (id, patch) => { activationCalls.push({ api: 'tabs.update', id, patch }); };
+  stub.chrome.windows.update = async (id, patch) => { activationCalls.push({ api: 'windows.update', id, patch }); };
+  const scheduler = await loadScheduler(stub);
+
+  const result = await scheduler.execStep(7, 'READ_PROFILE');
+
+  assert.equal(result.status, 'OK');
+  assert.deepEqual(JSON.parse(JSON.stringify(activationCalls)), [
+    { api: 'tabs.update', id: 7, patch: { active: true } },
+    { api: 'windows.update', id: 88, patch: { focused: true } },
+  ]);
+  assert.ok(stub.session.get('aivoyaDiagnostics')?.some((entry) => entry.stage === 'COLLECT_TAB_ACTIVATED'));
+});
+
+test('标签页激活或窗口聚焦失败时，长步骤仍继续执行', async () => {
+  const stub = createChromeStub({ steps: { READ_PROFILE: ok({ fullName: 'Still Runs' }) } });
+  stub.chrome.tabs.get = async (id) => ({ id, windowId: 88, url: 'https://www.linkedin.com/in/still-runs/' });
+  stub.chrome.tabs.update = async () => { throw new Error('tab activation denied'); };
+  stub.chrome.windows.update = async () => { throw new Error('window focus denied'); };
+  const scheduler = await loadScheduler(stub);
+
+  const result = await scheduler.execStep(7, 'READ_PROFILE');
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.fullName, 'Still Runs');
+});
 
 /**
  * 有状态的搜索结果页模拟：OPEN_PROFILE 把页面推进到资料页，GO_BACK 推回列表页。
@@ -629,9 +781,10 @@ test('AIVOYA_TASK_START 带关键词时，先把目标标签页导航到搜索�
   await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1, keyword: '  质量经理  ' } }, { tab: { id: 7 } });
   await new Promise((resolve) => setTimeout(resolve, 300));
 
-  assert.equal(updateCalls.length, 1);
-  assert.equal(updateCalls[0].id, 7);
-  assert.equal(updateCalls[0].patch.url, `${scheduler.SEARCH_URL_PREFIX}?keywords=${encodeURIComponent('质量经理')}`);
+  const navigationCalls = updateCalls.filter((call) => typeof call.patch.url === 'string');
+  assert.equal(navigationCalls.length, 1);
+  assert.equal(navigationCalls[0].id, 7);
+  assert.equal(navigationCalls[0].patch.url, `${scheduler.SEARCH_URL_PREFIX}?keywords=${encodeURIComponent('质量经理')}`);
 
   const state = await scheduler.projectState();
   assert.equal(state.status, 'COMPLETED');
@@ -650,7 +803,7 @@ test('AIVOYA_TASK_START 不带关键词时维持原行为：不导航，直接�
   await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, { tab: { id: 7 } });
   await new Promise((resolve) => setTimeout(resolve, 50));
 
-  assert.equal(updateCalls.length, 0, '没填关键词不应该发生任何标签页导航');
+  assert.equal(updateCalls.filter((call) => typeof call.patch.url === 'string').length, 0, '没填关键词不应该发生任何标签页导航');
   const state = await scheduler.projectState();
   assert.equal(state.status, 'COMPLETED');
 });

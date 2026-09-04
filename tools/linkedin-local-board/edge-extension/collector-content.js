@@ -5,10 +5,13 @@
 
   const PACE_MIN_MS = 1500;
   const PACE_MAX_MS = 4000;
+  const SCROLL_PACE_MIN_MS = 350;
+  const SCROLL_PACE_MAX_MS = 900;
   const NAVIGATION_TIMEOUT_MS = 15000;
   const OVERLAY_TIMEOUT_MS = 8000;
   const POLL_INTERVAL_MS = 120;
   const MAX_SCROLL_STEPS = 6;
+  const LAZY_LOAD_BUDGET_MS = 12000;
   const SCROLL_STABLE_LIMIT = 2;
   /** 搜索结果页懒加载预滚：一页 10 人通常 2-3 步就够，8 步是硬上限，不是期望值。 */
   const MAX_SEARCH_SCROLL_STEPS = 8;
@@ -21,6 +24,7 @@
   const MAX_SEE_MORE_PER_ACTIVITY_POST = 1;
   const ABOUT_TEXT_MAX_CHARS = 600;
   const CONTACT_ROWS_TIMEOUT_MS = 3000;
+  const STEP_TIMEOUT_MS = 45000;
 
   const STEPS = Object.freeze(['DETECT_PAGE', 'READ_RESULT_CARDS', 'OPEN_PROFILE', 'READ_PROFILE', 'NEXT_RESULTS_PAGE', 'GO_BACK']);
 
@@ -812,6 +816,27 @@
     return sections;
   }
 
+  /**
+   * 虚拟滚动期间的轻量快照：只读可能从 DOM 卸载的区块，不扫描顶部卡、证据或 Contact。
+   * 最终的 readProfile 仍负责完整资料读取；这里的结果只用于跨滚动步合并。
+   */
+  function readSectionsSnapshot(document) {
+    const main = document?.querySelector('main') ?? document?.body;
+    if (!main) return { experience: [], education: [], skills: [], activity: [], aboutText: null, topSkills: [] };
+    const titleName = clean(document.title?.replace(/\s*[|｜]\s*LinkedIn.*$/iu, ''));
+    const heading = [...main.querySelectorAll('h1, h2')].find((node) => clean(node.textContent) === titleName) ?? main.querySelector('h1, h2');
+    const fullName = clean(heading?.textContent) ?? titleName;
+    const { aboutText, topSkills } = readAbout(main, fullName);
+    return {
+      experience: readExperience(experienceSection(main), fullName),
+      education: readEducation(main, fullName),
+      skills: readSkills(main, fullName),
+      activity: readActivity(main, fullName),
+      aboutText,
+      topSkills,
+    };
+  }
+
   function readProfile(document, href) {
     const main = document.querySelector('main') ?? document.body;
     const evidence = [];
@@ -1233,13 +1258,95 @@
     const location = env.location ?? root.location;
     const history = env.history ?? root.history;
     const random = env.random ?? Math.random;
-    const clock = env.clock ?? (() => Date.now());
+    const now = env.now ?? env.clock ?? (() => Date.now());
     const stamp = env.stamp ?? (() => new Date().toISOString());
-    const sleep = env.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    const injectedSleep = env.sleep;
     const navigationTimeoutMs = env.navigationTimeoutMs ?? NAVIGATION_TIMEOUT_MS;
     const overlayTimeoutMs = env.overlayTimeoutMs ?? OVERLAY_TIMEOUT_MS;
+    const stepTimeoutMs = Math.max(0, Number(env.stepTimeoutMs ?? STEP_TIMEOUT_MS) || 0);
     const scrollStep = env.scrollStep ?? defaultScrollStep;
     const scrollToTop = env.scrollToTop ?? defaultScrollToTop;
+    let activeStepState = null;
+
+    function makeNativeTick(ms) {
+      const delay = Math.max(0, Number(ms) || 0);
+      const started = now();
+      let settled = false;
+      let timerId;
+      let frameId;
+      let channel;
+      let resolveTick;
+
+      const cleanup = () => {
+        if (timerId !== undefined) root.clearTimeout?.(timerId);
+        if (frameId !== undefined) root.cancelAnimationFrame?.(frameId);
+        try { channel?.port1?.close?.(); } catch { /* 已关闭 */ }
+        try { channel?.port2?.close?.(); } catch { /* 已关闭 */ }
+      };
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolveTick();
+      };
+      const elapsed = () => {
+        try { return Number(now()) - Number(started); } catch { return delay; }
+      };
+      const check = () => {
+        if (settled) return;
+        if (elapsed() >= delay) {
+          finish();
+          return;
+        }
+        if (typeof root.requestAnimationFrame === 'function') frameId = root.requestAnimationFrame(check);
+        if (channel) {
+          try { channel.port2.postMessage(0); } catch { /* 通道已不可用，交给 timer 兜底 */ }
+        }
+      };
+      const tick = new Promise((resolve) => { resolveTick = resolve; });
+
+      // setTimeout 是最后兜底；MessageChannel 与 rAF 同时运行，谁先能恢复就继续。
+      if (typeof root.setTimeout === 'function') timerId = root.setTimeout(finish, delay);
+      if (typeof root.requestAnimationFrame === 'function') frameId = root.requestAnimationFrame(check);
+      if (typeof root.MessageChannel === 'function') {
+        try {
+          channel = new root.MessageChannel();
+          channel.port1.onmessage = check;
+          channel.port2.postMessage(0);
+        } catch { channel = null; }
+      }
+      if (delay === 0 && !channel && typeof root.requestAnimationFrame !== 'function' && timerId === undefined) finish();
+
+      return {
+        promise: tick,
+        cancel() {
+          if (settled) return;
+          settled = true;
+          cleanup();
+        },
+      };
+    }
+
+    function makeTick(ms, useInjectedSleep = true) {
+      if (useInjectedSleep && typeof injectedSleep === 'function') {
+        return { promise: Promise.resolve().then(() => injectedSleep(ms)), cancel() {} };
+      }
+      return makeNativeTick(ms);
+    }
+
+    const nextTick = (ms) => makeTick(ms).promise;
+
+    function setPhase(phase) {
+      if (activeStepState) activeStepState.phase = phase;
+    }
+
+    function recordPartial(data) {
+      if (activeStepState && data && typeof data === 'object') activeStepState.data = { ...activeStepState.data, ...data };
+    }
+
+    function throwIfStepTimedOut() {
+      if (activeStepState?.timedOut) throw new Error('AIVOYA_STEP_TIMEOUT');
+    }
 
     const href = () => { try { return location.href; } catch { return ''; } };
 
@@ -1291,15 +1398,21 @@
 
     async function pace() {
       const span = PACE_MAX_MS - PACE_MIN_MS;
-      await sleep(Math.round(PACE_MIN_MS + (random() * span)));
+      await nextTick(Math.round(PACE_MIN_MS + (random() * span)));
+    }
+
+    async function scrollPace() {
+      const span = SCROLL_PACE_MAX_MS - SCROLL_PACE_MIN_MS;
+      await nextTick(Math.round(SCROLL_PACE_MIN_MS + (random() * span)));
     }
 
     async function waitFor(predicate, timeoutMs = navigationTimeoutMs) {
-      const started = clock();
+      const started = now();
       for (;;) {
         try { if (predicate()) return true; } catch { /* 页面切换中 */ }
-        if (clock() - started >= timeoutMs) return false;
-        await sleep(POLL_INTERVAL_MS);
+        if (now() - started >= timeoutMs) return false;
+        await nextTick(POLL_INTERVAL_MS);
+        throwIfStepTimedOut();
       }
     }
 
@@ -1375,8 +1488,10 @@
       for (const button of findSeeMoreButtons(container, limit)) {
         if (isCheckpointNow()) return;
         await pace();
+        throwIfStepTimedOut();
         clickExpandButton(button);
-        await sleep(POLL_INTERVAL_MS);
+        await nextTick(POLL_INTERVAL_MS);
+        throwIfStepTimedOut();
       }
     }
 
@@ -1391,15 +1506,27 @@
       const signal = () => (document.querySelector('main') ?? document.body)?.querySelectorAll('li, [role="listitem"], section').length ?? 0;
       const snapshots = [];
       const take = () => { if (snapshot) { try { snapshots.push(snapshot()); } catch { /* 单次快照失败不影响滚动 */ } } };
+      const started = now();
+      let budgetExhausted = false;
+      const result = () => ({ snapshots, budgetExhausted });
+      const overBudget = () => now() - started >= LAZY_LOAD_BUDGET_MS;
       take();
+      recordPartial({ snapshots: snapshots.slice() });
+      if (overBudget()) return result();
       let previous = signal();
       let stable = 0;
       for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
-        if (isCheckpointNow()) return snapshots;
+        if (isCheckpointNow()) return result();
+        if (overBudget()) { budgetExhausted = true; break; }
         scrollStep(document);
         await waitForScrollHeightStable(findScrollContainer(document));
-        await pace();
+        throwIfStepTimedOut();
+        if (overBudget()) { budgetExhausted = true; break; }
+        await scrollPace();
+        throwIfStepTimedOut();
         take();
+        recordPartial({ snapshots: snapshots.slice() });
+        if (overBudget()) { budgetExhausted = true; break; }
         const current = signal();
         if (current <= previous) {
           stable += 1;
@@ -1409,7 +1536,7 @@
         }
         previous = current;
       }
-      return snapshots;
+      return result();
     }
 
     /**
@@ -1426,7 +1553,8 @@
         if (isCheckpointNow()) break;
         scrollStep(document);
         await waitForScrollHeightStable(findScrollContainer(document));
-        await pace();
+        await scrollPace();
+        throwIfStepTimedOut();
         const current = signal();
         if (current <= previous) {
           stable += 1;
@@ -1462,17 +1590,23 @@
       const link = [...(main?.querySelectorAll('a') ?? [])].find((node) => isOwnContactInfoLink(node, targetProfileUrl));
       if (!link || isCheckpointNow()) return empty;
       await pace();
+      throwIfStepTimedOut();
       try { clickContactInfoLink(link, targetProfileUrl); } catch { return empty; }
       const appeared = await waitFor(() => Boolean(findContactOverlay(document)), overlayTimeoutMs);
+      throwIfStepTimedOut();
       if (isCheckpointNow()) return empty;
       const overlay = appeared ? findContactOverlay(document) : null;
       let result = empty;
       if (overlay) {
         const rowsReady = await waitFor(() => overlay.querySelectorAll('p').length >= 2, Math.min(overlayTimeoutMs, CONTACT_ROWS_TIMEOUT_MS));
+        throwIfStepTimedOut();
         result = parseContactOverlay(overlay, targetProfileUrl);
+        recordPartial(result);
         if (rowsReady && result.contact.rawLines.length === 0) {
-          await sleep(500);
+          await nextTick(500);
+          throwIfStepTimedOut();
           result = parseContactOverlay(overlay, targetProfileUrl);
+          recordPartial(result);
         }
       }
       await closeContactOverlay(overlay, targetProfileUrl);
@@ -1496,6 +1630,7 @@
         try { overlay.close(); } catch { /* 继续走兜底 */ }
       }
       const overlayGone = await waitFor(() => !findContactOverlay(document) && !/\/overlay\//u.test(href()), 4000);
+      throwIfStepTimedOut();
       if (!overlayGone && /\/overlay\//u.test(href())) {
         try { history.back(); } catch { /* 已尽力，交给上层落点判定 */ }
         await waitFor(() => canonicalProfile(href()) === targetProfileUrl, 5000);
@@ -1503,14 +1638,23 @@
     }
 
     async function enrichProfilePage(targetProfileUrl) {
-      const snapshots = await scrollToLoadLazyContent(() => readProfile(document, href()));
-      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots };
+      setPhase('LAZY_LOAD');
+      const lazyLoad = await scrollToLoadLazyContent(() => readSectionsSnapshot(document));
+      throwIfStepTimedOut();
+      const { snapshots, budgetExhausted } = lazyLoad;
+      recordPartial({ snapshots: snapshots.slice(), budgetExhausted });
+      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted };
       const main = document.querySelector('main') ?? document.body;
+      setPhase('EXPAND_ABOUT');
       await expandSeeMoreIn(findSectionByHeading(main, ABOUT_HEADING_RE), 1);
-      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots };
+      throwIfStepTimedOut();
+      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted };
+      setPhase('EXPAND_ACTIVITY');
       await expandActivitySeeMore();
-      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots };
-      return { ...(await readContactInfo(targetProfileUrl)), snapshots };
+      throwIfStepTimedOut();
+      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted };
+      setPhase('CONTACT');
+      return { ...(await readContactInfo(targetProfileUrl)), snapshots, budgetExhausted };
     }
 
     async function detectPage() {
@@ -1545,9 +1689,11 @@
       const containers = [...new Set(matches.map((node) => cardContainer(node)))];
       if (containers.length > 1) return blocked('OPEN_PROFILE', 'ANCHOR_NOT_UNIQUE', { profileUrl: target });
       const anchor = matches.find((node) => clean(node.textContent)) ?? matches[0];
+      recordPartial({ profileUrl: target });
 
       scrollWithinContainer();
       await pace();
+      throwIfStepTimedOut();
       clickProfileAnchor(anchor);
 
       const arrived = await waitFor(() => {
@@ -1597,8 +1743,11 @@
       if (stop) return stop;
       const targetProfileUrl = canonicalProfile(href());
       const contact = await enrichProfilePage(targetProfileUrl);
+      throwIfStepTimedOut();
       if (detectPageType(document, href()) === 'CHECKPOINT') return blocked('READ_PROFILE', 'SECURITY_CHECK', {});
+      setPhase('FINAL_READ');
       const finalRead = readProfile(document, href());
+      recordPartial(finalRead);
       const data = mergeProfileSnapshots([...(contact.snapshots ?? []), finalRead]);
       const merged = {
         ...data,
@@ -1609,6 +1758,7 @@
         email: contact.email,
         phone: contact.phone,
         contact: contact.contact ?? emptyContact(targetProfileUrl),
+        budgetExhausted: contact.budgetExhausted === true,
         wechat: (() => {
           const structured = contact.contact?.instantMessengers?.find((item) => /wechat|微信|weixin/iu.test(item.type ?? '') && item.id);
           return structured
@@ -1617,6 +1767,7 @@
         })(),
         evidence: [...data.evidence, ...contact.contactEvidence]
       };
+      recordPartial(merged);
       return envelope('READ_PROFILE', 'OK', null, merged);
     }
 
@@ -1655,25 +1806,48 @@
     }
 
     async function exec(step, input) {
-      switch (step) {
-        case 'DETECT_PAGE': return detectPage();
-        case 'READ_RESULT_CARDS': return readCards();
-        case 'OPEN_PROFILE': return openProfile(input);
-        case 'READ_PROFILE': return readProfileStep();
-        case 'NEXT_RESULTS_PAGE': return nextResultsPage();
-        case 'GO_BACK': return goBack();
-        default: return blocked(step ?? 'UNKNOWN', 'PAGE_TYPE_MISMATCH', {});
+      const stepName = step ?? 'UNKNOWN';
+      const state = { phase: stepName === 'READ_PROFILE' || stepName === 'READ_RESULT_CARDS' ? 'LAZY_LOAD' : 'FINAL_READ', data: {} };
+      activeStepState = state;
+      const timeout = makeTick(stepTimeoutMs, false);
+      const operation = Promise.resolve().then(() => {
+        switch (step) {
+          case 'DETECT_PAGE': return detectPage();
+          case 'READ_RESULT_CARDS': return readCards();
+          case 'OPEN_PROFILE': return openProfile(input);
+          case 'READ_PROFILE': return readProfileStep();
+          case 'NEXT_RESULTS_PAGE': return nextResultsPage();
+          case 'GO_BACK': return goBack();
+          default: return blocked(stepName, 'PAGE_TYPE_MISMATCH', {});
+        }
+      });
+      try {
+        const result = await Promise.race([operation, timeout.promise.then(() => ({ __aivoyaStepTimeout: true }))]);
+        if (result?.__aivoyaStepTimeout) {
+          state.timedOut = true;
+          return envelope(stepName, 'BLOCKED', 'NAVIGATION_TIMEOUT', { ...state.data, timeoutAt: state.phase });
+        }
+        return result;
+      } catch (error) {
+        if (state.timedOut || String(error?.message ?? '') === 'AIVOYA_STEP_TIMEOUT') {
+          state.timedOut = true;
+          return envelope(stepName, 'BLOCKED', 'NAVIGATION_TIMEOUT', { ...state.data, timeoutAt: state.phase });
+        }
+        throw error;
+      } finally {
+        timeout.cancel();
+        if (activeStepState === state) activeStepState = null;
       }
     }
 
-    return { exec, envelope, clickProfileAnchor, clickPagerButton, clickExpandButton, clickContactInfoLink, clickOverlayClose };
+    return { exec, nextTick, envelope, clickProfileAnchor, clickPagerButton, clickExpandButton, clickContactInfoLink, clickOverlayClose };
   }
 
-  root.AivoyaCollector = Object.freeze({ STEPS, createCollector, canonicalProfile, detectPageType, findScrollContainer, readResultCards, readProfile });
+  root.AivoyaCollector = Object.freeze({ STEPS, STEP_TIMEOUT_MS, createCollector, canonicalProfile, detectPageType, findScrollContainer, readResultCards, readSectionsSnapshot, readProfile });
 
   const runtime = typeof chrome === 'undefined' ? null : chrome?.runtime;
-  if (runtime?.onMessage?.addListener && root.document) {
-    const collector = createCollector({});
+  const collector = root.document ? createCollector({}) : null;
+  if (runtime?.onMessage?.addListener && collector) {
     runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!message || message.type !== 'AIVOYA_EXEC_STEP') return undefined;
       collector.exec(message.step, message.input ?? {})
@@ -1689,6 +1863,51 @@
           observedAt: new Date().toISOString()
         }));
       return true;
+    });
+  }
+  if (runtime?.onConnect?.addListener && collector) {
+    runtime.onConnect.addListener((port) => {
+      if (!port || port.name !== 'aivoya-step') return;
+      let disconnected = false;
+      port.onDisconnect?.addListener?.(() => { disconnected = true; });
+      port.onMessage?.addListener?.((message) => {
+        if (disconnected || !message || typeof message.stepId !== 'string') return;
+        let completed = false;
+        const heartbeat = () => {
+          if (!disconnected) {
+            try { port.postMessage({ stepId: message.stepId, heartbeat: true }); } catch { disconnected = true; }
+          }
+        };
+        const heartbeatLoop = async () => {
+          while (!disconnected && !completed) {
+            await collector.nextTick(10_000);
+            if (!disconnected && !completed) heartbeat();
+          }
+        };
+        void heartbeatLoop().catch(() => { disconnected = true; });
+        Promise.resolve()
+          .then(() => collector.exec(message.step, message.input ?? {}))
+          .then((response) => {
+            if (!disconnected) {
+              try { port.postMessage({ stepId: message.stepId, response }); } catch { disconnected = true; }
+            }
+          })
+          .catch((error) => {
+            if (!disconnected) {
+              try { port.postMessage({ stepId: message.stepId, response: {
+                ok: false,
+                step: message.step ?? 'UNKNOWN',
+                status: 'BLOCKED',
+                blockedReason: String(error?.message ?? '').includes('AIVOYA_UNSAFE_CLICK') ? 'ANCHOR_NOT_FOUND' : 'NAVIGATION_TIMEOUT',
+                pageType: 'UNKNOWN',
+                currentUrl: '',
+                data: {},
+                observedAt: new Date().toISOString()
+              } }); } catch { disconnected = true; }
+            }
+          })
+          .finally(() => { completed = true; });
+      });
     });
   }
 })(globalThis);
