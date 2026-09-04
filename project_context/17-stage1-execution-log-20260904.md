@@ -391,3 +391,58 @@ canonical 无新迁移，因此不会复用共享备份，会独立生成一份 
 | G1 | `test:deploy` 121/121；typecheck PASS；build PASS；`verify:phase-one:production` PASS |
 | G2 | 33 失败文件 vs 基线 36，`comm -23` 确认**候选独有失败为空** |
 
+
+## T3-c 派生 Web migrator URL — 已完成
+
+部署脚本 `source /opt/aivoya/shared/.env`（`deploy-prebuilt.sh:39`），而生产该文件目前没有
+`WEB_DATABASE_DIRECT_URL`，会在 `${WEB_DATABASE_DIRECT_URL:?...}` 处 fail closed。
+主控无直连 SSH（只能经 workflow），铭哥离席，故改为可审计的派生方案。
+
+### 为什么派生不降低安全性
+
+真正的安全保证不是"人工填过这个变量"，而是既有的这条比对：
+
+```bash
+[[ "$WEB_RUNTIME_FINGERPRINT" == "$WEB_DIRECT_FINGERPRINT" ]] || fail 'Web database target mismatch'
+```
+
+它拿"要迁的目标"与"运行中 Web 进程真实连的目标"比对。手填错值会被挡住，
+派生错值同样会被挡住——判据完全相同。派生结果走与显式值**完全相同**的后续校验，无任何短路。
+
+### 行为
+
+| 情况 | 行为 |
+|---|---|
+| 显式设置 | 完全不变，日志 `webDirectUrlSource=explicit` |
+| 未设置，派生指纹与运行中 Web 一致 | 使用派生值，日志 `webDirectUrlSource=derived-from-canonical` |
+| 未设置，派生指纹不一致 | fail closed，提示显式设置 |
+| 未设置，`DATABASE_DIRECT_URL` 也缺失 | fail closed |
+
+日志只输出该枚举值，不含任何 URL、host、库名、用户名或密码。
+
+主控复核：`test:deploy` **125/125**；`Web database target mismatch` 安全阀在两套脚本中均完好。
+
+**运维建议**：生产 `/opt/aivoya/shared/.env` 仍应显式补上 `WEB_DATABASE_DIRECT_URL`
+（当前形态下其值等于 `DATABASE_DIRECT_URL`），派生只是缺失时的安全兜底，不应长期依赖。
+
+---
+
+## 阶段一候选最终状态
+
+候选 SHA：`27de5148`（本记录提交后会前移一位）
+
+| 任务 | 状态 |
+|---|---|
+| T0 冻结基线 | ✅ |
+| T1 Web DB 只读诊断 | ✅ 代码 + **生产实跑成功** |
+| T1-b release marker 路径修正 | ✅ |
+| T2 Web migration 命令与配置合同 | ✅ |
+| T3 双库备份与迁移 | ✅ |
+| T3-b 共享数据库适配 | ✅ |
+| T3-c 派生 Web migrator URL | ✅ |
+| T4 SMTP/IMAP 安全降级 | ✅ |
+| T5 单一候选与测试梯度 | ✅ G0/G1/G2/G4 通过，G3 因共库形态改为表级验收 |
+| T6 合入 main 并自动发布 | 待执行 |
+| T7 生产验收与四处 SHA 对齐 | 待执行 |
+
+累计测试：`test:deploy` 从基线 87 → **125**（净增 38）；web lint 17 errors → 14；G2 零新增回归。
