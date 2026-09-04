@@ -1,6 +1,17 @@
 import { ApiError } from '@aivoya/api-client'
+import { ZodError } from 'zod'
 
 export function loginFailure(error: unknown): { ok: false; code: string; message: string } {
+  // 客户端 zod 校验失败此前一路冒泡，最终显示成「暂时无法连接 Aivoya」——
+  // 把“输入不合规”说成“网络故障”，用户只会反复重试密码，永远不知道问题在哪。
+  // 最常见的就是密码不足 12 位（DesktopLoginRequestSchema 的 min(12)）。
+  if (error instanceof ZodError) {
+    const field = error.issues[0]?.path[0]
+    const message = field === 'password' ? '密码至少 12 位，请检查后重试。'
+      : field === 'email' ? '邮箱格式不正确。'
+      : '登录信息填写有误，请检查后重试。'
+    return { ok: false, code: 'AUTH_INPUT_INVALID', message }
+  }
   if (error instanceof ApiError) {
     const knownMessage = {
       AUTH_INVALID_CREDENTIALS: '邮箱或密码不正确。',

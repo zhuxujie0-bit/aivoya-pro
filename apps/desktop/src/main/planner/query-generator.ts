@@ -1,4 +1,4 @@
-import type { TaskDraft } from '@aivoya/contracts'
+import { isMapSurface, type TaskDraft } from '@aivoya/contracts'
 
 // 用户输入的是中文产品词（如“汽车冲压件”），此前被原样送进 Google——
 // 字段名叫 englishQuery，装的却是中文，返回的必然是中文资讯/问答/榜单而不是企业。
@@ -29,13 +29,79 @@ function intentWords(roles: readonly string[]): string[] {
   return [...words]
 }
 
+// 网页搜索按页面文本匹配，意图短语（"become a supplier"）能打中采购页；
+// Google 地图按商家名称/类别匹配，长句和意图短语几乎搜不到——实测
+// "become a supplier" tire 在地图上 50 家目标只召回 10 家大卖场。
+// 纯地图计划必须发简短的商家类别词，两种 prompt 不能混用。
+function isMapsOnly(draft: TaskDraft): boolean {
+  return draft.channels.length > 0 && draft.channels.every(isMapSurface)
+}
+
+export function buildQueryPrompt(draft: TaskDraft): { system: string; user: string } {
+  const roles = draft.companyRoles.length > 0 ? draft.companyRoles : ['buyer']
+  if (isMapsOnly(draft)) {
+    return {
+      system: [
+        '你是 Google 地图获客的关键词专家。把用户的产品/行业描述转成地图商家类别检索词。',
+        '输出 JSON：{"queries": ["...", "..."]}，4 到 8 条。',
+        '',
+        '硬性要求：',
+        '1. 每条是简短的商家**类别词**（2 到 4 个单词），地图按商家名称/类别匹配，',
+        '   长句、问句、意图短语都搜不到。例：tire → tire shop / tire wholesaler /',
+        '   tire distributor / tyre dealer。',
+        '2. 覆盖近义词、行业叫法和英美拼写变体（tire/tyre）。',
+        `3. 用户想找「${roles.join('/')}」类型的企业——给出这类企业的类别词，`,
+        '   不要 become a supplier 这类意图短语，它们在地图上匹配不到商家。',
+        '4. 不要地名——地域由程序单独处理，重复会污染检索。',
+        '5. 不要引号，不要 site:/filetype:/减号 等高级语法。全英文小写，每条不超过 40 个字符。',
+        '',
+        '不确定就少给几条，不要编造不存在的品类。',
+      ].join('\n'),
+      user: JSON.stringify({
+        product: draft.originalInput,
+        targetRoles: roles,
+        exclusions: draft.exclusions,
+      }),
+    }
+  }
+  const intents = intentWords(roles)
+  return {
+    system: [
+      '你是 B2B 外贸获客的检索式专家。把用户的产品/行业描述转成英文 Google 检索式。',
+      '输出 JSON：{"queries": ["...", "..."]}，4 到 8 条。',
+      '',
+      '硬性要求：',
+      '1. 用准确的**行业术语**翻译，不要字面直译。',
+      '   例：汽车冲压件 → automotive stamping parts / metal stampings / pressed metal components，',
+      '   而不是 "automobile punching piece"。',
+      '2. 覆盖**近义词与行业变体**，让几条检索式打到同一品类的不同叫法。',
+      '3. 每条都必须包含下列**意图词**中的至少一个（原样使用，不要替换成同类词）：',
+      `   ${intents.join(' / ')}`,
+      '   这决定了搜到的是哪一类企业。选了“经销商”就不能生成 manufacturer/factory，反之亦然。',
+      '   同时这也让 Google 返回企业官网，而不是科普文章、问答帖、行业榜单。',
+      '   意图词是短语时（如 "become a supplier"）请用双引号包住该短语，让 Google 精确匹配；',
+      '   产品词放在短语外面，例如："supplier registration" automotive stamping parts',
+      '4. 不要加地名——地域由程序单独拼接，重复会污染检索。',
+      '5. 不要用 site: / filetype: / 减号排除等高级语法，会把结果收得过窄。',
+      '6. 每条不超过 90 个字符，全英文小写即可。核心术语可以用双引号，但不要给整句加引号。',
+      '',
+      '不确定就少给几条，不要编造不存在的品类。',
+    ].join('\n'),
+    user: JSON.stringify({
+      product: draft.originalInput,
+      targetRoles: roles,
+      requiredIntentWords: intents,
+      exclusions: draft.exclusions,
+    }),
+  }
+}
+
 export async function generateSearchQueries(
   draft: TaskDraft,
   apiKey: string,
 ): Promise<string[] | null> {
   try {
-    const roles = draft.companyRoles.length > 0 ? draft.companyRoles : ['buyer']
-    const intents = intentWords(roles)
+    const prompt = buildQueryPrompt(draft)
     const response = await fetch('https://api.deepseek.com/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
@@ -45,33 +111,8 @@ export async function generateSearchQueries(
         response_format: { type: 'json_object' },
         temperature: 0.3,
         messages: [
-          { role: 'system', content: [
-            '你是 B2B 外贸获客的检索式专家。把用户的产品/行业描述转成英文 Google 检索式。',
-            '输出 JSON：{"queries": ["...", "..."]}，4 到 8 条。',
-            '',
-            '硬性要求：',
-            '1. 用准确的**行业术语**翻译，不要字面直译。',
-            '   例：汽车冲压件 → automotive stamping parts / metal stampings / pressed metal components，',
-            '   而不是 "automobile punching piece"。',
-            '2. 覆盖**近义词与行业变体**，让几条检索式打到同一品类的不同叫法。',
-            '3. 每条都必须包含下列**意图词**中的至少一个（原样使用，不要替换成同类词）：',
-            `   ${intents.join(' / ')}`,
-            '   这决定了搜到的是哪一类企业。选了“经销商”就不能生成 manufacturer/factory，反之亦然。',
-            '   同时这也让 Google 返回企业官网，而不是科普文章、问答帖、行业榜单。',
-            '   意图词是短语时（如 "become a supplier"）请用双引号包住该短语，让 Google 精确匹配；',
-            '   产品词放在短语外面，例如："supplier registration" automotive stamping parts',
-            '4. 不要加地名——地域由程序单独拼接，重复会污染检索。',
-            '5. 不要用 site: / filetype: / 减号排除等高级语法，会把结果收得过窄。',
-            '6. 每条不超过 90 个字符，全英文小写即可。核心术语可以用双引号，但不要给整句加引号。',
-            '',
-            '不确定就少给几条，不要编造不存在的品类。',
-          ].join('\n') },
-          { role: 'user', content: JSON.stringify({
-            product: draft.originalInput,
-            targetRoles: roles,
-            requiredIntentWords: intents,
-            exclusions: draft.exclusions,
-          }) },
+          { role: 'system', content: prompt.system },
+          { role: 'user', content: prompt.user },
         ],
       }),
     })

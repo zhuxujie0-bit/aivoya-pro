@@ -27,33 +27,35 @@ export function commitImportMarks(items: readonly CommitItem[]): ImportMarkItem[
 }
 
 // 导入标记：candidate_id 不挂外键，候选被清除后标记仍保留（id 是 UUID，不会误伤新候选）。
+// 主键是 (owner_user_id, candidate_id)：单列主键时，B 账号对同一候选的标记会经 ON CONFLICT
+// 直接覆盖 A 的，而「已汇入」说的是导入到各自的线上客户库，本就该各记各的。
 export class ImportMarkRepository {
   constructor(
     private readonly database: DesktopDatabase,
     private readonly now: () => Date = () => new Date(),
   ) {}
 
-  markImported(items: readonly ImportMarkItem[]): void {
+  markImported(owner: string, items: readonly ImportMarkItem[]): void {
     if (items.length === 0) return
     const timestamp = this.now().toISOString()
     this.database.transaction(() => {
       const statement = this.database.raw.prepare(`
-        INSERT INTO import_marks(candidate_id, lead_id, disposition, marked_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(candidate_id) DO UPDATE SET
+        INSERT INTO import_marks(owner_user_id, candidate_id, lead_id, disposition, marked_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(owner_user_id, candidate_id) DO UPDATE SET
           lead_id = COALESCE(excluded.lead_id, import_marks.lead_id),
           disposition = excluded.disposition,
           marked_at = excluded.marked_at
       `)
       for (const item of items) {
-        statement.run(item.candidateId, item.leadId ?? null, item.disposition, timestamp)
+        statement.run(owner, item.candidateId, item.leadId ?? null, item.disposition, timestamp)
       }
     })
   }
 
-  listImportedCandidateIds(): ReadonlySet<string> {
-    const rows = this.database.raw.prepare('SELECT candidate_id FROM import_marks')
-      .all() as unknown as Array<{ candidate_id: string }>
+  listImportedCandidateIds(owner: string): ReadonlySet<string> {
+    const rows = this.database.raw.prepare('SELECT candidate_id FROM import_marks WHERE owner_user_id = ?')
+      .all(owner) as unknown as Array<{ candidate_id: string }>
     return new Set(rows.map((row) => row.candidate_id))
   }
 }

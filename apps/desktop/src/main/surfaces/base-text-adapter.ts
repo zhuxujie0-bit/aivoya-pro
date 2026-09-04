@@ -1,5 +1,10 @@
 import type { SearchPlan, SearchSurface, SearchTask } from '@aivoya/contracts'
 import type { AllowedBrowserCommand } from '../automation/commands.js'
+import { cleanCompanyName } from '../extraction/company-name.js'
+import { buildInjectable } from '../page/injectable.js'
+import { mapPlacesScript } from '../page/map-places.page.js'
+import { searchResultsScript } from '../page/search-results.page.js'
+import { visualResultsScript } from '../page/visual-results.page.js'
 import { inspectCommonPage } from './page-signals.js'
 import type {
   MapContext,
@@ -14,6 +19,16 @@ export abstract class BaseTextAdapter implements SurfaceAdapter {
   abstract readonly id: SearchSurface
   protected abstract readonly resultKind: 'search_result' | 'map_place' | 'image_result'
   abstract startUrl(task: SearchTask, plan: SearchPlan): URL
+
+  /**
+   * 结果类型决定读哪套 DOM。需要更特殊的解析时，具体适配器覆盖这个方法即可，
+   * 不必再回头改一条所有渠道共用的选择器。
+   */
+  pageScript(): string {
+    if (this.resultKind === 'map_place') return buildInjectable(mapPlacesScript)
+    if (this.resultKind === 'image_result') return buildInjectable(visualResultsScript)
+    return buildInjectable(searchResultsScript)
+  }
 
   inspect(snapshot: PageSnapshot) {
     return inspectCommonPage(snapshot)
@@ -41,9 +56,19 @@ export abstract class BaseTextAdapter implements SurfaceAdapter {
             : distanceKm <= map.radiusKm ? 'inside_radius' as const : 'outside_radius' as const
           : undefined
         return {
-          name: element.text.trim().slice(0, 240),
+          // 页面侧只负责取到文本，不做首行截取——多行脏名（"Foo for sale\n商品名\nIn stock"）
+          // 与占位词一律交给 cleanCompanyName 处理，那边有真实脏数据词表和测试。
+          // 这两件事曾经共用一个页面侧 helper，结果整页正文被一起压成一行。
+          name: cleanCompanyName(element.text).slice(0, 240),
+          ...(element.resultTitle ? { resultTitle: element.resultTitle.slice(0, 500) } : {}),
           ...(element.href ? { websiteUrl: element.href } : {}),
+          ...(element.imageUrl ? { imageUrl: element.imageUrl } : {}),
           ...(element.externalId ? { externalId: element.externalId } : {}),
+          ...(element.unwrapFailed ? { unwrapFailed: true } : {}),
+          ...(element.siteUrl ? { siteUrl: element.siteUrl } : {}),
+          ...(element.phone ? { phone: element.phone } : {}),
+          ...(element.address ? { address: element.address } : {}),
+          ...(element.category ? { category: element.category } : {}),
           ...(coordinates ? { coordinates } : {}),
           provenance: {
             surface: this.id,

@@ -3,13 +3,22 @@ import { LeadCandidatePayloadSchema, type LeadCandidatePayload } from '@aivoya/c
 import type { BrowserHost } from '../automation/browser-host.js'
 import { dropRedundantCompanyProfiles, extractContacts, regionFromUrl, sanitizePhone } from './contact-extractor.js'
 import type { CountryCode } from 'libphonenumber-js'
-import { betterDisplayName, nameFromDomain } from './company-name.js'
+import { nameFromDomain, officialDisplayName } from './company-name.js'
 import { rankOfficialSites } from './official-site-ranker.js'
 import { prioritizedSameSiteLinks } from './site-crawl-policy.js'
 
 export interface SiteEnrichmentResult {
   readonly candidate: LeadCandidatePayload
   readonly status: 'completed' | 'timed_out' | 'failed' | 'no_site'
+}
+
+/**
+ * 页面看起来还没渲染完：既没有任何 mailto/tel/社媒链接，正文也短得不像一张真实页面。
+ * 用于决定要不要再等一轮——判错的代价只是多等 3 秒，判漏的代价是整家企业没有联系方式。
+ */
+function looksUnrendered(page: { links: readonly { href: string }[]; visibleText: string }): boolean {
+  const hasContactLink = page.links.some(({ href }) => /^(mailto:|tel:)/iu.test(href))
+  return !hasContactLink && page.visibleText.trim().length < 400
 }
 
 export class SiteEnricher {
@@ -53,7 +62,14 @@ export class SiteEnricher {
         for (const url of prioritized) {
           if (Date.now() - startedAt > 5 * 60_000) return { candidate: merged, status: 'timed_out' }
           this.browser.allowDiscoveredUrl(url)
-          merged = mergePage(merged, await this.visit(url), regionHint)
+          // 每个子页单独兜住失败。此前六个待爬页共用外层 try，第 3 页一超时就
+          // 整个 return failed——第 4、5、6 页（很可能正是联系页）根本不会被访问，
+          // 而首页已经抓到的内容也只能以 failed 收尾。一个页面打不开不该连坐其余。
+          try {
+            merged = mergePage(merged, await this.visit(url), regionHint)
+          } catch {
+            continue
+          }
         }
       }
       return { candidate: LeadCandidatePayloadSchema.parse(merged), status: 'completed' }
@@ -66,18 +82,27 @@ export class SiteEnricher {
   }
 
   private async visit(url: string) {
-    // 代理/网络抖动时常见一次性连接失败，每个页面允许重试一次。
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    // 跨境线路上 ERR_FAILED / TLS handshake 失败很常见，而且往往几秒后就恢复。
+    // 此前只重试 1 次、固定间隔 3 秒——两次都撞上抖动就整家企业判 failed，
+    // 真实语料里 envu / megacatch / inzecto 就是这样丢的。改成 3 次递增退避。
+    for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         await Promise.race([
           this.browser.navigate(url),
           this.delay(30_000).then(() => { throw new Error('SITE_PAGE_TIMEOUT') }),
         ])
         await this.delay(2_500)
-        return await this.browser.publicPage()
+        const page = await this.browser.publicPage()
+        // 页脚懒加载和 SPA 渲染常常慢于这 2.5 秒，此时读到的是一张没有任何
+        // 联系线索的空页。再等一次而不是直接认输——多花 3 秒，换回整页联系方式。
+        if (looksUnrendered(page)) {
+          await this.delay(3_000)
+          return await this.browser.publicPage()
+        }
+        return page
       } catch (error) {
-        if (attempt === 1) throw error
-        await this.delay(3_000)
+        if (attempt === 2) throw error
+        await this.delay(3_000 * (attempt + 1))
       }
     }
     throw new Error('SITE_PAGE_UNREACHABLE')
@@ -146,8 +171,12 @@ function isMapsListingUrl(value: string): boolean {
 }
 
 function mergePage(candidate: LeadCandidatePayload, page: Awaited<ReturnType<BrowserHost['publicPage']>>, regionHint?: CountryCode): LeadCandidatePayload {
+  // 少数站点/SSL 失败页 document.title 为空；契约要求来源标题非空，统一用域名兜底，
+  // 否则第二个官网来源会让整个候选在最终 schema parse 时失败。
+  const pageTitle = page.title.trim() || safeDomain(page.url) || 'Official website'
+  const normalizedPage = { ...page, title: pageTitle }
   // 页面自身 ccTLD 优先；推不出时才退回计划的目标国家。
-  const extraction = extractContacts(page, regionFromUrl(page.url) ?? regionHint)
+  const extraction = extractContacts(normalizedPage, regionFromUrl(page.url) ?? regionHint)
   const sourceId = deterministicUuid(`official:${candidate.candidateId}:${page.url}`)
   const contacts = [...candidate.contacts]
   for (const contact of extraction.contacts) {
@@ -161,19 +190,21 @@ function mergePage(candidate: LeadCandidatePayload, page: Awaited<ReturnType<Bro
       sourceId,
       provider: 'official_website' as const,
       sourceUrl: page.url,
-      pageTitle: page.title,
+      pageTitle,
       collectedAt: page.collectedAt,
     }].slice(0, 100)
   const legalName = candidate.legalName ?? extraction.companyNames[0]
   const address = candidate.address ?? extraction.addresses[0]
   // 名字此前在最不可靠的环节（搜索结果锚文本）被一次性定死，官网上的真实名字无权修正它。
   // 现在：只有当现有名字是占位/导航残留时，才用官网 JSON-LD 的组织名或页面标题顶替。
-  const displayName = betterDisplayName(candidate.displayName, [
-    ...extraction.companyNames,
-    page.title,
-    // 兜底：标题也不可用时从域名反推（chicago-tire-mccook.com → Chicago Tire Mccook）
-    ...(nameFromDomain(candidate.primaryDomain) ? [nameFromDomain(candidate.primaryDomain)!] : []),
-  ])
+  const displayName = officialDisplayName(
+    candidate.displayName,
+    // 权威来源：官网自报的名字，有权直接覆盖搜索阶段采到的名字。
+    [...(page.siteName ? [page.siteName] : []), ...extraction.companyNames],
+    // 兜底来源：页面标题常常是「商品名 | 品牌」，域名反推更是最后手段，
+    // 这两类只在现有名字本身不可用时才顶替。
+    [pageTitle, ...(nameFromDomain(candidate.primaryDomain) ? [nameFromDomain(candidate.primaryDomain)!] : [])],
+  )
   return {
     ...candidate,
     displayName,

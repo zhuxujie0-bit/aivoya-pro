@@ -2,28 +2,54 @@ import { createServer, type Server } from 'node:http'
 import type { MeResponse } from '@aivoya/contracts'
 
 const sessionToken = 'w'.repeat(64)
-const principal: MeResponse = {
-  user: {
-    id: '10000000-0000-4000-8000-000000000001',
+
+// 两个真实账号，用来验证本地库按登录账号隔离。默认账号保持原来的 id 和邮箱，
+// 已有用例不受影响。
+export const fakeAccounts = {
+  admin: {
     email: 'admin@aivoya.local',
+    userId: '10000000-0000-4000-8000-000000000001',
     displayName: 'Aivoya Admin',
-    locale: 'zh-CN',
+    token: sessionToken,
   },
-  tenant: {
-    id: '10000000-0000-4000-8000-000000000002',
-    slug: 'aivoya',
-    name: 'Aivoya',
-    timezone: 'Asia/Shanghai',
-    locale: 'zh-CN',
+  sales: {
+    email: 'sales@aivoya.local',
+    userId: '10000000-0000-4000-8000-000000000011',
+    displayName: 'Aivoya Sales',
+    token: 's'.repeat(64),
   },
-  membership: {
-    id: '10000000-0000-4000-8000-000000000003',
-    roles: ['owner'],
-  },
-  permissions: [],
-  entitlements: [],
-  sessionExpiresAt: '2099-09-01T00:00:00.000Z',
+} as const
+
+type FakeAccount = (typeof fakeAccounts)[keyof typeof fakeAccounts]
+
+function principalFor(account: FakeAccount): MeResponse {
+  return {
+    user: {
+      id: account.userId,
+      email: account.email,
+      displayName: account.displayName,
+      locale: 'zh-CN',
+    },
+    tenant: {
+      id: '10000000-0000-4000-8000-000000000002',
+      slug: 'aivoya',
+      name: 'Aivoya',
+      timezone: 'Asia/Shanghai',
+      locale: 'zh-CN',
+    },
+    membership: {
+      id: '10000000-0000-4000-8000-000000000003',
+      roles: ['owner'],
+    },
+    permissions: [],
+    entitlements: [],
+    sessionExpiresAt: '2099-09-01T00:00:00.000Z',
+  }
 }
+
+const byToken = new Map<string, FakeAccount>(
+  Object.values(fakeAccounts).map((account) => [account.token, account]),
+)
 
 export interface FakeAivoyaApi {
   readonly origin: string
@@ -45,22 +71,41 @@ export async function startFakeAivoyaApi(): Promise<FakeAivoyaApi> {
       return
     }
     if (request.method === 'POST' && request.url === '/api/v1/dev/login') {
+      // 按提交的邮箱发不同的 session token，好让 /me 回不同的账号主体。
+      const chunks: Buffer[] = []
+      request.on('data', (chunk: Buffer) => chunks.push(chunk))
+      request.on('end', () => {
+        let email: string = fakeAccounts.admin.email
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { email?: unknown }
+          if (typeof parsed.email === 'string') email = parsed.email
+        } catch { /* 空 body 时按默认账号处理 */ }
+        const account = Object.values(fakeAccounts).find((item) => item.email === email) ?? fakeAccounts.admin
+        response.statusCode = 204
+        response.setHeader(
+          'set-cookie',
+          `__Host-aivoya_session=${account.token}; Path=/; HttpOnly; Secure; SameSite=Lax`,
+        )
+        response.end()
+      })
+      return
+    }
+    if (request.method === 'POST' && request.url === '/api/v1/auth/logout') {
       response.statusCode = 204
-      response.setHeader(
-        'set-cookie',
-        `__Host-aivoya_session=${sessionToken}; Path=/; HttpOnly; Secure; SameSite=Lax`,
-      )
       response.end()
       return
     }
     if (request.method === 'GET' && request.url === '/api/v1/me') {
-      receivedMeCookie = request.headers.cookie === `__Host-aivoya_session=${sessionToken}`
-      if (!receivedMeCookie) {
+      const cookie = request.headers.cookie ?? ''
+      const account = [...byToken.entries()]
+        .find(([token]) => cookie === `__Host-aivoya_session=${token}`)?.[1]
+      receivedMeCookie = account !== undefined
+      if (!account) {
         response.statusCode = 401
         response.end(JSON.stringify({ code: 'AUTH_REQUIRED' }))
         return
       }
-      response.end(JSON.stringify(principal))
+      response.end(JSON.stringify(principalFor(account)))
       return
     }
     response.statusCode = 404

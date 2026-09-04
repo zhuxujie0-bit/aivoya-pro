@@ -19,7 +19,8 @@ import {
   type SearchImage,
   type TaskDraft,
 } from '@aivoya/contracts/lead-search'
-import { StoredCandidateSchema } from './models.js'
+import { CollectionTaskSchema, StoredCandidateSchema } from './models.js'
+import { SkillListSchema } from './skills.js'
 
 export const IPC_CHANNELS = {
   appGetVersion: 'app:get-version',
@@ -34,6 +35,10 @@ export const IPC_CHANNELS = {
   plannerGenerate: 'planner:generate',
   tasksList: 'tasks:list',
   tasksSavePlan: 'tasks:save-plan',
+  tasksEnqueuePlan: 'tasks:enqueue-plan',
+  tasksQueueState: 'tasks:queue-state',
+  tasksCancel: 'tasks:cancel',
+  tasksResume: 'tasks:resume',
   imagesPick: 'images:pick',
   imagesDelete: 'images:delete',
   browserSetBounds: 'browser:set-bounds',
@@ -43,6 +48,8 @@ export const IPC_CHANNELS = {
   browserResume: 'browser:resume',
   browserTakeOver: 'browser:take-over',
   browserReturnControl: 'browser:return-control',
+  browserSkipTask: 'browser:skip-task',
+  browserCancel: 'browser:cancel',
   resultsList: 'results:list',
   resultsEdit: 'results:edit',
   resultsResolveDuplicate: 'results:resolve-duplicate',
@@ -51,6 +58,8 @@ export const IPC_CHANNELS = {
   leadsPoolList: 'leads-pool:list',
   leadsPoolCandidates: 'leads-pool:candidates',
   leadsPoolExportCsv: 'leads-pool:export-csv',
+  leadsPoolExportExcel: 'leads-pool:export-excel',
+  skillsList: 'skills:list',
 } as const
 
 export const DesktopSettingsSchema = z.object({
@@ -85,6 +94,9 @@ export const ResultsTaskInputSchema = z.object({ taskId: z.string().uuid() }).st
 // 线索池：跨任务汇总的扁平行，只包含展示和导出需要的字段。
 export const LeadPoolRowSchema = z.object({
   candidateId: z.string(),
+  // 来源采集任务。此前线索池是一张纯扁平表，采完就融进历史里，
+  // 用户分不出「这次找到的」和「上次就有的」——批次标签由 LeadPoolListSchema.batches 提供。
+  taskId: z.string(),
   displayName: z.string(),
   primaryDomain: z.string().optional(),
   websiteUrl: z.string().optional(),
@@ -104,7 +116,28 @@ export const LeadPoolRowSchema = z.object({
   imported: z.boolean(),
 }).strict()
 
-export const LeadPoolListSchema = z.object({ rows: z.array(LeadPoolRowSchema).max(5_000) }).strict()
+// 一次采集 = 一个批次。label 用用户当时输入的搜索词，时间用任务创建时间。
+export const LeadPoolBatchSchema = z.object({
+  taskId: z.string(),
+  label: z.string(),
+  collectedAt: z.string(),
+  count: z.number().int().nonnegative(),
+}).strict()
+
+// 导出/导入的过滤开关：没有邮箱的线索发不了开发信，默认不带出去。
+// 此前的口径是「邮箱或电话」，但只有电话的线索进不了邮件触达流程，等于导出了也用不上。
+// taskId 跟随界面上的批次筛选：用户筛了「本次」再导出，导出的就该是那一批。
+export const PoolExportInputSchema = z.object({
+  emailOnly: z.boolean(),
+  taskId: z.string().uuid().optional(),
+}).strict()
+
+export const PoolScopeInputSchema = z.object({ taskId: z.string().uuid().optional() }).strict()
+
+export const LeadPoolListSchema = z.object({
+  rows: z.array(LeadPoolRowSchema).max(5_000),
+  batches: z.array(LeadPoolBatchSchema).max(500),
+}).strict()
 
 // 线索池导入：返回完整候选 payload，供导入对话框直接复用。
 export const LeadPoolCandidatesSchema = z.object({ candidates: z.array(StoredCandidateSchema).max(5_000) }).strict()
@@ -139,6 +172,40 @@ export const BrowserBoundsSchema = z.object({
   y: z.number().int().nonnegative(),
   width: z.number().int().nonnegative(),
   height: z.number().int().nonnegative(),
+  planId: z.string().uuid().optional(),
+}).strict()
+
+export const BrowserAutomationStateSchema = z.object({
+  status: z.enum(['idle', 'running', 'paused', 'needs_user', 'completed', 'failed']),
+  uniqueCandidateCount: z.number().int().nonnegative(),
+  activeTaskId: z.string().uuid().optional(),
+  activePlanId: z.string().uuid().optional(),
+  queuedPlanIds: z.array(z.string().uuid()).max(100).default([]),
+  reason: z.string().max(2_000).optional(),
+  finishedTaskIds: z.array(z.string().uuid()).max(100).optional(),
+  activeQuery: z.string().max(500).optional(),
+  taskProgress: z.object({ index: z.number().int().positive(), total: z.number().int().positive() }).strict().optional(),
+  cellProgress: z.object({ index: z.number().int().positive(), total: z.number().int().positive() }).strict().optional(),
+  userControlled: z.boolean(),
+  cancelled: z.boolean(),
+  phase: z.enum(['idle', 'searching', 'enriching', 'done']),
+  enrich: z.object({
+    done: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+    current: z.string().max(500).optional(),
+  }).strict(),
+}).strict()
+
+export const BrowserHostStateSchema = z.object({
+  attached: z.boolean(),
+  url: z.string().max(10_000),
+  title: z.string().max(1_000),
+  loading: z.boolean(),
+}).strict()
+
+export const BrowserStateResponseSchema = z.object({
+  automation: BrowserAutomationStateSchema,
+  browser: BrowserHostStateSchema,
 }).strict()
 
 export const DesktopAuthStateSchema = z.discriminatedUnion('signedIn', [
@@ -185,8 +252,32 @@ export const SaveTaskPlanInputSchema = z.object({
   plan: SearchPlanSchema,
 }).strict()
 
+
+export const TaskIdInputSchema = z.object({ taskId: z.string().uuid() }).strict()
+
+export const TaskQueueEntrySchema = z.object({
+  taskId: z.string().uuid(),
+  position: z.number().int().positive(),
+}).strict()
+
+export const TaskQueueStateSchema = z.object({
+  activePlanId: z.string().uuid().nullable(),
+  queued: z.array(TaskQueueEntrySchema).max(100),
+}).strict()
+
+export const TaskEnqueueResultSchema = TaskQueueStateSchema.extend({
+  task: CollectionTaskSchema,
+  disposition: z.enum(['active', 'queued']),
+  position: z.number().int().positive().optional(),
+}).strict()
+
+export const TaskListSchema = z.array(CollectionTaskSchema).max(500)
+
 export type DesktopAuthState = z.infer<typeof DesktopAuthStateSchema>
 export type DesktopAuthLoginResult = z.infer<typeof DesktopAuthLoginResultSchema>
+export type BrowserStateResponse = z.infer<typeof BrowserStateResponseSchema>
+export type TaskQueueState = z.infer<typeof TaskQueueStateSchema>
+export type TaskEnqueueResult = z.infer<typeof TaskEnqueueResultSchema>
 
 export interface DesktopAuthBridge {
   state(): Promise<DesktopAuthState>
@@ -210,8 +301,12 @@ export interface AivoyaDesktopBridge {
     generate(input: GenerateSearchPlanRequest): Promise<SearchPlan>
   }
   tasks: {
-    list(): Promise<unknown>
-    savePlan(input: { taskId: string; draft: TaskDraft; plan: SearchPlan }): Promise<unknown>
+    list(): Promise<z.infer<typeof TaskListSchema>>
+    savePlan(input: { taskId: string; draft: TaskDraft; plan: SearchPlan }): Promise<z.infer<typeof CollectionTaskSchema>>
+    enqueuePlan(input: { taskId: string; draft: TaskDraft; plan: SearchPlan }): Promise<TaskEnqueueResult>
+    queueState(): Promise<TaskQueueState>
+    cancel(input: { taskId: string }): Promise<TaskQueueState>
+    resume(input: { taskId: string }): Promise<TaskQueueState>
   }
   images: {
     pick(input: { taskId: string; existingCount: number }): Promise<Array<SearchImage & { thumbnailDataUrl: string }>>
@@ -219,12 +314,14 @@ export interface AivoyaDesktopBridge {
   }
   browser: {
     start(plan: SearchPlan): Promise<void>
-    state(): Promise<unknown>
+    state(): Promise<BrowserStateResponse>
     setBounds(bounds: z.infer<typeof BrowserBoundsSchema>): Promise<void>
-    pause(): Promise<void>
-    resume(): Promise<void>
-    takeOver(): Promise<void>
-    returnControl(): Promise<void>
+    pause(input?: { taskId: string }): Promise<void>
+    resume(input?: { taskId: string }): Promise<void>
+    takeOver(input?: { taskId: string }): Promise<void>
+    returnControl(input?: { taskId: string }): Promise<void>
+    skipTask(input?: { taskId: string }): Promise<void>
+    cancel(input?: { taskId: string }): Promise<void>
   }
   results: {
     list(input: { taskId: string }): Promise<z.infer<typeof ResultListSchema>>
@@ -237,7 +334,12 @@ export interface AivoyaDesktopBridge {
   }
   leadsPool: {
     list(): Promise<z.infer<typeof LeadPoolListSchema>>
-    candidates(): Promise<z.infer<typeof LeadPoolCandidatesSchema>>
-    exportCsv(): Promise<{ saved: boolean; path?: string | undefined }>
+    candidates(input?: { taskId?: string }): Promise<z.infer<typeof LeadPoolCandidatesSchema>>
+    exportCsv(input: { emailOnly: boolean; taskId?: string }): Promise<{ saved: boolean; path?: string | undefined; rowCount?: number | undefined }>
+    exportExcel(input: { emailOnly: boolean; taskId?: string }): Promise<{ saved: boolean; path?: string | undefined; rowCount?: number | undefined }>
+  }
+  /** 采集技能注册表。界面从这里取平台清单、标签与能力，不再各自硬编码。 */
+  skills: {
+    list(): Promise<z.infer<typeof SkillListSchema>>
   }
 }

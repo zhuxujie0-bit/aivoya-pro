@@ -38,9 +38,12 @@ const channels = [
 export function GuidedChat({
   bridge,
   onPlan,
+  queueAhead = 0,
 }: {
   readonly bridge: AivoyaDesktopBridge
-  readonly onPlan: (plan: SearchPlan, draft: TaskDraft) => void
+  readonly onPlan: (plan: SearchPlan, draft: TaskDraft) => void | Promise<void>
+  /** 已有任务在跑时按钮说「加入队列」，见 PlanEditor。 */
+  readonly queueAhead?: number
 }) {
   const [state, dispatch] = useReducer(reduceGuidedDraft, undefined, createGuidedState)
   const [message, setMessage] = useState('')
@@ -223,7 +226,17 @@ export function GuidedChat({
 
       {error && <div role="alert" className="plan-error">{error}</div>}
       {ready && !plan && <button type="button" className="generate-plan" disabled={pending} onClick={() => void generatePlan()}>{pending ? <LoaderCircle className="spin" /> : null} 生成英文搜索计划</button>}
-      {plan && <PlanEditor plan={plan} onChange={setPlan} onConfirm={(confirmedPlan) => onPlan(confirmedPlan, state.draft)} />}
+      {plan && <PlanEditor plan={plan} onChange={setPlan} pending={pending} queueAhead={queueAhead} onConfirm={async (confirmedPlan) => {
+        setPending(true)
+        setError(undefined)
+        try {
+          await onPlan(confirmedPlan, state.draft)
+        } catch {
+          setError('采集任务提交失败，请重试。')
+        } finally {
+          setPending(false)
+        }
+      }} />}
       {!plan && <small className="privacy-note"><Lock size={10} /> 浏览器启动前不会访问 Google/Bing</small>}
     </div>
     <form className="composer" onSubmit={submit}>

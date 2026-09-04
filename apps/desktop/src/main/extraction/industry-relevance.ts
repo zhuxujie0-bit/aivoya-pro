@@ -17,6 +17,58 @@ export function isDroppable(verdict: RelevanceVerdict | null): boolean {
   return verdict !== null && verdict.kind !== 'target'
 }
 
+/**
+ * 证据够不够做「排除」这个决定。
+ *
+ * 实测库里 730 条候选有 669 条没有简介（92%）——绝大多数判定其实只有一个商品标题
+ * 加一个域名可看。模型在这种输入下只能猜，而猜错的方向是致命的：
+ * tristar.eu（页面路径就是 /insect-killers/）被判 unrelated_industry，
+ * zokomovoesolution.com（标题里写着 Trader）也被判 unrelated_industry——
+ * 两家都是货真价实的目标客户，就这么从用户眼前消失了。
+ *
+ * 排除是有代价的动作，必须由证据支撑；证据不足时一律保留交给人工看。
+ * 判 target 不需要过这道闸——保留从不造成损失。
+ */
+export function hasEvidenceToExclude(candidate: LeadCandidatePayload): boolean {
+  // 门槛按信息量取，不按字节：中文一句话就有 20 来字，40 会把正常简介挡在外面。
+  if ((candidate.description ?? '').trim().length >= 20) return true
+  if (candidate.evidence.length >= 2) return true
+  // 官网真的被打开过并抓到了内容，也算拿到了第一手材料。
+  return candidate.sources.some(({ provider, pageTitle }) =>
+    provider === 'official_website' && (pageTitle ?? '').trim().length > 0)
+}
+
+/**
+ * 这家企业自己的门面上是否就写着目标产品。
+ *
+ * 用来兜住 unrelated_industry 这一类判定——它的定义是「主营明显属于另一个产业」，
+ * 而一家官网标题写着 "Mosquito and Tick Outdoor Pest Control Services" 的公司，
+ * 无论如何都不满足这个定义。实测 mosquitosquad.com、execpcp.com 都被这样误杀过。
+ *
+ * 只看企业自己的门面（名字 / 简介 / 域名 / 官网页面标题），不看随便哪个页面的正文——
+ * 律所写一篇《灭蚊市场报告》，它的官网标题里不会有 mosquito，dentons.com 照样排除得掉。
+ */
+export function frontageMentionsProduct(candidate: LeadCandidatePayload, product: string): boolean {
+  const terms = product.toLowerCase().split(/[^\p{L}\p{N}]+/u)
+    .filter((term) => term.length >= 3 && !STOP_TERMS.has(term))
+  if (terms.length === 0) return false
+  const frontage = [
+    candidate.displayName,
+    candidate.description ?? '',
+    candidate.primaryDomain ?? '',
+    ...candidate.sources
+      .filter(({ provider }) => provider === 'official_website')
+      .map(({ pageTitle }) => pageTitle ?? ''),
+  ].join(' ').toLowerCase()
+  return terms.some((term) => frontage.includes(term))
+}
+
+// 这些词太泛，出现在门面上说明不了任何事。
+const STOP_TERMS = new Set([
+  'the', 'and', 'for', 'with', 'products', 'product', 'company', 'ltd', 'inc', 'llc',
+  'supplier', 'suppliers', 'manufacturer', 'manufacturers', 'wholesale', 'distributor', 'distributors',
+])
+
 export async function judgeIndustryRelevance(
   candidate: LeadCandidatePayload,
   target: { readonly product: string; readonly roles: readonly string[] },
@@ -46,9 +98,11 @@ export async function judgeIndustryRelevance(
             'unrelated_industry  = 是真企业，但主营明显属于**另一个产业**（律所、地产、餐饮、',
             '                      软件、招聘等），只是恰好写了一篇相关文章。',
             '',
-            '判据以企业**主营业务**为准，不要因为页面上出现目标产品的字眼就判 target。',
-            '把握不准但确实是同一产业领域的实体企业时，判 target——漏掉真实客户的代价',
-            '高于多留一条待人工确认的线索。',
+            '经销、批发、零售、贸易该产品的企业**都算 target**——采购方同样是客户。',
+            '只有在能看出它主营明显是另一个产业时才判 unrelated_industry；',
+            '仅仅“页面是一个商品详情页、看不出公司简介”不构成判它非目标的理由，',
+            '那种情况判 target。漏掉真实客户的代价远高于多留一条待人工确认的线索。',
+            '（此条针对的是律所写了一篇行业报告这类情形，不是针对卖这个产品的小商家。）',
           ].join('\n') },
           { role: 'user', content: JSON.stringify({
             targetProduct: target.product,

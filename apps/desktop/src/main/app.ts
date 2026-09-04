@@ -1,11 +1,13 @@
 import { join } from 'node:path'
-import { app, BrowserWindow, nativeImage, protocol, safeStorage } from 'electron'
+import { app, BrowserWindow, nativeImage, net, protocol, safeStorage, session } from 'electron'
 import { createDesktopApiRuntime } from './auth/desktop-api.js'
 import { ImageAssetService, type ImageUploadInput } from './images/image-assets.js'
+import { backfillThumbnails, createCandidateThumbnailStore } from './images/candidate-thumbnails.js'
 import { CollectionOrchestrator } from './automation/collection-orchestrator.js'
 import { ImageTransfer } from './automation/image-transfer.js'
 import { registerIpcHandlers } from './ipc.js'
 import { openDesktopDatabase } from './storage/database.js'
+import { claimUnownedLocalData } from './storage/ownership.js'
 import { cleanupDirtyContacts } from './storage/contact-cleanup.js'
 import { repairPlaceholderNames } from './storage/name-repair.js'
 import { aiCleanCandidate, applyAiClean } from './extraction/ai-cleaner.js'
@@ -16,12 +18,19 @@ import { CandidateRepository } from './storage/candidate-repository.js'
 import { ImportMarkRepository } from './storage/import-mark-repository.js'
 import { SettingsRepository } from './storage/settings-repository.js'
 import { DesktopTelemetry } from './telemetry.js'
-import { createDesktopWindow, registerRendererProtocol } from './window.js'
+import { createDesktopWindow, registerRendererProtocol, registerThumbnailProtocol } from './window.js'
 import { resolveDesktopRuntimeConfig } from './runtime-config.js'
+import { installInstanceLock, type InstanceLockController } from './instance-lock.js'
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'app',
   privileges: { standard: true, secure: true, supportFetchAPI: true },
+}, {
+  // 候选企业的发现缩略图。单独一个 scheme 而不是挂进 app://：
+  // app:// 的路径守卫（safeRendererPath）被 security.test.ts 逐条守着，
+  // 混进一条指向 userData 的分支会让那份保证变模糊。
+  scheme: 'media',
+  privileges: { standard: true, secure: true, supportFetchAPI: false },
 }])
 
 const startupDiagnostic = (stage: string) => {
@@ -32,12 +41,13 @@ if (process.argv.includes('--version')) {
   process.stdout.write(`${app.getVersion()}\n`)
   process.exit(0)
 }
-void bootstrap().catch((error: unknown) => {
+const instanceLock = installInstanceLock(app)
+if (instanceLock.primary) void bootstrap(instanceLock).catch((error: unknown) => {
   process.stderr.write(`AIVOYA_DESKTOP_STARTUP_FAILED:${error instanceof Error ? error.message : 'UNKNOWN'}\n`)
   app.exit(1)
 })
 
-async function bootstrap(): Promise<void> {
+async function bootstrap(lock: InstanceLockController): Promise<void> {
   startupDiagnostic('waiting_for_ready')
   await app.whenReady()
   startupDiagnostic('ready')
@@ -65,6 +75,17 @@ async function bootstrap(): Promise<void> {
   if (cleanup.removedContacts > 0) {
     console.warn(`[cleanup] removed ${cleanup.removedContacts} dirty contacts from ${cleanup.updatedCandidates} candidates`)
   }
+  // 归属认领必须在数据库打开之后、仓储构造之前：仓储的每个枚举都带归属谓词，
+  // 存量行还挂在 '' 上的话，恢复出来的队列会是空的。
+  // 会话在 :55 已经 restore 过，此刻主体是这一轮启动的最终值。
+  const bootState = api.session.state()
+  const claimOwnership = (userId: string) => claimUnownedLocalData(database.raw, userId)
+  if (bootState.signedIn) {
+    const claimed = claimOwnership(bootState.principal.user.id)
+    if (claimed.tasks > 0 || claimed.candidates > 0) {
+      console.warn(`[ownership] claimed ${claimed.tasks} tasks / ${claimed.candidates} candidates / ${claimed.importMarks} marks`)
+    }
+  }
   const tasks = new TaskRepository(database)
   const candidates = new CandidateRepository(database)
   const importMarks = new ImportMarkRepository(database)
@@ -83,15 +104,55 @@ async function bootstrap(): Promise<void> {
       .resize({ width: 160, height: 160, quality: 'good' }).toDataURL(),
   })
   registerRendererProtocol()
+  const thumbnails = createCandidateThumbnailStore({
+    root: join(app.getPath('userData'), 'candidate-thumbnails'),
+    // 统一转 JPEG 并限制到 320px：产品图只用来在列表里做视觉识别，
+    // 原图动辄几百 KB，没必要为此撑大 userData。解不出图的字节返回空 Buffer。
+    toJpeg: (bytes) => {
+      const image = nativeImage.createFromBuffer(bytes)
+      if (image.isEmpty()) return Buffer.alloc(0)
+      return image.resize({ width: 320, quality: 'good' }).toJPEG(78)
+    },
+    // 必须走 Chromium 网络栈，不能用 Node 的全局 fetch：
+    // 后者不认系统代理，实测抓 encrypted-tbn0.gstatic.com 直接超时。
+    // 绑到采集用的那个 session 分区，代理与 cookie 与可见浏览器完全一致。
+    fetchImpl: (input, init) => net.fetch(
+      input as string,
+      { ...init, session: session.fromPartition('persist:aivoya-public-search') } as Parameters<typeof net.fetch>[1],
+    ),
+  })
+  registerThumbnailProtocol(thumbnails)
+  // 存量回填：升级前采集的候选有 imageUrl 但本地没有字节。后台串行补，不 await——
+  // 抓不到只是没有配图，绝不能拖慢启动或让启动失败。
+  // 一定要把「试了几条、成了几条」都打出来：这条链路第一次上线时全部失败
+  // （Node 的 fetch 不走系统代理），而当时代码把失败全吞了，日志上完全看不出来。
+  const pendingThumbnails = candidates.listDiscoveredImages()
+  if (pendingThumbnails.length > 0) {
+    void backfillThumbnails(thumbnails, pendingThumbnails)
+      .then((saved) => console.warn(`[thumbnails] backfilled ${saved}/${pendingThumbnails.length} discovery images`))
+      .catch((error: unknown) => console.warn('[thumbnails] backfill skipped:', (error as Error).message))
+  }
   let collection: CollectionOrchestrator | undefined
   const imageTransfer = new ImageTransfer({
     assetRoot: join(app.getPath('userData'), 'task-assets'),
     getActivePlan: () => collection?.activePlan(),
   })
   const composition = await createDesktopWindow(undefined, imageTransfer)
+  lock.registerWindow(composition.window)
   startupDiagnostic('window_created')
   let browser = composition.browser
-  collection = new CollectionOrchestrator(browser, tasks, candidates, telemetry, aiCleanWithDeepseek(settings), relevanceWithDeepseek(settings))
+  collection = new CollectionOrchestrator(browser, composition.enrichmentBrowser, tasks, candidates, telemetry, aiCleanWithDeepseek(settings), relevanceWithDeepseek(settings), {
+    // 只用于从队列里挑下一个任务；正在跑的那一轮用 adoptTask 时绑定的归属。
+    currentOwner: () => {
+      const state = api.session.state()
+      return state.signedIn ? state.principal.user.id : ''
+    },
+    saveThumbnail: (candidateId, imageUrl) => thumbnails.save(candidateId, imageUrl),
+    enrichmentBrowsers: composition.enrichmentBrowsers,
+  })
+  const initialCollection = collection
+  composition.window.once('close', () => initialCollection.pause())
+  collection.restoreQueue()
   registerIpcHandlers(
     api,
     tasks,
@@ -106,6 +167,7 @@ async function bootstrap(): Promise<void> {
       if (!collection) throw new Error('COLLECTION_NOT_READY')
       return collection
     },
+    claimOwnership,
   )
 
   app.once('before-quit', () => database.close())
@@ -114,8 +176,19 @@ async function bootstrap(): Promise<void> {
   })
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) void createDesktopWindow(undefined, imageTransfer).then((next) => {
+      lock.registerWindow(next.window)
       browser = next.browser
-      collection = new CollectionOrchestrator(browser, tasks, candidates, telemetry, aiCleanWithDeepseek(settings), relevanceWithDeepseek(settings))
+      collection = new CollectionOrchestrator(browser, next.enrichmentBrowser, tasks, candidates, telemetry, aiCleanWithDeepseek(settings), relevanceWithDeepseek(settings), {
+        currentOwner: () => {
+          const state = api.session.state()
+          return state.signedIn ? state.principal.user.id : ''
+        },
+        saveThumbnail: (candidateId, imageUrl) => thumbnails.save(candidateId, imageUrl),
+        enrichmentBrowsers: next.enrichmentBrowsers,
+      })
+      const nextCollection = collection
+      next.window.once('close', () => nextCollection.pause())
+      collection.restoreQueue()
     })
   })
 }

@@ -1,4 +1,5 @@
 import { ApiError } from '@aivoya/api-client'
+import { DesktopLoginRequestSchema } from '@aivoya/contracts/desktop-auth'
 import { describe, expect, it } from 'vitest'
 import { loginFailure } from './login-failure.js'
 
@@ -18,5 +19,23 @@ describe('loginFailure', () => {
       code: 'AUTH_UNAVAILABLE',
       message: '暂时无法连接 Aivoya，请稍后再试。',
     })
+  })
+})
+
+describe('客户端校验错误不能伪装成网络故障', () => {
+  it('密码不足 12 位时指出是密码问题，而不是「无法连接」', () => {
+    const error = DesktopLoginRequestSchema.safeParse({
+      email: 'ljp@szyqai.com', password: 'short', remember: true,
+    }).error!
+
+    expect(loginFailure(error)).toEqual({
+      ok: false,
+      code: 'AUTH_INPUT_INVALID',
+      message: '密码至少 12 位，请检查后重试。',
+    })
+  })
+
+  it('真正的网络故障才报「无法连接」', () => {
+    expect(loginFailure(new TypeError('fetch failed'))).toMatchObject({ code: 'AUTH_UNAVAILABLE' })
   })
 })

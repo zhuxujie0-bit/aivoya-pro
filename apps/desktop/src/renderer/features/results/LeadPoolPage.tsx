@@ -4,12 +4,20 @@ import {
   Linkedin, Mail, MessageCircle, Phone, Search, Share2, UploadCloud, X, Youtube,
 } from 'lucide-react'
 import type { z } from 'zod'
-import type { AivoyaDesktopBridge, LeadPoolRowSchema } from '../../../shared/ipc.js'
+import type { AivoyaDesktopBridge, LeadPoolBatchSchema, LeadPoolRowSchema } from '../../../shared/ipc.js'
+import { CandidateAvatar } from './CandidateAvatar.js'
 import { ImportDialog } from './ImportDialog.js'
 import type { ReviewCandidate } from './results-filter.js'
 import './lead-pool.css'
 
 type LeadPoolRow = z.infer<typeof LeadPoolRowSchema>
+type LeadPoolBatch = z.infer<typeof LeadPoolBatchSchema>
+
+// 批次下拉与「来源采集」列的显示文案：搜索词 + 采集时间。
+function batchText(batch: LeadPoolBatch): string {
+  const when = batch.collectedAt.slice(5, 16).replace('T', ' ')
+  return `${batch.label} · ${when}`
+}
 
 const providerLabels: Record<string, string> = {
   google_search: '搜索', google_maps: '地图', google_lens: '以图搜图',
@@ -27,11 +35,24 @@ const socialLabels: Record<string, string> = {
 }
 
 // 线索池：跨任务汇总所有采集到的企业联系方式，支持筛选和 CSV 导出。
-export function LeadPoolPage({ bridge, onNewSearch }: { readonly bridge: AivoyaDesktopBridge; readonly onNewSearch?: () => void }) {
+export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
+  readonly bridge: AivoyaDesktopBridge
+  readonly onNewSearch?: () => void
+  /** 刚跑完的那次采集：从采集页进来时把批次筛选直接定位到它，用户不用自己找。 */
+  readonly focusTaskId?: string
+}) {
   const [rows, setRows] = useState<readonly LeadPoolRow[]>([])
+  const [batches, setBatches] = useState<readonly LeadPoolBatch[]>([])
+  // 采集批次筛选：undefined = 用户还没选过，此时跟随 focusTaskId 停在刚跑完那次；
+  // '' = 用户明确选了「全部批次」。分开表示才能让「自动定位」和「用户的选择」互不覆盖，
+  // 也就不需要在 effect 里 setState。
+  const [batchId, setBatchId] = useState<string | undefined>(undefined)
+  // 线索池就是第一道清洗：没有邮箱的线索发不了开发信，默认不显示、不导出、不导入。
+  // 此前是「邮箱或电话」，但只有电话的线索进不了邮件触达流程，摆在列表里只是噪音。
+  // 关掉这个开关仍然能看到全部——富化瞬时失败（官网暂不可达）的企业下次还能补上。
+  const [emailOnly, setEmailOnly] = useState(true)
   const [query, setQuery] = useState('')
   const [source, setSource] = useState('')
-  const [onlyEmail, setOnlyEmail] = useState(false)
   const [exportState, setExportState] = useState<string>()
   const [activeId, setActiveId] = useState<string>()
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(new Set())
@@ -45,6 +66,7 @@ export function LeadPoolPage({ bridge, onNewSearch }: { readonly bridge: AivoyaD
         const result = await bridge.leadsPool.list()
         if (cancelled) return
         setRows(result.rows)
+        setBatches(result.batches)
         // 轮询刷新后：已选 id 中仍可导入（存在且未汇入）的保留，其余剔除。
         const importable = new Set(result.rows.filter((row) => !row.imported).map((row) => row.candidateId))
         setSelectedIds((prev) => {
@@ -58,32 +80,76 @@ export function LeadPoolPage({ bridge, onNewSearch }: { readonly bridge: AivoyaD
     return () => { cancelled = true; window.clearInterval(timer) }
   }, [bridge])
 
-  const filtered = useMemo(() => rows.filter((row) => {
-    if (onlyEmail && row.emails.length === 0) return false
-    if (source && !row.providers.includes(source)) return false
-    if (query.trim()) {
-      const haystack = `${row.displayName} ${row.primaryDomain ?? ''} ${row.emails.join(' ')}`.toLowerCase()
-      if (!haystack.includes(query.trim().toLowerCase())) return false
+  const batchById = useMemo(() => new Map(batches.map((batch) => [batch.taskId, batch])), [batches])
+  // 从采集页带着「刚跑完的那次」进来时自动定位过去，但只在那一批确实有线索时——
+  // 否则刚点完开始就切进来会看到一个空池，像是线索没了。用户一旦自己选过就以他为准。
+  const activeBatchId = batchId ?? (focusTaskId && batchById.has(focusTaskId) ? focusTaskId : '')
+  // 筛到某个批次后，统计口径和导出/导入范围都跟着走，否则页头写「共 337 条」
+  // 而表里只有 12 条，用户没法判断自己到底在操作哪一批。
+  const scoped = useMemo(
+    () => activeBatchId ? rows.filter((row) => row.taskId === activeBatchId) : rows,
+    [rows, activeBatchId],
+  )
+
+  // 批次以外的筛选条件。单独拎出来是为了让批次下拉里的数量也能套用同一套口径——
+  // 此前下拉写的是批次的全部候选数（131），而「仅看有邮箱」打开后表里只有 28 条，
+  // 两个数字对不上，用户没法预判选中某一批会看到多少。
+  const matchesFilters = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    return (row: LeadPoolRow): boolean => {
+      if (emailOnly && row.emails.length === 0) return false
+      if (source && !row.providers.includes(source)) return false
+      if (needle) {
+        const haystack = `${row.displayName} ${row.primaryDomain ?? ''} ${row.emails.join(' ')}`.toLowerCase()
+        if (!haystack.includes(needle)) return false
+      }
+      return true
     }
-    return true
-  }), [rows, query, source, onlyEmail])
+  }, [query, source, emailOnly])
+
+  const filtered = useMemo(() => scoped.filter(matchesFilters), [scoped, matchesFilters])
+
+  // 下拉里每一批显示「切过去之后真正会看到的条数」，跟表格和页头始终一致。
+  const batchCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    let all = 0
+    for (const row of rows) {
+      if (!matchesFilters(row)) continue
+      all += 1
+      counts.set(row.taskId, (counts.get(row.taskId) ?? 0) + 1)
+    }
+    return { counts, all }
+  }, [rows, matchesFilters])
 
   const today = new Date().toDateString()
-  const withEmail = rows.filter((row) => row.emails.length > 0).length
+  // 卡片只放「能直接决定下一步动作」的绝对数。
+  // 「邮箱覆盖 %」在没有邮箱的候选会被直接删除之后恒等于 100%，是个永远不变的数字，已移除。
+  const withEmail = scoped.filter((row) => row.emails.length > 0)
   const stats = {
-    total: rows.length,
-    newToday: rows.filter((row) => new Date(row.updatedAt).toDateString() === today).length,
-    withEmail,
-    emailCoverage: rows.length === 0 ? 0 : Math.round(withEmail / rows.length * 100),
-    withPhone: rows.filter((row) => row.phones.length > 0).length,
+    total: scoped.length,
+    mailable: withEmail.length,
+    // 有邮箱但还没汇入线上客户库的——这才是「还欠多少活」。
+    pendingImport: withEmail.filter((row) => !row.imported).length,
+    // 同样只数能用的：卡片上其余三个数都是「有邮箱」的口径，
+    // 这里若数全部候选，用户会以为今天收获 131 个，点进去却只有 28 个。
+    newToday: withEmail.filter((row) => new Date(row.updatedAt).toDateString() === today).length,
+    imported: withEmail.filter((row) => row.imported).length,
+    withSocial: withEmail.filter((row) => row.socials.length > 0).length,
   }
-  const availableSources = useMemo(() => [...new Set(rows.flatMap((row) => row.providers))], [rows])
-  const active = rows.find((row) => row.candidateId === activeId)
+  // 「最近一次采集是什么时候」——用户看今日新增时最想跟着知道的下一件事。
+  const lastCollectedAt = batches[0]?.collectedAt.slice(5, 16).replace('T', ' ')
+  const availableSources = useMemo(() => [...new Set(scoped.flatMap((row) => row.providers))], [scoped])
+  const active = scoped.find((row) => row.candidateId === activeId)
   const activeIndex = active ? filtered.findIndex((row) => row.candidateId === active.candidateId) : -1
 
   // 表头全选只作用于当前筛选可见且未导入的行；已汇入行不可再选入导入。
-  const visibleIds = filtered.map((row) => row.candidateId)
   const selectableIds = filtered.filter((row) => !row.imported).map((row) => row.candidateId)
+  const withEmailCount = scoped.filter((row) => row.emails.length > 0).length
+  const exportableCount = emailOnly ? withEmailCount : scoped.length
+  // 导入范围与导出口径保持一致，否则用户会疑惑「导出 58 条，怎么导入了 151 条」
+  const importableIds = filtered
+    .filter((row) => !row.imported && (!emailOnly || row.emails.length > 0))
+    .map((row) => row.candidateId)
   const allVisibleChecked = selectableIds.length > 0 && selectableIds.every((id) => selectedIds.has(id))
   const someVisibleChecked = !allVisibleChecked && selectableIds.some((id) => selectedIds.has(id))
 
@@ -103,13 +169,18 @@ export function LeadPoolPage({ bridge, onNewSearch }: { readonly bridge: AivoyaD
     })
   }
 
-  async function exportCsv() {
+  async function exportPool(format: 'excel' | 'csv') {
     setExportState(undefined)
     try {
-      const result = await bridge.leadsPool.exportCsv()
-      setExportState(result.saved ? `已导出：${result.path}` : '已取消导出')
-    } catch {
-      setExportState('导出失败，请重试')
+      // 导出跟随批次筛选：筛了「本次」再导出，导出的就该是那一批。
+      const input = { emailOnly, ...(activeBatchId ? { taskId: activeBatchId } : {}) }
+      const result = format === 'excel'
+        ? await bridge.leadsPool.exportExcel(input)
+        : await bridge.leadsPool.exportCsv(input)
+      if (!result.saved) { setExportState('已取消导出'); return }
+      setExportState(`已导出 ${result.rowCount ?? 0} 条：${result.path}`)
+    } catch (cause) {
+      setExportState(`导出失败：${cause instanceof Error ? cause.message.slice(0, 80) : '请重试'}`)
     }
   }
 
@@ -117,9 +188,9 @@ export function LeadPoolPage({ bridge, onNewSearch }: { readonly bridge: AivoyaD
   async function openImportFor(ids: ReadonlySet<string>, emptyMessage: string) {
     setImportError(undefined)
     // 防御：已汇入的候选即使被传入也剔除，保证只有未导入线索进入导入流程。
-    const importedIds = new Set(rows.filter((row) => row.imported).map((row) => row.candidateId))
+    const importedIds = new Set(scoped.filter((row) => row.imported).map((row) => row.candidateId))
     try {
-      const { candidates } = await bridge.leadsPool.candidates()
+      const { candidates } = await bridge.leadsPool.candidates(activeBatchId ? { taskId: activeBatchId } : {})
       const selected = candidates
         .filter((stored) => ids.has(stored.candidate.candidateId) && !importedIds.has(stored.candidate.candidateId))
         .map((stored) => ({ ...stored, duplicateState: 'unique' as const }))
@@ -128,8 +199,11 @@ export function LeadPoolPage({ bridge, onNewSearch }: { readonly bridge: AivoyaD
         return
       }
       setImportCandidates(selected)
-    } catch {
-      setImportError('读取线索失败，请重试')
+    } catch (cause) {
+      // 别再吞掉真实原因：这里曾经把「合并后 contacts 超过契约上限」显示成
+      // 笼统的「读取线索失败」，完全没法排查。
+      const detail = cause instanceof Error ? cause.message.slice(0, 160) : ''
+      setImportError(detail ? `读取线索失败：${detail}` : '读取线索失败，请重试')
     }
   }
 
@@ -138,47 +212,68 @@ export function LeadPoolPage({ bridge, onNewSearch }: { readonly bridge: AivoyaD
       <header className="lp-head">
         <div>
           <h1>线索池</h1>
-          <p className="lp-sub">共 <span className="lp-num">{stats.total}</span> 条线索 · 邮箱覆盖 {stats.emailCoverage}%</p>
+          <p className="lp-sub">共 <span className="lp-num">{filtered.length}</span> 条线索</p>
         </div>
         <div className="lp-actions">
-          <button type="button" className="lp-btn lp-btn-ghost" onClick={() => void exportCsv()} disabled={rows.length === 0}>
+          {/* 没有邮箱就发不了开发信。默认只看有邮箱的，关掉能看到全部。 */}
+          <label className="lp-contactable">
+            <input type="checkbox" checked={emailOnly}
+              onChange={(event) => setEmailOnly(event.target.checked)} />
+            仅看有邮箱（{withEmailCount}）
+          </label>
+          <button type="button" className="lp-btn lp-btn-ghost" onClick={() => void exportPool('excel')} disabled={exportableCount === 0}>
+            <Download size={15} /> 导出 Excel
+          </button>
+          <button type="button" className="lp-btn lp-btn-ghost" onClick={() => void exportPool('csv')} disabled={exportableCount === 0}>
             <Download size={15} /> 导出 CSV
           </button>
           <button type="button" className="lp-btn lp-btn-primary" disabled={selectableIds.length === 0}
-            onClick={() => void openImportFor(new Set(visibleIds), '当前筛选下没有可导入的线索')}>
-            <UploadCloud size={15} /> 导入 Aivoya（{selectableIds.length}）
+            onClick={() => void openImportFor(new Set(importableIds), '当前筛选下没有可导入的线索')}>
+            <UploadCloud size={15} /> 导入 Aivoya（{importableIds.length}）
           </button>
         </div>
       </header>
       <div className="lp-stat-grid">
         <article className="lp-stat-card">
-          <span className="lp-sc-ic"><Building2 size={16} /></span>
-          <strong className="lp-sc-num">{stats.total}</strong>
-          <span className="lp-sc-label">总线索</span>
-          <span className="lp-sc-sub">本地 + 已汇入合计</span>
+          <span className="lp-sc-ic"><Mail size={16} /></span>
+          <strong className="lp-sc-num">{stats.mailable}</strong>
+          <span className="lp-sc-label">可发开发信</span>
+          <span className="lp-sc-sub">去重后的唯一企业</span>
+        </article>
+        <article className="lp-stat-card">
+          <span className="lp-sc-ic"><UploadCloud size={16} /></span>
+          <strong className="lp-sc-num">{stats.pendingImport}</strong>
+          <span className="lp-sc-label">待汇入 Aivoya</span>
+          <span className="lp-sc-sub">已汇入 {stats.imported} 条</span>
         </article>
         <article className="lp-stat-card">
           <span className="lp-sc-ic"><CalendarDays size={16} /></span>
           <strong className="lp-sc-num">{stats.newToday}</strong>
           <span className="lp-sc-label">今日新增</span>
-          <span className="lp-sc-sub">启动采集后自动更新</span>
+          <span className="lp-sc-sub">{lastCollectedAt ? `最近采集 ${lastCollectedAt}` : '还没有采集过'}</span>
         </article>
         <article className="lp-stat-card">
-          <span className="lp-sc-ic"><Mail size={16} /></span>
-          <strong className="lp-sc-num">{stats.emailCoverage}<small>%</small></strong>
-          <span className="lp-sc-label">邮箱覆盖</span>
-          <span className="lp-sc-sub">{stats.withEmail} 条含至少 1 个邮箱</span>
-        </article>
-        <article className="lp-stat-card">
-          <span className="lp-sc-ic"><Phone size={16} /></span>
-          <strong className="lp-sc-num">{stats.withPhone}</strong>
-          <span className="lp-sc-label">有电话</span>
-          <span className="lp-sc-sub">含官网公开电话</span>
+          <span className="lp-sc-ic"><Share2 size={16} /></span>
+          <strong className="lp-sc-num">{stats.withSocial}</strong>
+          <span className="lp-sc-label">可多渠道触达</span>
+          <span className="lp-sc-sub">还有领英 / Facebook 等账号</span>
         </article>
       </div>
       <div className="lp-filter-row">
         <label className="lp-filter-search"><Search size={14} />
           <input aria-label="搜索线索" placeholder="搜索企业名 / 域名 / 邮箱…" value={query} onChange={(event) => setQuery(event.target.value)} />
+        </label>
+        {/* 采集批次：默认「全部」保持原有习惯；从采集页进来时由 focusTaskId 定位到刚跑完那次。 */}
+        <label className="lp-filter-batch">
+          <select aria-label="采集批次筛选" value={activeBatchId} onChange={(event) => setBatchId(event.target.value)}>
+            <option value="">全部批次（{batchCounts.all}）</option>
+            {batches.map((batch) => (
+              <option key={batch.taskId} value={batch.taskId}>
+                {batchText(batch)}（{batchCounts.counts.get(batch.taskId) ?? 0}）
+              </option>
+            ))}
+          </select>
+          <ChevronDown size={12} />
         </label>
         <label className="lp-filter-source">
           <select aria-label="来源筛选" value={source} onChange={(event) => setSource(event.target.value)}>
@@ -187,10 +282,10 @@ export function LeadPoolPage({ bridge, onNewSearch }: { readonly bridge: AivoyaD
           </select>
           <ChevronDown size={12} />
         </label>
-        <button type="button" className={`lp-filter-chip ${onlyEmail ? 'on' : ''}`} aria-pressed={onlyEmail} onClick={() => setOnlyEmail((value) => !value)}>
-          仅看有邮箱
-        </button>
-        <span className="lp-filter-count">显示 <b>{filtered.length}/{rows.length}</b></span>
+        <span className="lp-filter-count"><b>{filtered.length}</b> 条线索</span>
+        {activeBatchId && <button type="button" className="lp-filter-chip on" onClick={() => setBatchId('')}>
+          <X size={12} /> 退出批次
+        </button>}
       </div>
       {exportState && <p className="pool-export-state">{exportState}</p>}
       <div className="lp-table-card">
@@ -203,8 +298,9 @@ export function LeadPoolPage({ bridge, onNewSearch }: { readonly bridge: AivoyaD
                   ref={(input) => { if (input) input.indeterminate = someVisibleChecked }}
                   onChange={(event) => toggleAll(event.target.checked)} />
               </th>
-              <th style={{ width: '27%' }}>企业</th><th style={{ width: '13%' }}>官网</th><th style={{ width: '21%' }}>邮箱</th>
-              <th style={{ width: '13%' }}>电话</th><th style={{ width: '10%' }}>社媒</th><th>来源</th>
+              <th style={{ width: '24%' }}>企业</th><th style={{ width: '12%' }}>官网</th><th style={{ width: '19%' }}>邮箱</th>
+              <th style={{ width: '12%' }}>电话</th><th style={{ width: '8%' }}>社媒</th><th style={{ width: '10%' }}>来源</th>
+              <th>来源采集</th>
             </tr>
           </thead>
           <tbody>
@@ -218,9 +314,12 @@ export function LeadPoolPage({ bridge, onNewSearch }: { readonly bridge: AivoyaD
                   onChange={(event) => toggleSelect(row.candidateId, event.target.checked)} />
               </td>
               <td><div className="lp-co-cell">
-                <span className="lp-co-fav" style={{ background: favColors[index % favColors.length] }}>
-                  {row.displayName.trim().charAt(0).toUpperCase() || '·'}
-                </span>
+                <CandidateAvatar
+                  candidateId={row.candidateId}
+                  displayName={row.displayName}
+                  className="lp-co-fav"
+                  fallbackColor={favColors[index % favColors.length]!}
+                />
                 <span className="lp-co-text">
                   <strong className="lp-co-name">{row.displayName.split('\n')[0]}{row.imported && <em className="lp-imported-tag">已汇入</em>}</strong>
                   {row.description && <small className="lp-co-desc">{row.description}</small>}
@@ -242,6 +341,12 @@ export function LeadPoolPage({ bridge, onNewSearch }: { readonly bridge: AivoyaD
               <td><span className="lp-source-tags">{row.providers.filter((provider) => provider !== 'official_website').map((provider) => (
                 <em key={provider}>{providerLabels[provider] ?? provider}</em>
               ))}</span></td>
+              {/* 来源采集：点一下就把整个池筛到那一批，比在下拉里翻更快。 */}
+              <td onClick={(event) => { event.stopPropagation(); setBatchId(row.taskId) }}>
+                {batchById.has(row.taskId)
+                  ? <button type="button" className="lp-batch-tag" title="只看这次采集">{batchText(batchById.get(row.taskId)!)}</button>
+                  : <small className="lp-missing">—</small>}
+              </td>
             </tr>)}
           </tbody>
         </table>
@@ -292,9 +397,12 @@ function PoolDetailDrawer({ row, favColor, onClose, onImport }: {
   return <aside className="pool-drawer" aria-label="客户详情">
     <header className="lp-d-head">
       <div className="lp-dh-top">
-        <span className="lp-dh-fav" style={{ background: favColor }}>
-          {name.trim().charAt(0).toUpperCase() || '·'}
-        </span>
+        <CandidateAvatar
+          candidateId={row.candidateId}
+          displayName={row.displayName}
+          className="lp-dh-fav"
+          fallbackColor={favColor}
+        />
         <div className="lp-dh-id">
           <h3>{name}</h3>
           {row.primaryDomain && <a className="lp-dh-domain" href={row.websiteUrl} target="_blank" rel="noreferrer">{row.primaryDomain}</a>}

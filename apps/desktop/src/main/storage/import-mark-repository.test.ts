@@ -20,6 +20,10 @@ import { TaskRepository } from './task-repository.js'
 
 const id = (n: number) => `20000000-0000-4000-8000-00000000000${n}`
 
+// 导入标记按登录账号隔离：「已汇入」说的是导入到各自的线上客户库，本就该各记各的。
+const owner = '90000000-0000-4000-8000-00000000000a'
+const otherOwner = '90000000-0000-4000-8000-00000000000b'
+
 const draft: TaskDraft = {
   originalInput: '汽车冲压件',
   companyRoles: ['buyer'],
@@ -85,29 +89,45 @@ describe('ImportMarkRepository', () => {
     database = openDesktopDatabase(path)
     const marks = new ImportMarkRepository(database)
 
-    expect(marks.listImportedCandidateIds()).toEqual(new Set())
-    marks.markImported([
+    expect(marks.listImportedCandidateIds(owner)).toEqual(new Set())
+    marks.markImported(owner, [
       { candidateId: id(1), leadId: id(9), disposition: 'enrich' },
       { candidateId: id(2), disposition: 'unchanged' },
     ])
-    expect(marks.listImportedCandidateIds()).toEqual(new Set([id(1), id(2)]))
+    expect(marks.listImportedCandidateIds(owner)).toEqual(new Set([id(1), id(2)]))
 
     // 重复标记不丢已知的 leadId，只更新 disposition。
-    marks.markImported([{ candidateId: id(1), disposition: 'forbidden' }])
+    marks.markImported(owner, [{ candidateId: id(1), disposition: 'forbidden' }])
     const row = database.raw.prepare('SELECT lead_id, disposition FROM import_marks WHERE candidate_id = ?')
       .get(id(1)) as { lead_id: string; disposition: string }
     expect(row).toEqual({ lead_id: id(9), disposition: 'forbidden' })
 
     database.close()
     database = openDesktopDatabase(path)
-    expect(new ImportMarkRepository(database).listImportedCandidateIds()).toEqual(new Set([id(1), id(2)]))
+    expect(new ImportMarkRepository(database).listImportedCandidateIds(owner)).toEqual(new Set([id(1), id(2)]))
   })
 
   it('ignores empty batches', () => {
     database = openDesktopDatabase(':memory:')
     const marks = new ImportMarkRepository(database)
-    marks.markImported([])
-    expect(marks.listImportedCandidateIds()).toEqual(new Set())
+    marks.markImported(owner, [])
+    expect(marks.listImportedCandidateIds(owner)).toEqual(new Set())
+  })
+
+  // 主键此前是单列 candidate_id：B 对同一候选的标记会经 ON CONFLICT 直接覆盖 A 的。
+  // candidateId 现在带 owner 盐所以实际不会撞，但正确性不能靠这个巧合。
+  it('keeps each account marks separate for the same candidate id', () => {
+    database = openDesktopDatabase(':memory:')
+    const marks = new ImportMarkRepository(database)
+    marks.markImported(owner, [{ candidateId: id(1), leadId: id(9), disposition: 'enrich' }])
+    marks.markImported(otherOwner, [{ candidateId: id(1), leadId: id(8), disposition: 'unchanged' }])
+
+    expect(marks.listImportedCandidateIds(owner)).toEqual(new Set([id(1)]))
+    expect(marks.listImportedCandidateIds(otherOwner)).toEqual(new Set([id(1)]))
+    expect(database.raw.prepare('SELECT lead_id FROM import_marks WHERE owner_user_id = ? AND candidate_id = ?')
+      .get(owner, id(1))).toEqual({ lead_id: id(9) })
+    expect(database.raw.prepare('SELECT lead_id FROM import_marks WHERE owner_user_id = ? AND candidate_id = ?')
+      .get(otherOwner, id(1))).toEqual({ lead_id: id(8) })
   })
 })
 
@@ -119,7 +139,7 @@ describe('commit cleanup', () => {
 
   it('removes committed and same-domain candidates, keeps failed ones', () => {
     database = openDesktopDatabase(':memory:')
-    const task = new TaskRepository(database).createDraft(draft)
+    const task = new TaskRepository(database).createDraft(draft, owner)
     const candidates = new CandidateRepository(database)
     const seed = (candidateId: string, displayName: string, primaryDomain?: string) => {
       candidates.upsertSourceCandidate(task.id, {
@@ -145,18 +165,18 @@ describe('commit cleanup', () => {
       commitItem(id(3), 'invalid', null),
       commitItem(id(4), 'create', id(8)),
     ]
-    new ImportMarkRepository(database).markImported(commitImportMarks(items))
+    new ImportMarkRepository(database).markImported(owner, commitImportMarks(items))
 
     const committedIds = items.filter((item) => item.leadId !== null).map((item) => item.candidateId)
-    const removal = committedRemovalIds(candidates.listAll(), committedIds)
+    const removal = committedRemovalIds(candidates.listAll(owner), committedIds)
     expect(removal).toEqual(new Set([id(1), id(2), id(4)]))
     for (const candidateId of removal) candidates.remove(candidateId)
 
     // failed 的 id3 留在池里；被删候选的关联表记录也一并清掉，只剩 id3 的。
-    expect(candidates.listAll().map(({ candidate }) => candidate.candidateId)).toEqual([id(3)])
+    expect(candidates.listAll(owner).map(({ candidate }) => candidate.candidateId)).toEqual([id(3)])
     expect(database.raw.prepare('SELECT candidate_id FROM candidate_contacts').all())
       .toEqual([{ candidate_id: id(3) }])
     // import_marks 不因候选删除而消失。
-    expect(new ImportMarkRepository(database).listImportedCandidateIds()).toEqual(new Set([id(1), id(4)]))
+    expect(new ImportMarkRepository(database).listImportedCandidateIds(owner)).toEqual(new Set([id(1), id(4)]))
   })
 })

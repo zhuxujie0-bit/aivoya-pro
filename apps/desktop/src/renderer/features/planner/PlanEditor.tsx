@@ -11,10 +11,15 @@ export function PlanEditor({
   plan,
   onChange,
   onConfirm,
+  pending = false,
+  queueAhead = 0,
 }: {
   readonly plan: SearchPlan
   readonly onChange: (plan: SearchPlan) => void
-  readonly onConfirm: (plan: SearchPlan) => void
+  readonly onConfirm: (plan: SearchPlan) => void | Promise<void>
+  readonly pending?: boolean
+  /** 已有任务在跑时按钮说「加入队列」——排队是既定行为，但按钮不能装作会立刻开始。 */
+  readonly queueAhead?: number
 }) {
   const validation = SearchPlanSchema.safeParse(plan)
 
@@ -55,7 +60,7 @@ export function PlanEditor({
       }],
     })}><Plus /> 添加搜索词</button>}
     {!validation.success && <div className="plan-error">请检查搜索词、任务数量和地图/图片条件。</div>}
-    <button type="button" className="confirm-plan" disabled={!validation.success} onClick={() => validation.success && onConfirm(validation.data)}>确认并开始采集</button>
+    <button type="button" className="confirm-plan" disabled={!validation.success || pending} onClick={() => validation.success && void onConfirm(validation.data)}>{pending ? '正在提交…' : queueAhead > 0 ? `加入队列（前面还有 ${queueAhead} 个）` : '确认并开始采集'}</button>
     <small className="privacy-note">浏览器启动前不会访问 Google/Bing</small>
   </div>
 }

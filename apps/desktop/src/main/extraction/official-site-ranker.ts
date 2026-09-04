@@ -25,6 +25,7 @@ const excludedHosts = [
   // 以下为 2026-08-25 真实采集中观察到的噪音：B2B 目录、市场研究报告站、行业媒体。
   /(^|\.)ensun\.io$/u, /(^|\.)exporthub\.com$/u, /(^|\.)imarcgroup\.com$/u,
   /(^|\.)tradeford\.com$/u, /(^|\.)tradekey\.com$/u, /(^|\.)ec21\.com$/u,
+  /(^|\.)fasten\.it$/u,
   /(^|\.)globalsources\.com$/u, /(^|\.)go4worldbusiness\.com$/u, /(^|\.)tradewheel\.com$/u,
   /(^|\.)statista\.com$/u, /(^|\.)ibisworld\./u, /(^|\.)marketsandmarkets\.com$/u,
   /(^|\.)grandviewresearch\.com$/u, /(^|\.)mordorintelligence\.com$/u,
@@ -32,6 +33,18 @@ const excludedHosts = [
   /(^|\.)medium\.com$/u, /(^|\.)substack\.com$/u, /(^|\.)blogspot\./u, /(^|\.)wordpress\.com$/u,
   /(^|\.)sohu\.com$/u, /(^|\.)163\.com$/u, /(^|\.)sina\.com\.cn$/u, /(^|\.)zhihu\.com$/u,
   /(^|\.)jishulink\.com$/u, /(^|\.)eet-china\.com$/u, /(^|\.)yiche\.com$/u, /(^|\.)laserfair\.com$/u,
+  // 大型综合零售商与大卖场。它们确实在卖这些产品，所以既躲过了域名黑名单
+  // （不是目录站），也常常躲过行业相关性判定（模型认为「卖灭蚊灯的」就是相关的）——
+  // 但它们不是能触达的客户，客服邮箱发过去没有任何意义。
+  // 2026-09-02 真实采集中观察到：tesco / dollargeneral / target / costco / walmart / homedepot。
+  /(^|\.)walmart\./u, /(^|\.)target\.com$/u, /(^|\.)costco\./u,
+  /(^|\.)homedepot\./u, /(^|\.)lowes\.com$/u, /(^|\.)menards\.com$/u,
+  /(^|\.)tesco\./u, /(^|\.)sainsburys\.co\.uk$/u, /(^|\.)asda\.com$/u,
+  /(^|\.)dollargeneral\.com$/u, /(^|\.)dollartree\.com$/u, /(^|\.)familydollar\.com$/u,
+  /(^|\.)kroger\.com$/u, /(^|\.)wayfair\./u, /(^|\.)overstock\.com$/u,
+  /(^|\.)aliexpress\./u, /(^|\.)temu\.com$/u, /(^|\.)shein\./u,
+  /(^|\.)shopee\./u, /(^|\.)lazada\./u, /(^|\.)rakuten\./u, /(^|\.)mercadolibre\./u,
+  /(^|\.)carrefour\./u, /(^|\.)ikea\.com$/u, /(^|\.)bestbuy\.com$/u,
   /directory|marketplace/iu,
 ]
 
@@ -52,7 +65,9 @@ const companyPlural = 'companies|manufacturers|suppliers|firms|vendors|distribut
 const listicleTitle = new RegExp(
   `^\\s*(?:top|best)\\s+\\d+\\b`               // Top 14 …
   + `|^\\s*\\d+\\s+(?:top|best)\\b`            // 10 Best …
+  + `|^\\s*the\\s+\\d+\\s+best\\b`            // The 10 Best …
   + `|^\\s*(?:top|best)\\b.*\\b(?:${companyPlural})\\b`  // Top … Manufacturers
+  + `|^\\s*leading\\b.*\\b(?:factory|manufacturer|supplier|vendor|distributor)s?\\b.*\\blist\\b` // Leading … Factory List
   + `|^\\s*list\\s+of\\b`,
   'iu',
 )

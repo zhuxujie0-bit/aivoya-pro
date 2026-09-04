@@ -55,7 +55,6 @@ interface QueueItem {
 }
 
 const ACCEPT_EXT = ['png', 'jpg', 'jpeg', 'webp', 'mp4', 'mov', 'pdf', 'zip', 'rar', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx']
-const MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 
 /** 四个 UI 步骤对应的作业阶段顺序 */
 const STEP_DEFS: readonly { key: JobStage; label: string; icon: LucideIcon }[] = [
@@ -127,11 +126,9 @@ function UploadZone({ onFiles, openPickerRef }: UploadZoneProps) {
     if (!files || files.length === 0) return
     const ok: File[] = []
     let rejected = 0
-    let tooLarge = 0
     Array.from(files).forEach((f) => {
       const ext = f.name.split('.').pop()?.toLowerCase() ?? ''
       if (!ACCEPT_EXT.includes(ext)) rejected += 1
-      else if (f.size > MAX_UPLOAD_BYTES) tooLarge += 1
       else ok.push(f)
     })
     if (ok.length > 0) onFiles(ok)
@@ -139,9 +136,6 @@ function UploadZone({ onFiles, openPickerRef }: UploadZoneProps) {
       toast.warning('部分文件格式不支持', {
         description: `已忽略 ${rejected} 个文件，支持 图片 / 视频 / PDF / Office / ZIP 资料包`,
       })
-    }
-    if (tooLarge > 0) {
-      toast.warning('部分文件过大', { description: `已忽略 ${tooLarge} 个文件，单个文件请控制在 15MB 以内` })
     }
   }
 
@@ -471,10 +465,19 @@ export function UploadPanel({ openPickerRef }: UploadPanelProps = {}) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ fileName: file.name, mimeType: file.type || '', dataBase64 }),
         })
-        const body = (await res.json()) as { ok?: boolean; jobId?: string; error?: { message?: string } }
+        // 代理层（nginx 413 等）可能返回 HTML 错误页而非 JSON——不能让 res.json() 的
+        // "Unexpected token '<'" 直接糊到用户脸上。
+        let body: { ok?: boolean; jobId?: string; error?: { message?: string } } = {}
+        try {
+          body = (await res.json()) as typeof body
+        } catch {
+          /* 非 JSON 响应，走下方按状态码的友好提示 */
+        }
         if (!res.ok || !body.jobId) {
-          patchItem(localId, { status: 'failed', progress: 0, error: body.error?.message ?? '上传失败' })
-          toast.error('上传失败', { description: body.error?.message ?? `${file.name} 无法上传` })
+          const message = body.error?.message
+            ?? (res.status === 413 ? '文件过大，服务器拒绝了本次上传。' : `上传失败（HTTP ${res.status}），请稍后重试。`)
+          patchItem(localId, { status: 'failed', progress: 0, error: message })
+          toast.error('上传失败', { description: message })
           continue
         }
         patchItem(localId, { jobId: body.jobId })

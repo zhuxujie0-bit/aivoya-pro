@@ -161,8 +161,10 @@ export const SearchPlanSchema = z.object({
       context.addIssue({ code: 'custom', message: 'Map tasks require a radius location', path: ['tasks', index, 'surface'] })
     }
     if (isVisualSurface(task.surface)) {
-      if (task.imageAssetIds.length === 0) {
-        context.addIssue({ code: 'custom', message: 'Visual tasks require an attached image', path: ['tasks', index, 'imageAssetIds'] })
+      // google_lens 兼容旧的 Lens 上传，也承载关键词 Google Images（udm=2）工作流。
+      // Bing visual search 仍只支持图片上传，因此不能把这个约束一并放宽。
+      if (task.surface === 'bing_visual_search' && task.imageAssetIds.length === 0) {
+        context.addIssue({ code: 'custom', message: 'Bing visual tasks require an attached image', path: ['tasks', index, 'imageAssetIds'] })
       }
       for (const assetId of task.imageAssetIds) {
         if (!attachedImages.has(assetId)) {
@@ -227,7 +229,7 @@ export function executableDraftIssues(draft: TaskDraft): GuidedField[] {
   }
   if (!confirmed.has('target_count')) issues.push('target_count')
   if (draft.channels.length === 0 || !confirmed.has('channels')) issues.push('channels')
-  if (draft.channels.some(isVisualSurface)
+  if (draft.channels.includes('bing_visual_search')
     && (draft.images.length === 0 || !confirmed.has('image'))) issues.push('image')
   return issues
 }

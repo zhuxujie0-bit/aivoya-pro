@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Building2, Globe, LoaderCircle, Lock, Sparkles, Upload, User } from 'lucide-react'
 import type { DesktopAuthBridge, DesktopAuthState } from '../../../shared/ipc.js'
 import './login.css'
+import { BrandLogo } from '../../BrandLogo.js'
 
 export interface LoginPageProps {
   readonly auth: DesktopAuthBridge
@@ -48,7 +49,7 @@ export function LoginPage({ auth, onSignedIn }: LoginPageProps) {
       <div className="lb-noise" />
       <div className="lb-inner">
         <div className="lb-logo-row">
-          <div className="lb-logo">A</div>
+          <BrandLogo className="lb-logo" variant="light" />
           <div>
             <div className="lb-logo-name">Aivoya</div>
             <div className="lb-logo-sub">LEAD COLLECTOR</div>

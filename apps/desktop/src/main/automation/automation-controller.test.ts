@@ -1,6 +1,7 @@
 import type { SearchPlan } from '@aivoya/contracts'
 import { describe, expect, it, vi } from 'vitest'
 import { AutomationController } from './automation-controller.js'
+import { isAbortedNavigation } from './commands.js'
 
 const plan: SearchPlan = {
   id: '10000000-0000-4000-8000-000000000001',
@@ -51,5 +52,26 @@ describe('AutomationController', () => {
     await controller.tick()
 
     expect(recognizer.inspect).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('isAbortedNavigation', () => {
+  // 真实事故：过完验证码继续时拿到 " (-3) loading 'https://www.google.com/search?…'"，
+  // errorDescription 是空的，只有错误码。旧的 /ERR_ABORTED/ 字符串判定完全没命中，
+  // 一次自己发起的中止被当成真实导航失败，整个采集任务被判 failed。
+  it('recognises an abort reported with an empty description', () => {
+    expect(isAbortedNavigation(new Error(" (-3) loading 'https://www.google.com/search?q=x'"))).toBe(true)
+  })
+
+  it('still recognises the named form and the errno property', () => {
+    expect(isAbortedNavigation(new Error("ERR_ABORTED (-3) loading 'https://example.com'"))).toBe(true)
+    expect(isAbortedNavigation(Object.assign(new Error('boom'), { errno: -3 }))).toBe(true)
+  })
+
+  it('does not swallow real navigation failures', () => {
+    // -2 是 ERR_FAILED，-7 是 ERR_TIMED_OUT——这些必须继续冒泡并触发重试。
+    expect(isAbortedNavigation(new Error("ERR_FAILED (-2) loading 'https://example.com'"))).toBe(false)
+    expect(isAbortedNavigation(new Error("ERR_TIMED_OUT (-7) loading 'https://example.com'"))).toBe(false)
+    expect(isAbortedNavigation(new Error('BROWSER_NAVIGATION_FORBIDDEN'))).toBe(false)
   })
 })

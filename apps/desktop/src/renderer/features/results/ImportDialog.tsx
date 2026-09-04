@@ -2,6 +2,7 @@ import { CheckCircle2, ExternalLink, LoaderCircle, RotateCcw, UploadCloud, X } f
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import type { LeadImportCommitResponse, LeadImportPreviewResponse } from '@aivoya/contracts'
 import type { AivoyaDesktopBridge, DesktopAuthState } from '../../../shared/ipc.js'
+import { chunkPayloads } from './import-chunking.js'
 import type { ReviewCandidate } from './results-filter.js'
 
 export function ImportDialog({
@@ -37,17 +38,28 @@ export function ImportDialog({
       const items: LeadImportPreviewResponse['items'] = []
       const summary = { create: 0, enrich: 0, unchanged: 0, conflict: 0, invalid: 0, forbidden: 0 }
       let template: LeadImportPreviewResponse | undefined
-      for (const chunk of chunks) {
-        const result = await bridge.leads.preview({
-          clientBatchId: crypto.randomUUID(),
-          candidates: chunk,
-        })
-        template ??= result
-        items.push(...result.items)
-        for (const key of Object.keys(summary) as readonly (keyof typeof summary)[]) summary[key] += result.summary[key]
-        nextBatches.push({ batchId: result.batchId, candidateIds: chunk.map(({ candidateId }) => candidateId) })
+      // 单批失败不能拖垮整次导入：服务端偶发 502 时，之前是整个预览直接报错，
+      // 一条线索都进不去。改成逐批隔离，失败的批次单独汇报，其余照常。
+      const failures: string[] = []
+      for (const [index, chunk] of chunks.entries()) {
+        try {
+          const result = await bridge.leads.preview({
+            clientBatchId: crypto.randomUUID(),
+            candidates: chunk,
+          })
+          template ??= result
+          items.push(...result.items)
+          for (const key of Object.keys(summary) as readonly (keyof typeof summary)[]) summary[key] += result.summary[key]
+          nextBatches.push({ batchId: result.batchId, candidateIds: chunk.map(({ candidateId }) => candidateId) })
+        } catch (cause) {
+          const reason = cause instanceof Error ? cause.message.slice(0, 80) : '未知错误'
+          failures.push(`第 ${index + 1} 批（${chunk.length} 家）：${reason}`)
+        }
       }
-      if (!template) throw new Error('没有可导入的企业。')
+      if (!template) throw new Error(failures.length > 0 ? `全部批次都失败了。${failures[0]}` : '没有可导入的企业。')
+      if (failures.length > 0) {
+        setError(`${chunks.length} 批中有 ${failures.length} 批失败，其余可继续导入。${failures[0]}`)
+      }
       setBatches(nextBatches)
       setPreview({ ...template, batchId: requestedBatchId, summary, items })
       setCommit(undefined); setIncomingFields(new Set())
@@ -187,12 +199,6 @@ function candidateName(candidates: readonly ReviewCandidate[], id: string): stri
   return candidates.find(({ candidate }) => candidate.candidateId === id)?.candidate.displayName ?? id
 }
 
-const IMPORT_CHUNK_SIZE = 25
-function chunkPayloads<T>(payloads: readonly T[]): T[][] {
-  const chunks: T[][] = []
-  for (let index = 0; index < payloads.length; index += IMPORT_CHUNK_SIZE) chunks.push(payloads.slice(index, index + IMPORT_CHUNK_SIZE))
-  return chunks
-}
 
 type ConflictField = LeadImportPreviewResponse['items'][number]['conflicts'][number]['field']
 function conflictKey(candidateId: string, field: ConflictField): string { return `${candidateId}:${field}` }

@@ -142,6 +142,53 @@ export const desktopMigrations: readonly DesktopMigration[] = [{
       marked_at TEXT NOT NULL
     ) STRICT;
   `,
+}, {
+  version: 4,
+  sql: `
+    ALTER TABLE tasks ADD COLUMN queue_seq INTEGER;
+    CREATE INDEX tasks_queue_order_idx ON tasks(status, queue_seq);
+    WITH ordered AS (
+      SELECT id, ROW_NUMBER() OVER (ORDER BY created_at, id) AS position
+      FROM tasks
+      WHERE status IN ('queued', 'running', 'paused', 'needs_user', 'user_controlled')
+    )
+    UPDATE tasks
+    SET queue_seq = (SELECT position FROM ordered WHERE ordered.id = tasks.id)
+    WHERE id IN (SELECT id FROM ordered);
+  `,
+}, {
+  // 本地库此前没有任何身份维度：换个云端账号登录就能看到上一个账号采集的全部线索。
+  // 归属列用 '' 而不是 NULL 表示「未认领」——STRICT 表的复合主键列隐式 NOT NULL，
+  // 留 NULL 会让下面 import_marks 的 INSERT…SELECT 直接抛错、迁移回滚、应用每次启动都失败；
+  // 而且 '' 让所有查询都能写成 `owner_user_id = ?`，不必在每处再分叉一个 IS NULL 分支。
+  // 存量行的实际归属由运行时的 claimUnownedLocalData 在首次登录时认领，不在迁移里回填。
+  version: 5,
+  sql: `
+    ALTER TABLE tasks      ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT '';
+    ALTER TABLE candidates ADD COLUMN owner_user_id TEXT NOT NULL DEFAULT '';
+
+    CREATE INDEX tasks_owner_status_updated_idx ON tasks(owner_user_id, status, updated_at DESC);
+    CREATE INDEX tasks_owner_queue_order_idx    ON tasks(owner_user_id, status, queue_seq);
+    CREATE INDEX candidates_owner_updated_idx   ON candidates(owner_user_id, updated_at DESC);
+
+    -- import_marks 的主键必须变成复合键：旧的单列 candidate_id 会让 B 账号的
+    -- ON CONFLICT 直接覆盖掉 A 账号对同一候选的导入标记。SQLite 改不了主键，只能重建。
+    -- 重建只对这张表安全——它是全库唯一没有外键的表（见 import-mark-repository.ts 的注释），
+    -- DROP 时不会触发任何级联。绝不能用同样手法重建 tasks/candidates：
+    -- PRAGMA foreign_keys 在事务内会被静默忽略，DROP 会无声删空四张子表且不报错。
+    CREATE TABLE import_marks_v5 (
+      owner_user_id TEXT NOT NULL,
+      candidate_id  TEXT NOT NULL,
+      lead_id       TEXT,
+      disposition   TEXT NOT NULL,
+      marked_at     TEXT NOT NULL,
+      PRIMARY KEY(owner_user_id, candidate_id)
+    ) STRICT;
+    INSERT INTO import_marks_v5(owner_user_id, candidate_id, lead_id, disposition, marked_at)
+      SELECT '', candidate_id, lead_id, disposition, marked_at FROM import_marks;
+    DROP TABLE import_marks;
+    ALTER TABLE import_marks_v5 RENAME TO import_marks;
+  `,
 }] as const
 
 export function applyDesktopMigrations(database: DatabaseSync): void {

@@ -1,16 +1,20 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { z } from 'zod'
+import { CollectionTaskSchema } from '../shared/models.js'
 import type { DesktopLoginRequest } from '@aivoya/contracts'
 import {
   DesktopAuthLoginInputSchema,
   DesktopAuthLoginResultSchema,
   DesktopAuthStateSchema,
+  BrowserStateResponseSchema,
   DesktopSettingsSchema,
   ClearLocalDataInputSchema,
   ImageDeleteInputSchema,
   ImagePickInputSchema,
   ImportedImageAssetSchema,
   IPC_CHANNELS,
+  PoolExportInputSchema,
+  PoolScopeInputSchema,
   DuplicateResolveInputSchema,
   LeadCommitIpcSchema,
   LeadPoolCandidatesSchema,
@@ -20,8 +24,13 @@ import {
   ResultListSchema,
   ResultsTaskInputSchema,
   SaveTaskPlanInputSchema,
+  TaskEnqueueResultSchema,
+  TaskIdInputSchema,
+  TaskListSchema,
+  TaskQueueStateSchema,
   type AivoyaDesktopBridge,
 } from '../shared/ipc.js'
+import { SkillListSchema } from '../shared/skills.js'
 import {
   GenerateSearchPlanRequestSchema,
   InterpretDraftRequestSchema,
@@ -67,8 +76,24 @@ const bridge = Object.freeze<AivoyaDesktopBridge>({
     )),
   }),
   tasks: Object.freeze({
-    list: () => ipcRenderer.invoke(IPC_CHANNELS.tasksList),
-    savePlan: (input) => ipcRenderer.invoke(IPC_CHANNELS.tasksSavePlan, SaveTaskPlanInputSchema.parse(input)),
+    list: async () => TaskListSchema.parse(await ipcRenderer.invoke(IPC_CHANNELS.tasksList)),
+    savePlan: async (input) => CollectionTaskSchema.parse(await ipcRenderer.invoke(
+      IPC_CHANNELS.tasksSavePlan,
+      SaveTaskPlanInputSchema.parse(input),
+    )),
+    enqueuePlan: async (input) => TaskEnqueueResultSchema.parse(await ipcRenderer.invoke(
+      IPC_CHANNELS.tasksEnqueuePlan,
+      SaveTaskPlanInputSchema.parse(input),
+    )),
+    queueState: async () => TaskQueueStateSchema.parse(await ipcRenderer.invoke(IPC_CHANNELS.tasksQueueState)),
+    cancel: async (input) => TaskQueueStateSchema.parse(await ipcRenderer.invoke(
+      IPC_CHANNELS.tasksCancel,
+      TaskIdInputSchema.parse(input),
+    )),
+    resume: async (input) => TaskQueueStateSchema.parse(await ipcRenderer.invoke(
+      IPC_CHANNELS.tasksResume,
+      TaskIdInputSchema.parse(input),
+    )),
   }),
   images: Object.freeze({
     pick: async (input) => ImportedImageAssetSchema.array().parse(await ipcRenderer.invoke(
@@ -79,12 +104,14 @@ const bridge = Object.freeze<AivoyaDesktopBridge>({
   }),
   browser: Object.freeze({
     start: (plan) => ipcRenderer.invoke(IPC_CHANNELS.browserStart, SearchPlanSchema.parse(plan)),
-    state: () => ipcRenderer.invoke(IPC_CHANNELS.browserState),
+    state: async () => BrowserStateResponseSchema.parse(await ipcRenderer.invoke(IPC_CHANNELS.browserState)),
     setBounds: (bounds) => ipcRenderer.invoke(IPC_CHANNELS.browserSetBounds, bounds),
-    pause: () => ipcRenderer.invoke(IPC_CHANNELS.browserPause),
-    resume: () => ipcRenderer.invoke(IPC_CHANNELS.browserResume),
-    takeOver: () => ipcRenderer.invoke(IPC_CHANNELS.browserTakeOver),
-    returnControl: () => ipcRenderer.invoke(IPC_CHANNELS.browserReturnControl),
+    pause: (input) => ipcRenderer.invoke(IPC_CHANNELS.browserPause, input ? TaskIdInputSchema.parse(input) : undefined),
+    resume: (input) => ipcRenderer.invoke(IPC_CHANNELS.browserResume, input ? TaskIdInputSchema.parse(input) : undefined),
+    takeOver: (input) => ipcRenderer.invoke(IPC_CHANNELS.browserTakeOver, input ? TaskIdInputSchema.parse(input) : undefined),
+    returnControl: (input) => ipcRenderer.invoke(IPC_CHANNELS.browserReturnControl, input ? TaskIdInputSchema.parse(input) : undefined),
+    skipTask: (input) => ipcRenderer.invoke(IPC_CHANNELS.browserSkipTask, input ? TaskIdInputSchema.parse(input) : undefined),
+    cancel: (input) => ipcRenderer.invoke(IPC_CHANNELS.browserCancel, input ? TaskIdInputSchema.parse(input) : undefined),
   }),
   results: Object.freeze({
     list: async (input) => ResultListSchema.parse(await ipcRenderer.invoke(
@@ -107,13 +134,28 @@ const bridge = Object.freeze<AivoyaDesktopBridge>({
   }),
   leadsPool: Object.freeze({
     list: async () => LeadPoolListSchema.parse(await ipcRenderer.invoke(IPC_CHANNELS.leadsPoolList)),
-    candidates: async () => LeadPoolCandidatesSchema.parse(await ipcRenderer.invoke(IPC_CHANNELS.leadsPoolCandidates)),
-    exportCsv: async () => {
-      const result = await ipcRenderer.invoke(IPC_CHANNELS.leadsPoolExportCsv)
-      return z.object({ saved: z.boolean(), path: z.string().optional() }).strict().parse(result)
-    },
+    candidates: async (input?: unknown) => LeadPoolCandidatesSchema.parse(
+      await ipcRenderer.invoke(IPC_CHANNELS.leadsPoolCandidates, PoolScopeInputSchema.parse(input ?? {})),
+    ),
+    exportCsv: async (input: unknown) => exportResult(
+      await ipcRenderer.invoke(IPC_CHANNELS.leadsPoolExportCsv, PoolExportInputSchema.parse(input)),
+    ),
+    exportExcel: async (input: unknown) => exportResult(
+      await ipcRenderer.invoke(IPC_CHANNELS.leadsPoolExportExcel, PoolExportInputSchema.parse(input)),
+    ),
+  }),
+  skills: Object.freeze({
+    list: async () => SkillListSchema.parse(await ipcRenderer.invoke(IPC_CHANNELS.skillsList)),
   }),
 })
+
+function exportResult(value: unknown) {
+  return z.object({
+    saved: z.boolean(),
+    path: z.string().optional(),
+    rowCount: z.number().int().nonnegative().optional(),
+  }).strict().parse(value)
+}
 
 const rendererOrigin = (globalThis as typeof globalThis & {
   location?: { origin?: string }

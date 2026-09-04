@@ -1,4 +1,7 @@
 import { normalize, posix } from 'node:path'
+// 可注册域的判定早已有一份（含 asn.au / govt.nz / sch.uk / ne.jp 等多段后缀白名单）。
+// 不要在这里重写一个更弱的正则版本——那份才是权威。
+import { registrableDomain } from './extraction/registrable-domain.js'
 
 export type NavigationClass = 'trusted_renderer' | 'external_web' | 'blocked'
 
@@ -42,12 +45,47 @@ const searchOrigins = new Set([
   'https://www.bing.com',
 ])
 
-export function isAllowedBrowserNavigation(value: string, discoveredUrls: ReadonlySet<string>): boolean {
+// Google 会按代理出口把 google.com 302 到国家站（本机真实出现 google.com.hk）。
+// 这里必须显式枚举，不能用 `*.google.*`：后者会误放行 www.google.evil.com。
+const googleCountryDomains = new Set([
+  'google.at', 'google.be', 'google.bg', 'google.ca', 'google.ch',
+  'google.cl', 'google.cn', 'google.co.id', 'google.co.il', 'google.co.in',
+  'google.co.jp', 'google.co.kr', 'google.co.nz', 'google.co.th',
+  'google.co.uk', 'google.co.za', 'google.com.ar', 'google.com.au',
+  'google.com.br', 'google.com.hk', 'google.com.mx', 'google.com.my',
+  'google.com.ph', 'google.com.sg', 'google.com.tr', 'google.com.tw',
+  'google.cz', 'google.de', 'google.dk', 'google.es', 'google.fi',
+  'google.fr', 'google.gr', 'google.hr', 'google.hu', 'google.ie',
+  'google.it', 'google.lt', 'google.lv', 'google.nl', 'google.no',
+  'google.pl', 'google.pt', 'google.ro', 'google.rs', 'google.se',
+  'google.si', 'google.sk', 'google.ua', 'google.ae', 'google.vn',
+])
+
+export function isGoogleSearchDomain(hostname: string): boolean {
+  return googleCountryDomains.has(hostname.replace(/^www\./u, ''))
+}
+
+/**
+ * 导航白名单。
+ *
+ * discoveredDomains 是「同一可注册域」这一层的放行：此前只比对精确 origin，
+ * 而绝大多数站点会在裸域与 www 之间 301（实测 mosquito-man / bombergers /
+ * strosniders / streetstoreshardware / moxieservices / m.bestsuppliers 全是如此）。
+ * 重定向目标算另一个 origin，被 will-redirect 一律 preventDefault，
+ * 表现出来就是「0 秒 ERR_FAILED」——用户看到「网站不可达」，可他自己一点就开。
+ * 放行同一可注册域不削弱这道闸的目的：页面依然无法把自动化浏览器带去第三方站点。
+ */
+export function isAllowedBrowserNavigation(
+  value: string,
+  discoveredUrls: ReadonlySet<string>,
+  discoveredDomains: ReadonlySet<string> = new Set(),
+): boolean {
   try {
     const url = new URL(value)
-    if (url.protocol !== 'https:' || url.username || url.password) return false
-    if (searchOrigins.has(url.origin)) return true
-    return discoveredUrls.has(url.toString()) || discoveredUrls.has(url.origin)
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return false
+    if (searchOrigins.has(url.origin) || isGoogleSearchDomain(url.hostname)) return true
+    if (discoveredUrls.has(url.toString()) || discoveredUrls.has(url.origin)) return true
+    return discoveredDomains.has(registrableDomain(url.hostname))
   } catch {
     return false
   }

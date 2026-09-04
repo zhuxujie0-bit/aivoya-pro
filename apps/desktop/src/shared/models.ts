@@ -23,6 +23,7 @@ export const CollectionTaskSchema = z.object({
   draft: TaskDraftSchema,
   plan: SearchPlanSchema.nullable(),
   status: TaskStatusSchema,
+  queueSeq: z.number().int().positive().nullable().default(null),
   checkpoint: SearchCheckpointSchema.nullable(),
   lastError: z.string().max(2_000).nullable(),
   createdAt: z.string().datetime({ offset: true }),

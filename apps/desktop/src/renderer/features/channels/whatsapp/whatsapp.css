@@ -14,6 +14,8 @@
 
 .wa-body {
   flex: 1;
+  /* flex 子项默认 min-height: auto，不加这行 overflow 不生效（body 是 overflow: hidden）。 */
+  min-height: 0;
   overflow-y: auto;
   padding: 20px 24px 40px;
   display: flex;
@@ -138,6 +140,9 @@
 
 /* ---------- 结果表 ---------- */
 .wa-table {
+  /* 纵向 flex 子项默认会被压缩，内容多时会被下面的 overflow: hidden 裁掉且滚不到。
+     与 .tasks-table 同一个坑，实测确认。 */
+  flex: none;
   background: #fff;
   border: 1px solid var(--sand-200);
   border-radius: 14px;

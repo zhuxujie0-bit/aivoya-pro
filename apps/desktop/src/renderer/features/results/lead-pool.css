@@ -1,0 +1,638 @@
+/* ==========================================================================
+   线索池页 scoped 样式（LeadPoolPage）
+   对齐设计原型：页头 + 指标卡 + 筛选栏 + 表格卡 + 详情抽屉。
+   配色一律复用 index.css :root 的 pine / sand / amber 令牌，不新增全局令牌。
+   详情抽屉（.pool-drawer）与空态（.live-empty / .pool-empty）沿用 index.css 既有样式。
+   ========================================================================== */
+
+.lead-pool .lp-pad {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 26px 28px 90px;
+}
+
+/* ---------- 页头 ---------- */
+.lead-pool .lp-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+.lead-pool .lp-head h1 {
+  margin: 0;
+  font: 800 23px var(--font-display);
+  letter-spacing: -.02em;
+  color: var(--sand-800);
+}
+.lead-pool .lp-sub { margin: 5px 0 0; font-size: 12.5px; color: var(--sand-600); }
+.lead-pool .lp-sub .lp-num { font-weight: 700; color: var(--sand-800); }
+.lead-pool .lp-num { font-variant-numeric: tabular-nums; }
+.lead-pool .lp-actions { display: flex; gap: 10px; }
+
+/* ---------- 按钮（ghost / primary） ---------- */
+.lead-pool .lp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  transition: all .16s ease;
+}
+.lead-pool .lp-btn-ghost {
+  background: white;
+  border-color: var(--sand-200);
+  color: var(--sand-800);
+  padding: 9px 16px;
+}
+.lead-pool .lp-btn-ghost:hover:not(:disabled) { border-color: var(--sand-300); background: var(--sand-50); }
+.lead-pool .lp-btn-primary { background: var(--pine-700); color: white; padding: 10px 20px; }
+.lead-pool .lp-btn-primary:hover:not(:disabled) {
+  background: var(--pine-800);
+  box-shadow: 0 3px 10px rgba(22, 67, 52, .28);
+}
+.lead-pool .lp-btn:disabled {
+  background: var(--sand-200);
+  border-color: transparent;
+  color: #8f8778;
+  box-shadow: none;
+}
+
+/* ---------- 指标卡 ---------- */
+.lead-pool .lp-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  margin-bottom: 18px;
+}
+.lead-pool .lp-stat-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: white;
+  border: 1px solid var(--sand-200);
+  border-radius: 14px;
+  padding: 18px 20px;
+  box-shadow: 0 1px 2px rgba(46, 42, 35, .04), 0 2px 8px rgba(46, 42, 35, .05);
+}
+.lead-pool .lp-sc-ic {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--pine-100);
+  color: var(--pine-700);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.lead-pool .lp-sc-num {
+  font: 800 27px var(--font-display);
+  line-height: 1.25;
+  color: var(--sand-800);
+  font-variant-numeric: tabular-nums;
+}
+.lead-pool .lp-sc-num small { font-size: 17px; }
+.lead-pool .lp-sc-label { font-size: 12.5px; color: var(--sand-600); }
+.lead-pool .lp-sc-sub { font-size: 11.5px; color: #8f8778; }
+
+/* ---------- 筛选栏 ---------- */
+.lead-pool .lp-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+.lead-pool .lp-filter-search {
+  flex: 1;
+  max-width: 320px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: white;
+  border: 1px solid var(--sand-200);
+  border-radius: 10px;
+  padding: 9px 13px;
+  color: #8f8778;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.lead-pool .lp-filter-search svg { flex: none; }
+.lead-pool .lp-filter-search:focus-within {
+  border-color: var(--pine-600);
+  box-shadow: 0 0 0 3px rgba(38, 89, 71, .1);
+}
+.lead-pool .lp-filter-search input {
+  border: 0;
+  outline: 0;
+  width: 100%;
+  font-size: 12.5px;
+  background: transparent;
+  color: var(--sand-800);
+}
+.lead-pool .lp-filter-source { position: relative; display: flex; align-items: center; }
+.lead-pool .lp-filter-source select {
+  appearance: none;
+  border: 1px solid var(--sand-200);
+  border-radius: 999px;
+  background: white;
+  padding: 8px 30px 8px 15px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--sand-800);
+  outline: 0;
+  cursor: pointer;
+  transition: border-color .15s ease;
+}
+.lead-pool .lp-filter-source select:hover { border-color: var(--sand-300); }
+.lead-pool .lp-filter-source > svg {
+  position: absolute;
+  right: 12px;
+  color: #8f8778;
+  pointer-events: none;
+}
+.lead-pool .lp-filter-chip {
+  border: 1px solid var(--sand-200);
+  border-radius: 999px;
+  background: white;
+  padding: 8px 15px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--sand-800);
+  transition: all .15s ease;
+  user-select: none;
+}
+.lead-pool .lp-filter-chip:hover { border-color: var(--sand-300); }
+.lead-pool .lp-filter-chip.on {
+  border-color: var(--pine-700);
+  color: var(--pine-700);
+  background: var(--pine-100);
+}
+.lead-pool .lp-filter-count { margin-left: auto; font-size: 12.5px; color: #8f8778; }
+.lead-pool .lp-filter-count b { color: var(--sand-800); font-variant-numeric: tabular-nums; }
+
+/* 导出 / 导入提示条：在 .lp-pad 内联布局下覆盖 index.css 的外边距。 */
+.lead-pool .lp-pad .pool-export-state { margin: -4px 0 12px; }
+
+/* ---------- 表格卡 ---------- */
+.lead-pool .lp-table-card {
+  background: white;
+  border: 1px solid var(--sand-200);
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(46, 42, 35, .04), 0 2px 8px rgba(46, 42, 35, .05);
+  overflow: hidden;
+}
+.lead-pool .lp-table { width: 100%; border-collapse: collapse; }
+.lead-pool .lp-table thead th {
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sand-600);
+  background: var(--sand-100);
+  padding: 11px 16px;
+  border-bottom: 1px solid var(--sand-200);
+  white-space: nowrap;
+}
+.lead-pool .lp-table tbody td {
+  padding: 13px 16px;
+  border-bottom: 1px solid #f0ede3;
+  font-size: 13px;
+  vertical-align: middle;
+  color: var(--sand-800);
+}
+.lead-pool .lp-table tbody tr { cursor: pointer; transition: background .14s ease; }
+.lead-pool .lp-table tbody tr:hover { background: #fbf9f2; }
+.lead-pool .lp-table tbody tr.selected { background: var(--pine-50); }
+.lead-pool .lp-table tbody tr:last-child td { border-bottom: none; }
+
+/* 企业单元格：圆形首字头像 + 名称 / 简介 */
+.lead-pool .lp-co-cell { display: flex; align-items: center; gap: 11px; min-width: 0; }
+.lead-pool .lp-co-fav {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: white;
+  font-weight: 800;
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.lead-pool .lp-co-text { display: grid; gap: 2px; min-width: 0; }
+.lead-pool .lp-co-name {
+  font-weight: 700;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lead-pool .lp-co-desc {
+  font-size: 11px;
+  color: #8f8778;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 其它单元格 */
+.lead-pool .lp-domain {
+  color: var(--sand-600);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-decoration: none;
+}
+.lead-pool .lp-domain:hover { text-decoration: underline; }
+.lead-pool .lp-contact { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; }
+.lead-pool .lp-contact svg { color: #8f8778; flex: none; }
+.lead-pool .lp-cell-more { color: #8f8778; font-size: 11.5px; margin-left: 2px; }
+.lead-pool .lp-missing { color: #b6bcb2; font-size: 12px; }
+.lead-pool .lp-source-tags { display: flex; gap: 4px; flex-wrap: wrap; }
+.lead-pool .lp-source-tags em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: #f2efe6;
+  color: #7a7263;
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+
+/* ---------- 行复选框列 ---------- */
+.lead-pool { position: relative; }
+.lead-pool .lp-check-col { width: 36px; padding-right: 0; }
+.lead-pool .lp-check-col input { vertical-align: middle; }
+.lead-pool .lp-row-check { width: 16px; height: 16px; accent-color: var(--pine-600); cursor: pointer; }
+.lead-pool .lp-row-check:disabled { cursor: not-allowed; opacity: .35; }
+
+/* 已汇入标签：线上客户库已存在（preview/commit 记录过）的企业，企业名旁的松树色小 pill。 */
+.lead-pool .lp-imported-tag {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--pine-100);
+  color: var(--pine-700);
+  margin-left: 7px;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
+/* ---------- 批量操作条（吸附页面底部的深色胶囊） ---------- */
+.lead-pool .lp-batch-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--pine-950);
+  color: #e8f0ea;
+  border-radius: 13px;
+  padding: 10px 12px 10px 18px;
+  box-shadow: 0 16px 40px rgba(7, 26, 21, .4), 0 0 0 1px rgba(126, 181, 146, .25);
+  animation: lp-bb-in .3s cubic-bezier(.32, .72, .28, 1);
+}
+@keyframes lp-bb-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(24px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+.lead-pool .lp-bb-count { font-size: 13px; font-weight: 700; margin-right: 8px; white-space: nowrap; }
+.lead-pool .lp-bb-count b { color: #a9dcb9; font-variant-numeric: tabular-nums; }
+.lead-pool .lp-bb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid rgba(126, 181, 146, .3);
+  border-radius: 9px;
+  background: rgba(126, 181, 146, .12);
+  color: #cfe0d4;
+  padding: 8px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: all .15s ease;
+}
+.lead-pool .lp-bb-btn:hover { background: rgba(126, 181, 146, .22); color: white; }
+
+/* ---------- 详情抽屉：深绿头部 ---------- */
+.lead-pool .pool-drawer .lp-d-head {
+  display: block;
+  padding: 18px 20px 15px;
+  background: var(--pine-950);
+  color: white;
+  flex: none;
+}
+.lead-pool .lp-dh-top { display: flex; align-items: center; gap: 12px; }
+.lead-pool .lp-dh-fav {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  color: white;
+  font-weight: 800;
+  font-size: 16px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, .16);
+}
+.lead-pool .lp-dh-id { flex: 1; min-width: 0; }
+.lead-pool .lp-dh-id h3 {
+  margin: 0;
+  font: 700 20px var(--font-display);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lead-pool .pool-drawer .lp-dh-domain {
+  display: inline-block;
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: #a9d4ba;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.lead-pool .pool-drawer .lp-dh-domain:hover { color: #d3ecdd; }
+.lead-pool .pool-drawer .lp-dh-close {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, .12);
+  color: white;
+  font-size: 12px;
+  transition: background .15s ease;
+}
+.lead-pool .pool-drawer .lp-dh-close:hover { background: rgba(255, 255, 255, .24); color: white; }
+.lead-pool .lp-dh-chips { display: flex; align-items: center; gap: 8px; margin-top: 13px; flex-wrap: wrap; }
+.lead-pool .lp-dh-chip {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, .1);
+  color: #c8d4cc;
+  white-space: nowrap;
+}
+
+/* ---------- 详情抽屉：快捷操作行 ---------- */
+.lead-pool .lp-d-actions {
+  display: flex;
+  gap: 9px;
+  padding: 13px 20px;
+  background: white;
+  border-bottom: 1px solid var(--sand-200);
+  flex: none;
+}
+.lead-pool .lp-d-act {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 6px;
+  border: 1px solid var(--sand-300);
+  border-radius: 10px;
+  background: white;
+  color: var(--sand-800);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: all .15s ease;
+}
+.lead-pool .lp-d-act:hover:not(:disabled) { border-color: var(--pine-600); color: var(--pine-700); }
+.lead-pool .lp-d-act.primary { background: var(--pine-600); border-color: var(--pine-600); color: white; }
+.lead-pool .lp-d-act.primary:hover:not(:disabled) { background: var(--pine-700); color: white; }
+.lead-pool .lp-d-act.copied, .lead-pool .lp-d-act.copied:hover {
+  background: var(--pine-700);
+  border-color: var(--pine-700);
+  color: white;
+}
+.lead-pool .lp-d-act:disabled { opacity: .45; cursor: not-allowed; }
+
+/* ---------- 详情抽屉：卡片式正文 ---------- */
+.lead-pool .lp-d-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px 20px; background: var(--sand-50); }
+.lead-pool .lp-d-card {
+  background: white;
+  border: 1px solid var(--sand-200);
+  border-radius: 14px;
+  padding: 15px 18px;
+  margin-bottom: 13px;
+  box-shadow: 0 1px 2px rgba(46, 42, 35, .04), 0 2px 8px rgba(46, 42, 35, .05);
+}
+.lead-pool .lp-d-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 11px;
+}
+.lead-pool .lp-d-sec-title { font-size: 13px; font-weight: 700; color: var(--sand-800); }
+.lead-pool .lp-d-card > p { margin: 0; font-size: 13px; line-height: 1.75; color: #4c554e; word-break: break-word; }
+
+/* 迷你统计行 */
+.lead-pool .lp-d-stats { display: flex; padding: 0; overflow: hidden; }
+.lead-pool .lp-d-stat {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 13px 6px 11px;
+  border-right: 1px solid #f0ede3;
+  min-width: 0;
+  color: var(--sand-800);
+}
+.lead-pool .lp-d-stat:last-child { border-right: none; }
+.lead-pool .lp-d-stat svg { color: #8f8778; }
+.lead-pool .lp-d-stat .num { font-size: 19px; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.lead-pool .lp-d-stat .lb { font-size: 11px; color: #8f8778; }
+
+/* 邮箱 / 电话列表 */
+.lead-pool .lp-d-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  background: var(--pine-50);
+  border: 1px solid #cfe3d5;
+  border-radius: 10px;
+  padding: 8px 10px 8px 12px;
+  margin-bottom: 6px;
+}
+.lead-pool .lp-main-tag {
+  background: var(--pine-600);
+  color: white;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  flex: none;
+}
+.lead-pool .lp-d-main .lp-d-val { font-size: 13px; font-weight: 600; }
+.lead-pool .lp-d-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 36px;
+  padding: 0 6px 0 12px;
+  border-radius: 8px;
+  transition: background .12s ease;
+}
+.lead-pool .lp-d-row:hover { background: #f4f1e8; }
+.lead-pool .lp-d-val {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: #39423c;
+}
+.lead-pool .lp-d-copy {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--sand-200);
+  border-radius: 7px;
+  background: white;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sand-600);
+  transition: all .12s ease;
+}
+.lead-pool .lp-d-copy:hover { border-color: var(--pine-600); color: var(--pine-700); }
+.lead-pool .lp-d-copy.done, .lead-pool .lp-d-copy.done:hover {
+  background: var(--pine-600);
+  border-color: var(--pine-600);
+  color: white;
+}
+.lead-pool .lp-d-empty {
+  border: 1.5px dashed var(--sand-300);
+  border-radius: 10px;
+  padding: 14px;
+  text-align: center;
+  color: #a9a494;
+  font-size: 12.5px;
+  background: var(--sand-50);
+}
+
+/* 社媒 */
+.lead-pool .lp-d-social-row { display: flex; gap: 9px; flex-wrap: wrap; }
+.lead-pool .lp-d-social-btn {
+  flex: 1;
+  min-width: 72px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 4px 9px;
+  border: 1px solid var(--sand-200);
+  border-radius: 10px;
+  background: white;
+  color: #5c665f;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: all .15s ease;
+}
+.lead-pool .lp-d-social-btn:hover { border-color: var(--pine-600); color: var(--pine-700); background: var(--pine-50); }
+
+/* 来源 */
+.lead-pool .lp-d-src { display: flex; align-items: center; gap: 9px; padding: 7px 0; }
+.lead-pool .lp-d-src-tag {
+  font-style: normal;
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: #f2efe6;
+  color: #7a7263;
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+.lead-pool .lp-d-src-link {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--pine-600);
+}
+.lead-pool .lp-d-src-link span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.lead-pool .lp-d-src-link svg { flex: none; color: #8f8778; }
+.lead-pool .lp-d-foot {
+  font-size: 11.5px;
+  color: #8f8778;
+  border-top: 1px solid var(--sand-200);
+  padding-top: 13px;
+  line-height: 1.7;
+}
+
+/* 采集批次筛选：与来源下拉同形，但更宽——标签里带搜索词和时间，截断了就认不出是哪次。 */
+.lead-pool .lp-filter-batch { position: relative; display: flex; align-items: center; }
+.lead-pool .lp-filter-batch select {
+  appearance: none;
+  border: 1px solid var(--sand-200);
+  border-radius: 999px;
+  background: white;
+  padding: 8px 30px 8px 15px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--sand-800);
+  outline: 0;
+  cursor: pointer;
+  max-width: 260px;
+  transition: border-color .15s ease;
+}
+.lead-pool .lp-filter-batch select:hover { border-color: var(--sand-300); }
+.lead-pool .lp-filter-batch > svg {
+  position: absolute;
+  right: 12px;
+  color: #8f8778;
+  pointer-events: none;
+}
+
+/* 「来源采集」列：点一下把整个池筛到那一批。 */
+.lead-pool .lp-batch-tag {
+  border: 1px solid var(--sand-200);
+  background: #faf8f3;
+  color: #6f6759;
+  border-radius: 7px;
+  padding: 3px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color .15s ease, color .15s ease;
+}
+.lead-pool .lp-batch-tag:hover { border-color: var(--sand-300); color: var(--sand-800); }
