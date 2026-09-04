@@ -45,6 +45,8 @@ SWITCHED=0
 OLD_BACKEND=
 OLD_WEBSITE=
 BACKUP_DIR=
+CANONICAL_MIGRATION_REQUIRED=0
+WEB_MIGRATION_REQUIRED=0
 
 fail() {
   printf '%s\n' "$1" >&2
@@ -66,7 +68,8 @@ atomic_link() {
 rollback() {
   local rollback_failed=0
 
-  printf 'deployment rollback stage=%s\n' "$STAGE" >&2
+  printf 'deployment rollback stage=%s canonicalMigration=%s webMigration=%s sha=%s\n' \
+    "$STAGE" "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "${SHA:-unknown}" >&2
   atomic_link "$OLD_BACKEND" "$BACKEND_CURRENT" >/dev/null 2>&1 || rollback_failed=1
   atomic_link "$OLD_WEBSITE" "$WEBSITE_CURRENT" >/dev/null 2>&1 || rollback_failed=1
   if [[ -n "$BACKUP_DIR" && -f "$BACKUP_DIR/worker-dropin" ]]; then
@@ -79,7 +82,8 @@ rollback() {
   systemctl reset-failed aivoya-worker.service >/dev/null 2>&1 || rollback_failed=1
   systemctl restart "${SERVICES[@]}" >/dev/null 2>&1 || rollback_failed=1
   if (( rollback_failed )); then
-    printf '%s\n' 'rollback failed; operator action required' >&2
+    printf 'deployment rollback failed; operator action required canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
+      "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "${SHA:-unknown}" >&2
   fi
 }
 
@@ -87,7 +91,8 @@ on_error() {
   local code=$?
   trap - ERR
   if [[ "$SWITCHED" == 1 ]]; then rollback; fi
-  printf 'deployment failed stage=%s code=%s\n' "$STAGE" "$code" >&2
+  printf 'deployment failed canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
+    "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "${SHA:-unknown}" >&2
   exit "$code"
 }
 
@@ -155,11 +160,17 @@ if [[ "$TEST_MODE" != 1 ]]; then
   chown -R www-data:www-data "$WEBSITE_RELEASE"
 fi
 
-MIGRATIONS=packages/database/prisma/migrations
-MIGRATION_REQUIRED=0
-if [[ ! -d "$OLD_BACKEND/$MIGRATIONS" ]] || ! diff -qr "$OLD_BACKEND/$MIGRATIONS" "$BACKEND_RELEASE/$MIGRATIONS" >/dev/null; then
-  MIGRATION_REQUIRED=1
+CANONICAL_MIGRATIONS=packages/database/prisma/migrations
+WEB_MIGRATIONS=apps/web/prisma/migrations
+if [[ ! -d "$OLD_BACKEND/$CANONICAL_MIGRATIONS" ]] || ! diff -qr "$OLD_BACKEND/$CANONICAL_MIGRATIONS" "$BACKEND_RELEASE/$CANONICAL_MIGRATIONS" >/dev/null; then
+  CANONICAL_MIGRATION_REQUIRED=1
 fi
+if [[ ! -d "$OLD_BACKEND/$WEB_MIGRATIONS" ]] || ! diff -qr "$OLD_BACKEND/$WEB_MIGRATIONS" "$BACKEND_RELEASE/$WEB_MIGRATIONS" >/dev/null; then
+  WEB_MIGRATION_REQUIRED=1
+fi
+
+printf 'deployment canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
+  "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "$SHA"
 
 STAGE=backup
 install -d -m 700 "$BACKUP_DIR"
@@ -175,29 +186,131 @@ else
   chmod 600 "$BACKUP_DIR/worker-dropin-absent"
 fi
 
-if [[ "$MIGRATION_REQUIRED" == 1 ]]; then
+if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 || "$WEB_MIGRATION_REQUIRED" == 1 ]]; then
   set -a
   # shellcheck disable=SC1090
   source "$ENV_FILE"
   set +a
-  : "${DATABASE_DIRECT_URL:?DATABASE_DIRECT_URL is required}"
-  DATABASE_NAME="$(node -e '
-    const url = new URL(process.env.DATABASE_DIRECT_URL)
-    const name = decodeURIComponent(url.pathname.replace(/^\/+/, ""))
-    if (!/^[A-Za-z0-9_-]+$/.test(name)) process.exit(1)
-    process.stdout.write(name)
-  ')" || fail 'invalid production database name'
-  sudo -u postgres -- pg_dump --format=custom --dbname="$DATABASE_NAME" >"$BACKUP_DIR/database.dump"
-  pg_restore --list "$BACKUP_DIR/database.dump" >/dev/null
-  chmod 600 "$BACKUP_DIR/database.dump"
+  run_as_application() {
+    if [[ "$TEST_MODE" == 1 ]]; then
+      "$@"
+    else
+      sudo -u aivoya --preserve-env=DATABASE_URL,DATABASE_DIRECT_URL,WEB_DATABASE_DIRECT_URL -- "$@"
+    fi
+  }
 
-  STAGE=migrate
-  DATABASE_URL="$DATABASE_DIRECT_URL"
-  export DATABASE_URL DATABASE_DIRECT_URL
-  (
-    cd "$BACKEND_RELEASE"
-    sudo -u aivoya --preserve-env=DATABASE_URL,DATABASE_DIRECT_URL -- npm run db:deploy
-  )
+  target_fingerprint() {
+    local target_url="$1" diagnostic_script="$2"
+    TARGET_URL="$target_url" node --input-type=module -e '
+      const { parseWebTargetUrl } = await import(process.argv[1])
+      const target = parseWebTargetUrl(process.env.TARGET_URL)
+      if (target === null) process.exit(1)
+      process.stdout.write(target.targetFingerprint)
+    ' "$diagnostic_script"
+  }
+
+  database_name() {
+    local target_url="$1" diagnostic_script="$2"
+    TARGET_URL="$target_url" node --input-type=module -e '
+      const { parseWebTargetUrl } = await import(process.argv[1])
+      const target = parseWebTargetUrl(process.env.TARGET_URL)
+      if (target === null) process.exit(1)
+      process.stdout.write(target.databaseName)
+    ' "$diagnostic_script"
+  }
+
+  run_web_runtime_target() {
+    if [[ "$TEST_MODE" == 1 && -n "${AIVOYA_TEST_WEB_RUNTIME_URL:-}" ]]; then
+      target_fingerprint "$AIVOYA_TEST_WEB_RUNTIME_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs"
+      return
+    fi
+    DIAGNOSTIC_SCRIPT="$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs" node --input-type=module -e '
+      import { execFileSync } from "node:child_process"
+      import { readFileSync } from "node:fs"
+      const { parseWebProcessEnvironment, parseWebTargetUrl } = await import(process.env.DIAGNOSTIC_SCRIPT)
+      execFileSync("systemctl", ["is-active", "--quiet", "aivoya-web-runtime.service"], { stdio: "ignore" })
+      const pid = execFileSync("systemctl", ["show", "--property", "MainPID", "--value", "aivoya-web-runtime.service"], { encoding: "utf8" }).trim()
+      if (!/^[1-9][0-9]*$/.test(pid)) process.exit(1)
+      const env = parseWebProcessEnvironment(readFileSync(`/proc/${pid}/environ`))
+      const target = parseWebTargetUrl(env.DATABASE_URL)
+      if (target === null) process.exit(1)
+      process.stdout.write(target.targetFingerprint)
+    '
+  }
+
+  if [[ "$WEB_MIGRATION_REQUIRED" == 1 ]]; then
+    : "${WEB_DATABASE_DIRECT_URL:?WEB_DATABASE_DIRECT_URL is required}"
+    [[ -f "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs" ]] || fail 'Web runtime diagnostic is unavailable'
+    WEB_RUNTIME_FINGERPRINT="$(run_web_runtime_target)" || fail 'unable to determine running Web database target'
+    WEB_DIRECT_FINGERPRINT="$(target_fingerprint "$WEB_DATABASE_DIRECT_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs")" \
+      || fail 'invalid Web database direct URL'
+    [[ "$WEB_RUNTIME_FINGERPRINT" == "$WEB_DIRECT_FINGERPRINT" ]] \
+      || fail 'Web database target mismatch'
+    CANONICAL_REFERENCE_URL="${DATABASE_DIRECT_URL:-${DATABASE_URL:-}}"
+    [[ -n "$CANONICAL_REFERENCE_URL" ]] || fail 'canonical database runtime URL is required'
+    CANONICAL_FINGERPRINT="$(target_fingerprint "$CANONICAL_REFERENCE_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs")" \
+      || fail 'invalid canonical database URL'
+    [[ "$WEB_DIRECT_FINGERPRINT" != "$CANONICAL_FINGERPRINT" ]] \
+      || fail 'Web and canonical database targets must differ'
+  fi
+
+  if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 ]]; then
+    : "${DATABASE_DIRECT_URL:?DATABASE_DIRECT_URL is required}"
+    DATABASE_NAME="$(database_name "$DATABASE_DIRECT_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs")" \
+      || fail 'invalid canonical database URL'
+    if [[ "$TEST_MODE" == 1 ]]; then
+      pg_dump --format=custom --file="$BACKUP_DIR/canonical-database.dump" "$DATABASE_DIRECT_URL"
+    else
+      sudo -u postgres -- pg_dump --format=custom --dbname="$DATABASE_NAME" >"$BACKUP_DIR/canonical-database.dump"
+    fi
+    pg_restore --list "$BACKUP_DIR/canonical-database.dump" >/dev/null \
+      || fail 'canonical database backup verification failed'
+    chmod 600 "$BACKUP_DIR/canonical-database.dump"
+  fi
+
+  if [[ "$WEB_MIGRATION_REQUIRED" == 1 ]]; then
+    if [[ "$TEST_MODE" == 1 ]]; then
+      pg_dump --format=custom --file="$BACKUP_DIR/web-database.dump" "$WEB_DATABASE_DIRECT_URL"
+    else
+      sudo -u postgres -- pg_dump --format=custom --dbname="$WEB_DATABASE_DIRECT_URL" >"$BACKUP_DIR/web-database.dump"
+    fi
+    pg_restore --list "$BACKUP_DIR/web-database.dump" >/dev/null \
+      || fail 'Web database backup verification failed'
+    chmod 600 "$BACKUP_DIR/web-database.dump"
+  fi
+
+  run_database_command() {
+    local database_kind="$1" database_url="$2"
+    shift 2
+    if [[ "$database_kind" == web ]]; then
+      (cd "$BACKEND_RELEASE" && unset DATABASE_DIRECT_URL && DATABASE_URL="$database_url" run_as_application npm "$@")
+    else
+      (cd "$BACKEND_RELEASE" && DATABASE_URL="$database_url" run_as_application npm "$@")
+    fi
+  }
+
+  if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 ]]; then
+    STAGE=migrate-canonical
+    printf 'deployment canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
+      "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "$SHA"
+    run_database_command canonical "$DATABASE_DIRECT_URL" run db:deploy:canonical
+    STAGE=status-canonical
+    printf 'deployment canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
+      "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "$SHA"
+    run_database_command canonical "$DATABASE_DIRECT_URL" exec -- prisma migrate status --schema packages/database/prisma/schema.prisma
+  fi
+
+  if [[ "$WEB_MIGRATION_REQUIRED" == 1 ]]; then
+    STAGE=migrate-web
+    printf 'deployment canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
+      "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "$SHA"
+    run_database_command web "$WEB_DATABASE_DIRECT_URL" run db:deploy:web
+    STAGE=status-web
+    printf 'deployment canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
+      "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "$SHA"
+    run_database_command web "$WEB_DATABASE_DIRECT_URL" exec -- prisma migrate status --config apps/web/prisma.config.ts
+    run_database_command web "$WEB_DATABASE_DIRECT_URL" exec -- prisma migrate diff --config apps/web/prisma.config.ts --from-config-datasource --to-schema apps/web/prisma/schema.prisma --exit-code
+  fi
 fi
 
 STAGE=switch
@@ -308,8 +421,7 @@ http_health_check() {
     curl_exit=$?
   fi
   [[ "$http_status" =~ ^[0-9]{3}$ ]] || http_status=000
-  printf 'health check failed url=%s curlExit=%s httpStatus=%s\n' \
-    "$url" "$curl_exit" "$http_status" >&2
+  printf 'health check failed curlExit=%s httpStatus=%s\n' "$curl_exit" "$http_status" >&2
   return "$curl_exit"
 }
 
@@ -334,7 +446,8 @@ STAGE=health
 for ((attempt = 1; attempt <= HEALTH_ATTEMPTS; attempt += 1)); do
   if health_check; then
     SWITCHED=0
-    printf 'deployment succeeded sha=%s release=%s migration=%s\n' "$SHA" "$RELEASE_ID" "$MIGRATION_REQUIRED"
+    printf 'deployment succeeded canonicalMigration=%s webMigration=%s stage=complete sha=%s\n' \
+      "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$SHA"
     exit 0
   fi
   if (( attempt < HEALTH_ATTEMPTS )); then sleep "$HEALTH_INTERVAL"; fi

@@ -6,7 +6,7 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email +
 
 - **Frontend**: React 19 + TypeScript + Vite 7, Tailwind CSS v3 + shadcn/ui (40+ components in `src/components/ui`), react-router 7, react-hook-form + zod, recharts, framer-motion. Path alias `@/` → `src/`.
 - **Backend**: canonical API and worker applications live under `apps/api/` and `apps/worker/`; `apps/web/src/server/` remains the legacy in-app service layer.
-- **Database**: canonical business/runtime persistence is Prisma 7 + PostgreSQL in `packages/database/prisma/schema.prisma`. `apps/web/prisma/schema.prisma` is the legacy SQLite Web store and is not the Agent runtime source of truth.
+- **Database**: canonical business/runtime persistence is Prisma 7 + PostgreSQL in `packages/database/prisma/schema.prisma`. `apps/web/prisma/schema.prisma` is a separate PostgreSQL Web database for the legacy in-app service layer and is not the Agent runtime source of truth.
 - **Sidecar**: `linkedin-sidecar/` — separate Python/FastAPI service (uvicorn, port 8100) wrapping an unofficial LinkedIn API. Has its own venv, deps (`requirements.txt`), and tests. Do not refactor it as part of TS work.
 - Node.js 24 and npm 11 (`package-lock.json` — do not switch to pnpm/yarn).
 - The host default may point at an unsupported newer Node. Run repository Node/npm commands through `scripts/use-node24`, which selects and verifies Node 24 + npm 11 without changing the system default. Examples: `scripts/use-node24 npm test`, `scripts/use-node24 npm run build`, `scripts/use-node24 node scripts/verify-runtime.mjs`. Set `AIVOYA_NODE24_BIN` only when Node 24 is installed outside the standard Homebrew paths.
@@ -22,8 +22,9 @@ The commands below assume the verified wrapper prefix `scripts/use-node24`, for 
 - `npm run test:deploy` — offline contract tests for the GitHub Actions workflow and fail-safe VPS release script; never connects to production.
 - `npm run validate --workspace @aivoya/agent-contracts` — validate all Aivoya agent manifests, skills, schemas, fixtures, tool boundaries, and workflow handoffs
 - `npm run agent:run-file -- --case <dir> --out <dir> --module <agent>` — portable file CLI entry; it fails closed while the default registry is empty and does not activate production modules
-- `npm run db:generate` / `db:migrate` / `db:deploy` — Prisma client generate / migrate dev / migrate deploy. There is no `db:studio` script. **Migrations must authenticate as `aivoya_migrator`**, not the least-privilege `aivoya_app` role that `DATABASE_URL` carries, so pass the migrator URL explicitly:
-  `DATABASE_URL="$DATABASE_DIRECT_URL" npm run db:deploy`. Running them with the app role fails with `permission denied for schema public`. This mirrors the test fixture, which invokes Prisma with `env: { DATABASE_URL: urls.migrator }` (`packages/database/src/testing/postgres16-fixture.ts:164`)
+- `npm run db:generate` / `db:migrate` / `db:deploy:canonical` — canonical Prisma client generation / migrate dev / migrate deploy. `db:deploy` remains only a compatibility alias for `db:deploy:canonical`; it never migrates both databases.
+- `db:deploy:web` — Web Prisma migrate deploy, using the sole Web config at `apps/web/prisma.config.ts`. Web migrations must authenticate with the Web migrator URL in a child-process scope:
+  `DATABASE_URL="$WEB_DATABASE_DIRECT_URL" npm run db:deploy:web`. Never replace the canonical database name in a URL to guess the Web target. Runtime URLs use least-privilege roles; direct URLs use deployment-only migrator roles.
 - `npm run infra:up` / `infra:wait` / `infra:down` — start the Compose stack and bootstrap runtime roles / wait for readiness / tear down
 - `npm run dev:whatsapp` — WhatsApp worker entry (`src/server/whatsapp-worker-entry.ts`, uses whatsapp-web.js)
 - LinkedIn sidecar: `cd linkedin-sidecar && .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8100`
@@ -48,8 +49,10 @@ The commands below assume the verified wrapper prefix `scripts/use-node24`, for 
 
 Without provider env vars the app serves **demo data** — this is by design, don't "fix" it. Key vars (root `.env`):
 
-- `DATABASE_URL` — required for account persistence and Unibox sync
-- `WEB_DATABASE_URL` — legacy Web SQLite/libSQL store; never point this at the canonical PostgreSQL database
+- `DATABASE_URL` — canonical runtime URL for API/worker processes; a Web process receives its separate `WEB_DATABASE_URL` as `DATABASE_URL`
+- `DATABASE_DIRECT_URL` — canonical deployment-only migrator URL
+- `WEB_DATABASE_URL` — Web runtime PostgreSQL URL; it must target a database independent from canonical
+- `WEB_DATABASE_DIRECT_URL` — Web deployment-only migrator URL; map it to `DATABASE_URL` only for `db:deploy:web`
 - `AIVO_MEDIA_STORAGE_DIR` — persistent directory for generated media files; keep it outside immutable release directories
 - `PRODUCT_VISION_BASE_URL` / `PRODUCT_VISION_API_KEY` / `PRODUCT_VISION_MODEL` — dedicated server-side Luna adapter for raster product evidence; transport bytes/dimension/JPEG quality come from the matching `PRODUCT_VISION_*` budget vars and never from browser keys
 - Canonical `FACTORY_TOUR` uses Aivo `storyboard` video jobs and requires server-only `AIVO_API_BASE_URL`, `AIVO_SERVICE_TOKEN`, public HTTPS `S3_PUBLIC_ENDPOINT`, `AIVO_PUBLIC_MEDIA_INPUT_HOSTS` matching that public storage hostname, and exact `AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS` for downloaded results. Missing/invalid live configuration fails closed; it never selects the committed factory-tour fixture as production success. Aivo itself must allow the same input hostname.
