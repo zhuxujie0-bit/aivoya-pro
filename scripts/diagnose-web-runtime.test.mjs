@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import {
   collectWebRuntimeDiagnosis,
   CURRENT_RELEASE_PATH,
   diagnoseWebDatabaseWithClient,
   parseWebTargetUrl,
+  readWebMigrationStatusWithClient,
   WebRuntimeDiagnosisError,
 } from './diagnose-web-runtime.mjs'
 
@@ -80,6 +83,37 @@ function makeActiveRuntime(overrides = {}) {
   }
 }
 
+function migrationStatusFromRows(expectedMigrations, rows) {
+  const appliedRows = rows.filter((row) => row.finished_at !== null && row.rolled_back_at === null)
+  const failedRows = rows.filter((row) => row.finished_at === null && row.rolled_back_at === null && row.logs !== null)
+  const lastAppliedRow = [...appliedRows]
+    .sort((left, right) => String(right.finished_at).localeCompare(String(left.finished_at)))
+    .at(0)
+  const appliedNames = new Set(appliedRows.map((row) => row.migration_name))
+  return {
+    lastAppliedMigration: lastAppliedRow?.migration_name ?? null,
+    pendingMigrationCount: expectedMigrations.filter((name) => !appliedNames.has(name)).length,
+    failedMigrationCount: failedRows.length,
+  }
+}
+
+function makeMigrationStatusClient(rows, onQuery = () => undefined) {
+  return {
+    async query(sql, parameters) {
+      if (!sql.includes('WITH expected_migrations')) throw new Error(`unexpected SQL: ${sql}`)
+      onQuery(sql, parameters)
+      return { rows: [migrationStatusFromRows(parameters[0], rows)], rowCount: 1 }
+    },
+  }
+}
+
+function assertMigrationStatusSqlIsAggregated(sql) {
+  assert.match(sql, /migration_rows/u)
+  assert.match(sql, /bool_or\(applied\)/u)
+  assert.match(sql, /GROUP BY migration_name/u)
+  assert.match(sql, /FROM migration_rows WHERE failed/u)
+}
+
 test('service inactive fails closed before reading process files', async () => {
   await assert.rejects(
     collectWebRuntimeDiagnosis({
@@ -146,6 +180,156 @@ test('normal PostgreSQL URLs produce only a host hash, port, and database', () =
   })
   const serialized = JSON.stringify(parsed)
   assert.doesNotMatch(serialized, /web-db\.invalid|opaque-password|runtime_user|sslmode/u)
+})
+
+test('loopback host spellings normalize to one target fingerprint', () => {
+  const urls = [
+    'postgresql://runtime_user:opaque-password@localhost/web_fixture',
+    'postgresql://runtime_user:opaque-password@LOCALHOST./web_fixture',
+    'postgresql://runtime_user:opaque-password@127.0.0.1./web_fixture',
+    'postgresql://runtime_user:opaque-password@[::1]/web_fixture',
+    'postgresql://runtime_user:opaque-password@0.0.0.0/web_fixture',
+  ]
+  const parsed = urls.map(parseWebTargetUrl)
+  assert.ok(parsed.every((target) => target !== null))
+  assert.deepEqual(new Set(parsed.map((target) => target.hostHash)).size, 1)
+  assert.equal(parsed[0].hostHash, createHash('sha256').update('127.0.0.1').digest('hex'))
+  assert.equal(new Set(parsed.map((target) => target.targetFingerprint)).size, 1)
+})
+
+test('loopback and non-loopback hosts have different target fingerprints', () => {
+  const loopback = parseWebTargetUrl('postgresql://u:p@localhost/web_fixture')
+  const nonLoopback = parseWebTargetUrl('postgresql://u:p@web-db.invalid/web_fixture')
+  assert.notEqual(loopback?.hostHash, nonLoopback?.hostHash)
+})
+
+test('different ports and databases still produce different target fingerprints', () => {
+  const baseline = parseWebTargetUrl('postgresql://u:p@localhost/web_fixture')
+  const differentPort = parseWebTargetUrl('postgresql://u:p@localhost:5433/web_fixture')
+  const differentDatabase = parseWebTargetUrl('postgresql://u:p@localhost/other_fixture')
+  assert.notEqual(baseline?.targetFingerprint, differentPort?.targetFingerprint)
+  assert.notEqual(baseline?.targetFingerprint, differentDatabase?.targetFingerprint)
+})
+
+test('a rolled-back row plus an applied row for one migration name is not pending', async () => {
+  const expectedMigrations = ['20260903173000_unibox_actions']
+  let capturedSql
+  const status = await readWebMigrationStatusWithClient(
+    makeMigrationStatusClient([
+      {
+        migration_name: expectedMigrations[0],
+        finished_at: null,
+        rolled_back_at: '2026-09-03T18:00:00.000Z',
+        logs: 'must be owner of table Conversation',
+      },
+      {
+        migration_name: expectedMigrations[0],
+        finished_at: '2026-09-03T18:30:00.000Z',
+        rolled_back_at: null,
+        logs: null,
+      },
+    ], (sql) => { capturedSql = sql }),
+    expectedMigrations,
+  )
+  assert.equal(status.pendingMigrationCount, 0)
+  assertMigrationStatusSqlIsAggregated(capturedSql)
+})
+
+test('a migration name with only rolled-back rows remains pending', async () => {
+  const migrationName = '20260903173000_unibox_actions'
+  let capturedSql
+  const status = await readWebMigrationStatusWithClient(
+    makeMigrationStatusClient([
+      {
+        migration_name: migrationName,
+        finished_at: null,
+        rolled_back_at: '2026-09-03T18:00:00.000Z',
+        logs: 'must be owner of table Conversation',
+      },
+      {
+        migration_name: migrationName,
+        finished_at: null,
+        rolled_back_at: '2026-09-03T18:10:00.000Z',
+        logs: null,
+      },
+    ], (sql) => { capturedSql = sql }),
+    [migrationName],
+  )
+  assert.equal(status.pendingMigrationCount, 1)
+  assertMigrationStatusSqlIsAggregated(capturedSql)
+})
+
+test('an expected migration absent from Prisma history is pending', async () => {
+  const status = await readWebMigrationStatusWithClient(
+    makeMigrationStatusClient([]),
+    ['20260903173000_unibox_actions'],
+  )
+  assert.equal(status.pendingMigrationCount, 1)
+})
+
+test('lastAppliedMigration uses the applied row for duplicate migration history', async () => {
+  const migrationName = '20260903173000_unibox_actions'
+  const status = await readWebMigrationStatusWithClient(
+    makeMigrationStatusClient([
+      {
+        migration_name: migrationName,
+        finished_at: '2026-09-03T18:00:00.000Z',
+        rolled_back_at: '2026-09-03T18:05:00.000Z',
+        logs: null,
+      },
+      {
+        migration_name: migrationName,
+        finished_at: '2026-09-03T18:30:00.000Z',
+        rolled_back_at: null,
+        logs: null,
+      },
+    ]),
+    [migrationName],
+  )
+  assert.equal(status.lastAppliedMigration, migrationName)
+})
+
+test('failedMigrationCount continues to count failed migration rows', async () => {
+  const status = await readWebMigrationStatusWithClient(
+    makeMigrationStatusClient([
+      {
+        migration_name: '20260903173000_unibox_actions',
+        finished_at: null,
+        rolled_back_at: null,
+        logs: 'failure one',
+      },
+      {
+        migration_name: '20260903173100_other_actions',
+        finished_at: null,
+        rolled_back_at: null,
+        logs: 'failure two',
+      },
+      {
+        migration_name: '20260903173200_applied_actions',
+        finished_at: '2026-09-03T18:30:00.000Z',
+        rolled_back_at: null,
+        logs: 'historical logs do not make an applied row failed',
+      },
+    ]),
+    [
+      '20260903173000_unibox_actions',
+      '20260903173100_other_actions',
+      '20260903173200_applied_actions',
+    ],
+  )
+  assert.equal(status.failedMigrationCount, 2)
+})
+
+test('importing with argv[1] equal to the module path produces no output', () => {
+  const modulePath = fileURLToPath(new URL('./diagnose-web-runtime.mjs', import.meta.url))
+  const script = `process.argv[1] = ${JSON.stringify(modulePath)}; await import(${JSON.stringify(pathToFileURL(modulePath).href)});`
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: process.cwd(),
+    encoding: 'utf8',
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(result.stdout, '')
+  assert.equal(result.stderr, '')
 })
 
 test('missing Web baseline table fails closed and always rolls back', async () => {

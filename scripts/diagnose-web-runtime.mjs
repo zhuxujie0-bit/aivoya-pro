@@ -2,8 +2,7 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { readFileSync, readdirSync, realpathSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 
 // Keep aligned with diagnose-worker-runtime.mjs: both diagnose the deployed current release.
 export const CURRENT_RELEASE_PATH = '/opt/aivoya/current'
@@ -87,6 +86,17 @@ export function buildWebTargetFingerprint({ hostHash, port, databaseName }) {
   return `host-sha256:${hostHash};port=${port};database=${databaseName}`
 }
 
+function normalizeWebTargetHost(hostname) {
+  const normalized = hostname.toLowerCase()
+  const loopbackCandidate = normalized
+    .replace(/\.+$/u, '')
+    .replace(/^\[(.*)\]$/u, '$1')
+  if (new Set(['localhost', '127.0.0.1', '::1', '0.0.0.0']).has(loopbackCandidate)) {
+    return '127.0.0.1'
+  }
+  return normalized
+}
+
 export function parseWebTargetUrl(value) {
   if (typeof value !== 'string' || value.trim() === '') return null
   try {
@@ -98,7 +108,7 @@ export function parseWebTargetUrl(value) {
     const port = url.port || DEFAULT_POSTGRES_PORT
     if (!/^\d{1,5}$/u.test(port) || Number(port) < 1 || Number(port) > 65535) return null
     const hostHash = createHash('sha256')
-      .update(url.hostname.toLowerCase(), 'utf8')
+      .update(normalizeWebTargetHost(url.hostname), 'utf8')
       .digest('hex')
     const targetFingerprint = buildWebTargetFingerprint({ hostHash, port, databaseName })
     if (targetFingerprint === null) return null
@@ -178,25 +188,31 @@ const BASELINE_SQL = `SELECT EXISTS (
 ) AS "webBaselinePresent"`
 const MIGRATION_STATUS_SQL = `WITH expected_migrations(migration_name) AS (
   SELECT unnest($1::text[])
-), migration_state AS (
+), migration_rows AS (
   SELECT migration_name,
     finished_at,
     finished_at IS NOT NULL AND rolled_back_at IS NULL AS applied,
     finished_at IS NULL AND rolled_back_at IS NULL AND logs IS NOT NULL AS failed
   FROM public._prisma_migrations
+), migration_state AS (
+  SELECT migration_name,
+    bool_or(applied) AS applied,
+    max(finished_at) FILTER (WHERE applied) AS last_applied_at
+  FROM migration_rows
+  GROUP BY migration_name
 )
 SELECT
   (SELECT migration_name
    FROM migration_state
    WHERE applied
-   ORDER BY finished_at DESC, migration_name DESC
+   ORDER BY last_applied_at DESC, migration_name DESC
    LIMIT 1) AS "lastAppliedMigration",
   (SELECT COUNT(*)::int
    FROM expected_migrations expected
    LEFT JOIN migration_state state USING (migration_name)
-   WHERE state.migration_name IS NULL OR (NOT state.applied AND NOT state.failed))
+   WHERE state.migration_name IS NULL OR NOT state.applied)
     AS "pendingMigrationCount",
-  (SELECT COUNT(*)::int FROM migration_state WHERE failed) AS "failedMigrationCount"`
+  (SELECT COUNT(*)::int FROM migration_rows WHERE failed) AS "failedMigrationCount"`
 
 export async function readWebMigrationStatusWithClient(client, expectedMigrations) {
   if (client === null || typeof client?.query !== 'function'
@@ -345,6 +361,6 @@ export async function main() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   await main()
 }
