@@ -64,6 +64,47 @@ export interface ChannelAccountRecord {
 export type EmailServerProtocol = "smtp" | "imap"
 export type EmailHostResolver = (hostname: string) => Promise<readonly { address: string; family: number }[]>
 
+export const EMAIL_ERROR_CODES = [
+  "EMAIL_AUTHENTICATION_FAILED",
+  "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE",
+  "EMAIL_ACCOUNT_NOT_CONNECTED",
+] as const
+
+export type EmailErrorCode = typeof EMAIL_ERROR_CODES[number]
+
+export function isEmailErrorCode(value: string | null): value is EmailErrorCode {
+  return value !== null && EMAIL_ERROR_CODES.includes(value as EmailErrorCode)
+}
+
+export function classifyEmailError(error: unknown): EmailErrorCode | null {
+  const record = error && typeof error === "object" ? error as Record<string, unknown> : {}
+  const code = typeof record.code === "string" ? record.code.toUpperCase() : ""
+  if (
+    code === "EAUTH"
+    || code === "AUTHENTICATIONFAILED"
+    || record.responseCode === 535
+    || record.authenticationFailed === true
+  ) return "EMAIL_AUTHENTICATION_FAILED"
+  if (
+    ["ETIMEDOUT", "ESOCKETTIMEDOUT", "ECONNECTION", "ESOCKET", "ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "EPIPE", "ENETUNREACH", "EHOSTUNREACH"].includes(code)
+    || record.name === "TimeoutError"
+    || (typeof record.message === "string" && /timed? ?out|connection reset/i.test(record.message))
+  ) return "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE"
+  return null
+}
+
+export function emailErrorMessage(code: EmailErrorCode, protocol: EmailServerProtocol = "smtp"): string {
+  if (code === "EMAIL_AUTHENTICATION_FAILED") {
+    return protocol === "imap"
+      ? "邮箱收信认证失败，请重新配置邮箱授权码。"
+      : "邮箱服务器拒绝登录。请确认邮箱地址、第三方客户端安全密码和 SMTP 权限。"
+  }
+  if (code === "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE") {
+    return protocol === "imap" ? "收信服务暂时不可用，请稍后重试。" : "邮件服务暂时不可用，请稍后重试。"
+  }
+  return "请先配置并连接一个可用的发信邮箱。"
+}
+
 export class EmailConfigurationError extends Error {
   readonly code: "email_provider_unsupported" | "email_port_not_allowed" | "email_endpoint_not_allowed" | "email_endpoint_unreachable"
 
@@ -300,7 +341,7 @@ export function publicChannelAccount(record: ChannelAccountRecord) {
     sentTodayDate: record.sentTodayDate,
     lastSentAt: record.lastSentAt?.toISOString() ?? null,
     timezone: record.timezone,
-    lastError: record.lastError,
+    lastError: isEmailErrorCode(record.lastError) ? record.lastError : null,
     lastTestAt: record.lastTestAt?.toISOString() ?? null,
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),

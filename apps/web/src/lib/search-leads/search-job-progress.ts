@@ -43,9 +43,9 @@ const PHASE_VIEWS: Record<SearchJobProgressPhase, { activeStep: number; label: s
 }
 
 const PROVIDER_NAMES: Record<string, string> = {
-  outscraper: 'Outscraper',
-  apollo: 'Apollo',
-  importyeti: 'ImportYeti',
+  outscraper: '企业数据',
+  apollo: '联系人数据',
+  importyeti: '海关贸易数据',
 }
 
 export function liveSearchProgressView(

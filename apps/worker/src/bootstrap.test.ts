@@ -1,7 +1,12 @@
 import type { NodeConfig } from '@aivoya/config'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 
-import { createWorkerBootstrapRuntime } from './bootstrap.js'
+import {
+  createWorkerBootstrapRuntime,
+  runWorkerStartupStage,
+  workerStartupFailureRecord,
+} from './bootstrap.js'
 import { createUploadMaintenanceRole } from './maintenance/upload-maintenance-role.js'
 import type { DependencyProbe } from './runtime.js'
 
@@ -34,6 +39,66 @@ function workerConfig(storage: Partial<NodeConfig['storage']>): Pick<NodeConfig,
 }
 
 describe('Worker production bootstrap upload maintenance', () => {
+  it('emits only a fixed startup stage and safe code for nested failures', async () => {
+    const secret = new Error('postgresql://user:password@internal/database')
+    let failure: unknown
+    try {
+      await runWorkerStartupStage('postgres', async () => {
+        throw secret
+      })
+    } catch (error) {
+      failure = new AggregateError([error, secret], 'rollback failed with password')
+    }
+
+    const record = workerStartupFailureRecord(failure)
+    expect(record).toEqual({
+      event: 'worker.startup.failed',
+      stage: 'postgres',
+      safeCode: 'WORKER_POSTGRES_UNAVAILABLE',
+    })
+    expect(JSON.stringify(record)).not.toContain('password')
+    expect(JSON.stringify(record)).not.toContain('internal')
+  })
+
+  it('labels unclassified startup failures as workload failures', () => {
+    expect(workerStartupFailureRecord(new Error('opaque secret'))).toEqual({
+      event: 'worker.startup.failed',
+      stage: 'workload',
+      safeCode: 'WORKER_WORKLOAD_STARTUP_FAILED',
+    })
+  })
+
+  it('keeps the startup fallback to one structured journal line', () => {
+    const source = readFileSync(new URL('./main.ts', import.meta.url), 'utf8')
+    expect(source).not.toContain("process.stderr.write('WORKER_STARTUP_FAILURE")
+    expect(source).toContain('process.stderr.write(`${JSON.stringify(failure)}\\n`)')
+  })
+
+  it.each([
+    ['resources', 'bullmq', 'WORKER_BULLMQ_STARTUP_FAILED'],
+    ['workloads', 'workload', 'WORKER_WORKLOAD_STARTUP_FAILED'],
+    ['roles', 'roles', 'WORKER_ROLES_STARTUP_FAILED'],
+  ] as const)('labels failing %s probes without exposing their error', async (group, stage, safeCode) => {
+    const failing = probe('failing', [])
+    vi.mocked(failing.start).mockRejectedValue(new Error('redis://user:secret@internal'))
+    const runtime = createWorkerBootstrapRuntime({
+      config: workerConfig({ enabled: false }),
+      health: probe('health', []),
+      resources: group === 'resources' ? [failing] : [],
+      workloads: group === 'workloads' ? [failing] : [],
+      roles: group === 'roles' ? [failing] : [],
+      createUploadMaintenanceRole: vi.fn(),
+    })
+
+    let failure: unknown
+    try { await runtime.start() } catch (error) { failure = error }
+    expect(workerStartupFailureRecord(failure)).toEqual({
+      event: 'worker.startup.failed',
+      stage,
+      safeCode,
+    })
+  })
+
   it('does not construct storage maintenance when phase one storage is disabled', async () => {
     const createMaintenance = vi.fn(() => probe('maintenance', []))
     const runtime = createWorkerBootstrapRuntime({

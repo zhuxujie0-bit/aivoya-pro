@@ -149,6 +149,8 @@ model Company {
   name           String
   normalizedName String
   importYetiSlug String?
+  tradeStats      Json?
+  tradeCapturedAt DateTime?
   domain         String?
   website        String?
   phone          String?
@@ -188,6 +190,7 @@ model Contact {
   verificationSource    String?
   verificationCheckedAt DateTime?
   emailVerifiedAt       DateTime?
+  enrichedAt           DateTime?
   sourceIds          Json
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
@@ -195,6 +198,22 @@ model Contact {
   @@unique([tenantId, dedupKey])
   @@index([tenantId, companyId])
   @@index([tenantId, email])
+}
+
+enum LeadSquareStatus {
+  LISTED
+  HIDDEN
+}
+
+enum UserLeadRelationType {
+  SEARCHED
+  CLAIMED
+  IMPORTED
+}
+
+enum UserLeadRelationStatus {
+  ACTIVE
+  RELEASED
 }
 
 model Lead {
@@ -209,6 +228,7 @@ model Lead {
   evidenceIds        Json
   scores             Json
   verificationStatus String   @default("unknown")
+  squareStatus       LeadSquareStatus @default(LISTED)
   ownerMemberId           String?
   currentScoreSnapshotId  String?
   currentCredibilityScore Float?
@@ -227,6 +247,7 @@ model Lead {
   quoteTasks       QuoteTask[]
   owner            WorkspaceMember?    @relation("LeadOwner", fields: [tenantId, ownerMemberId], references: [tenantId, id], onDelete: Restrict)
   currentScoreSnapshot LeadScoreSnapshot? @relation("CurrentLeadScore", fields: [tenantId, id, currentScoreSnapshotId], references: [tenantId, leadId, id], onDelete: Restrict)
+  userRelations       UserLeadRelation[]
 
   @@unique([tenantId, dedupKey])
   @@unique([tenantId, id])
@@ -234,6 +255,26 @@ model Lead {
   @@index([tenantId, createdByUserId])
   @@index([tenantId, ownerMemberId])
   @@index([tenantId, updatedAt, id], map: "Lead_tenant_updated_id_idx")
+}
+
+model UserLeadRelation {
+  id           String                 @id @default(cuid())
+  tenantId     String                 @default("default")
+  userId       String
+  leadId       String
+  relationType UserLeadRelationType
+  status       UserLeadRelationStatus @default(ACTIVE)
+  claimedAt    DateTime?
+  releasedAt   DateTime?
+  version      Int                    @default(1)
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+
+  lead Lead @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, userId, leadId, relationType])
+  @@index([tenantId, userId, status, updatedAt(sort: Desc), leadId], map: "UserLeadRelation_user_active_updated_idx")
+  @@index([tenantId, leadId, status, relationType], map: "UserLeadRelation_lead_active_type_idx")
 }
 
 model LeadEvidence {
@@ -488,13 +529,33 @@ model Conversation {
 
   classificationDecision EmailClassificationDecision? @relation(fields: [tenantId, classificationDecisionId], references: [tenantId, id], onDelete: Restrict)
   emailIngest            EmailIngest?                  @relation(fields: [tenantId, emailIngestId], references: [tenantId, id], onDelete: Restrict)
+  userStates             ConversationUserState[]
 
   @@unique([tenantId, channel, channelAccountId, externalThreadId])
+  @@unique([tenantId, id])
   @@index([tenantId, status, lastMessageAt])
   @@index([tenantId, ownerUserId, status, lastMessageAt])
   @@index([tenantId, channel, channelAccountId, lastMessageAt])
   @@index([leadId])
   @@index([tenantId, salesCategory, lastMessageAt])
+}
+
+model ConversationUserState {
+  id             String    @id @default(cuid())
+  tenantId       String
+  conversationId String
+  userId         String
+  starred        Boolean   @default(false)
+  readAt         DateTime?
+  archivedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  conversation Conversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([tenantId, userId, starred])
+  @@index([tenantId, userId, archivedAt])
 }
 
 model WhatsAppAccount {
@@ -585,6 +646,10 @@ model Message {
   fromHandle        String    @default("")
   toHandle          String    @default("")
   originalText      String
+  translatedText       String?
+  translatedLanguage   String?
+  translationSourceHash String?
+  translatedAt         DateTime?
   providerMessageId String    @default("")
   mailboxName       String?
   uidValidity       String?

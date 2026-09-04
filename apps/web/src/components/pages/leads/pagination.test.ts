@@ -24,6 +24,8 @@ describe("leads pagination", () => {
       pageSize: 50,
       search: "  Nordwind  ",
       tab: "pool",
+      view: "mine",
+      relation: "searched",
       countries: new Set(["Germany", "China"]),
       stages: new Set(["已验证"]),
       sources: new Set(["搜索", "海外线索"]),
@@ -38,6 +40,8 @@ describe("leads pagination", () => {
       pageSize: 50,
       q: "Nordwind",
       tab: "pool",
+      view: "mine",
+      relation: "searched",
       country: ["China", "Germany"],
       stage: ["已验证"],
       source: ["搜索", "海外线索"],
@@ -47,7 +51,7 @@ describe("leads pagination", () => {
       dir: "asc",
     })
     expect(serializeLeadPageQuery(query)).toBe(
-      "page=2&pageSize=50&q=Nordwind&tab=pool&country=China&country=Germany&stage=%E5%B7%B2%E9%AA%8C%E8%AF%81&source=%E6%90%9C%E7%B4%A2&source=%E6%B5%B7%E5%A4%96%E7%BA%BF%E7%B4%A2&verify=phone&verify=customs&scoreBand=high&sort=company&dir=asc",
+      "page=2&pageSize=50&q=Nordwind&tab=pool&view=mine&relation=searched&country=China&country=Germany&stage=%E5%B7%B2%E9%AA%8C%E8%AF%81&source=%E6%90%9C%E7%B4%A2&source=%E6%B5%B7%E5%A4%96%E7%BA%BF%E7%B4%A2&verify=phone&verify=customs&scoreBand=high&sort=company&dir=asc",
     )
   })
 

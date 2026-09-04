@@ -513,7 +513,7 @@ async function runLieyingDiscovery(input: {
       queries: queries.map((q) => `${q.query}${q.country ? " · " + q.country : ""}`),
     }
     const names = mapped.map((m) => m.company).filter(Boolean)
-    const summary = `通过 Apollo 企业库跨 ${queries.length} 组查询发现 ${mapped.length} 家真实买家${names.length ? `（如 ${names.slice(0, 2).join("、")}）` : ""}，已写入线索池。`
+    const summary = `通过企业数据库跨 ${queries.length} 组查询发现 ${mapped.length} 家真实买家${names.length ? `（如 ${names.slice(0, 2).join("、")}）` : ""}，已写入线索池。`
     return { output, summary }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
@@ -621,7 +621,7 @@ async function fetchRealBuyers(input: {
     })
     const createRaw = await createRes.text()
     if (!createRes.ok) {
-      throw new Error(`OutScraper 搜索失败 HTTP ${createRes.status}：${createRaw.slice(0, 200)}`)
+      throw new Error(`企业数据搜索失败 HTTP ${createRes.status}：${createRaw.slice(0, 200)}`)
     }
     const created = parseJson(createRaw)
     // /api/v1/search-jobs 的创建响应同步内联 results。

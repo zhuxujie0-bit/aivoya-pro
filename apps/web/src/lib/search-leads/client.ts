@@ -1,3 +1,5 @@
+import { redactProviderNames } from "@/lib/user-facing-provider-labels"
+
 export interface Task3ClientConfig {
   apiBaseUrl?: string
   fetch?: typeof fetch
@@ -58,6 +60,7 @@ export interface ManualCustomerInput {
 export type Task3ApiResponse<T extends Record<string, unknown>> = T & {
   ok: boolean
   error?: {
+    code?: string
     providerId?: string
     category?: string
     message?: string
@@ -93,6 +96,96 @@ export async function createSearchLeadJob(
   }, config)
 }
 
+export async function getSearchLeadJobResults(
+  jobId: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ job: unknown; results: unknown[] }>> {
+  return requestTask3Api(`/api/v1/search-jobs/${encodeURIComponent(jobId)}/results`, { method: "GET" }, config)
+}
+
+export interface MyLeadRelationDto {
+  relationType: 'SEARCHED' | 'CLAIMED' | 'IMPORTED'
+  status: 'ACTIVE' | 'RELEASED'
+  claimedAt?: string
+  releasedAt?: string
+  updatedAt: string
+  version: number
+}
+
+export type LeadClaimStateDto = 'AVAILABLE' | 'ALREADY_IN_MY_LEADS' | 'CLAIMED_BY_OTHER'
+
+export async function getTask3LeadDetail(
+  leadId: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ lead: unknown; history?: unknown[] }>> {
+  return requestTask3Api(`/api/v1/leads/${encodeURIComponent(leadId)}`, { method: 'GET' }, config)
+}
+
+export async function claimTask3Lead(
+  leadId: string,
+  idempotencyKey: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ leadId: string; outcome: string; relation: MyLeadRelationDto | null; claimState: LeadClaimStateDto }>> {
+  return requestTask3Api(`/api/v1/leads/${encodeURIComponent(leadId)}/claim`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': normalizeHeaderIdempotencyKey(idempotencyKey, 'lead-claim') },
+    body: '{}',
+  }, config)
+}
+
+export async function releaseTask3Lead(
+  leadId: string,
+  idempotencyKey: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ leadId: string; outcome: string; releasedRelationTypes: MyLeadRelationDto['relationType'][]; squareStatus: 'LISTED' }>> {
+  return requestTask3Api(`/api/v1/leads/${encodeURIComponent(leadId)}/release`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': normalizeHeaderIdempotencyKey(idempotencyKey, 'lead-release') },
+    body: '{}',
+  }, config)
+}
+
+export interface PersistedContactDto {
+  id: string
+  fullName: string
+  title?: string
+  email?: string
+  phone?: string
+  linkedinUrl?: string
+  verificationStatus: Task3VerificationStatus
+  enrichedAt?: string
+  sourceIds?: string[]
+}
+
+export function contactsFromTask3Lead(value: unknown): PersistedContactDto[] {
+  if (!isRecordValue(value) || !Array.isArray(value.contacts)) return []
+  return value.contacts.flatMap((candidate) => {
+    if (!isRecordValue(candidate) || typeof candidate.id !== 'string' || typeof candidate.fullName !== 'string') return []
+    const verificationStatus = typeof candidate.verificationStatus === 'string'
+      && ['verified', 'risky', 'undeliverable', 'unknown'].includes(candidate.verificationStatus)
+      ? candidate.verificationStatus as Task3VerificationStatus
+      : 'unknown'
+    return [{
+      id: candidate.id,
+      fullName: candidate.fullName,
+      title: typeof candidate.title === 'string' ? candidate.title : undefined,
+      email: typeof candidate.email === 'string' ? candidate.email : undefined,
+      phone: typeof candidate.phone === 'string' ? candidate.phone : undefined,
+      linkedinUrl: typeof candidate.linkedinUrl === 'string' ? candidate.linkedinUrl : undefined,
+      verificationStatus,
+      enrichedAt: typeof candidate.enrichedAt === 'string' ? candidate.enrichedAt : undefined,
+      sourceIds: Array.isArray(candidate.sourceIds) ? candidate.sourceIds.filter((item): item is string => typeof item === 'string') : undefined,
+    }]
+  })
+}
+
+export async function refreshTask3LeadContacts(
+  leadId: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<{ leadId: string; contacts: PersistedContactDto[]; totalContacts: number; completedAt: string }>> {
+  return requestTask3Api(`/api/v1/leads/${encodeURIComponent(leadId)}/contacts/refresh`, { method: 'POST' }, config)
+}
+
 export async function createTask3Lead(
   input: Task3LeadInput,
   config: Task3ClientConfig = {},
@@ -101,6 +194,28 @@ export async function createTask3Lead(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
+  }, config)
+}
+
+export interface LeadImportErrorDto {
+  row: number
+  reason: string
+}
+
+export interface LeadImportSummaryDto extends Record<string, unknown> {
+  imported: number
+  skipped: number
+  errors: LeadImportErrorDto[]
+}
+
+export async function importTask3LeadsCsv(
+  csv: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<LeadImportSummaryDto>> {
+  return requestTask3Api("/api/v1/leads/imports", {
+    method: "POST",
+    headers: { "Content-Type": "text/csv;charset=utf-8" },
+    body: csv,
   }, config)
 }
 
@@ -167,6 +282,7 @@ export interface TradeSupplierDto {
 
 export interface CompanyTradeDetailDto {
   slug: string
+  capturedAt?: string
   lastShipmentDate?: string
   firstShipmentDate?: string
   activeYears?: number
@@ -178,6 +294,17 @@ export interface CompanyTradeDetailDto {
   chinaShipmentSharePct?: number
   suppliers?: TradeSupplierDto[]
   newSupplierSignal?: boolean
+}
+
+export interface CompanyTradeSnapshotDto {
+  capturedAt?: string
+  shipments?: number
+  matchedShipments?: number
+  teu?: number
+  products?: string[]
+  hsCodes?: string[]
+  originPorts?: string[]
+  entryPorts?: string[]
 }
 
 /** Lazily fetch ImportYeti deep trade detail for one company (costs 1 credit server-side). */
@@ -310,18 +437,26 @@ async function requestTask3Api<T extends Record<string, unknown>>(
     ...init,
     signal: config.signal ?? init.signal,
   })
-  const body = await response.json().catch(() => ({
+  const body = sanitizeTask3Response(await response.json().catch(() => ({
     ok: false,
     error: {
       category: "malformed_provider_response",
       message: "Task 3 API returned a non-JSON response.",
       retryable: false,
     },
-  }))
+  })))
   if (!response.ok && body && typeof body === "object" && "error" in body) {
     return body as Task3ApiResponse<T>
   }
   return body as Task3ApiResponse<T>
+}
+
+function sanitizeTask3Response(value: unknown): unknown {
+  if (!isRecordValue(value) || !isRecordValue(value.error) || typeof value.error.message !== "string") return value
+  return {
+    ...value,
+    error: { ...value.error, message: redactProviderNames(value.error.message) },
+  }
 }
 
 function isManualCustomerSuccess(value: Record<string, unknown>): value is Record<string, unknown> & {

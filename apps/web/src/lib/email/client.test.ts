@@ -48,6 +48,24 @@ describe("email client", () => {
     })
   })
 
+  it("preserves the server-owned mailbox error code for UI handling", async () => {
+    const result = await testChannelAccount({
+      providerId: "alibaba-mail",
+      email: "sales@example.com",
+      authSecret: "app-password",
+    }, {
+      fetch: async () => new Response(JSON.stringify({
+        ok: false,
+        error: {
+          code: "EMAIL_AUTHENTICATION_FAILED",
+          message: "邮箱服务器拒绝登录。请确认邮箱地址、第三方客户端安全密码和 SMTP 权限。",
+        },
+      }), { status: 400 }),
+    })
+
+    expect(result.error?.code).toBe("EMAIL_AUTHENTICATION_FAILED")
+  })
+
   it("keeps the email reply export compatible while using multipart for attachments", async () => {
     const requests: RequestInit[] = []
     const fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {

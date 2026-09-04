@@ -19,6 +19,11 @@ const PROVIDER_NAME_REPLACEMENTS: readonly [RegExp, string][] = [
   [wordPattern(["Goo", "gle"], "(?:\\s+Search|\\s+Maps)?"), "公开网页核验"],
   [wordPattern(["Sales", " Navigator"]), "LinkedIn 检索"],
   [wordPattern(["Linked", "In"]), "LinkedIn"],
+  [wordPattern(["Hun", "ter"], "(?:\\.io)?"), "邮箱数据"],
+  [wordPattern(["Ser", "per"]), "公开网页检索"],
+  [wordPattern(["Clear", "bit"]), "企业数据"],
+  [wordPattern(["Rocket", "Reach"]), "联系人数据"],
+  [wordPattern(["Sn", "ov"], "(?:\\.io)?"), "邮箱数据"],
 ]
 
 export function publicProviderLabel(value: string): string {

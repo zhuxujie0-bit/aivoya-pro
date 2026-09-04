@@ -4,7 +4,7 @@ import { Prisma, type PrismaClient } from "@prisma/client"
 
 import { prisma as defaultPrisma } from "./db"
 import { ownershipPrismaWhere } from "./lead-ownership"
-import type { ChannelAccountRecord } from "./email-service"
+import type { ChannelAccountRecord, EmailErrorCode } from "./email-service"
 import type { ConversationEvidenceContext } from "./inbound-email-ai"
 import {
   normalizeEmailSubject,
@@ -83,6 +83,27 @@ export interface ReclassifiedConversationRecord {
   override: EmailClassificationOverrideRecord
 }
 
+export interface ConversationUserStatePatch {
+  starred?: boolean
+  read?: boolean
+  archived?: boolean
+}
+
+export interface ConversationUserStateResult {
+  starred: boolean
+  read: boolean
+  archived: boolean
+}
+
+export interface MessageTranslationRecord {
+  id: string
+  originalText: string
+  translatedText: string | null
+  translatedLanguage: string | null
+  translationSourceHash: string | null
+  translatedAt: Date | null
+}
+
 export type InboundEmailRepositoryErrorCode =
   | "conversation_not_found"
   | "classification_conflict"
@@ -100,6 +121,7 @@ export class InboundEmailRepositoryError extends Error {
 
 export interface InboundEmailRepository {
   listSyncableAccounts(tenantId: string): Promise<ChannelAccountRecord[]>
+  markChannelAccountError(tenantId: string, accountId: string, errorCode: EmailErrorCode): Promise<void>
   getSyncState(tenantId: string, channelAccountId: string, mailboxName: "INBOX"): Promise<EmailSyncStateRecord | null>
   saveSyncState(state: Omit<EmailSyncStateRecord, "updatedAt">): Promise<void>
   commitSyncProgress(input: {
@@ -207,6 +229,26 @@ export interface InboundEmailRepository {
     actorMemberId: string | null
     idempotencyKey: string
   }): Promise<ReclassifiedConversationRecord>
+  updateConversationUserState(
+    actor: RequestActor,
+    conversationId: string,
+    patch: ConversationUserStatePatch,
+  ): Promise<ConversationUserStateResult | null>
+  findMessageForTranslation(
+    actor: RequestActor,
+    conversationId: string,
+    messageId: string,
+  ): Promise<MessageTranslationRecord | null>
+  saveMessageTranslation(input: {
+    actor: RequestActor
+    conversationId: string
+    messageId: string
+    originalText: string
+    translatedText: string
+    translatedLanguage: string
+    translationSourceHash: string
+    translatedAt: Date
+  }): Promise<MessageTranslationRecord | null>
 }
 
 export type ConversationDraftRepository = InboundEmailRepository
@@ -240,6 +282,9 @@ export interface LiveConversationRecord {
   conversionEstimate?: ConversionEstimate
   scoreUpdatedAt?: string | null
   lastMessageAt: string
+  starred?: boolean
+  read?: boolean
+  archived?: boolean
   draft?: { paragraphs: string[]; evidence: ConversationEvidenceContext["evidence"] } | null
   messages: Array<{
     id: string
@@ -247,6 +292,9 @@ export interface LiveConversationRecord {
     text: string
     status: string
     createdAt: string
+    translatedText?: string | null
+    translatedLanguage?: string | null
+    translatedAt?: string | null
     attachment?: { name: string; mimeType?: string; size: number; url?: string }
     attachments?: Array<{ name: string; mimeType: string; size: number; url?: string }>
   }>
@@ -282,6 +330,12 @@ export function createPrismaInboundEmailRepository(
         orderBy: { updatedAt: "desc" },
       })
       return rows
+    },
+    async markChannelAccountError(tenantId, accountId, errorCode) {
+      await client.channelAccount.updateMany({
+        where: { tenantId, id: accountId },
+        data: { status: "error", lastError: errorCode },
+      })
     },
 
     async getSyncState(tenantId, channelAccountId, mailboxName) {
@@ -1297,6 +1351,9 @@ export function createPrismaInboundEmailRepository(
             text: message.originalText,
             status: message.status,
             createdAt: (message.receivedAt ?? message.sentAt ?? message.createdAt).toISOString(),
+            translatedText: message.translatedText,
+            translatedLanguage: message.translatedLanguage,
+            translatedAt: message.translatedAt?.toISOString() ?? null,
             attachments: (attachmentsByMessage.get(message.id) ?? []).map((attachment) => ({
               name: attachment.fileName,
               mimeType: attachment.mimeType,
@@ -1335,7 +1392,26 @@ export function createPrismaInboundEmailRepository(
       if (!category || category === "all_valid") {
         result.push(...await listNonEmailConversations(client, actor, _options.legacyActor))
       }
-      return result.sort((left, right) => right.lastMessageAt.localeCompare(left.lastMessageAt))
+      const ordered = result.sort((left, right) => right.lastMessageAt.localeCompare(left.lastMessageAt))
+      if (typeof actor === "string" || ordered.length === 0) {
+        return applyConversationUserStates(ordered, actor, [])
+      }
+      const states = await client.conversationUserState.findMany({
+        where: {
+          tenantId: actor.tenantId,
+          userId: actor.userId,
+          conversationId: { in: ordered.map((conversation) => conversation.id) },
+        },
+        select: {
+          tenantId: true,
+          conversationId: true,
+          userId: true,
+          starred: true,
+          readAt: true,
+          archivedAt: true,
+        },
+      })
+      return applyConversationUserStates(ordered, actor, states)
     },
 
     async findLiveConversation(actor, conversationId) {
@@ -1545,7 +1621,147 @@ export function createPrismaInboundEmailRepository(
         throw error
       }
     },
+
+    async updateConversationUserState(actor, conversationId, patch) {
+      const scopeWhere = await memberConversationWhere(client, actor)
+      return client.$transaction(async (transaction) => {
+        const conversation = await transaction.conversation.findFirst({
+          where: {
+            tenantId: actor.tenantId,
+            id: conversationId,
+            AND: [scopeWhere],
+          },
+          select: { id: true },
+        })
+        if (!conversation) return null
+        const changedAt = new Date()
+        const state = await transaction.conversationUserState.upsert({
+          where: {
+            conversationId_userId: {
+              conversationId: conversation.id,
+              userId: actor.userId,
+            },
+          },
+          create: {
+            tenantId: actor.tenantId,
+            conversationId: conversation.id,
+            userId: actor.userId,
+            starred: patch.starred ?? false,
+            readAt: patch.read ? changedAt : null,
+            archivedAt: patch.archived ? changedAt : null,
+          },
+          update: {
+            ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
+            ...(patch.read !== undefined ? { readAt: patch.read ? changedAt : null } : {}),
+            ...(patch.archived !== undefined ? { archivedAt: patch.archived ? changedAt : null } : {}),
+          },
+          select: { starred: true, readAt: true, archivedAt: true },
+        })
+        return {
+          starred: state.starred,
+          read: state.readAt !== null,
+          archived: state.archivedAt !== null,
+        }
+      })
+    },
+
+    async findMessageForTranslation(actor, conversationId, messageId) {
+      const scopeWhere = await memberConversationWhere(client, actor)
+      const conversation = await client.conversation.findFirst({
+        where: { tenantId: actor.tenantId, id: conversationId, AND: [scopeWhere] },
+        select: { id: true },
+      })
+      if (!conversation) return null
+      return client.message.findFirst({
+        where: { tenantId: actor.tenantId, conversationId: conversation.id, id: messageId },
+        select: {
+          id: true,
+          originalText: true,
+          translatedText: true,
+          translatedLanguage: true,
+          translationSourceHash: true,
+          translatedAt: true,
+        },
+      })
+    },
+
+    async saveMessageTranslation(input) {
+      const scopeWhere = await memberConversationWhere(client, input.actor)
+      return client.$transaction(async (transaction) => {
+        const conversation = await transaction.conversation.findFirst({
+          where: {
+            tenantId: input.actor.tenantId,
+            id: input.conversationId,
+            AND: [scopeWhere],
+          },
+          select: { id: true },
+        })
+        if (!conversation) return null
+        const updated = await transaction.message.updateMany({
+          where: {
+            tenantId: input.actor.tenantId,
+            conversationId: conversation.id,
+            id: input.messageId,
+            originalText: input.originalText,
+          },
+          data: {
+            translatedText: input.translatedText,
+            translatedLanguage: input.translatedLanguage,
+            translationSourceHash: input.translationSourceHash,
+            translatedAt: input.translatedAt,
+          },
+        })
+        if (updated.count !== 1) return null
+        return transaction.message.findFirst({
+          where: {
+            tenantId: input.actor.tenantId,
+            conversationId: conversation.id,
+            id: input.messageId,
+          },
+          select: {
+            id: true,
+            originalText: true,
+            translatedText: true,
+            translatedLanguage: true,
+            translationSourceHash: true,
+            translatedAt: true,
+          },
+        })
+      })
+    },
   }
+}
+
+export function applyConversationUserStates(
+  conversations: readonly LiveConversationRecord[],
+  actor: RequestActor | string,
+  states: ReadonlyArray<{
+    tenantId: string
+    conversationId: string
+    userId: string
+    starred: boolean
+    readAt: Date | null
+    archivedAt: Date | null
+  }>,
+): LiveConversationRecord[] {
+  const actorTenantId = typeof actor === "string" ? actor : actor.tenantId
+  const actorUserId = typeof actor === "string" ? null : actor.userId
+  const byConversation = new Map(
+    states
+      .filter((state) => state.tenantId === actorTenantId && state.userId === actorUserId)
+      .map((state) => [state.conversationId, state]),
+  )
+  return conversations
+    .map((conversation) => {
+      const state = byConversation.get(conversation.id)
+      return {
+        ...conversation,
+        starred: state?.starred ?? false,
+        read: Boolean(state?.readAt),
+        archived: Boolean(state?.archivedAt),
+      }
+    })
+    .sort((left, right) => Number(Boolean(right.starred)) - Number(Boolean(left.starred)))
 }
 
 /**
@@ -1664,6 +1880,9 @@ async function listNonEmailConversations(
         text: message.originalText,
         status: message.status,
         createdAt: (message.receivedAt ?? message.sentAt ?? message.createdAt).toISOString(),
+        translatedText: message.translatedText,
+        translatedLanguage: message.translatedLanguage,
+        translatedAt: message.translatedAt?.toISOString() ?? null,
         ...((attachmentsByMessage.get(message.id) ?? [])[0] ? {
           attachment: {
             name: (attachmentsByMessage.get(message.id) ?? [])[0]!.fileName,

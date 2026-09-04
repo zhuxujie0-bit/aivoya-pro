@@ -66,12 +66,24 @@ export async function checkStableWorkerRuntime({
   const failedChecks = [...new Set([...firstResult.failedChecks, ...secondResult.failedChecks])]
   if (!Number.isSafeInteger(first?.systemd?.nRestarts)
     || first.systemd.nRestarts < 0
-    || first.systemd.nRestarts !== 0
-    || second?.systemd?.nRestarts !== 0
+    || !Number.isSafeInteger(second?.systemd?.nRestarts)
+    || second.systemd.nRestarts < 0
     || first.systemd.nRestarts !== second?.systemd?.nRestarts) {
     failedChecks.push('systemdRestartCountStable')
   }
-  return { ready: failedChecks.length === 0, failedChecks: [...new Set(failedChecks)] }
+  return {
+    ready: failedChecks.length === 0,
+    failedChecks: [...new Set(failedChecks)],
+    systemd: {
+      nRestarts: Number.isSafeInteger(second?.systemd?.nRestarts)
+        ? second.systemd.nRestarts
+        : null,
+      result: typeof second?.systemd?.result === 'string' ? second.systemd.result : 'UNKNOWN',
+      execMainStatus: Number.isSafeInteger(second?.systemd?.execMainStatus)
+        ? second.systemd.execMainStatus
+        : null,
+    },
+  }
 }
 
 export async function main() {

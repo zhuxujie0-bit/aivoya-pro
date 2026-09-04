@@ -13,6 +13,8 @@ import type { LiveConversationDto } from '@/lib/email/inbox-client'
 const emailApi = vi.hoisted(() => ({
   generateConversationDraft: vi.fn(),
   listLiveConversations: vi.fn(),
+  setConversationState: vi.fn(),
+  translateConversationMessage: vi.fn(),
 }))
 
 const crmApi = vi.hoisted(() => ({
@@ -58,6 +60,20 @@ beforeEach(() => {
       aiNote: 'Updated note.',
       paragraphs: ['Updated draft.'],
       evidence: [],
+    },
+  })
+  emailApi.setConversationState.mockResolvedValue({
+    ok: true,
+    state: { starred: false, read: true, archived: false },
+  })
+  emailApi.translateConversationMessage.mockResolvedValue({
+    ok: true,
+    translation: {
+      messageId: 'incoming-1',
+      translatedText: '请发送产品目录。',
+      translatedLanguage: 'zh-CN',
+      translatedAt: '2026-09-03T09:00:00.000Z',
+      cached: false,
     },
   })
 })
@@ -294,6 +310,7 @@ describe('Unibox accurate live data', () => {
     expect(JSON.parse(String(init?.body))).toMatchObject({
       recipients: [{ leadId: 'lead-1', email: 'postmaster@szyqai.com' }],
     })
+    await waitFor(() => expect(emailApi.setConversationState).toHaveBeenCalledWith('conversation-1', { read: true }))
   })
 
   it('disables both customer-360 entries when the conversation has no linked lead', async () => {
@@ -351,6 +368,135 @@ describe('Unibox accurate live data', () => {
     expect(screen.getByText('31%')).toBeTruthy()
     expect(screen.queryByText('99%')).toBeNull()
   })
+
+  it('lets the server reject a missing stored email and shows the stable recipient message', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({
+      ok: true,
+      conversations: [conversation({ customerHandle: 'missing-email' })],
+    })
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      ok: false,
+      error: { code: 'conversation_recipient_missing', message: '该会话没有可用邮箱' },
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchSpy)
+    const errorToast = vi.spyOn(toast, 'error')
+    const user = userEvent.setup()
+    renderInbox()
+
+    await screen.findByText('来自 Email · missing-email')
+    await user.click(screen.getByRole('button', { name: /AI 辅助模式/ }))
+    await user.type(screen.getByPlaceholderText(/输入回复/), 'Reply')
+    await user.click(screen.getByRole('button', { name: '发送' }))
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce())
+    expect(errorToast).toHaveBeenCalledWith('该会话没有可用邮箱', expect.any(Object))
+  })
+
+  it('shows translated text only after translation succeeds', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    const user = userEvent.setup()
+    renderInbox()
+
+    await screen.findAllByText('Please send the catalog.')
+    await user.click(screen.getByRole('button', { name: '切换为中文翻译' }))
+
+    expect(await screen.findByText('请发送产品目录。')).toBeTruthy()
+    expect(screen.getByText(/已翻译为中文/)).toBeTruthy()
+    expect(emailApi.translateConversationMessage).toHaveBeenCalledWith('conversation-1', 'incoming-1', 'zh-CN')
+  })
+
+  it('shows a retry state and never says translated when the provider fails', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    emailApi.translateConversationMessage.mockResolvedValue({
+      ok: false,
+      error: { code: 'translation_unavailable', message: '翻译失败，请稍后重试。' },
+    })
+    const user = userEvent.setup()
+    renderInbox()
+
+    await screen.findAllByText('Please send the catalog.')
+    await user.click(screen.getByRole('button', { name: '切换为中文翻译' }))
+
+    expect(await screen.findByRole('button', { name: '重试翻译' })).toBeTruthy()
+    expect(screen.queryByText(/已翻译为中文/)).toBeNull()
+    expect(screen.getAllByText('Please send the catalog.')).toHaveLength(2)
+  })
+
+  it('persists A/B stars independently and sends read/archive state mutations', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({
+      ok: true,
+      conversations: [
+        conversation({ starred: false, read: false, archived: false }),
+        conversation({
+          id: 'conversation-2',
+          externalThreadId: 'thread-2',
+          customerName: 'Ada',
+          customerCompany: 'Example',
+          customerHandle: 'ada@example.com',
+          customer: {
+            company: 'Example',
+            country: 'United States',
+            city: 'New York',
+            contactName: 'Ada',
+            contactTitle: 'Buyer',
+            stage: 'qualified',
+            scores: {},
+          },
+          starred: false,
+          read: false,
+          archived: false,
+        }),
+      ],
+    })
+    emailApi.setConversationState.mockImplementation(async (_id: string, patch: Record<string, boolean>) => ({
+      ok: true,
+      state: { starred: false, read: false, archived: false, ...patch },
+    }))
+    const user = userEvent.setup()
+    renderInbox()
+
+    const firstStar = await screen.findByRole('button', { name: '星标会话' })
+    expect(firstStar.getAttribute('aria-pressed')).toBe('false')
+    await user.click(firstStar)
+    await waitFor(() => expect(emailApi.setConversationState).toHaveBeenCalledWith('conversation-1', { starred: true }))
+    expect(screen.getByRole('button', { name: '取消星标会话' }).getAttribute('aria-pressed')).toBe('true')
+
+    await user.click(screen.getByRole('button', { name: /Ada · Example/ }))
+    await waitFor(() => expect(emailApi.setConversationState).toHaveBeenCalledWith('conversation-2', { read: true }))
+    expect(screen.getByRole('button', { name: '星标会话' }).getAttribute('aria-pressed')).toBe('false')
+    await user.click(screen.getByRole('button', { name: '星标会话' }))
+    await waitFor(() => expect(emailApi.setConversationState).toHaveBeenCalledWith('conversation-2', { starred: true }))
+
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByRole('menuitem', { name: '归档会话' }))
+    await waitFor(() => expect(emailApi.setConversationState).toHaveBeenCalledWith('conversation-2', { archived: true }))
+  })
+
+  it('does not select an archived conversation after refresh or login', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({
+      ok: true,
+      conversations: [
+        conversation({ archived: true }),
+        conversation({
+          id: 'conversation-visible',
+          externalThreadId: 'thread-visible',
+          customerName: 'Visible Buyer',
+          customerCompany: 'Visible Co',
+          customerHandle: 'visible@example.com',
+          archived: false,
+          customer: {
+            company: 'Visible Co', country: 'China', city: 'Shanghai',
+            contactName: 'Visible Buyer', contactTitle: 'Buyer', stage: 'qualified', scores: {},
+          },
+        }),
+      ],
+    })
+
+    renderInbox()
+
+    expect(await screen.findByText('来自 Email · visible@example.com')).toBeTruthy()
+    expect(screen.queryByText('来自 Email · postmaster@szyqai.com')).toBeNull()
+  })
 })
 
 function LocationProbe() {
@@ -379,6 +525,9 @@ function conversation(overrides: Partial<LiveConversationDto> = {}): LiveConvers
     language: 'English',
     preview: 'Please send the catalog.',
     unread: 1,
+    starred: false,
+    read: false,
+    archived: false,
     aiNote: 'Catalog requested.',
     confidence: 0.9,
     salesCategory: 'qualified_prospect',

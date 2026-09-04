@@ -6,6 +6,7 @@ import type { BuyerDossierQueryGroup, BuyerDossierViewModel } from "./buyer-work
 
 export interface Task3DisplayResult {
   id: string
+  leadId: string
   company: string
   importYetiSlug: string
   website: string
@@ -24,9 +25,11 @@ export interface Task3DisplayResult {
     originPorts?: string[]
     entryPorts?: string[]
   }
+  tradeCapturedAt?: string
   contact: string
   title: string
   email: string
+  emailVerificationStatus: string
   linkedinUrl: string
   phone: string
   country: string
@@ -69,6 +72,7 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
   const row = recordValue(value)
   const company = recordValue(row.company)
   const contact = recordValue(row.contact)
+  const lead = recordValue(row.lead)
   const scores = recordValue(row.scores)
   const intelligence = recordValue(row.intelligence)
   const drafts = recordValue(intelligence.drafts)
@@ -79,6 +83,7 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
 
   return {
     id: stringValue(row.id) || `task3-${companyName}`,
+    leadId: stringValue(lead.id) || stringValue(row.id),
     company: companyName,
     importYetiSlug:
       stringValue(company.importYetiSlug) ||
@@ -92,9 +97,11 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
     industry: stringValue(company.industry) || stringValue(company.category),
     foundedYear: numberValue(company.foundedYear),
     tradeStats: tradeStatsValue(company.tradeStats),
+    tradeCapturedAt: stringValue(company.tradeCapturedAt),
     contact: stringValue(contact.fullName) || "待补全联系人",
     title: stringValue(contact.title) || "采购 / 负责人",
     email: stringValue(contact.email),
+    emailVerificationStatus: stringValue(contact.verificationStatus),
     linkedinUrl: stringValue(contact.linkedinUrl),
     phone: stringValue(contact.phone) || stringValue(company.phone),
     country,
@@ -194,6 +201,9 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
         website,
         socials: Object.keys(row.socialLinks).length > 0 ? row.socialLinks : undefined,
         importYetiSlug: row.importYetiSlug || undefined,
+        tradeSnapshot: hasTradeStats(row.tradeStats)
+          ? { ...row.tradeStats, capturedAt: row.tradeCapturedAt || undefined }
+          : undefined,
         city: row.location,
         revenue: row.revenue || pending,
         intro: joinBlurb(
@@ -206,22 +216,14 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
           ...(row.tradeStats.products?.slice(0, 2) ?? []),
           row.buyingLikelihood ? `采购可能性${row.buyingLikelihood}` : "",
         ].filter(Boolean),
-        contacts: [
-          {
-            name: row.contact,
-            title: row.whoToContact || row.title,
-            channel: "email",
-            value: row.email || "邮箱待补全",
-            verified: Boolean(row.email),
-          },
-          {
-            name: row.contact,
-            title: row.title || "采购 / 负责人",
-            channel: "linkedin",
-            value: row.linkedinUrl || row.drafts.linkedin || "LinkedIn 资料待补全",
-            verified: Boolean(row.linkedinUrl),
-          },
-        ],
+        leadId: row.leadId || undefined,
+        contacts: hasKnownContact(row) ? [{
+          name: row.contact,
+          title: row.whoToContact || row.title,
+          channel: row.email ? "email" : "linkedin",
+          value: row.email || row.linkedinUrl,
+          verified: row.emailVerificationStatus === "verified" || Boolean(row.linkedinUrl),
+        }] : [],
         signals: [
           ...row.evidenceSummary.map((text, index) => ({
             date: index === 0 ? "证据" : "补充",

@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto"
 
 import { buyerSearchStrategySchema } from "@aivoya/contracts"
 import type { ProviderErrorCategory } from "../lib/buyer-intelligence/contracts"
+import { parseCsvRecords } from "../lib/csv/rfc4180"
+import { normalizeWebsiteUrl } from "../lib/url/normalize-website-url"
 import { compileMarketSearchStrategy, MarketSearchStrategyCompileError } from "./market-search-strategy-compiler"
 import type { MarketSearchStrategyRepository } from "./market-search-strategy-prisma-repository"
 import type { RequestActor } from "./request-actor"
@@ -55,6 +57,19 @@ export interface SearchLeadsServerContext {
 export type LeadStage = "new" | "verified" | "qualified" | "in_campaign" | "disqualified"
 export type VerificationStatus = "verified" | "risky" | "undeliverable" | "unknown"
 export type SourceMode = "mock" | "live" | "manual" | "cached"
+export type LeadSquareStatus = "LISTED" | "HIDDEN"
+export type UserLeadRelationType = "SEARCHED" | "CLAIMED" | "IMPORTED"
+export type UserLeadRelationStatus = "ACTIVE" | "RELEASED"
+export type LeadClaimState = "AVAILABLE" | "ALREADY_IN_MY_LEADS" | "CLAIMED_BY_OTHER"
+
+export interface MyLeadRelation {
+  relationType: UserLeadRelationType
+  status: UserLeadRelationStatus
+  claimedAt?: string
+  releasedAt?: string
+  updatedAt: string
+  version: number
+}
 
 export interface SearchIcp {
   industryKeywords?: string[]
@@ -126,6 +141,7 @@ export interface TradeSupplier {
  */
 export interface CompanyTradeDetail {
   slug: string
+  capturedAt: string
   lastShipmentDate?: string
   firstShipmentDate?: string
   activeYears?: number
@@ -161,6 +177,7 @@ export interface CompanyRecord {
   foundedYear?: number
   description?: string
   tradeStats?: CompanyTradeStats
+  tradeCapturedAt?: string
   sourceIds: string[]
   createdAt: string
   updatedAt: string
@@ -176,6 +193,7 @@ export interface ContactRecord {
   linkedinUrl?: string
   verificationStatus: VerificationStatus
   sourceIds: string[]
+  enrichedAt?: string
   createdAt: string
   updatedAt: string
 }
@@ -210,6 +228,7 @@ export interface LeadRecord {
   evidenceIds: string[]
   scores: LeadScores
   verificationStatus: VerificationStatus
+  squareStatus?: LeadSquareStatus
   createdByUserId?: string
   /** WorkspaceMember id this lead is assigned to (线索归属), when assigned. */
   ownerMemberId?: string
@@ -305,15 +324,6 @@ export interface LeadStageHistory {
   changedAt: string
 }
 
-export interface LeadImportResult {
-  id: string
-  importedCount: number
-  duplicateCount: number
-  errorCount: number
-  errors: Array<{ row: number; message: string }>
-  createdAt: string
-}
-
 export interface ProviderErrorBody {
   providerId: string
   category: ProviderErrorCategory
@@ -373,6 +383,10 @@ export class ManualCustomerIdentityAmbiguityError extends Error {
     this.name = "ManualCustomerIdentityAmbiguityError"
   }
 }
+
+export class LeadNotFoundError extends Error {}
+export class LeadNotListedError extends Error {}
+export class LeadAlreadyClaimedError extends Error {}
 
 export interface LeadPoolSummary {
   /** All persisted Lead rows for the tenant (not the paged/capped list). */
@@ -455,6 +469,8 @@ export interface LeadPageQuery {
   pageSize: 20 | 50 | 100
   q: string
   tab: "pool" | "all" | "pending" | "risk"
+  view: "square" | "mine"
+  relation?: UserLeadRelationType
   countries: string[]
   stages: string[]
   sources: string[]
@@ -480,6 +496,8 @@ export interface LeadPageResult {
     evidence: LeadEvidence[]
     verification?: LeadVerificationChannels
     sourceCategory: "搜索" | "手动添加" | "桌面端导入" | "海外线索"
+    myRelations: MyLeadRelation[]
+    claimState: LeadClaimState
   }>
   page: LeadPageMetadata
   facets: { countries: string[] }
@@ -510,12 +528,16 @@ export interface SearchLeadsRepository {
   appendSource(source: SearchSource): Promise<void>
   getSource(id: string): Promise<SearchSource | null>
   upsertCompany(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt">): Promise<{ company: CompanyRecord; duplicate: boolean }>
+  findLeadByImportIdentity(input: { domain?: string; email?: string }): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }) | null>
+  updateCompanyTradeSnapshot(importYetiSlug: string, tradeStats: CompanyTradeStats, capturedAt: string): Promise<number>
   upsertContact(input: Omit<ContactRecord, "id" | "createdAt" | "updatedAt">): Promise<{ contact: ContactRecord; duplicate: boolean }>
   upsertLead(input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">): Promise<{ lead: LeadRecord; duplicate: boolean }>
-  getLead(id: string): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[]; verification?: LeadVerificationChannels }) | null>
+  upsertLeadWithRelation(input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">, relation: { userId: string; relationType: UserLeadRelationType; now: string }): Promise<{ lead: LeadRecord; duplicate: boolean }>
+  activateLeadRelation(leadId: string, userId: string, relationType: UserLeadRelationType, now: string): Promise<MyLeadRelation | null>
+  getLead(id: string, userId?: string): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; contacts?: ContactRecord[]; evidence: LeadEvidence[]; verification?: LeadVerificationChannels; myRelations?: MyLeadRelation[]; claimState?: LeadClaimState }) | null>
   getLeadsForVerification(ids: readonly string[], scope?: LeadOwnershipScope | null): Promise<Array<LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[]; verification?: LeadVerificationChannels }>>
   listLeads(scope?: LeadOwnershipScope | null): Promise<Array<LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[]; verification?: LeadVerificationChannels }>>
-  listLeadPage(input: LeadPageQuery, scope?: LeadOwnershipScope | null): Promise<LeadPageResult>
+  listLeadPage(input: LeadPageQuery, userId: string): Promise<LeadPageResult>
   getLeadPoolSummary(scope?: LeadOwnershipScope | null): Promise<LeadPoolSummary>
   appendEvidence(evidence: LeadEvidence): Promise<void>
   appendUsage(entry: ProviderUsageEntry): Promise<void>
@@ -525,6 +547,10 @@ export interface SearchLeadsRepository {
   listStageHistory(leadId: string): Promise<LeadStageHistory[]>
   updateLeadStage(leadId: string, stage: LeadStage, now: string): Promise<LeadRecord | null>
   saveManualCustomer(input: SaveManualCustomerInput): Promise<SaveManualCustomerResult>
+  claimLead(leadId: string, userId: string, now: string): Promise<{ outcome: "CLAIMED" | "REACTIVATED" | "ALREADY_IN_MY_LEADS"; relation: MyLeadRelation | null; claimState: LeadClaimState }>
+  releaseLead(leadId: string, userId: string, now: string): Promise<{ outcome: "RELEASED" | "ALREADY_RELEASED"; releasedRelationTypes: UserLeadRelationType[]; releasedAt?: string }>
+  listCompanyContacts(companyId: string): Promise<ContactRecord[]>
+  setLeadPrimaryContact(leadId: string, contactId: string, now: string): Promise<void>
 }
 
 export interface SearchLeadsRepositoryFactory {
@@ -543,6 +569,7 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
   let contactKeys = new Map<string, string>()
   let leads = new Map<string, LeadRecord>()
   let leadKeys = new Map<string, string>()
+  const relations = new Map<string, MyLeadRelation & { leadId: string; userId: string }>()
   let evidence = new Map<string, LeadEvidence>()
   const usage: ProviderUsageEntry[] = []
   const stageHistory: LeadStageHistory[] = []
@@ -603,6 +630,34 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
       companies.set(company.id, company)
       return { company, duplicate: false }
     },
+    async findLeadByImportIdentity(input) {
+      const email = input.email?.toLowerCase()
+      const contact = email
+        ? Array.from(contacts.values()).find((candidate) => candidate.email?.toLowerCase() === email)
+        : undefined
+      const domain = input.domain ? normalizeDomain(input.domain) : ""
+      const company = domain
+        ? Array.from(companies.values()).find((candidate) => normalizeDomain(candidate.domain ?? "") === domain)
+        : undefined
+      const lead = Array.from(leads.values()).find((candidate) => (
+        (contact && candidate.contactId === contact.id) || (company && candidate.companyId === company.id)
+      ))
+      return lead ? expandLead(lead, companies, contacts, evidence) : null
+    },
+    async updateCompanyTradeSnapshot(importYetiSlug, tradeStats, capturedAt) {
+      let updated = 0
+      for (const [id, company] of companies) {
+        if (company.importYetiSlug?.toLowerCase() !== importYetiSlug.toLowerCase()) continue
+        companies.set(id, {
+          ...company,
+          tradeStats: { ...company.tradeStats, ...tradeStats },
+          tradeCapturedAt: capturedAt,
+          updatedAt: capturedAt,
+        })
+        updated += 1
+      }
+      return updated
+    },
     async upsertContact(input) {
       const key = contactDedupKey(input)
       const existingId = contactKeys.get(key)
@@ -638,6 +693,9 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
           const merged = {
             ...existing,
             ...input,
+            // The first discoverer is immutable provenance. Later searches create their own
+            // SEARCHED relation instead of taking over this field.
+            createdByUserId: existing.createdByUserId,
             // Ownership only backfills, never overwrites (mirrors the Prisma repository): the
             // desktop sync re-upserts every 30s and must not undo a manual reassignment.
             ownerMemberId: existing.ownerMemberId ?? input.ownerMemberId,
@@ -651,6 +709,7 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
       }
       const lead = {
         ...input,
+        squareStatus: input.squareStatus ?? "LISTED",
         id: `lead-${stableHash(key)}`,
         createdAt: isoNow(),
         updatedAt: isoNow(),
@@ -659,9 +718,53 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
       leads.set(lead.id, lead)
       return { lead, duplicate: false }
     },
-    async getLead(id) {
+    async upsertLeadWithRelation(input, relation) {
+      const key = leadDedupKey(input)
+      const existingId = leadKeys.get(key)
+      let result: { lead: LeadRecord; duplicate: boolean }
+      if (existingId && leads.has(existingId)) {
+        const existing = leads.get(existingId)!
+        const merged: LeadRecord = {
+          ...existing,
+          ...input,
+          createdByUserId: existing.createdByUserId,
+          ownerMemberId: existing.ownerMemberId ?? input.ownerMemberId,
+          squareStatus: "LISTED",
+          sourceIds: uniqueStrings([...existing.sourceIds, ...input.sourceIds]),
+          evidenceIds: uniqueStrings([...existing.evidenceIds, ...input.evidenceIds]),
+          updatedAt: relation.now,
+        }
+        leads.set(existing.id, merged)
+        result = { lead: merged, duplicate: true }
+      } else {
+        const lead: LeadRecord = {
+          ...input,
+          squareStatus: "LISTED",
+          id: `lead-${stableHash(key)}`,
+          createdAt: relation.now,
+          updatedAt: relation.now,
+        }
+        leadKeys.set(key, lead.id)
+        leads.set(lead.id, lead)
+        result = { lead, duplicate: false }
+      }
+      await activateInMemoryRelation(result.lead.id, relation.userId, relation.relationType, relation.now)
+      return result
+    },
+    async activateLeadRelation(leadId, userId, relationType, now) {
+      return activateInMemoryRelation(leadId, userId, relationType, now)
+    },
+    async getLead(id, userId) {
       const lead = leads.get(id)
-      return lead ? { ...expandLead(lead, companies, contacts, evidence), verification: latestLeadVerification(id, verifications) } : null
+      if (!lead) return null
+      const companyContacts = Array.from(contacts.values()).filter((contact) => contact.companyId === lead.companyId)
+      const mine = userId ? activeInMemoryRelations(userId, id) : []
+      return {
+        ...expandLead(lead, companies, contacts, evidence),
+        contacts: rankContacts(companyContacts),
+        verification: latestLeadVerification(id, verifications),
+        ...(userId ? { myRelations: mine, claimState: inMemoryClaimState(userId, id) } : {}),
+      }
     },
     async getLeadsForVerification(ids, scope) {
       return ids.flatMap((id) => {
@@ -673,16 +776,22 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
     async listLeads(scope) {
       return Array.from(leads.values())
         .filter((lead) => inMemoryLeadInScope(lead, scope))
-        .filter((lead) => Boolean(lead.contactId && contacts.get(lead.contactId)?.email?.trim()))
         .map((lead) => ({ ...expandLead(lead, companies, contacts, evidence), verification: latestLeadVerification(lead.id, verifications) }))
     },
-    async listLeadPage(input, scope) {
+    async listLeadPage(input, userId) {
       let items = Array.from(leads.values())
-        .filter((lead) => inMemoryLeadInScope(lead, scope))
-        .filter((lead) => Boolean(lead.contactId && contacts.get(lead.contactId)?.email?.trim()))
+        .filter((lead) => input.view === "square"
+          ? lead.squareStatus !== "HIDDEN"
+          : activeInMemoryRelations(userId, lead.id).some((relation) => !input.relation || relation.relationType === input.relation))
         .map((lead) => {
           const expanded = expandLead(lead, companies, contacts, evidence)
-          return { ...expanded, verification: latestLeadVerification(lead.id, verifications), sourceCategory: leadSourceCategory(lead.sourceIds) }
+          return {
+            ...expanded,
+            verification: latestLeadVerification(lead.id, verifications),
+            sourceCategory: leadSourceCategory(lead.sourceIds),
+            myRelations: activeInMemoryRelations(userId, lead.id),
+            claimState: inMemoryClaimState(userId, lead.id),
+          }
         })
       const filteredItems = filterInMemoryLeadPage(items, input, verifications)
       items = filteredItems.map((item) => ({
@@ -710,9 +819,8 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
     async getLeadPoolSummary(scope) {
       const scoped = Array.from(leads.values())
         .filter((lead) => inMemoryLeadInScope(lead, scope))
-        .filter((lead) => Boolean(lead.contactId && contacts.get(lead.contactId)?.email?.trim()))
       const companyIds = new Set(scoped.map((lead) => lead.companyId))
-      return summarizeLeadPool(scoped, scope ? companyIds.size : companies.size, verifications)
+      return summarizeLeadPool(scoped, companyIds.size, verifications)
     },
     async appendEvidence(item) {
       evidence.set(item.id, item)
@@ -843,6 +951,7 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
             evidenceIds: [manualEvidence.id],
             scores: scoreLeadCandidate({ company, contact, evidence: [manualEvidence] }),
             verificationStatus: "unknown",
+            squareStatus: "LISTED",
             createdByUserId: input.actor.userId,
             createdAt: input.createdAt,
             updatedAt: input.createdAt,
@@ -858,6 +967,7 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
       leads = stagedLeads
       leadKeys = stagedLeadKeys
       evidence = stagedEvidence
+      await activateInMemoryRelation(lead.id, input.actor.userId, "IMPORTED", input.createdAt)
       return {
         duplicate: Boolean(existingLead),
         lead: {
@@ -871,6 +981,81 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
         },
       }
     },
+    async claimLead(leadId, userId, now) {
+      const lead = leads.get(leadId)
+      if (!lead) throw new LeadNotFoundError()
+      if (lead.squareStatus === "HIDDEN") throw new LeadNotListedError()
+      const mine = activeInMemoryRelations(userId, leadId)
+      if (mine.length > 0) return { outcome: "ALREADY_IN_MY_LEADS", relation: null, claimState: "ALREADY_IN_MY_LEADS" }
+      const claimedByOther = Array.from(relations.values()).some((relation) => relation.leadId === leadId && relation.userId !== userId && relation.relationType === "CLAIMED" && relation.status === "ACTIVE")
+      if (claimedByOther) throw new LeadAlreadyClaimedError()
+      const key = relationKey(userId, leadId, "CLAIMED")
+      const previous = relations.get(key)
+      const relation = await activateInMemoryRelation(leadId, userId, "CLAIMED", now)
+      return { outcome: previous ? "REACTIVATED" : "CLAIMED", relation, claimState: "ALREADY_IN_MY_LEADS" }
+    },
+    async releaseLead(leadId, userId, now) {
+      const lead = leads.get(leadId)
+      if (!lead) throw new LeadNotFoundError()
+      const active = activeInMemoryRelations(userId, leadId)
+      for (const relation of active) {
+        const key = relationKey(userId, leadId, relation.relationType)
+        relations.set(key, { ...relations.get(key)!, status: "RELEASED", releasedAt: now, updatedAt: now, version: relation.version + 1 })
+      }
+      leads.set(leadId, { ...lead, squareStatus: "LISTED", updatedAt: now })
+      return active.length
+        ? { outcome: "RELEASED", releasedRelationTypes: active.map((relation) => relation.relationType), releasedAt: now }
+        : { outcome: "ALREADY_RELEASED", releasedRelationTypes: [] }
+    },
+    async listCompanyContacts(companyId) {
+      return rankContacts(Array.from(contacts.values()).filter((contact) => contact.companyId === companyId))
+    },
+    async setLeadPrimaryContact(leadId, contactId, now) {
+      const lead = leads.get(leadId)
+      if (!lead || !contacts.has(contactId)) return
+      leads.set(leadId, { ...lead, contactId, updatedAt: now })
+    },
+  }
+
+  function relationKey(userId: string, leadId: string, relationType: UserLeadRelationType): string {
+    return `${userId}:${leadId}:${relationType}`
+  }
+
+  async function activateInMemoryRelation(leadId: string, userId: string, relationType: UserLeadRelationType, now: string): Promise<MyLeadRelation | null> {
+    if (!leads.has(leadId)) return null
+    const key = relationKey(userId, leadId, relationType)
+    const previous = relations.get(key)
+    const relation: MyLeadRelation & { leadId: string; userId: string } = {
+      leadId,
+      userId,
+      relationType,
+      status: "ACTIVE",
+      ...(relationType === "CLAIMED" ? { claimedAt: now } : {}),
+      updatedAt: now,
+      version: previous ? previous.version + 1 : 1,
+    }
+    relations.set(key, relation)
+    return relation
+  }
+
+  function activeInMemoryRelations(userId: string, leadId: string): MyLeadRelation[] {
+    return Array.from(relations.values())
+      .filter((relation) => relation.userId === userId && relation.leadId === leadId && relation.status === "ACTIVE")
+      .map((relation) => ({
+        relationType: relation.relationType,
+        status: relation.status,
+        claimedAt: relation.claimedAt,
+        releasedAt: relation.releasedAt,
+        updatedAt: relation.updatedAt,
+        version: relation.version,
+      }))
+  }
+
+  function inMemoryClaimState(userId: string, leadId: string): LeadClaimState {
+    if (activeInMemoryRelations(userId, leadId).length > 0) return "ALREADY_IN_MY_LEADS"
+    return Array.from(relations.values()).some((relation) => relation.leadId === leadId && relation.userId !== userId && relation.relationType === "CLAIMED" && relation.status === "ACTIVE")
+      ? "CLAIMED_BY_OTHER"
+      : "AVAILABLE"
   }
 }
 
@@ -973,6 +1158,21 @@ export async function handleSearchLeadsApiRequest(
     return requireMethod(request, "POST") ?? handleUpdateLeadStage(decodeURIComponent(leadStageMatch[1]), request, context)
   }
 
+  const leadContactsRefreshMatch = path.match(/^\/api\/v1\/leads\/([^/]+)\/contacts\/refresh$/)
+  if (leadContactsRefreshMatch) {
+    return requireMethod(request, "POST") ?? handleRefreshLeadContacts(decodeURIComponent(leadContactsRefreshMatch[1]), context)
+  }
+
+  const leadClaimMatch = path.match(/^\/api\/v1\/leads\/([^/]+)\/claim$/)
+  if (leadClaimMatch) {
+    return requireMethod(request, "POST") ?? handleClaimLead(decodeURIComponent(leadClaimMatch[1]), request, context)
+  }
+
+  const leadReleaseMatch = path.match(/^\/api\/v1\/leads\/([^/]+)\/release$/)
+  if (leadReleaseMatch) {
+    return requireMethod(request, "POST") ?? handleReleaseLead(decodeURIComponent(leadReleaseMatch[1]), request, context)
+  }
+
   const leadMatch = path.match(/^\/api\/v1\/leads\/([^/]+)$/)
   if (leadMatch) {
     return requireMethod(request, "GET") ?? handleGetLead(decodeURIComponent(leadMatch[1]), context)
@@ -1034,6 +1234,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
     const existing = await context.repository.getJob(existingJobId)
     if (existing) {
       const results = await context.repository.getResults(existing.id)
+      await activateSearchResultRelations(results, context)
       return jsonResponse({ ok: true, job: { ...existing, cacheState: "idempotency_hit" }, results }, 200)
     }
   }
@@ -1045,6 +1246,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
     if (cached) {
       await context.repository.saveIdempotencyKey(idempotencyKey, cached.id)
       const results = await context.repository.getResults(cached.id)
+      await activateSearchResultRelations(results, context)
       await context.repository.appendUsage(usageEntry({
         providerId: "search-cache",
         operation: "search_cache",
@@ -1094,15 +1296,16 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
           })
           // Auto-persist every discovered company into the lead pool (线索池) so found customers
           // are durably saved and visible even without later enrichment stages.
-          const leadResult = await context.repository.upsertLead({
+          const leadResult = await context.repository.upsertLeadWithRelation({
             companyId: companyResult.company.id,
             stage: "new",
             sourceIds: [currentDiscovery.source.id],
             evidenceIds: [],
             scores,
             verificationStatus: "unknown",
+            squareStatus: "LISTED",
             createdByUserId: context.actor.userId,
-          }).catch(() => undefined)
+          }, { userId: context.actor.userId, relationType: "SEARCHED", now: context.now() }).catch(() => undefined)
           results.push({
             id: `result-${stableHash(`${jobId}:${companyResult.company.id}:company`)}`,
             company: companyResult.company,
@@ -1153,6 +1356,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
               ...enrichedContact.contact,
               companyId: companyResult.company.id,
               sourceIds: enrichedContact.source ? [enrichedContact.source.id] : [currentDiscovery.source.id],
+              enrichedAt: context.now(),
             })
             : undefined
           const emailVerification = contactResult?.contact.email
@@ -1221,10 +1425,22 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
             await context.repository.appendSource(intelligenceResult.source)
           }
           if (intelligenceResult.usage) await context.repository.appendUsage(intelligenceResult.usage)
+          const leadResult = await context.repository.upsertLeadWithRelation({
+            companyId: companyResult.company.id,
+            contactId: contactResult?.contact.id,
+            stage: "new",
+            sourceIds: uniqueStrings(resultSourceIds),
+            evidenceIds: evidenceItems.map((item) => item.id),
+            scores,
+            verificationStatus: contactResult?.contact.verificationStatus ?? "unknown",
+            squareStatus: "LISTED",
+            createdByUserId: context.actor.userId,
+          }, { userId: context.actor.userId, relationType: "SEARCHED", now: context.now() })
           results.push({
             id: `result-${stableHash(`${jobId}:${companyResult.company.id}:${contactResult?.contact.id ?? "company"}`)}`,
             company: resultCompany,
             contact: contactResult?.contact,
+            lead: leadResult.lead,
             scores,
             evidence: evidenceItems,
             matchReasons: scores.reasons,
@@ -1289,6 +1505,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
           completedAt: context.now(),
         }
         await context.repository.saveJob(job, fallbackResults)
+        await activateSearchResultRelations(fallbackResults, context)
         return jsonResponse({
           ok: true,
           job,
@@ -1316,6 +1533,12 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
     const body = providerError("task3", "unknown_provider_error", message, true)
     return jsonResponse({ ok: false, error: body }, 502)
   }
+}
+
+async function activateSearchResultRelations(results: readonly SearchLeadResult[], context: SearchLeadsServerContext): Promise<void> {
+  await Promise.all(results.flatMap((result) => result.lead?.id
+    ? [context.repository.activateLeadRelation(result.lead.id, context.actor.userId, "SEARCHED", context.now())]
+    : []))
 }
 
 async function handleGetSearchJob(jobId: string, context: SearchLeadsServerContext): Promise<Response> {
@@ -1362,6 +1585,11 @@ async function handleCompanyTradeDetail(slug: string, context: SearchLeadsServer
   if (!result.detail) {
     return jsonResponse({ ok: false, error: providerError("importyeti", "record_not_found", `No trade detail found for ${slug}.`, false) }, 404)
   }
+  await context.repository.updateCompanyTradeSnapshot(
+    result.detail.slug,
+    result.detail.totalShipments === undefined ? {} : { shipments: result.detail.totalShipments },
+    result.detail.capturedAt,
+  )
   return jsonResponse({ ok: true, detail: result.detail })
 }
 
@@ -1466,11 +1694,16 @@ export function parseLeadPageQuery(url: URL): { ok: true; value: LeadPageQuery }
     return allowed.includes(value) ? value : null
   }
   const tab = oneOf("tab", ["pool", "all", "pending", "risk"] as const, "pool")
+  const view = oneOf("view", ["square", "mine"] as const, "mine")
+  const relationParam = url.searchParams.get("relation")
+  const relation = relationParam
+    ? ({ searched: "SEARCHED", claimed: "CLAIMED", imported: "IMPORTED" } as const)[relationParam as "searched" | "claimed" | "imported"]
+    : undefined
   const scoreBand = oneOf("scoreBand", ["all", "high", "mid", "low"] as const, "all")
   const sort = oneOf("sort", ["priority", "company"] as const, "priority")
   const dir = oneOf("dir", ["asc", "desc"] as const, "desc")
   const verificationValues = url.searchParams.getAll("verify")
-  if (!tab || !scoreBand || !sort || !dir || !verificationValues.every((value) => ["phone", "email", "customs"].includes(value))) {
+  if (!tab || !view || (relationParam && !relation) || !scoreBand || !sort || !dir || !verificationValues.every((value) => ["phone", "email", "customs"].includes(value))) {
     return { ok: false, error: providerError("task3", "validation_failed", "线索筛选参数无效。", false) }
   }
   const uniqueBounded = (key: string): string[] => uniqueStrings(
@@ -1483,6 +1716,8 @@ export function parseLeadPageQuery(url: URL): { ok: true; value: LeadPageQuery }
       pageSize: pageSize as LeadPageQuery["pageSize"],
       q: (url.searchParams.get("q") ?? "").trim().slice(0, 200),
       tab,
+      view,
+      relation,
       countries: uniqueBounded("country"),
       stages: uniqueBounded("stage"),
       sources: uniqueBounded("source"),
@@ -1495,9 +1730,9 @@ export function parseLeadPageQuery(url: URL): { ok: true; value: LeadPageQuery }
 }
 
 async function handleListLeadPage(query: LeadPageQuery, context: SearchLeadsServerContext): Promise<Response> {
-  const scope = leadScopeForActor(context.actor)
+  const scope = query.view === "square" ? null : leadScopeForActor(context.actor)
   const [result, summary] = await Promise.all([
-    context.repository.listLeadPage(query, scope),
+    context.repository.listLeadPage(query, context.actor.userId),
     context.repository.getLeadPoolSummary(scope),
   ])
   return jsonResponse({ ok: true, ...result, summary })
@@ -1513,9 +1748,62 @@ async function handleListLeads(context: SearchLeadsServerContext): Promise<Respo
 }
 
 async function handleGetLead(leadId: string, context: SearchLeadsServerContext): Promise<Response> {
-  const lead = await context.repository.getLead(leadId)
-  if (!lead) return jsonResponse({ ok: false, error: providerError("task3", "record_not_found", `Lead ${leadId} was not found.`, false) }, 404)
+  const lead = await context.repository.getLead(leadId, context.actor.userId)
+  if (!lead) return leadContractError("LEAD_NOT_FOUND", 404)
   return jsonResponse({ ok: true, lead, history: await context.repository.listStageHistory(leadId) })
+}
+
+async function handleClaimLead(leadId: string, request: Request, context: SearchLeadsServerContext): Promise<Response> {
+  if (!cleanString(request.headers.get("Idempotency-Key"))) return leadContractError("IDEMPOTENCY_KEY_REQUIRED", 400)
+  try {
+    const result = await context.repository.claimLead(leadId, context.actor.userId, context.now())
+    return jsonResponse({ ok: true, leadId, ...result }, 200)
+  } catch (error) {
+    if (error instanceof LeadNotFoundError) return leadContractError("LEAD_NOT_FOUND", 404)
+    if (error instanceof LeadNotListedError) return leadContractError("LEAD_NOT_LISTED", 409)
+    if (error instanceof LeadAlreadyClaimedError) return leadContractError("LEAD_ALREADY_CLAIMED", 409)
+    throw error
+  }
+}
+
+async function handleReleaseLead(leadId: string, request: Request, context: SearchLeadsServerContext): Promise<Response> {
+  if (!cleanString(request.headers.get("Idempotency-Key"))) return leadContractError("IDEMPOTENCY_KEY_REQUIRED", 400)
+  try {
+    const result = await context.repository.releaseLead(leadId, context.actor.userId, context.now())
+    return jsonResponse({ ok: true, leadId, ...result, squareStatus: "LISTED" }, 200)
+  } catch (error) {
+    if (error instanceof LeadNotFoundError) return leadContractError("LEAD_NOT_FOUND", 404)
+    throw error
+  }
+}
+
+async function handleRefreshLeadContacts(leadId: string, context: SearchLeadsServerContext): Promise<Response> {
+  const lead = await context.repository.getLead(leadId, context.actor.userId)
+  if (!lead) return leadContractError("LEAD_NOT_FOUND", 404)
+  const now = context.now()
+  const enrichment = await createLeadEnrichmentProvider(context).enrich(lead.company, {
+    query: lead.company.name,
+    limit: 3,
+    country: lead.company.country,
+    detailLevel: "full",
+  }, `contact-refresh-${stableHash(`${leadId}:${now}`)}`)
+  for (const source of enrichment.sources) await context.repository.appendSource(source)
+  for (const usage of enrichment.usage) await context.repository.appendUsage(usage)
+  for (const item of enrichment.contacts) {
+    await context.repository.upsertContact({
+      ...item.contact,
+      companyId: lead.companyId,
+      sourceIds: item.source ? [item.source.id] : [],
+      enrichedAt: now,
+    })
+  }
+  const contacts = await context.repository.listCompanyContacts(lead.companyId)
+  if (contacts[0]) await context.repository.setLeadPrimaryContact(leadId, contacts[0].id, now)
+  return jsonResponse({ ok: true, leadId, contacts: contacts.slice(0, 3), totalContacts: contacts.length, completedAt: now })
+}
+
+function leadContractError(code: "LEAD_NOT_FOUND" | "LEAD_NOT_LISTED" | "LEAD_ALREADY_CLAIMED" | "IDEMPOTENCY_KEY_REQUIRED", status: number): Response {
+  return jsonResponse({ ok: false, error: { code } }, status)
 }
 
 async function handleCreateLead(request: Request, context: SearchLeadsServerContext): Promise<Response> {
@@ -1586,35 +1874,22 @@ async function handleCreateLead(request: Request, context: SearchLeadsServerCont
 async function handleImportLeads(request: Request, context: SearchLeadsServerContext): Promise<Response> {
   const text = await request.text()
   const rows = parseCsv(text)
-  const errors: Array<{ row: number; message: string }> = []
-  const leads: LeadRecord[] = []
-  let duplicateCount = 0
+  const errors: Array<{ row: number; reason: string }> = []
+  let imported = 0
+  let skipped = 0
 
-  for (const [index, row] of rows.entries()) {
-    const result = await persistImportedRow(row, index + 2, row.source || "csv", context)
+  for (const row of rows) {
+    const result = await persistImportedRow(row.value, row.row, row.value.source || "csv", context)
     if (result.error) {
-      errors.push({ row: index + 2, message: result.error })
+      errors.push({ row: row.row, reason: result.error })
+      skipped += 1
     } else if (result.lead) {
-      leads.push(result.lead)
-      if (result.duplicate) duplicateCount += 1
+      if (result.duplicate) skipped += 1
+      else imported += 1
     }
   }
 
-  const importedCount = leads.length - duplicateCount
-  const importSummary: LeadImportResult = {
-    id: `lead-import-${stableHash(`${context.now()}:${text}`)}`,
-    importedCount,
-    duplicateCount,
-    errorCount: errors.length,
-    errors,
-    createdAt: context.now(),
-  }
-
-  return jsonResponse({
-    ok: true,
-    import: importSummary,
-    leads,
-  }, 201)
+  return jsonResponse({ ok: true, imported, skipped, errors }, imported > 0 ? 201 : 200)
 }
 
 async function persistImportedRow(
@@ -1624,6 +1899,9 @@ async function persistImportedRow(
   context: SearchLeadsServerContext,
 ): Promise<{ lead?: LeadRecord; duplicate: boolean; error?: string }> {
   if (!row.company) return { duplicate: false, error: `Row ${rowNumber} is missing company.` }
+  const domain = normalizeDomain(row.website)
+  const email = cleanString(row.email).toLowerCase() || undefined
+  const existingLead = await context.repository.findLeadByImportIdentity({ domain: domain || undefined, email })
   const source: SearchSource = {
     id: `source-${stableHash(`import:${sourceLabel}:${row.company}:${row.email}`)}`,
     providerId: sourceLabel.toLowerCase() === "csv" ? "csv" : sourceLabel,
@@ -1635,23 +1913,34 @@ async function persistImportedRow(
   }
   await context.repository.appendSource(source)
   const companyResult = await context.repository.upsertCompany({
-    name: row.company,
-    normalizedName: normalizeName(row.company),
-    importYetiSlug: cleanString(row.importYetiSlug),
-    domain: normalizeDomain(row.website),
-    website: normalizeUrl(row.website),
-    phone: cleanString(row.phone),
-    country: cleanString(row.country),
-    state: cleanString(row.state),
-    city: cleanString(row.city),
+    name: existingLead?.company.name || row.company,
+    normalizedName: existingLead?.company.normalizedName || normalizeName(row.company),
+    importYetiSlug: cleanString(row.importYetiSlug) || existingLead?.company.importYetiSlug,
+    domain: existingLead?.company.domain || domain,
+    website: normalizeUrl(row.website) || existingLead?.company.website,
+    phone: cleanString(row.phone) || existingLead?.company.phone,
+    country: cleanString(row.country) || existingLead?.company.country,
+    state: cleanString(row.state) || existingLead?.company.state,
+    city: cleanString(row.city) || existingLead?.company.city,
     sourceIds: [source.id],
   })
-  const contactResult = row.contact || row.email
+  const contactResult = existingLead?.contact
+    ? await context.repository.upsertContact({
+      companyId: companyResult.company.id,
+      fullName: row.contact || existingLead.contact.fullName,
+      title: cleanString(row.title) || existingLead.contact.title,
+      email: email || existingLead.contact.email,
+      phone: cleanString(row.phone) || existingLead.contact.phone,
+      linkedinUrl: existingLead.contact.linkedinUrl,
+      verificationStatus: existingLead.contact.verificationStatus,
+      sourceIds: [source.id],
+    })
+    : row.contact || row.email
     ? await context.repository.upsertContact({
       companyId: companyResult.company.id,
       fullName: row.contact || "联系人待确认",
       title: cleanString(row.title),
-      email: cleanString(row.email).toLowerCase(),
+      email,
       phone: cleanString(row.phone),
       verificationStatus: "unknown",
       sourceIds: [source.id],
@@ -1674,7 +1963,7 @@ async function persistImportedRow(
     contact: contactResult?.contact,
     evidence: [evidenceItem],
   })
-  const leadResult = await context.repository.upsertLead({
+  const leadResult = await context.repository.upsertLeadWithRelation({
     companyId: companyResult.company.id,
     contactId: contactResult?.contact.id,
     stage: "new",
@@ -1682,9 +1971,10 @@ async function persistImportedRow(
     evidenceIds: [evidenceItem.id],
     scores,
     verificationStatus: contactResult?.contact.verificationStatus ?? "unknown",
+    squareStatus: "LISTED",
     createdByUserId: context.actor.userId,
-  })
-  return { lead: leadResult.lead, duplicate: leadResult.duplicate }
+  }, { userId: context.actor.userId, relationType: "IMPORTED", now: context.now() })
+  return { lead: leadResult.lead, duplicate: Boolean(existingLead) || leadResult.duplicate }
 }
 
 async function verifyLeadsThreeLevel(leadIds: string[], context: SearchLeadsServerContext) {
@@ -1994,7 +2284,9 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
       }
       const creditCost = numberValue(context.env.IMPORTYETI_SEARCH_CREDIT_COST) ?? 1
       return {
-        companies: normalizeImportYetiCompanies(payload, input).slice(0, input.limit),
+        companies: normalizeImportYetiCompanies(payload, input)
+          .slice(0, input.limit)
+          .map((company) => company.tradeStats ? { ...company, tradeCapturedAt: source.capturedAt } : company),
         source,
         usage: usageEntry({
           providerId: "importyeti",
@@ -2504,7 +2796,8 @@ function normalizeImportYetiTradeStats(row: Record<string, unknown>): CompanyTra
 }
 
 // Public ImportYeti company data is process-global; cache to avoid re-charging credits.
-const tradeDetailCache = new Map<string, CompanyTradeDetail>()
+const TRADE_DETAIL_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+const tradeDetailCache = new Map<string, { detail: CompanyTradeDetail; expiresAt: number }>()
 
 // Provider balances/usage, captured for free from responses we already make.
 let importYetiCreditsRemaining: { remaining: number; updatedAt: string } | null = null
@@ -2569,8 +2862,12 @@ async function fetchImportYetiCompanyDetail(
 ): Promise<{ detail?: CompanyTradeDetail; usage?: ProviderUsageEntry; error?: ProviderErrorBody }> {
   const clean = cleanString(slug).toLowerCase()
   if (!clean) return { error: providerError("importyeti", "validation_failed", "Company slug is required.", false) }
-  const cached = tradeDetailCache.get(clean)
-  if (cached) return { detail: cached }
+  const cacheKey = `${context.actor.tenantId}:${clean}`
+  const now = context.now()
+  const nowMs = Date.parse(now)
+  const cached = tradeDetailCache.get(cacheKey)
+  if (cached && cached.expiresAt > nowMs) return { detail: cached.detail }
+  if (cached) tradeDetailCache.delete(cacheKey)
 
   const apiKey = cleanString(context.env.IMPORTYETI_API_KEY)
   if (!apiKey) return { error: providerError("importyeti", "missing_config", "ImportYeti API key is required for trade detail.", false) }
@@ -2585,8 +2882,8 @@ async function fetchImportYetiCompanyDetail(
     return { error: providerError("importyeti", categoryForStatus(response.status), `ImportYeti company detail returned HTTP ${response.status}.`, retryableStatus(response.status), response.status, requestId) }
   }
   captureImportYetiCredits(payload, context.now())
-  const detail = normalizeImportYetiCompanyDetail(clean, payload, context.now())
-  if (detail) tradeDetailCache.set(clean, detail)
+  const detail = normalizeImportYetiCompanyDetail(clean, payload, now)
+  if (detail) tradeDetailCache.set(cacheKey, { detail, expiresAt: nowMs + TRADE_DETAIL_CACHE_TTL_MS })
   const usage = usageEntry({
     providerId: "importyeti",
     operation: "trade_company_detail",
@@ -2663,6 +2960,7 @@ function normalizeImportYetiCompanyDetail(slug: string, payload: unknown, nowIso
 
   return {
     slug,
+    capturedAt: nowIso,
     lastShipmentDate,
     firstShipmentDate,
     activeYears,
@@ -3733,17 +4031,16 @@ function firstToken(value: string): string {
   return value.trim().split(/\s+/)[0] || value
 }
 
-function parseCsv(text: string): CsvLeadRow[] {
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
-  if (lines.length < 2) return []
-  const headers = splitCsvLine(lines[0]).map((value) => value.toLowerCase().trim())
-  return lines.slice(1).map((line) => {
-    const values = splitCsvLine(line)
+function parseCsv(text: string): Array<{ row: number; value: CsvLeadRow }> {
+  const records = parseCsvRecords(text)
+  if (records.length < 2) return []
+  const headers = records[0].values.map((value) => value.toLowerCase().trim())
+  return records.slice(1).map((record) => {
     const row: Record<string, string> = {}
     headers.forEach((header, index) => {
-      row[header] = values[index]?.trim() ?? ""
+      row[header] = record.values[index]?.trim() ?? ""
     })
-    return csvRowFromRecord(row)
+    return { row: record.row, value: csvRowFromRecord(row) }
   })
 }
 
@@ -3765,7 +4062,7 @@ function csvRowFromRecord(row: Record<string, unknown>): CsvLeadRow {
   return {
     company: firstString(row, ["company", "company_name", "公司"]),
     website: firstString(row, ["website", "domain", "site", "官网"]),
-    importYetiSlug: firstString(row, ["importYetiSlug", "import_yeti_slug", "company_slug", "slug"]),
+    importYetiSlug: firstString(row, ["importyetislug", "import_yeti_slug", "company_slug", "slug"]),
     contact: firstString(row, ["contact", "name", "full_name", "联系人"]),
     email: firstString(row, ["email", "邮箱"]),
     title: firstString(row, ["title", "position", "职位"]),
@@ -3775,27 +4072,6 @@ function csvRowFromRecord(row: Record<string, unknown>): CsvLeadRow {
     state: firstString(row, ["state", "region", "州"]),
     source: firstString(row, ["source", "来源"]) || "csv",
   }
-}
-
-function splitCsvLine(line: string): string[] {
-  const values: string[] = []
-  let current = ""
-  let quoted = false
-  for (let index = 0; index < line.length; index += 1) {
-    const char = line[index]
-    if (char === '"') {
-      quoted = !quoted
-      continue
-    }
-    if (char === "," && !quoted) {
-      values.push(current)
-      current = ""
-      continue
-    }
-    current += char
-  }
-  values.push(current)
-  return values
 }
 
 function parseSearchJobInputResult(value: unknown): { ok: true; input: SearchJobInput } | { ok: false; error: ProviderErrorBody } {
@@ -4407,16 +4683,9 @@ function normalizeLegacyWebsite(value: unknown): string | undefined {
 function normalizeOptionalUrl(value: unknown, field: string): string | undefined {
   const normalized = boundedString(value, field, 2_048)
   if (!normalized) return undefined
-  let url: URL
-  try {
-    url = new URL(normalized)
-  } catch {
-    throw new ManualCustomerValidationError(field, "must be a valid http or https URL.")
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new ManualCustomerValidationError(field, "must use http or https.")
-  }
-  return normalized
+  const url = normalizeWebsiteUrl(normalized)
+  if (!url) throw new ManualCustomerValidationError(field, "must be a valid http or https URL.")
+  return url
 }
 
 function normalizeBusinessEmail(value: unknown): string | undefined {
@@ -4511,6 +4780,20 @@ function leadSourceCategory(sourceIds: readonly string[]): LeadPageResult["leads
   if (sourceIds.some((id) => id.startsWith("desktop:"))) return "桌面端导入"
   if (sourceIds.some((id) => id.startsWith("source-manual-"))) return "手动添加"
   return "搜索"
+}
+
+export function rankContacts(contacts: readonly ContactRecord[]): ContactRecord[] {
+  const roleScore = (contact: ContactRecord): number => {
+    const value = `${contact.title ?? ""} ${contact.fullName}`
+    if (/procurement|purchas|sourcing|采购|采买/i.test(value)) return 3
+    if (/owner|founder|president|director|manager|head|负责人|总监|经理|创始人/i.test(value)) return 2
+    return 1
+  }
+  return [...contacts].sort((left, right) =>
+    roleScore(right) - roleScore(left)
+    || Number(Boolean(right.email)) - Number(Boolean(left.email))
+    || right.updatedAt.localeCompare(left.updatedAt),
+  )
 }
 
 // In-memory ownership scope: the mock repo has no assignment table, so it can only honor

@@ -31,10 +31,7 @@ describe("inbound email synchronization", () => {
       now: () => new Date("2026-07-29T09:00:00.000Z"),
     })
 
-    expect(fetchRequests).toEqual([{
-      since: new Date("2026-07-22T09:00:00.000Z"),
-      uids: [],
-    }])
+    expect(fetchRequests).toEqual([{ uids: [], greaterThanUid: "0" }])
     expect(summary).toEqual({
       accountId: "account-1",
       accepted: 1,
@@ -253,10 +250,7 @@ describe("inbound email synchronization", () => {
       now: () => new Date("2026-07-29T09:00:00.000Z"),
     })
 
-    expect(fetchRequests).toEqual([{
-      since: new Date("2026-07-22T09:00:00.000Z"),
-      uids: [],
-    }])
+    expect(fetchRequests).toEqual([{ uids: [], greaterThanUid: "0" }])
     expect(repository.savedStates.at(-1)).toMatchObject({
       uidValidity: "new",
       highestUid: "0",
@@ -309,6 +303,72 @@ describe("inbound email synchronization", () => {
       consoleError.mockRestore()
     }
   })
+
+  it("marks an account as errored on IMAP authentication failure without escaping the sync", async () => {
+    const repository = fakeRepository()
+    const authenticationError = Object.assign(new Error("provider response contains secret"), {
+      code: "AUTHENTICATIONFAILED",
+    })
+
+    const summary = await syncInboundEmail({
+      tenantId: "default",
+      account: account(),
+      repository,
+      transport: { async connect() { throw authenticationError } },
+      credentialKey: "test-key",
+      processEmail: async () => accepted("never"),
+      now: () => new Date("2026-07-29T09:00:00.000Z"),
+    })
+
+    expect(summary).toMatchObject({ accountId: "account-1", failed: 1, error: "IMAP authentication failed" })
+    expect(repository.accountErrors).toEqual([{
+      tenantId: "default",
+      accountId: "account-1",
+      code: "EMAIL_AUTHENTICATION_FAILED",
+    }])
+    expect(JSON.stringify(summary)).not.toContain("provider response contains secret")
+  })
+
+  it("also classifies the IMAP EAUTH variant as an authentication failure", async () => {
+    const repository = fakeRepository()
+    const summary = await syncInboundEmail({
+      tenantId: "default",
+      account: account(),
+      repository,
+      transport: { async connect() { throw Object.assign(new Error("authentication rejected"), { code: "EAUTH" }) } },
+      credentialKey: "test-key",
+      processEmail: async () => accepted("never"),
+      now: () => new Date("2026-07-29T09:00:00.000Z"),
+    })
+
+    expect(summary.error).toBe("IMAP authentication failed")
+    expect(repository.accountErrors).toEqual([{
+      tenantId: "default",
+      accountId: "account-1",
+      code: "EMAIL_AUTHENTICATION_FAILED",
+    }])
+  })
+
+  it("does not mark IMAP timeout or connection reset as authentication failure", async () => {
+    for (const error of [
+      Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }),
+      Object.assign(new Error("connection reset by peer"), { code: "ECONNRESET" }),
+    ]) {
+      const repository = fakeRepository()
+      const summary = await syncInboundEmail({
+        tenantId: "default",
+        account: account(),
+        repository,
+        transport: { async connect() { throw error } },
+        credentialKey: "test-key",
+        processEmail: async () => accepted("never"),
+        now: () => new Date("2026-07-29T09:00:00.000Z"),
+      })
+
+      expect(summary.error).toBe("IMAP connection temporarily unavailable")
+      expect(repository.accountErrors).toEqual([])
+    }
+  })
 })
 
 function fakeRepository(options: {
@@ -316,14 +376,20 @@ function fakeRepository(options: {
 } = {}): SyncInboundEmailRepository & {
   savedStates: EmailSyncStateRecord[]
   unrecoverableBatches: string[][]
+  accountErrors: Array<{ tenantId: string; accountId: string; code: string }>
 } {
   const savedStates: EmailSyncStateRecord[] = []
   const unrecoverableBatches: string[][] = []
+  const accountErrors: Array<{ tenantId: string; accountId: string; code: string }> = []
   let current = options.state ?? null
   return {
     savedStates,
     unrecoverableBatches,
-    async getSyncState(_tenantId, _channelAccountId, _mailboxName) { return current },
+    accountErrors,
+    async markChannelAccountError(tenantId, accountId, code) {
+      accountErrors.push({ tenantId, accountId, code })
+    },
+    async getSyncState() { return current },
     async commitSyncProgress(input) {
       const previous = current
       if (!input.observedState) {

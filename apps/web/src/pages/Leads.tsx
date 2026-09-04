@@ -28,8 +28,13 @@ import { ManualCustomerDialog } from '@/components/pages/leads/ManualCustomerDia
 import {
   enrichTask3CompanySocials,
   fetchTask3CompanyTradeDetail,
+  claimTask3Lead,
+  contactsFromTask3Lead,
+  getTask3LeadDetail,
   listTask3Leads,
   normalizeTask3ApiBaseUrl,
+  refreshTask3LeadContacts,
+  releaseTask3Lead,
   verifyTask3Leads,
   type CompanySocialLinksDto,
   type CompanyTradeDetailDto,
@@ -56,6 +61,7 @@ import {
   parseLeadPageSize,
   type LeadPageMeta,
   type LeadsPageSize,
+  type LeadRelationFilter,
 } from '@/components/pages/leads/pagination'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
@@ -74,7 +80,7 @@ function toPreselectLead(lead: Lead): AudienceLead {
   }
 }
 
-type TabKey = 'pool' | 'all' | 'pending' | 'risk'
+type TabKey = 'square' | 'mine'
 
 const EMPTY_SUMMARY: LeadPoolSummaryDto = {
   leadCount: 0,
@@ -127,7 +133,9 @@ export default function Leads() {
   const [facets, setFacets] = useState<LeadPageFacets>({ countries: [] })
   // 首屏真实线索还在拉取时不要先渲染「空状态」——否则会闪一下「还没有符合条件的线索」再出数据。
   const [leadsLoading, setLeadsLoading] = useState(true)
-  const [tab, setTab] = useState<TabKey>('pool')
+  const [tab, setTab] = useState<TabKey>('square')
+  const [relation, setRelation] = useState<LeadRelationFilter | undefined>()
+  const [claiming, setClaiming] = useState<ReadonlySet<string>>(new Set())
   const [search, setSearch] = useState('')
   const [verifReq, setVerifReq] = useState<ReadonlySet<number>>(new Set())
   const [scoreBand, setScoreBand] = useState<ScoreBand>('all')
@@ -164,11 +172,9 @@ export default function Leads() {
     }
     return options
   }, [facets.countries])
-  const tabs: readonly { key: TabKey; label: string; count: number; danger?: boolean }[] = [
-    { key: 'pool', label: '线索池', count: summary.leadCount },
-    { key: 'all', label: '全部客户', count: summary.companyCount },
-    { key: 'pending', label: '待验证', count: summary.pendingCount },
-    { key: 'risk', label: '高风险', count: summary.highRiskCount, danger: true },
+  const tabs: readonly { key: TabKey; label: string; count?: number; danger?: boolean }[] = [
+    { key: 'square', label: '线索广场', count: summary.leadCount },
+    { key: 'mine', label: '我的线索' },
   ]
   const rawLeadsRef = useRef<Map<string, unknown>>(new Map())
   const handledDeepLinkRef = useRef<string | null>(null)
@@ -179,16 +185,10 @@ export default function Leads() {
     if (!deepLinkedLeadId || handledDeepLinkRef.current === deepLinkedLeadId) return
     handledDeepLinkRef.current = deepLinkedLeadId
     let cancelled = false
-    void listTask3Leads(leadApiConfig)
+    void getTask3LeadDetail(deepLinkedLeadId, leadApiConfig)
       .then((response) => {
         if (cancelled) return
-        const raw = response.ok
-          ? response.leads.find((candidate) => (
-              candidate !== null
-              && typeof candidate === 'object'
-              && (candidate as { id?: unknown }).id === deepLinkedLeadId
-            ))
-          : undefined
+        const raw = response.ok ? response.lead : undefined
         if (!raw) {
           toast.error('该会话尚未关联线索或线索不可见')
           return
@@ -197,6 +197,7 @@ export default function Leads() {
         rawLeadsRef.current.set(lead.id, raw)
         setDrawerLead(lead)
         setDrawerOpen(true)
+        setTab('mine')
         setSelected((current) => new Set(current).add(lead.id))
         setSearch(lead.company)
         setDebouncedSearch(lead.company)
@@ -235,7 +236,9 @@ export default function Leads() {
     page,
     pageSize,
     search: debouncedSearch,
-    tab,
+    tab: 'pool',
+    view: tab,
+    relation,
     countries,
     stages,
     sources,
@@ -243,7 +246,7 @@ export default function Leads() {
     scoreBand,
     sort: sort.key,
     dir: sort.dir,
-  }), [page, pageSize, debouncedSearch, tab, countries, stages, sources, verifReq, scoreBand, sort])
+  }), [page, pageSize, debouncedSearch, tab, relation, countries, stages, sources, verifReq, scoreBand, sort])
 
   const refreshLeadPage = useCallback(() => {
     const controller = new AbortController()
@@ -311,6 +314,18 @@ export default function Leads() {
     const result = await enrichTask3CompanySocials(input, leadApiConfig)
     if (!result.ok) throw new Error(result.error?.message || '社媒补全失败')
     return result.socials ?? null
+  }, [leadApiConfig])
+  const refreshContacts = useCallback(async (leadId: string) => {
+    const result = await refreshTask3LeadContacts(leadId, leadApiConfig)
+    if (!result.ok) throw new Error(result.error?.message || '联系人数据刷新失败')
+    await refreshLeadPage()
+    return { contacts: result.contacts ?? [], totalContacts: result.totalContacts ?? result.contacts?.length ?? 0 }
+  }, [leadApiConfig, refreshLeadPage])
+  const loadContacts = useCallback(async (leadId: string) => {
+    const result = await getTask3LeadDetail(leadId, leadApiConfig)
+    if (!result.ok) throw new Error(result.error?.message || '联系人数据读取失败')
+    const contacts = contactsFromTask3Lead(result.lead)
+    return { contacts, totalContacts: contacts.length }
   }, [leadApiConfig])
   const [jumpValue, setJumpValue] = useState('')
   const goToPage = (target: number) => {
@@ -430,10 +445,48 @@ export default function Leads() {
   }
 
   const removeLeads = (ids: ReadonlySet<string>) => {
-    setLeads((prev) => prev.filter((l) => !ids.has(l.id)))
-    setSelected(new Set())
-    toast.success(`已删除 ${ids.size} 条线索`, { description: '仅影响当前演示视图，30 天内可在回收站恢复' })
-    void refreshLeadPage()
+    const confirmed = window.confirm('只会移除你与该线索的关系；线索仍保留在线索广场，不影响其他成员。以后可以再次认领或通过搜索重新加入。')
+    if (!confirmed) return
+    void (async () => {
+      let released = 0
+      for (const id of ids) {
+        const result = await releaseTask3Lead(id, `lead-release-${id}-${Date.now()}`, leadApiConfig)
+        if (result.ok) released += 1
+      }
+      if (released !== ids.size) {
+        toast.error('部分线索移出失败', { description: `已移出 ${released} / ${ids.size} 条` })
+      } else {
+        toast.success(`已移出 ${released} 条线索`, { description: '线索仍保留在线索广场' })
+      }
+      setSelected(new Set())
+      refreshLeadPage()
+    })()
+  }
+
+  const claimLead = async (lead: Lead) => {
+    if (claiming.has(lead.id)) return
+    setClaiming((current) => new Set(current).add(lead.id))
+    try {
+      const result = await claimTask3Lead(lead.id, `lead-claim-${lead.id}-${Date.now()}`, leadApiConfig)
+      if (!result.ok) {
+        if (result.error?.code === 'LEAD_ALREADY_CLAIMED') {
+          toast.info('该线索已被认领')
+          refreshLeadPage()
+          return
+        }
+        throw new Error(result.error?.message || '认领失败')
+      }
+      toast.success('认领成功', { description: `${lead.company} 已加入「我的线索」` })
+      refreshLeadPage()
+    } catch (error) {
+      toast.error('认领失败', { description: error instanceof Error ? error.message : '请稍后重试' })
+    } finally {
+      setClaiming((current) => {
+        const next = new Set(current)
+        next.delete(lead.id)
+        return next
+      })
+    }
   }
 
   const syncTask3Leads = async () => {
@@ -516,7 +569,7 @@ export default function Leads() {
 
       {/* Section 0 — PageHeader */}
       <PageHeader
-        title="线索池"
+        title="线索"
         description={`${fmtNum(summary.fullyVerifiedCount)} 条三级验证全通过 · 共 ${fmtNum(summary.leadCount)} 条线索 · 平均优先级 ${summary.averagePriority.toFixed(1)}`}
         actions={
           <>
@@ -633,14 +686,14 @@ export default function Leads() {
                   )}
                 >
                   {t.label}
-                  <span
+                  {t.count !== undefined && <span
                     className={cn(
                       'ml-1.5 rounded-full px-1.5 py-0.5 font-mono text-[10px]',
                       t.danger ? 'bg-danger-bg text-danger' : 'bg-sand-100 text-sand-600',
                     )}
                   >
                     {fmtNum(t.count)}
-                  </span>
+                  </span>}
                   {active && (
                     <motion.span
                       layoutId="leads-tab-indicator"
@@ -653,6 +706,28 @@ export default function Leads() {
             })}
           </div>
         </div>
+        {tab === 'mine' && (
+          <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="我的线索来源筛选">
+            {([
+              [undefined, '全部'],
+              ['searched', '我搜到的'],
+              ['claimed', '我认领的'],
+              ['imported', '我导入的'],
+            ] as const).map(([value, label]) => (
+              <button
+                key={value ?? 'all'}
+                type="button"
+                onClick={() => { setRelation(value); setPage(1) }}
+                className={cn(
+                  'cursor-pointer rounded-full border px-3 py-1 text-caption transition-colors',
+                  relation === value ? 'border-pine-600 bg-pine-50 text-pine-700' : 'border-sand-200 bg-white text-sand-600 hover:border-sand-300',
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-2">
           <MiniStat label="三级全通过" value={summary.fullyVerifiedRate} suffix="%" decimals={1} />
           <MiniStat label="验证通过率（当前）" value={summary.verificationPassRate} suffix="%" decimals={1} />
@@ -826,14 +901,55 @@ export default function Leads() {
           ) : leads.length === 0 && pageMeta.total === 0 ? (
             <EmptyState
               icon={Target}
-              title="还没有符合条件的线索"
-              description="调整筛选条件，或运行一次客户搜索让猎影 Agent 发现更多目标客户"
+              title={tab === 'square' ? '广场还没有线索' : '我的线索还是空的'}
+              description={tab === 'square'
+                ? '运行一次客户搜索，搜索结果会自动出现在这里。'
+                : relation ? '当前来源分类没有符合条件的线索。' : '你搜索到的线索会自动加入，也可以去线索广场认领。'}
               actionLabel="去搜索"
               onAction={() => navigate('/search')}
             />
           ) : (
             <>
-              <LeadsTable
+              {tab === 'square' ? (
+                <div className="grid gap-4 p-1 md:grid-cols-2 xl:grid-cols-3">
+                  {leads.map((lead) => {
+                    const raw = rawLeadsRef.current.get(lead.id) as { claimState?: string; myRelations?: Array<{ relationType?: string }>; sourceCategory?: string; updatedAt?: string } | undefined
+                    const claimState = raw?.claimState ?? 'AVAILABLE'
+                    return (
+                      <article key={lead.id} className="rounded-xl border border-sand-200 bg-white p-4 shadow-card transition-shadow hover:shadow-raised">
+                        <button type="button" className="w-full cursor-pointer text-left" onClick={() => openDrawer(lead)}>
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <h3 className="truncate text-body font-semibold text-sand-900">{lead.company}</h3>
+                              <p className="mt-1 text-caption text-sand-500">{lead.country} · {lead.role}</p>
+                            </div>
+                            <span className="rounded-full bg-pine-50 px-2 py-1 font-mono text-caption font-semibold text-pine-700">{lead.scores.priority}</span>
+                          </div>
+                          <p className="mt-3 line-clamp-2 text-body-sm text-sand-700">{lead.aiInsight}</p>
+                          <div className="mt-3 flex flex-wrap gap-1.5 text-caption text-sand-500">
+                            <span className="rounded-full bg-sand-100 px-2 py-0.5">{raw?.sourceCategory ?? lead.source}</span>
+                            {raw?.updatedAt && <span className="rounded-full bg-sand-100 px-2 py-0.5">发现于 {raw.updatedAt.slice(0, 10)}</span>}
+                            <span className="rounded-full bg-sand-100 px-2 py-0.5">{lead.email ? '1 个邮箱' : '暂无邮箱'}</span>
+                            <span className="rounded-full bg-sand-100 px-2 py-0.5">{lead.verification.includes('pass') ? '已核验' : '待核验'}</span>
+                          </div>
+                        </button>
+                        <div className="mt-4 flex items-center gap-2 border-t border-sand-200 pt-3">
+                          <Button
+                            size="sm"
+                            disabled={claimState !== 'AVAILABLE' || claiming.has(lead.id)}
+                            onClick={() => void claimLead(lead)}
+                            className="bg-pine-800 text-white hover:bg-pine-700 disabled:bg-sand-200 disabled:text-sand-500"
+                          >
+                            {claiming.has(lead.id) ? <Loader2 size={13} className="animate-spin" /> : null}
+                            {claimState === 'ALREADY_IN_MY_LEADS' ? '已在我的线索' : claimState === 'CLAIMED_BY_OTHER' ? '已被认领' : claiming.has(lead.id) ? '认领中…' : '认领'}
+                          </Button>
+                          <Button size="sm" variant="ghost" onClick={() => openDrawer(lead)}>查看</Button>
+                        </div>
+                      </article>
+                    )
+                  })}
+                </div>
+              ) : <LeadsTable
                 leads={leads}
                 selected={selected}
                 onToggleSelect={(id) => setSelected((s) => toggleInSet(s, id))}
@@ -852,7 +968,7 @@ export default function Leads() {
                 onRowAction={onRowAction}
                 showOwner={canAssign}
                 onAssign={canAssign ? (lead) => setAssignTarget([lead]) : undefined}
-              />
+              />}
               {/* 分页 */}
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sand-200 px-4 py-2.5">
                 <div className="flex flex-wrap items-center gap-2 text-caption text-sand-500">
@@ -1008,6 +1124,8 @@ export default function Leads() {
         onOpenChange={setDrawerOpen}
         loadTradeDetail={loadTradeDetail}
         onEnrichSocials={enrichSocials}
+        onRefreshContacts={refreshContacts}
+        loadContacts={loadContacts}
         footer={() => (
           <div className="flex items-center gap-2">
             <Button
@@ -1041,11 +1159,10 @@ export default function Leads() {
       <ImportCsvDialog
         open={importOpen}
         onOpenChange={setImportOpen}
-        onImport={(imported) => {
+        onImported={() => {
           setSelected(new Set())
           setPage(1)
           void refreshLeadPage()
-          toast.info(`已接收 ${imported.length} 条导入线索，请等待服务端刷新`)
         }}
       />
 

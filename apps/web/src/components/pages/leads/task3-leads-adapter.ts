@@ -35,6 +35,9 @@ export function task3LeadToLead(value: unknown): Lead {
   const manuallyAdded = evidence.some((item) => stringValue(item.providerId) === "manual")
   const fromDesktop = evidence.some((item) => stringValue(item.providerId) === "desktop")
   const verification = recordValue(row.verification)
+  const relationTypes = arrayValue(row.myRelations)
+    .map((item) => stringValue(recordValue(item).relationType))
+    .filter((item): item is 'SEARCHED' | 'CLAIMED' | 'IMPORTED' => ['SEARCHED', 'CLAIMED', 'IMPORTED'].includes(item))
   const phoneVerification = mapVerificationStatus(stringValue(verification.phone))
   const emailVerification = mapVerificationStatus(stringValue(verification.email))
   const customsVerification = mapVerificationStatus(stringValue(verification.reverseEvidence))
@@ -59,6 +62,7 @@ export function task3LeadToLead(value: unknown): Lead {
     },
     stage: mapStage(stringValue(row.stage)),
     source: fromOverseas ? "海外线索" : manuallyAdded ? "手动添加" : fromDesktop ? "桌面端导入" : "搜索",
+    relationTypes,
     lastActivity: fromOverseas ? "海外线索" : manuallyAdded ? "手动添加客户 · 刚刚" : fromDesktop ? "桌面端导入" : "搜索",
     phone: stringValue(company.phone) || stringValue(contact.phone)
       ? {
@@ -87,7 +91,7 @@ export function task3LeadToLead(value: unknown): Lead {
         ...(stringValue(tradeStats.hsCode) ? { hsCode: stringValue(tradeStats.hsCode) } : {}),
         ...(customsVerification === "pass"
           ? {}
-          : { failReason: customsVerification === "fail" ? "ImportYeti 未验证通过" : "ImportYeti 暂无确定贸易记录" }),
+          : { failReason: customsVerification === "fail" ? "海关贸易数据未验证通过" : "暂无确定的海关贸易记录" }),
       },
     nextReview: "2026-07-29",
     ...(stringValue(row.ownerMemberId) ? { ownerMemberId: stringValue(row.ownerMemberId) } : {}),

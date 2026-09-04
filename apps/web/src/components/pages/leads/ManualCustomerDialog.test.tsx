@@ -98,6 +98,20 @@ describe("ManualCustomerDialog", () => {
     expect(screen.getByText("请输入有效的商务邮箱")).toBeTruthy()
   })
 
+  it("accepts a bare company domain and submits its normalized HTTPS URL", async () => {
+    const create = vi.mocked(createManualCustomer)
+    create.mockResolvedValueOnce({ ok: true, lead: savedLead(), duplicate: false })
+    render(<ManualCustomerDialog open onOpenChange={() => undefined} onSaved={() => undefined} />)
+
+    fillRequiredFields()
+    fireEvent.change(screen.getByLabelText(/^公司网站/), { target: { value: "www.northwind.example/catalog" } })
+    fireEvent.click(screen.getByRole("button", { name: "保存客户" }))
+
+    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      company: expect.objectContaining({ website: "https://www.northwind.example/catalog" }),
+    }), expect.any(Object)))
+  })
+
   it("submits once, saves a new customer, and resets after it closes", async () => {
     const create = vi.mocked(createManualCustomer)
     const deferred = deferredResponse()

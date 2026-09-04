@@ -105,7 +105,8 @@ describe("email API runtime", () => {
         recipients: [{ email: "buyer@example.com", fullName: "Buyer", company: "Buyer Co" }],
       }),
     }), context, adminActor("tenant-a"))
-    expect(send.status).toBe(400)
+    expect(send.status).toBe(503)
+    expect(await send.clone().json()).toMatchObject({ ok: false, sent: false, status: "failed", error: { code: "EMAIL_ACCOUNT_NOT_CONNECTED" } })
     expect(sent).toHaveLength(0)
 
     await handleEmailApiRequest(apiRequest("/api/v1/channel-accounts", {
@@ -248,8 +249,171 @@ describe("email API runtime", () => {
     expect(await response.json()).toEqual({
       ok: false,
       error: {
+        code: "EMAIL_AUTHENTICATION_FAILED",
         message: "邮箱服务器拒绝登录。请确认邮箱地址、第三方客户端安全密码和 SMTP 权限。",
       },
+    })
+  })
+
+  it("marks the tenant account as errored when SMTP authentication fails during send", async () => {
+    const repository = createInMemoryEmailRepository()
+    await repository.upsertChannelAccount("tenant-a", {
+      provider: "custom-smtp",
+      email: "sales@example.com",
+      displayName: "Sales",
+      authMode: "app-password",
+      smtpHost: "smtp.example.com",
+      smtpPort: 465,
+      imapHost: "",
+      imapPort: null,
+      security: "ssl",
+      username: "sales@example.com",
+      encryptedSecret: encryptEmailSecret("secret", "test-key"),
+      dailyLimit: 40,
+      minDelayMinutes: 6,
+      replySyncEnabled: false,
+      lastTestAt: new Date("2026-09-03T00:00:00Z"),
+    })
+    const authenticationError = Object.assign(new Error("provider response contains secret"), {
+      code: "EAUTH",
+      responseCode: 535,
+    })
+    const context = createEmailServerContext({
+      repository,
+      transportFactory: () => ({
+        async verify() { return undefined },
+        async sendMail() { throw authenticationError },
+      }),
+      env: { EMAIL_CREDENTIAL_KEY: "test-key" },
+    })
+
+    const response = await handleEmailApiRequest(apiRequest("/api/v1/campaigns/campaign-auth/send-now", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subject: "Hello",
+        body: "Message",
+        recipients: [{ email: "buyer@example.com", fullName: "Buyer", company: "Buyer Co" }],
+      }),
+    }), context, adminActor("tenant-a"))
+    const body = await response.json()
+
+    expect(response.status).toBe(503)
+    expect(body).toMatchObject({
+      ok: false,
+      sent: false,
+      status: "failed",
+      error: {
+        code: "EMAIL_AUTHENTICATION_FAILED",
+        message: "邮箱服务器拒绝登录。请确认邮箱地址、第三方客户端安全密码和 SMTP 权限。",
+      },
+    })
+    await expect(repository.listChannelAccounts("tenant-a")).resolves.toEqual([
+      expect.objectContaining({
+        status: "error",
+        lastError: "EMAIL_AUTHENTICATION_FAILED",
+      }),
+    ])
+    await expect(repository.getConnectedChannelAccount("tenant-a", undefined)).resolves.toBeNull()
+    await expect(repository.listMessages("tenant-a")).resolves.toHaveLength(0)
+    expect(JSON.stringify(body)).not.toContain("provider response contains secret")
+  })
+
+  it("keeps a connected account and credential when SMTP is temporarily unavailable", async () => {
+    const repository = createInMemoryEmailRepository()
+    await repository.upsertChannelAccount("tenant-a", {
+      provider: "custom-smtp",
+      email: "sales@example.com",
+      displayName: "Sales",
+      authMode: "app-password",
+      smtpHost: "smtp.example.com",
+      smtpPort: 465,
+      imapHost: "",
+      imapPort: null,
+      security: "ssl",
+      username: "sales@example.com",
+      encryptedSecret: encryptEmailSecret("secret", "test-key"),
+      dailyLimit: 40,
+      minDelayMinutes: 6,
+      replySyncEnabled: false,
+      lastTestAt: new Date("2026-09-03T00:00:00Z"),
+    })
+    const connectionError = Object.assign(new Error("connection reset by peer"), { code: "ECONNRESET" })
+    const context = createEmailServerContext({
+      repository,
+      transportFactory: () => ({
+        async verify() { return undefined },
+        async sendMail() { throw connectionError },
+      }),
+      env: { EMAIL_CREDENTIAL_KEY: "test-key" },
+    })
+
+    const response = await handleEmailApiRequest(apiRequest("/api/v1/campaigns/campaign-network/send-now", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subject: "Hello",
+        body: "Message",
+        recipients: [{ email: "buyer@example.com", fullName: "Buyer", company: "Buyer Co" }],
+      }),
+    }), context, adminActor("tenant-a"))
+    const body = await response.json()
+    const account = (await repository.listChannelAccounts("tenant-a"))[0]
+
+    expect(response.status).toBe(503)
+    expect(body).toMatchObject({
+      ok: false,
+      sent: false,
+      status: "failed",
+      error: { code: "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE" },
+    })
+    expect(account).toMatchObject({ status: "connected", lastError: null })
+    expect(account?.encryptedSecret).toBeTruthy()
+  })
+
+  it("restores an errored account after a successful save", async () => {
+    const repository = createInMemoryEmailRepository()
+    await repository.upsertChannelAccount("tenant-a", {
+      provider: "custom-smtp",
+      email: "sales@example.com",
+      displayName: "Sales",
+      authMode: "app-password",
+      smtpHost: "smtp.example.com",
+      smtpPort: 465,
+      imapHost: "",
+      imapPort: null,
+      security: "ssl",
+      username: "sales@example.com",
+      encryptedSecret: encryptEmailSecret("old-secret", "test-key"),
+      dailyLimit: 40,
+      minDelayMinutes: 6,
+      replySyncEnabled: false,
+      lastTestAt: new Date("2026-09-03T00:00:00Z"),
+      status: "error",
+      lastError: "EMAIL_AUTHENTICATION_FAILED",
+    })
+    const context = createEmailServerContext({
+      repository,
+      transportFactory: successTransportFactory(),
+      env: { EMAIL_CREDENTIAL_KEY: "test-key" },
+    })
+
+    const response = await handleEmailApiRequest(apiRequest("/api/v1/channel-accounts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        providerId: "custom-smtp",
+        email: "sales@example.com",
+        authSecret: "new-secret",
+        smtpHost: "smtp.example.com",
+        smtpPort: 465,
+      }),
+    }), context, adminActor("tenant-a"))
+
+    expect(response.status).toBe(201)
+    await expect(repository.getConnectedChannelAccount("tenant-a", undefined)).resolves.toMatchObject({
+      status: "connected",
+      lastError: null,
     })
   })
 
@@ -408,15 +572,71 @@ describe("email API runtime", () => {
       body: JSON.stringify({
         subject: "Re: Catalog request",
         body: "I can share the catalog.",
-        recipients: [{ email: "postmaster@szyqai.com", fullName: "Postmaster", company: "SZYQAI" }],
+        recipients: [{ leadId: "forged-lead", email: "attacker@example.com", fullName: "Attacker", company: "Forged Co" }],
       }),
     }), context, salesActor())
 
     expect(response.status).toBe(200)
-    expect(sent).toHaveLength(1)
+    expect(sent).toEqual([expect.objectContaining({ to: "postmaster@szyqai.com" })])
     expect(await repository.listMessages("default")).toEqual([
-      expect.objectContaining({ conversationId: "live-conversation-1" }),
+      expect.objectContaining({ conversationId: "live-conversation-1", leadId: "lead-1" }),
     ])
+  })
+
+  it("returns conversation_recipient_missing without calling SMTP when the stored email is invalid", async () => {
+    const sendMail = vi.fn(async () => ({ messageId: "must-not-send" }))
+    const context = createEmailServerContext({
+      repository: createInMemoryEmailRepository(),
+      transportFactory: () => ({ async verify() {}, sendMail }),
+      conversationRepository: replyRepository({ ...emailConversation(), customerHandle: "missing" }),
+    })
+
+    const response = await handleEmailApiRequest(apiRequest("/api/v1/conversations/live-conversation-1/reply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subject: "Re: Catalog request",
+        body: "I can share the catalog.",
+        recipients: [{ email: "attacker@example.com", fullName: "Attacker", company: "Forged Co" }],
+      }),
+    }), context, salesActor())
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: { code: "conversation_recipient_missing", message: "该会话没有可用邮箱" },
+    })
+    expect(sendMail).not.toHaveBeenCalled()
+  })
+
+  it("does not let forged recipients change the server-derived reply idempotency key", async () => {
+    const repository = createInMemoryEmailRepository()
+    const sent: EmailSendMailInput[] = []
+    const context = createEmailServerContext({
+      repository,
+      transportFactory: () => ({
+        async verify() {},
+        async sendMail(message) { sent.push(message); return { messageId: "reply-message-1" } },
+      }),
+      conversationRepository: replyRepository(emailConversation()),
+    })
+    await connectAccount(context)
+    const requestFor = (email: string) => apiRequest("/api/v1/conversations/live-conversation-1/reply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        subject: "Re: Catalog request",
+        body: "I can share the catalog.",
+        recipients: [{ email, fullName: "Forged", company: "Forged Co" }],
+      }),
+    })
+
+    const first = await handleEmailApiRequest(requestFor("attacker-a@example.com"), context, salesActor())
+    const second = await handleEmailApiRequest(requestFor("attacker-b@example.com"), context, salesActor())
+
+    expect(first.status).toBe(200)
+    expect(await second.json()).toMatchObject({ ok: true, summary: { duplicate: true } })
+    expect(sent).toEqual([expect.objectContaining({ to: "postmaster@szyqai.com" })])
   })
 
   it("keeps email attachment replies synchronous and idempotent on the stored account", async () => {
@@ -995,6 +1215,7 @@ function replyRepository(
 function emailConversation() {
   return {
     id: "live-conversation-1",
+    leadId: "lead-1",
     channel: "email" as const,
     status: "open",
     channelAccountId: "account-1",

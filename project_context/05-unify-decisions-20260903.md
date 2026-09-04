@@ -250,3 +250,105 @@ Sol×2（弹窗域四件、数字人链路）+ Luna×2（缩略图/埋点、工�
 
 ### 未关闭清单（同步在知识库 `AIVOYA-STATUS-20260903-DEFERRED-AFTER-RELEASE-001`）
 数字人封面生成侧修复、数字人/工厂巡礼入口开放、工厂巡礼 e2e（含约 $1.2 Fal 费用授权）、`.env.shared` 历史 key 轮换、既有测试/lint 债、线索广场实施、真实 SMTP 六类人工验收（需真实企业邮箱）、测试账号 `admin@szyqai.com` 与 root SSH 密码轮换、无生成图手册卡的占位文案、worker SIGTERM 不优雅退出（重启会打断在跑任务）。
+
+## 2026-09-03 晚间更新：Winston 两轮合并与暂停部署（21:25）
+
+- Winston 第一轮代码包已全部进入整合分支：A #145、C #146、E 后端 #147 + 前端 #152、F #148、D #157、B1 #158。
+- 部署加固已直接合入整合分支：逐服务健康检查、失败诊断、worker 冷启动重试、稳定重启计数与 PR smoke 生产构建门禁。
+- Winston 第二轮已完成并合入：R2-01 搜索结果用 `?job=` 刷新恢复；R2-02 关键联系人持久化与刷新回读；R2-03 用户界面去供应商名称随 B1 完成。
+- 线索广场 / 我的线索已按本轮最小改动裁决落在 Web legacy schema：关系表、认领、退回、relation 过滤和真实 PostgreSQL 冒烟均完成；canonical 收敛另立项目。
+- 正确 Web 数据库为独立 `aivoya_web`。D、B1、B2 三条 migration 已应用到本地正确库，schema diff 为零；CSV、裸域、square/mine/release/claim 真实冒烟通过且测试数据清零。
+- 一次本地冒烟误将 Web migration 指向 canonical `aivoya`，只污染本机数据库，未影响生产或远端代码；删除性清理未获授权，已记录为 `AIVOYA-STATUS-20260903-LOCAL-CANONICAL-WEB-MIGRATION-POLLUTION-001`。
+- 铭哥最新裁决：当前完成项只合入并推送 `integration/content-pipeline-test-20260901`，保持本地/远端一致；不合 `main`、不部署。当前生产仍是 `main@d845e568`。
+- 邮箱方向改为自建托管：本轮只做托管邮箱服务；自动注册、有效性检测、垃圾标记检测与自动更换延期到后续版本或独立 MCP，见 `AIVOYA-DECISION-20260903-SELF-HOSTED-MAILBOX-001`。
+- Winston 第一轮代码闭环已完成；仍需人工/真实环境验收的项目：实际 SMTP 收发（现有阿里邮箱授权失效）、逐供应商邮箱矩阵、翻译真实 provider、生产侧 B/D 最新代码（因暂停部署尚未上线）。
+
+## 2026-09-04 演示前任务现状与预期（非执行计划）
+
+> 本节只固定当前事实、范围边界和 2026-09-05 演示版本的目标状态，不定义实施顺序、任务调度或人员分配。
+
+### 当前基线
+
+| 层级 | 分支 / commit | 事实状态 |
+|---|---|---|
+| localhost | `integration/content-pipeline-test-20260901@4f569732` | Web、API、Worker 均从该 worktree 运行 |
+| GitHub integration | `hackcrr/aivoya-pro:integration/content-pipeline-test-20260901@4f569732` | 与 localhost 一致，是最新开发基线 |
+| GitHub main | `hackcrr/aivoya-pro:main@d845e568` | 落后于 integration |
+| 生产网页 | `main@d845e568` | 是当前生产基线，不含 B/D、Winston 第二轮、线索广场及最新部署加固 |
+
+当前存在两套基线：最新开发基线是 `integration@4f569732`，生产基线是 `main@d845e568`。二者尚未统一。
+
+### 当前功能状态
+
+- 主线 A 已完成：内容资产点击与预览、PDF 抽屉、图片 lightbox、视频封面、封面动态适配、环境整理、日志脱敏、隐藏功能开关和状态归档均已进入 integration。
+- Winston 第一轮 P-01～P-13 已完成代码闭环。P-01、P-04、P-07、P-08、P-09、P-13 的基础版本已在生产；P-02、P-03、P-05、P-06、P-10、P-11、P-12 的最新版本仍仅在 integration。
+- Winston 第二轮 R2-01～R2-03 已完成代码闭环并进入 integration：搜索结果按 `?job=` 恢复、关键联系人持久化与刷新回读、用户界面去底层供应商名称；均未部署。
+- 线索广场 / 我的线索已在 integration 完成：搜索与导入关系、单 active 认领人、认领、退回、relation 过滤、幂等和跨租户隔离；尚未部署。完整 CRM 的商机阶段、自动分配、超时回收、区域公海、领取额度、负责人转移和审批审计未实现。
+- 部署加固已进入 integration：逐服务健康检查、失败诊断、worker 冷启动重试、restart 稳定性判断、邮箱同步异常保护及 PR smoke 生产门禁；尚未经过生产发布验证。
+- localhost 使用独立 Web 数据库 `aivoya_web`；D、B1、B2 migrations 已应用，schema diff 为零，CSV、裸域、square/mine/release/claim 真实 PostgreSQL 冒烟通过，测试数据已清理。
+
+### SMTP 与托管邮箱现状
+
+- Aivoya 已具备 SMTP 发信、IMAP 收信、邮箱账号保存、凭据加密、TLS、多租户绑定、发送错误处理和同步异常保护；当前问题不是缺少 SMTP 代码。
+- 当前已保存企业邮箱的客户端授权码被服务商拒绝，因此该账号无法完成真实发送和 IMAP 登录；此失败不应阻塞上传、搜索、线索、内容资产及 Agents 等其它功能发布。
+- 生产已配置 `EMAIL_CREDENTIAL_KEY`；缺失加密主密钥不是当前邮箱故障原因。
+- 自建托管邮箱目前只有产品裁决，尚无基础设施实现。目标为 Aivoya 提供并代运营邮箱，可对定制前缀或后缀收费；当前范围只含基础托管。
+- 自建基础设施尚缺：独立服务器与 IP、邮件子域名、PTR/rDNS、SPF、DKIM、DMARC、TLS、邮箱生命周期、配额限速、Bounce/Complaint、监控备份及 tenant/user 绑定。优先评估 Stalwart，但不作为 2026-09-05 演示版本前置条件。
+- 自动注册、有效性检测、垃圾标记检测、自动更换邮箱及独立邮箱 MCP 明确延期。
+
+### 当前发布阻断与风险
+
+1. 当前生产部署脚本只自动执行 canonical migrations，尚未自动执行 Web legacy migrations。最新 Unibox、贸易快照和线索关系依赖 Web migrations；未补闭环前直接发布可能产生运行时代码已升级但数据库缺表/缺列的 500。
+2. SMTP 授权失败只阻断真实邮件收发，不阻断应用部署；演示若必须展示真实邮件，需要有效客户端授权码及发送→收到→IMAP 回流证据。拿不到授权时必须明确显示未连接或认证失败，不得伪装成功。
+3. 本地 canonical `aivoya` 曾误入三条 Web migration，只影响本机、不影响生产或远端；删除性清理尚未授权。正确 `aivoya_web` 已恢复。
+4. 真实翻译 Provider、贸易数据刷新、联系人数据刷新及完整邮箱矩阵仍缺外部环境验收。
+5. 数字人和工厂巡礼继续 `enabled:false`；生成侧白边、Aivo 侧部署和真实视频 e2e 不属于本次演示发布阻断。
+
+### 2026-09-05 演示版本的预期
+
+- localhost、GitHub integration、GitHub main 和生产网页最终对应同一个 release commit，不再存在“本地已修、线上仍旧”的双基线。
+- 线上包含当前 integration 的 Winston 两轮修复、线索广场 / 我的线索及部署加固。
+- 主要可演示路径包括：登录、产品资料上传与解析、证据与知识、内容资产预览、搜索、搜索刷新恢复、CSV 导入、裸域处理、线索广场、我的线索、认领退回、客户 360、真实联系人展示、Analytics / Agents 的真实数据或明确演示标识、Unibox 会话与持久化状态。
+- 数字人和工厂巡礼入口继续隐藏；长期优化和完整 CRM 不要求在演示前完成。
+- 邮箱具备有效授权时，预期完成测试连接、发送、收到和 IMAP 回流；没有有效授权时，预期安全降级为明确的未连接/认证失败状态，不影响其它业务链路。
+- 生产发布必须覆盖 canonical 与 Web 两类 migration、数据库备份、服务健康、worker restart 稳定性及目标 commit 身份核对；发布失败不得把数据库回滚等同于代码 symlink 回滚。
+
+### 演示后目标
+
+- 自建托管邮箱作为独立基础设施工作包实施，优先验证独立 IP、独立邮件子域名和主流收件方送达率，再接入 Aivoya tenant/user。
+- 完整 CRM、canonical Lead 收敛、邮箱自动化、数字人效果优化、工厂巡礼、历史密钥/密码轮换及既有 lint/test 债按已确认边界继续留在后续池。
+
+## 2026-09-04 三阶段任务编排（只规划，未实施）
+
+按“尽快测试，不以自建 SMTP 为部署前提”的裁决，后续工作拆成三个连续阶段，各自成文：
+
+| 阶段 | 文件 | 目标 | 状态 |
+|---|---|---|---|
+| 一 | `project_context/14-demo-release-plan-20260904.md` | 演示版安全发布与线上验收，四处 SHA 对齐 | 本次唯一当前目标，尚未实施 |
+| 二 | `project_context/15-managed-mail-hosting-plan-20260904.md` | 自建托管邮箱基础能力（Stalwart 为候选，非既定方案） | 待阶段一验收后启动 |
+| 三 | `project_context/16-long-term-convergence-plan-20260904.md` | canonical Lead 收敛、完整 CRM、邮箱自动化与技术债 | 拆成四条独立 lane，待阶段二结论 |
+
+### 编排要点
+
+- 阶段一有两个发布阻断：Web legacy 迁移未进入部署链；SMTP/IMAP 认证失败未状态化，设置页可能误显示“已连接”。两者修复后才可合 main。
+- 正式统一只能通过 integration 合入 `main` 产生的 merge commit `R`；直接部署 integration 会被下一次 main push 覆盖。
+- 阶段二的 Stalwart 必须先在隔离实验室通过 submission、IMAP、queue 事件、DSN 重放、open-relay 拒绝、备份恢复和一次升级回退，才允许投产；失败则转 Postfix+Dovecot+Rspamd 评估。
+- 阶段三禁止大爆炸迁移：两库之间没有分布式事务，只能用 durable outbox + 幂等 projector 影子双写，再按租户 flag 灰度；本阶段不物理删除 legacy 表。
+- 阶段三存在一个未裁决的产品冲突：CSV 导入的 Lead 默认可见性，旧设计要求 `HIDDEN`，当前 B2 实现写 `LISTED`。需铭哥裁决后才能开始 canonical Lead 扩展。
+
+### 已排除的路线（不重走）
+
+1. 先自建 SMTP 再发布。
+2. 用 workflow_dispatch 直接部署 integration 当作版本统一。
+3. 只迁 canonical 数据库、不管 Web legacy 迁移。
+4. 邮箱授权失败就暂停整个版本发布。
+5. 一次性完成 canonical 收敛、CRM 与邮箱自动化。
+6. 继续按 13 号作战计划或 `~/.claude/plans/eager-seeking-feigenbaum.md` 执行（均为历史阶段产物，不构成当前授权）。
+
+### 目标状态记录
+
+mission / daily / stage 已写入本工作树的 `.goal.md` 与 `.goal-log.jsonl`（lane=`release`）。这两个文件被 `.git/info/exclude` 排除，**只存在于本机**，不随仓库分发；跨机器或重装后需按本节重建。
+
+### 工作树遗留
+
+`apps/web/src/components/pages/content/ProductFolders 2.tsx` 与 `ProductFolders.test 2.tsx` 是未跟踪副本。实测：test 副本与正式文件内容完全一致（同 SHA-256），组件副本与正式文件不同。来源待确认，任何 Agent 不得提交或删除；release 验收使用另建的干净 worktree。

@@ -1,3 +1,5 @@
+import type { CompanyTradeSnapshotDto } from '@/lib/search-leads/client'
+
 /**
  * 客户搜索页面私有数据（search.md）。
  * 公司主数据口径来自 @/data/mock（design.md §10 客户表），此处补充匹配理由/切入点/详情。
@@ -227,6 +229,8 @@ export interface SignalItem {
 }
 
 export interface ResultProfile {
+  /** Persisted Web legacy Lead id used for detail/contact refresh. */
+  leadId?: string
   discoveryTier?: 'qualified' | 'expanded'
   /** 员工数（caption 展示） */
   employees: string
@@ -242,6 +246,8 @@ export interface ResultProfile {
   socials?: Readonly<Partial<Record<'linkedin' | 'facebook' | 'twitter' | 'instagram' | 'youtube' | 'tiktok', string>>>
   /** ImportYeti 公司标识，用于按需拉取深度贸易情报（起运时效 / 现有供应商） */
   importYetiSlug?: string
+  /** Tenant-scoped persisted customs snapshot; rendered before any paid refresh. */
+  tradeSnapshot?: CompanyTradeSnapshotDto
   city: string
   revenue: string
   intro: string

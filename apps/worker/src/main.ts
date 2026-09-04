@@ -36,7 +36,11 @@ import {
 } from '@aivoya/provider-sdk'
 import { randomUUID } from 'node:crypto'
 import { Redis } from 'ioredis'
-import { createWorkerBootstrapRuntime } from './bootstrap.js'
+import {
+  createWorkerBootstrapRuntime,
+  runWorkerStartupStage,
+  workerStartupFailureRecord,
+} from './bootstrap.js'
 import { DocumentExtractorRegistry } from './extractors/extractor-registry.js'
 import {
   visionAdapterMaxInputCharacters,
@@ -116,8 +120,14 @@ import type { DependencyProbe } from './runtime.js'
 let terminal: ProcessErrorBoundary | undefined
 
 await runWorkerStartupBoundary(async () => {
-  const config = loadNodeConfig(process.env, 'worker')
-  const reporter = await createErrorReporter(config.sentry)
+  const config = await runWorkerStartupStage(
+    'config',
+    () => loadNodeConfig(process.env, 'worker'),
+  )
+  const reporter = await runWorkerStartupStage(
+    'config',
+    () => createErrorReporter(config.sentry),
+  )
   terminal = createProcessErrorBoundary(reporter, { exit: (code) => process.exit(code) })
   process.once('uncaughtException', (error) => {
     void terminal?.handle(error, { code: 'PROCESS_UNCAUGHT_EXCEPTION' })
@@ -126,12 +136,18 @@ await runWorkerStartupBoundary(async () => {
     void terminal?.handle(error, { code: 'PROCESS_UNHANDLED_REJECTION' })
   })
 
-  const database = getPrismaClient()
-  const redis = new Redis(config.redisUrl, {
-    lazyConnect: true,
-    maxRetriesPerRequest: 1,
-    retryStrategy: () => null,
-  })
+  const database = await runWorkerStartupStage(
+    'postgres',
+    () => getPrismaClient(),
+  )
+  const redis = await runWorkerStartupStage(
+    'redis',
+    () => new Redis(config.redisUrl, {
+      lazyConnect: true,
+      maxRetriesPerRequest: 1,
+      retryStrategy: () => null,
+    }),
+  )
   redis.on('error', () => undefined)
   const dependencies = createWorkerHealthRuntime({
     database: {
@@ -140,7 +156,10 @@ await runWorkerStartupBoundary(async () => {
     },
     redis,
   })
-  const queue = createJobQueue(config.redisUrl, config.reliability)
+  const queue = await runWorkerStartupStage(
+    'bullmq',
+    () => createJobQueue(config.redisUrl, config.reliability),
+  )
   const dispatcher = new OutboxDispatcher(
     queue,
     new ActiveTenantCatalog(),
@@ -357,26 +376,29 @@ await runWorkerStartupBoundary(async () => {
   let processorRole: ProcessorWorkerRole | undefined
   let dispatcherRole: DependencyProbe | undefined
   let reconcilerRole: DependencyProbe | undefined
-  const roles = createWorkerRoles(config, {
-    queue,
-    processors: () => {
-      processorRole = createProcessorWorkerRole({
-        queueName: queue.name,
-        redisConnection: queue.redisConnection,
-        reliability: config.reliability,
-        runner,
-      })
-      return processorRole
-    },
-    outbox: () => {
-      dispatcherRole = createAbortableLoopRole((signal) => dispatcher.run(signal))
-      return dispatcherRole
-    },
-    reconciler: () => {
-      reconcilerRole = createAbortableLoopRole((signal) => reconciler.run(signal))
-      return reconcilerRole
-    },
-  })
+  const roles = await runWorkerStartupStage(
+    'roles',
+    () => createWorkerRoles(config, {
+      queue,
+      processors: () => {
+        processorRole = createProcessorWorkerRole({
+          queueName: queue.name,
+          redisConnection: queue.redisConnection,
+          reliability: config.reliability,
+          runner,
+        })
+        return processorRole
+      },
+      outbox: () => {
+        dispatcherRole = createAbortableLoopRole((signal) => dispatcher.run(signal))
+        return dispatcherRole
+      },
+      reconciler: () => {
+        reconcilerRole = createAbortableLoopRole((signal) => reconciler.run(signal))
+        return reconcilerRole
+      },
+    }),
+  )
   const runtime = createWorkerBootstrapRuntime({
     config,
     resources: [queueResource],
@@ -402,11 +424,16 @@ await runWorkerStartupBoundary(async () => {
     forceExit: (code) => process.exit(code),
   }))
 }, async (error) => {
+  const failure = workerStartupFailureRecord(error)
+  process.stderr.write(`${JSON.stringify(failure)}\n`)
   if (terminal) {
-    await terminal.handle(error, { code: 'WORKER_STARTUP_FAILURE' })
+    await terminal.handle(new Error(failure.safeCode), {
+      code: 'WORKER_STARTUP_FAILURE',
+      stage: failure.stage,
+      safeCode: failure.safeCode,
+    })
     return
   }
-  process.stderr.write('WORKER_STARTUP_FAILURE\n')
   process.exitCode = 1
 })
 

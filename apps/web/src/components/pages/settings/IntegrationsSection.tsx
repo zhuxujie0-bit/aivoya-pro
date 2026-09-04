@@ -114,7 +114,10 @@ export function IntegrationsSection() {
     >
       <div className="grid gap-3 md:grid-cols-2">
         {INTEGRATIONS.map((item, i) => {
-          const isConnected = item.id === 'smtp' ? Boolean(smtpConnection)
+          const smtpError = smtpConnection?.status === 'error'
+            ? '认证失败，请重新配置'
+            : null
+          const isConnected = item.id === 'smtp' ? smtpConnection?.status === 'connected'
             : item.id === 'linkedin' ? linkedInStatus?.health === 'connected'
             : item.id === 'whatsapp' ? Boolean(whatsAppAccounts?.some((account) => account.status === 'connected'))
               : connected[item.id]
@@ -152,7 +155,11 @@ export function IntegrationsSection() {
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
                   <p className="truncate text-body-sm font-semibold text-sand-900">{item.name}</p>
-                  {item.id === 'linkedin' && linkedInStatus?.health === 'challenge_required' ? (
+                  {item.id === 'smtp' && smtpError ? (
+                    <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-caption font-medium text-amber-700">
+                      {smtpError}
+                    </span>
+                  ) : item.id === 'linkedin' && linkedInStatus?.health === 'challenge_required' ? (
                     <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-caption font-medium text-amber-700">
                       需要验证
                     </span>
@@ -167,7 +174,7 @@ export function IntegrationsSection() {
                     </span>
                   )}
                 </div>
-                <p className="mt-0.5 text-caption text-sand-600">{item.id === 'smtp' && smtpConnection ? '真实邮件发送通道' : item.id === 'whatsapp' && whatsAppAccounts ? '真实 WhatsApp 商务账号' : item.purpose}</p>
+                <p className="mt-0.5 text-caption text-sand-600">{item.id === 'smtp' && smtpConnection?.status === 'connected' ? '真实邮件发送通道' : item.id === 'whatsapp' && whatsAppAccounts ? '真实 WhatsApp 商务账号' : item.purpose}</p>
                 <div className="mt-1.5 space-y-0.5">
                   {details.map((d) => (
                     <p key={d} className="font-mono text-[11px] leading-4 text-sand-500">{d}</p>
@@ -205,7 +212,7 @@ export function IntegrationsSection() {
                       className="h-7 bg-pine-800 px-3 text-caption text-white hover:bg-pine-700"
                       onClick={() => startConnect(item)}
                     >
-                      立即连接
+                      {item.id === 'smtp' && smtpError ? '重新配置' : '立即连接'}
                       <ArrowRight size={12} />
                     </Button>
                   )}

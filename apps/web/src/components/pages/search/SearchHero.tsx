@@ -63,7 +63,7 @@ export const SearchHero = forwardRef<HTMLInputElement, SearchHeroProps>(function
             onClick={onGenerate}
             disabled={disabled || value.trim().length === 0}
             className={cn(
-              'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-pine-800 font-medium text-white transition-colors duration-fast hover:bg-pine-700 disabled:cursor-not-allowed disabled:opacity-50',
+              'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-pine-800 font-medium text-white transition-colors duration-fast hover:bg-pine-700 disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-600',
               compact ? 'h-8 px-3 text-body-sm' : 'h-11 px-4 text-body-sm',
             )}
           >

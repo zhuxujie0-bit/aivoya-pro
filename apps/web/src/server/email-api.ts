@@ -10,6 +10,7 @@ import {
   validateAttachmentSelection,
   type AttachmentValidationError,
 } from "../lib/email/attachment-rules"
+import { isValidEmailAddress } from "../lib/email/email-address"
 import { ConversationService, type ConversationReplyRepository } from "./conversation-service"
 import {
   ConversationTransportRegistry,
@@ -20,8 +21,10 @@ import {
 } from "./conversation-transport"
 import {
   buildEmailPreview,
+  classifyEmailError,
   decryptEmailSecret,
   EMAIL_PROVIDER_PRESETS,
+  emailErrorMessage,
   emailCampaignReadiness,
   EmailConfigurationError,
   encryptEmailSecret,
@@ -32,6 +35,7 @@ import {
   todayKey,
   validateEmailServerEndpoint,
   type ChannelAccountRecord,
+  type EmailErrorCode,
   type EmailHostResolver,
   type EmailRecipient,
 } from "./email-service"
@@ -76,9 +80,11 @@ export type EmailTransportFactory = (connection: ChannelAccountRecord, keyMateri
 
 export interface EmailRepository {
   listChannelAccounts(tenantId: string): Promise<ChannelAccountRecord[]>
+  findChannelAccount(tenantId: string, email: string): Promise<ChannelAccountRecord | null>
   upsertChannelAccount(tenantId: string, input: UpsertChannelAccountInput): Promise<ChannelAccountRecord>
   getConnectedChannelAccount(tenantId: string, requestedId: string | undefined): Promise<ChannelAccountRecord | null>
   updateChannelAccountTested(tenantId: string, accountId: string, testedAt: Date): Promise<void>
+  markChannelAccountError(tenantId: string, accountId: string, errorCode: EmailErrorCode): Promise<void>
   incrementSentToday(tenantId: string, accountId: string, sentAt: Date, count: number): Promise<void>
   isSuppressed(tenantId: string, email: string): Promise<boolean>
   isDuplicateSend(tenantId: string, idempotencyKey: string): Promise<boolean>
@@ -130,6 +136,8 @@ export interface UpsertChannelAccountInput {
   minDelayMinutes: number
   replySyncEnabled: boolean
   lastTestAt: Date
+  status?: string
+  lastError?: EmailErrorCode | null
 }
 
 export interface RecordSendAttemptInput {
@@ -336,6 +344,9 @@ export function createInMemoryEmailRepository(): EmailRepository {
     async listChannelAccounts(tenantId) {
       return [...accounts.values()].filter((account) => account.tenantId === tenantId && account.provider !== "linkedin")
     },
+    async findChannelAccount(tenantId, email) {
+      return [...accounts.values()].find((account) => account.tenantId === tenantId && account.email === email && account.provider !== "linkedin") ?? null
+    },
     async upsertChannelAccount(tenantId, input) {
       const existing = [...accounts.values()].find((account) => account.tenantId === tenantId && account.email === input.email)
       const now = new Date(input.lastTestAt)
@@ -345,7 +356,7 @@ export function createInMemoryEmailRepository(): EmailRepository {
         provider: input.provider,
         email: input.email,
         displayName: input.displayName,
-        status: "connected",
+        status: input.status ?? "connected",
         authMode: input.authMode,
         smtpHost: input.smtpHost,
         smtpPort: input.smtpPort,
@@ -361,7 +372,7 @@ export function createInMemoryEmailRepository(): EmailRepository {
         sentTodayDate: existing?.sentTodayDate ?? "",
         lastSentAt: existing?.lastSentAt ?? null,
         timezone: "Asia/Shanghai",
-        lastError: null,
+        lastError: input.lastError ?? null,
         lastTestAt: input.lastTestAt,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
@@ -376,7 +387,11 @@ export function createInMemoryEmailRepository(): EmailRepository {
     },
     async updateChannelAccountTested(tenantId, accountId, testedAt) {
       const record = accounts.get(accountId)
-      if (record && record.tenantId === tenantId) accounts.set(accountId, { ...record, lastTestAt: testedAt, updatedAt: testedAt })
+      if (record && record.tenantId === tenantId) accounts.set(accountId, { ...record, status: "connected", lastError: null, lastTestAt: testedAt, updatedAt: testedAt })
+    },
+    async markChannelAccountError(tenantId, accountId, errorCode) {
+      const record = accounts.get(accountId)
+      if (record && record.tenantId === tenantId) accounts.set(accountId, { ...record, status: "error", lastError: errorCode, updatedAt: new Date() })
     },
     async incrementSentToday(tenantId, accountId, sentAt, count) {
       const record = accounts.get(accountId)
@@ -480,24 +495,32 @@ export function createNodemailerTransport(
 async function handleTestConnection(request: Request, context: EmailServerContext, tenantId: string): Promise<Response> {
   const parsed = await parseJsonBody(request)
   if (!parsed.ok) return parsed.response
+  let input: ReturnType<typeof normalizeEmailConnectionInput> | undefined
   try {
-    const input = normalizeEmailConnectionInput(parsed.body)
+    input = normalizeEmailConnectionInput(parsed.body)
     const encryptedSecret = encryptEmailSecret(input.authSecret, context.env.EMAIL_CREDENTIAL_KEY)
     const draft = draftAccount(input, encryptedSecret, context.now(), tenantId)
     await context.transportFactory(draft, context.env.EMAIL_CREDENTIAL_KEY).verify()
     return json({ ok: true })
   } catch (error) {
+    const errorCode = classifyEmailError(error)
+    if (input && errorCode === "EMAIL_AUTHENTICATION_FAILED") {
+      const existing = await context.repository.findChannelAccount(tenantId, input.email).catch(() => null)
+      if (existing) await context.repository.markChannelAccountError(tenantId, existing.id, errorCode).catch(() => undefined)
+    }
     console.warn("[email] SMTP connection test failed", safeEmailErrorMetadata(error))
-    return emailApiError(error)
+    return emailApiError(error, "smtp")
   }
 }
 
 async function handleSaveConnection(request: Request, context: EmailServerContext, tenantId: string): Promise<Response> {
   const parsed = await parseJsonBody(request)
   if (!parsed.ok) return parsed.response
+  let input: ReturnType<typeof normalizeEmailConnectionInput> | undefined
+  let encryptedSecret: string | undefined
   try {
-    const input = normalizeEmailConnectionInput(parsed.body)
-    const encryptedSecret = encryptEmailSecret(input.authSecret, context.env.EMAIL_CREDENTIAL_KEY)
+    input = normalizeEmailConnectionInput(parsed.body)
+    encryptedSecret = encryptEmailSecret(input.authSecret, context.env.EMAIL_CREDENTIAL_KEY)
     const draft = draftAccount(input, encryptedSecret, context.now(), tenantId)
     await context.transportFactory(draft, context.env.EMAIL_CREDENTIAL_KEY).verify()
     const connection = await context.repository.upsertChannelAccount(tenantId, {
@@ -519,8 +542,35 @@ async function handleSaveConnection(request: Request, context: EmailServerContex
     })
     return json({ ok: true, connection: publicChannelAccount(connection) }, 201)
   } catch (error) {
+    const errorCode = classifyEmailError(error)
+    if (input && encryptedSecret && errorCode === "EMAIL_AUTHENTICATION_FAILED") {
+      const existing = await context.repository.findChannelAccount(tenantId, input.email).catch(() => null)
+      if (existing) {
+        await context.repository.markChannelAccountError(tenantId, existing.id, errorCode).catch(() => undefined)
+      } else {
+        await context.repository.upsertChannelAccount(tenantId, {
+          provider: input.providerId,
+          email: input.email,
+          displayName: input.email,
+          authMode: input.authMode,
+          smtpHost: input.smtpHost,
+          smtpPort: input.smtpPort,
+          imapHost: input.imapHost,
+          imapPort: input.imapPort,
+          security: input.security,
+          username: input.username,
+          encryptedSecret,
+          dailyLimit: input.dailyLimit,
+          minDelayMinutes: input.minDelayMinutes,
+          replySyncEnabled: input.replySyncEnabled,
+          lastTestAt: context.now(),
+          status: "error",
+          lastError: errorCode,
+        }).catch(() => undefined)
+      }
+    }
     console.warn("[email] SMTP account save failed", safeEmailErrorMetadata(error))
-    return emailApiError(error)
+    return emailApiError(error, "smtp")
   }
 }
 
@@ -608,8 +658,8 @@ async function handleConversationReply(
     return json({ ok: false, error: { message: "未找到该会话。" } }, 404)
   }
   const idempotencyKey = request.headers.get("Idempotency-Key")
-    ?? `reply:${conversationId}:${body.recipients.map((recipient) => recipient.email).join(",")}:${stableHash(
-      `${body.body}\u0000${parsed.attachments.map((item) => `${item.filename}:${conversationReplyAttachmentSize(item)}`).join(",")}`,
+    ?? `reply:${conversationId}:${stableHash(
+      `${body.subject}\u0000${body.body}\u0000${parsed.attachments.map((item) => `${item.filename}:${conversationReplyAttachmentSize(item)}`).join(",")}`,
     )}`
   let result
   try {
@@ -653,6 +703,7 @@ async function handleConversationReply(
       ok: false,
       channel: "email",
       status: "manual-review",
+      sent: false,
       error: { message: result.message },
     }, 202)
   }
@@ -661,6 +712,7 @@ async function handleConversationReply(
       ok: false,
       channel: "email",
       status: "failed",
+      sent: false,
       error: { message: result.message },
     }, 503)
   }
@@ -680,7 +732,13 @@ async function handleConversationReply(
     return json({ ok: false, error: { message: "未找到该会话。" } }, 404)
   }
   if (result.status === "invalid") {
-    return json({ ok: false, error: { message: result.message } }, 400)
+    return json({
+      ok: false,
+      error: {
+        ...("code" in result ? { code: result.code } : {}),
+        message: result.message,
+      },
+    }, 400)
   }
   if (result.status === "unavailable") {
     return json({ ok: false, error: { message: result.message } }, 503)
@@ -693,7 +751,7 @@ type SendExecutionResult =
       ok: true
       summary: { sent: number; skipped: number; failed: number; duplicate: boolean }
     }
-  | { ok: false; kind: "invalid" | "manual-review" | "processing" | "failed"; message: string }
+  | { ok: false; kind: "invalid" | "manual-review" | "processing" | "failed"; message: string; code?: EmailErrorCode }
 
 const EMAIL_PENDING_RECONCILE_AFTER_MS = 5 * 60_000
 
@@ -729,7 +787,7 @@ async function executeSend(input: {
   }
 
   const connection = await input.context.repository.getConnectedChannelAccount(tenantId, input.channelAccountId)
-  const emailRecipients = input.recipients.filter((recipient) => isValidEmail(recipient.email))
+  const emailRecipients = input.recipients.filter((recipient) => isValidEmailAddress(recipient.email))
   const readiness = emailCampaignReadiness({
     selectedLeadCount: input.recipients.length,
     emailLeadCount: emailRecipients.length,
@@ -738,7 +796,12 @@ async function executeSend(input: {
   })
 
   if (!connection || !readiness.canSend) {
-    return { ok: false, kind: "invalid", message: readiness.blockers[0] ?? "当前邮件无法发送" }
+    return {
+      ok: false,
+      kind: connection ? "invalid" : "failed",
+      ...(connection ? {} : { code: "EMAIL_ACCOUNT_NOT_CONNECTED" as const }),
+      message: connection ? readiness.blockers[0] ?? "当前邮件无法发送" : emailErrorMessage("EMAIL_ACCOUNT_NOT_CONNECTED"),
+    }
   }
 
   const reservation = await input.context.repository.reserveSendIdempotency(
@@ -762,6 +825,7 @@ async function executeSend(input: {
   let sent = 0
   let skipped = input.recipients.length - emailRecipients.length
   let failed = 0
+  let failureCode: EmailErrorCode | undefined
   for (const recipient of emailRecipients) {
     if (await input.context.repository.isSuppressed(tenantId, recipient.email)) {
       skipped += 1
@@ -802,6 +866,10 @@ async function executeSend(input: {
       providerMessageId = result.messageId ?? messageId
     } catch (error) {
       failed += 1
+      failureCode = classifyEmailError(error) ?? "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE"
+      if (failureCode === "EMAIL_AUTHENTICATION_FAILED") {
+        await input.context.repository.markChannelAccountError(tenantId, connection.id, failureCode).catch(() => undefined)
+      }
       await input.context.repository.recordSendAttempt({
         tenantId,
         campaignId: input.campaignId,
@@ -809,9 +877,10 @@ async function executeSend(input: {
         channelAccountId: connection.id,
         providerMessageId: "",
         status: "failed",
-        error: safeEmailError(error),
+        error: failureCode,
         attemptedAt: now,
       })
+      if (failureCode === "EMAIL_AUTHENTICATION_FAILED") break
       continue
     }
 
@@ -883,7 +952,8 @@ async function executeSend(input: {
     return {
       ok: false,
       kind: "failed",
-      message: "邮件服务商未接受本次发送，请稍后重试。",
+      ...(failureCode ? { code: failureCode } : {}),
+      message: failureCode ? emailErrorMessage(failureCode) : "邮件服务商未接受本次发送，请稍后重试。",
     }
   }
   try {
@@ -977,8 +1047,9 @@ function sendResponse(result: SendExecutionResult): Response {
   if (result.ok) return json({ ok: true, summary: result.summary })
   return json({
     ok: false,
+    ...(result.kind === "failed" ? { sent: false } : {}),
     ...(result.kind === "failed" ? { status: "failed" } : {}),
-    error: { message: result.message },
+    error: { ...(result.code ? { code: result.code } : {}), message: result.message },
   }, result.kind === "failed" ? 503 : 400)
 }
 
@@ -1161,7 +1232,7 @@ function json(body: unknown, status = 200): Response {
   })
 }
 
-function emailApiError(error: unknown): Response {
+function emailApiError(error: unknown, protocol: "smtp" | "imap" = "smtp"): Response {
   if (error instanceof EmailConfigurationError) {
     return json({ ok: false, error: { code: error.code, message: error.message } }, 400)
   }
@@ -1171,23 +1242,19 @@ function emailApiError(error: unknown): Response {
       error: { code: "email_credential_key_missing", message: error.message },
     }, 500)
   }
-  return json({ ok: false, error: { message: safeEmailError(error) } }, 400)
+  const code = classifyEmailError(error)
+  return json({
+    ok: false,
+    error: { ...(code ? { code } : {}), message: code ? emailErrorMessage(code, protocol) : safeEmailError(error) },
+  }, code === "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE" ? 503 : 400)
 }
 
 function safeEmailError(error: unknown): string {
   if (error instanceof EmailConfigurationError) return error.message
   if (error instanceof Error && error.message.startsWith("请输入")) return error.message
   if (error instanceof Error && error.name === "AccountProviderConflictError") return error.message
-  const smtpError = error as { code?: unknown; responseCode?: unknown }
-  if (smtpError.code === "EAUTH" || smtpError.responseCode === 535) {
-    return "邮箱服务器拒绝登录。请确认邮箱地址、第三方客户端安全密码和 SMTP 权限。"
-  }
-  if (smtpError.code === "ETIMEDOUT" || smtpError.code === "ECONNECTION") {
-    return "连接邮箱服务器超时。请确认 SMTP 服务器、端口和网络连接。"
-  }
-  if (smtpError.code === "ESOCKET") {
-    return "无法建立安全的 SMTP 连接。请确认端口与 SSL/TLS 设置匹配。"
-  }
+  const code = classifyEmailError(error)
+  if (code) return emailErrorMessage(code)
   return "邮件发送通道不可用。请确认 SMTP/IMAP 已开启，邮箱地址、服务器、端口和授权码正确。"
 }
 
@@ -1208,10 +1275,6 @@ function safeEmailErrorMetadata(error: unknown) {
     errno: typeof smtpError.errno === "string" || typeof smtpError.errno === "number" ? smtpError.errno : null,
     syscall: typeof smtpError.syscall === "string" ? smtpError.syscall : null,
   }
-}
-
-function isValidEmail(value: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
 }
 
 function stringValue(value: unknown): string {

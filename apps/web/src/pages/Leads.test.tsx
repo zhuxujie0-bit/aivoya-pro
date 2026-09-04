@@ -42,7 +42,7 @@ describe("Leads", () => {
     const target = persistedManualLead({ id: "lead-visible-360", company: { name: "Deep Link Manufacturing", country: "Germany" } })
     vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
       const path = String(input)
-      if (path === "/api/v1/leads") return json({ ok: true, leads: [target] })
+      if (path === "/api/v1/leads/lead-visible-360") return json({ ok: true, lead: target })
       if (path.startsWith("/api/v1/leads/page?")) return json({ ok: true, leads: [target] })
       throw new Error(`Unexpected request: ${path}`)
     })
@@ -58,8 +58,11 @@ describe("Leads", () => {
   it("shows one non-disclosing toast when a deep-linked lead is absent from the actor scope", async () => {
     vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
       const path = String(input)
-      if (path === "/api/v1/leads" || path.startsWith("/api/v1/leads/page?")) {
-        return json({ ok: true, leads: [] })
+      if (path === "/api/v1/leads/foreign-or-deleted") {
+        return json({ ok: false, error: { code: "LEAD_NOT_FOUND" } }, 404)
+      }
+      if (path.startsWith("/api/v1/leads/page?")) {
+        return json(pageResponse([]))
       }
       throw new Error(`Unexpected request: ${path}`)
     })
@@ -78,7 +81,9 @@ describe("Leads", () => {
     const addCustomer = screen.getByRole("button", { name: "添加客户" })
     const importCsv = screen.getByRole("button", { name: "导入 CSV" })
     expect(addCustomer.compareDocumentPosition(importCsv) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.getByRole("heading", { name: "线索池" })).toBeTruthy()
+    expect(screen.getByRole("heading", { name: "线索" })).toBeTruthy()
+    expect(screen.getByRole("tab", { name: /线索广场/ })).toBeTruthy()
+    expect(screen.getByRole("tab", { name: /我的线索/ })).toBeTruthy()
     expect(screen.getByPlaceholderText("搜索公司 / 联系人")).toBeTruthy()
     expect(screen.getByRole("button", { name: "同步真实数据" })).toBeTruthy()
 
@@ -98,10 +103,26 @@ describe("Leads", () => {
     render(<MemoryRouter><Leads /></MemoryRouter>)
 
     await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+    expect(String(fetch.mock.calls[0][0])).toContain("view=square")
     await screen.findByText("Nordwind Automotive GmbH")
     fireEvent.change(screen.getByPlaceholderText("搜索公司 / 联系人"), { target: { value: "Nordwind" } })
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
     expect(String(fetch.mock.calls[1][0])).toContain("q=Nordwind")
+  })
+
+  it("keeps imported leads without email visible and labels the missing address", async () => {
+    vi.stubGlobal("fetch", async () => json(pageResponse([
+      persistedManualLead({
+        id: "lead-email-pending",
+        company: { name: "Email Pending Co", country: "Germany" },
+        contact: { fullName: "Jan Becker", title: "采购经理" },
+      }),
+    ])))
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    expect(await screen.findByText("Email Pending Co")).toBeTruthy()
+    expect(screen.getByText(/暂无邮箱/)).toBeTruthy()
   })
 
   it("reports feedback when mount loading fails", async () => {
@@ -115,6 +136,33 @@ describe("Leads", () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("真实数据线索加载失败", {
       description: "线索服务暂时不可用",
     }))
+  })
+
+  it("rolls a concurrent 409 claim back to the server claim state", async () => {
+    let claimedByOther = false
+    const target = persistedManualLead({
+      id: "lead-claim-race",
+      claimState: "AVAILABLE",
+      company: { name: "Claim Race Buyer", country: "Germany" },
+    })
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      if (path.endsWith("/api/v1/leads/lead-claim-race/claim") && init?.method === "POST") {
+        claimedByOther = true
+        return json({ ok: false, error: { code: "LEAD_ALREADY_CLAIMED" } }, 409)
+      }
+      if (path.startsWith("/api/v1/leads/page?")) {
+        return json(pageResponse([{ ...target, claimState: claimedByOther ? "CLAIMED_BY_OTHER" : "AVAILABLE" }]))
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    vi.stubGlobal("fetch", fetch)
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+    fireEvent.click(await screen.findByRole("button", { name: "认领" }))
+
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith("该线索已被认领"))
+    expect(await screen.findByRole("button", { name: "已被认领" })).toBeTruthy()
   })
 
   it("refreshes the persisted server page after a successful manual save", async () => {
@@ -252,6 +300,6 @@ function pageResponse(
   }
 }
 
-function json(body: unknown): Response {
-  return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } })
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 }
