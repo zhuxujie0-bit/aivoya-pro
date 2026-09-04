@@ -304,13 +304,37 @@ if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 || "$WEB_MIGRATION_REQUIRED" == 1 ]];
   }
 
   if [[ "$WEB_MIGRATION_REQUIRED" == 1 ]]; then
+    WEB_DIRECT_URL_SOURCE=explicit
+    if [[ -z "${WEB_DATABASE_DIRECT_URL+x}" ]]; then
+      WEB_DIRECT_URL_SOURCE=derived-from-canonical
+    fi
+    printf 'deployment webDirectUrlSource=%s stage=%s sha=%s\n' \
+      "$WEB_DIRECT_URL_SOURCE" "$STAGE" "$SHA"
+
+    web_direct_failure() {
+      local message="$1"
+      if [[ "$WEB_DIRECT_URL_SOURCE" == derived-from-canonical ]]; then
+        fail "$message; set WEB_DATABASE_DIRECT_URL explicitly"
+      else
+        fail "$message"
+      fi
+    }
+
+    if [[ "$WEB_DIRECT_URL_SOURCE" == derived-from-canonical ]]; then
+      [[ -n "${DATABASE_DIRECT_URL+x}" && -n "$DATABASE_DIRECT_URL" ]] \
+        || web_direct_failure 'DATABASE_DIRECT_URL is required to derive Web database direct URL'
+      WEB_DATABASE_DIRECT_URL="$DATABASE_DIRECT_URL"
+      export WEB_DATABASE_DIRECT_URL
+    fi
     : "${WEB_DATABASE_DIRECT_URL:?WEB_DATABASE_DIRECT_URL is required}"
-    [[ -f "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs" ]] || fail 'Web runtime diagnostic is unavailable'
-    WEB_RUNTIME_FINGERPRINT="$(run_web_runtime_target)" || fail 'unable to determine running Web database target'
+    [[ -f "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs" ]] \
+      || web_direct_failure 'Web runtime diagnostic is unavailable'
+    WEB_RUNTIME_FINGERPRINT="$(run_web_runtime_target)" \
+      || web_direct_failure 'unable to determine running Web database target'
     WEB_DIRECT_FINGERPRINT="$(target_fingerprint "$WEB_DATABASE_DIRECT_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs")" \
-      || fail 'invalid Web database direct URL'
+      || web_direct_failure 'invalid Web database direct URL'
     [[ "$WEB_RUNTIME_FINGERPRINT" == "$WEB_DIRECT_FINGERPRINT" ]] \
-      || fail 'Web database target mismatch'
+      || web_direct_failure 'Web database target mismatch'
     CANONICAL_REFERENCE_URL="${DATABASE_DIRECT_URL:-${DATABASE_URL:-}}"
     [[ -n "$CANONICAL_REFERENCE_URL" ]] || fail 'canonical database runtime URL is required'
     CANONICAL_FINGERPRINT="$(target_fingerprint "$CANONICAL_REFERENCE_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs")" \

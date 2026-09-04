@@ -504,6 +504,7 @@ test('migration matrix: only Web changes', () => {
   const result = fixture.run()
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /canonicalMigration=0 webMigration=1/u)
+  assert.match(result.stdout, /webDirectUrlSource=explicit/u)
   assert.doesNotMatch(fixture.calls(), /db:deploy:canonical/u)
   assert.match(fixture.calls(), /db:deploy:web|migrate diff/u)
 })
@@ -536,11 +537,44 @@ test('migration matrix: neither database changes', () => {
   assert.doesNotMatch(fixture.calls(), /pg_dump|pg_restore|db:deploy|migrate status|migrate diff/u)
 })
 
-test('Web migration fails closed when its direct URL is missing', () => {
-  const fixture = createFixture({ canonicalMigration: 'same', webMigration: 'changed', webDirectUrl: null })
+test('Web migration derives the canonical direct URL when its target matches the running Web target', () => {
+  const fixture = createFixture({
+    canonicalMigration: 'same',
+    webMigration: 'changed',
+    webDirectUrl: null,
+    canonicalDirectUrl: 'postgresql://canonical-migrator:direct-secret@web-db.example.invalid:5432/aivoya_web',
+  })
+  const result = fixture.run()
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /webDirectUrlSource=derived-from-canonical/u)
+  assert.doesNotMatch(`${result.stdout}${result.stderr}`, /postgresql|direct-secret|web-db\.example\.invalid/u)
+})
+
+test('derived Web direct URL must match the running Web target fingerprint', () => {
+  const fixture = createFixture({
+    canonicalMigration: 'same',
+    webMigration: 'changed',
+    webDirectUrl: null,
+    canonicalDirectUrl: 'postgresql://canonical-migrator:direct-secret@other-db.example.invalid:5432/aivoya_web',
+  })
   const result = fixture.run()
   assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /WEB_DATABASE_DIRECT_URL is required/u)
+  assert.match(result.stdout, /webDirectUrlSource=derived-from-canonical/u)
+  assert.match(result.stderr, /Web database target mismatch; set WEB_DATABASE_DIRECT_URL explicitly/u)
+  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
+})
+
+test('Web migration fails closed when canonical direct URL is also missing', () => {
+  const fixture = createFixture({
+    canonicalMigration: 'same',
+    webMigration: 'changed',
+    canonicalDirectUrl: null,
+    webDirectUrl: null,
+  })
+  const result = fixture.run()
+  assert.notEqual(result.status, 0)
+  assert.match(result.stdout, /webDirectUrlSource=derived-from-canonical/u)
+  assert.match(result.stderr, /DATABASE_DIRECT_URL is required to derive Web database direct URL; set WEB_DATABASE_DIRECT_URL explicitly/u)
   assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
 })
 
@@ -552,7 +586,9 @@ test('Web direct URL must match the running Web target fingerprint', () => {
   })
   const result = fixture.run()
   assert.notEqual(result.status, 0)
+  assert.match(result.stdout, /webDirectUrlSource=explicit/u)
   assert.match(result.stderr, /Web database target mismatch/u)
+  assert.doesNotMatch(result.stderr, /set WEB_DATABASE_DIRECT_URL explicitly/u)
   assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
 })
 
