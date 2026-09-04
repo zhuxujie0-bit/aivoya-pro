@@ -446,3 +446,97 @@ canonical 无新迁移，因此不会复用共享备份，会独立生成一份 
 | T7 生产验收与四处 SHA 对齐 | 待执行 |
 
 累计测试：`test:deploy` 从基线 87 → **125**（净增 38）；web lint 17 errors → 14；G2 零新增回归。
+
+---
+
+# 2026-09-04 收工状态
+
+## T6 生产部署：已完成
+
+生产实际早在下午就上线了，本会话此前多次误判为「失败已回滚」。owner 纠正后经只读诊断核实：
+
+```json
+{"releaseCommit":"000ffe3175ae667514ef79d499dcee513154f29c",
+ "lastAppliedMigration":"20260903210000_lead_square_relations",
+ "pendingMigrationCount":0,"failedMigrationCount":0}
+```
+
+三条 Web 迁移（Unibox 操作、贸易快照、线索广场关系）全部落库。
+GitHub 报 failure 的原因是 owner 的清理逻辑放在成功消息之前且整段静音，
+首次部署要删 27 个积压 release（约 36 GB），SSH 长时间无流量被判断开 → exit 255。
+他会把成功消息移到 prune 之前。
+
+此前怀疑的「切版本后应用启动失败」也被 journal 证伪：服务 09:56:33 已起，
+健康检查失败落在重启的 18 秒窗口内，重试机制按设计工作，无真实故障。
+
+## T7 生产验收：未通过（唯一未完成项）
+
+```text
+/api/v1/leads/page?tab=pool   500  期望 200
+/api/v1/conversations         503  期望 200
+/api/v1/channel-accounts      503  期望 403
+/  /system/  /login           200  ✅
+```
+
+一键复核脚本：`/tmp/aivoya-t7-check.sh`（三项转为 200/200/403 即通过）。
+
+### 根因（已查死，有实测数据）
+
+```sql
+SELECT has_table_privilege('aivoya_migrator','"public"."Conversation"','SELECT');  -- t
+SELECT has_table_privilege('aivoya_app',     '"public"."Conversation"','SELECT');  -- f
+```
+
+| | Web 连接角色 | 三端点 |
+|---|---|---|
+| 本地 | `aivoya_migrator`（`aivoya_owner` 成员，天然有权限） | 200/200/403 |
+| 生产 | **`aivoya_app`**（只能靠显式 GRANT） | 500/503/503 |
+
+owner 执行 `REASSIGN OWNED` 把 47 张 legacy 表属主从 `aivoya_bootstrap` 改为 `aivoya_owner` 后，
+`aivoya_app` 对它们从未有过显式 GRANT，而 `ALTER DEFAULT PRIVILEGES` 只覆盖将来创建的对象。
+
+交叉验证自洽：只读诊断以 `aivoya_app` 身份能读 `_prisma_migrations`
+（属主仍是 migrator，不在被 REASSIGN 的 47 张里），
+基线检查走 `information_schema.tables` 只看存在性、不需要 SELECT 权限——
+所以诊断全绿而端点 503。
+
+### 生产修复（待 owner 执行，本会话无 SSH）
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO aivoya_app, aivoya_worker;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO aivoya_app, aivoya_worker;
+REVOKE ALL ON TABLE public._prisma_migrations FROM aivoya_app, aivoya_worker;
+```
+
+## 本会话今天修完的三个自身缺陷（均已推送，均有主控实跑证据）
+
+| commit | 内容 | 验证 |
+|---|---|---|
+| `96f4e11b` | 迁移状态按 `migration_name` 聚合 + `import.meta.main` 守卫 + 主机名归一化 | 诊断 22/22；`test:deploy` 139/139，本地与复现 CI 两环境一致 |
+| `ad5ec21c` | 已存在对象属主收敛到 `aivoya_owner` | 真实 `postgres:16-alpine` 容器，2/2 |
+| `6d23ea15` | 已存在对象授权给运行时角色 | 真实容器 3/3，含一条直接复刻本次生产故障的断言 |
+
+聚合修复用 owner 的真实场景验证过：旧逻辑复现出生产实测的 `pending=1`，新逻辑归零。
+
+## 待 owner 裁决的一项
+
+本地 Web 用 `aivoya_migrator`、生产用 `aivoya_app`，权限面不一致，
+**这类运行时角色权限故障在本地永远测不出来，只会在生产暴露**（今天即是）。
+是否把本地也改为 `aivoya_app`（仅迁移时临时用 migrator）已在 PR #162 提出，未擅自改动。
+
+## 今日教训（三次归因错误，均由 owner 用生产数据纠正）
+
+1. 判断 mismatch 源于主机名写法不同 —— 生产实测两侧都是 `127.0.0.1`，真因是 main-module 守卫污染 stdout
+2. 判断校验失效源于共享表里 canonical 的记录 —— 真因是同名多行未聚合，`pending` 只统计 expected 条目
+3. 判断部署失败已回滚 —— 生产一直在服务，是 SSH 掉线
+
+共同模式：**在缺数据的地方做推断，并把推断写成结论。** 第四次（权限问题）改为先取实测数据再下结论。
+
+另有一条工程教训：Luna 两次交回「测试未真实执行」，主控实跑后发现 3/3 失败（测试辅助函数 bug）。
+工人报绿或报「未执行」都必须由主控实跑复核。
+
+## 明日演示
+
+本机 `http://127.0.0.1:6970` 可用，六个页面与线索 API 全 200。
+注意演示前 15 分钟不要反复试错密码，否则触发登录人机验证（IP 级，15 分钟窗口自动清零；
+需要时可临时调高 `AUTH_LOGIN_IP_CHALLENGE_FAILURES` 并重启 api）。
