@@ -686,7 +686,48 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
   > 的机器上跑一次该脚本。§4.8 表格①和 `project_context/16` §8.5.1
   > 里「不存在创建租户的手段」的说法按本条更正。
 
-- [ ] **Step 4：验证无有效 SMTP 的降级。** 若用户此时提供有效授权，可附加做发送→收到→IMAP 回流，但该结果不改变主发布结论。
+- [x] **Step 4：验证无有效 SMTP 的降级。** 若用户此时提供有效授权，可附加做发送→收到→IMAP 回流，但该结果不改变主发布结论。
+
+  **2026-09-06 在生产上验完，比预期的样本更好**——不需要构造，线上正好同时有一个好账号和一个坏账号：
+
+  | 账号 | providerId | status | lastError | 今日已发 |
+  |---|---|---|---|---|
+  | `2973896519@qq.com` | custom-smtp | `connected` | `null` | 2 |
+  | `lijianpeng@szyqai.com` | alibaba-mail | `error` | `EMAIL_AUTHENTICATION_FAILED` | — |
+
+  三条确认：
+
+  1. `lastError` 存的是固定安全码 `EMAIL_AUTHENTICATION_FAILED`，不是服务商的原始 535 响应
+     ——§4.5 T4 Step 7 的要求在生产上成立。
+  2. 坏账号没有拖垮好账号：qq 账号当天 09:10 仍在正常发信。T4 Step 8「error 账号不进入
+     发信与同步」是按账号隔离的，不是整条邮件通道熔断。
+  3. **但界面上看不到那个坏账号**——这是本次查出的真缺陷，已由 `fec85d23` 修复。
+     详见下面一条。
+
+  #### 界面只显示第一个邮箱，坏的那个等于不存在
+
+  `IntegrationsSection.tsx` 原本写的是 `setSmtpConnection(result.connections[0] ?? null)`。
+  接口返回两个账号，界面只留第一个。生产上排第一的恰好是能用的那个，于是认证失败的账号
+  在设置页一处都不出现——不是显示成异常，是根本不在。
+
+  值得记下来的是**这条路径早就有测试，而且是绿的**：`IntegrationsSection.test.tsx` 里
+  「errored mailbox 显示认证失败」传的是一个只含坏账号的单元素数组。那正好是「只读第一个」
+  仍然正确的唯一排列。测试测的是同一个函数，但测的不是会出问题的那个形态。
+
+  修复保持一个徽章位：有能用的账号就报「已连接」，明细逐个列出各自状态；只有在一个能用的
+  都没有时，徽章才变成「认证失败，请重新配置」。反过来做（有坏账号就把徽章改成失败）会把
+  可用状态盖掉，是同一个缺陷换个方向。
+
+  #### 顺带记一个入口事实：产品 UI 在 `/system/` 下
+
+  `https://aivoya.szyqai.com/` 是营销站（`website/dist`，由 nginx 直接服务），产品 UI 在
+  `https://aivoya.szyqai.com/system/`。`deploy-prebuilt.sh:482-483` 的健康检查同时打
+  `/system/` 和 `/`，就是这个原因。
+
+  **不知道这件事会把营销站误读成故障。** 我打开 `/settings` 看到的是营销落地页，差点记成
+  「设置页渲染错了」。营销站上的「12,847 累计发现客户 / 7 国目标市场 / 18.6% 综合回复率」
+  和登录页 `Login.tsx` 的同一组数字都是营销文案，**不属于 §4.10 的判据范围**——它们不是
+  某个租户的数据，也不可能是，那时还没有人登录。列在这里以免后续被当成漏项重复排查。
 
 - [ ] **Step 5：验收通过后，将 integration `--ff-only` 快进到 `R` 并推送。** 禁止再造 merge commit。
 
