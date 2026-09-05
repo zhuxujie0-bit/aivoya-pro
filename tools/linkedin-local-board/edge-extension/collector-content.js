@@ -126,8 +126,33 @@
   }
 
   function hasSecurityCheck(document, path) {
-    if (path.includes('/checkpoint/') || path.includes('/challenge/')) return true;
-    return Boolean(document.querySelector('[data-captcha],[data-checkpoint],[data-security-challenge],iframe[src*="captcha"],#captcha-internal,[id*="challenge"][data-challenge]'));
+    if (/(?:^|\/)(?:checkpoint|challenge)(?:\/|$)/iu.test(path)) return true;
+
+    // 正常内容必须使用该页面类型特有的信号；资料页只接受姓名锚点，不用通用文本长度兜底。
+    if (profileIdentityHeading(document)) return false;
+
+    const hasVisibleCaptchaFrame = [...(document?.querySelectorAll?.('iframe[src*="captcha" i]') ?? [])]
+      .some((frame) => {
+        if (frame.matches?.('[hidden], [aria-hidden="true"]') || frame.closest?.('[hidden], [aria-hidden="true"]')) return false;
+        const style = document?.defaultView?.getComputedStyle?.(frame);
+        const inlineStyle = frame.getAttribute?.('style') ?? '';
+        if (style?.display === 'none' || style?.visibility === 'hidden') return false;
+        if (/(?:^|;|\s)(?:display\s*:\s*none|visibility\s*:\s*hidden)(?:;|\s|$)/iu.test(inlineStyle)) return false;
+        const rect = frame.getBoundingClientRect?.() ?? {};
+        const dimension = (cssValue, attribute, rectValue) => {
+          const css = Number.parseFloat(cssValue);
+          if (Number.isFinite(css)) return css;
+          const attr = Number.parseFloat(attribute);
+          if (Number.isFinite(attr)) return attr;
+          return Number(rectValue) || 0;
+        };
+        return dimension(style?.width, frame.getAttribute?.('width'), rect.width) > 0
+          && dimension(style?.height, frame.getAttribute?.('height'), rect.height) > 0;
+      });
+    if (hasVisibleCaptchaFrame) return true;
+    if (document?.querySelector?.('[data-captcha],[data-checkpoint],[data-security-challenge],#captcha-internal,[id*="challenge"][data-challenge]')) return true;
+    const scope = document?.querySelector?.('main') ?? document?.body;
+    return /(?:captcha|verify\s+(?:you'?re|that\s+you\s+are)\s+human|security\s+check|challenge)/iu.test(clean(scope?.textContent)?.slice(0, 5000) ?? '');
   }
 
   function isAuthenticated(document) {

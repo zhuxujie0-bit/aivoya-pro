@@ -2112,6 +2112,83 @@ test('checkpoint 页面所有步骤返回 SECURITY_CHECK 且不点击任何元�
   assert.doesNotMatch(JSON.stringify(opened), /123456|secret challenge/u);
 });
 
+test('安全判定：正常资料页的隐藏 reCAPTCHA 不阻断', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(PROFILE_HTML('Jan 2023 - Present'), { url: 'https://www.linkedin.com/in/ming-sir/' });
+  const iframe = dom.window.document.createElement('iframe');
+  iframe.src = 'https://www.google.com/recaptcha/enterprise/anchor';
+  iframe.setAttribute('width', '256');
+  iframe.setAttribute('height', '60');
+  iframe.style.visibility = 'hidden';
+  dom.window.document.querySelector('main').append(iframe);
+
+  const result = await api.createCollector(fakeEnv(dom).env).exec('DETECT_PAGE', {});
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.pageType, 'PROFILE');
+});
+
+test('安全判定：checkpoint URL 优先于正常资料内容，仍阻断', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(PROFILE_HTML('Jan 2023 - Present'), { url: 'https://www.linkedin.com/checkpoint/challenge/' });
+  const result = await api.createCollector(fakeEnv(dom).env).exec('DETECT_PAGE', {});
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'SECURITY_CHECK');
+});
+
+test('安全判定：无正常资料内容时可见 captcha iframe 阻断，隐藏改可见会翻转结果', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM('<!doctype html><nav class="global-nav"></nav><main></main>', {
+    url: 'https://www.linkedin.com/in/unknown/'
+  });
+  const iframe = dom.window.document.createElement('iframe');
+  iframe.src = 'https://www.google.com/recaptcha/enterprise/anchor';
+  iframe.setAttribute('width', '256');
+  iframe.setAttribute('height', '60');
+  iframe.style.visibility = 'hidden';
+  dom.window.document.body.append(iframe);
+  const collector = api.createCollector(fakeEnv(dom).env);
+
+  const hidden = await collector.exec('DETECT_PAGE', {});
+  assert.equal(hidden.status, 'OK');
+  assert.equal(hidden.data.pageType, 'PROFILE');
+
+  iframe.style.visibility = 'visible';
+  const visible = await collector.exec('DETECT_PAGE', {});
+  assert.equal(visible.status, 'BLOCKED');
+  assert.equal(visible.blockedReason, 'SECURITY_CHECK');
+});
+
+test('安全判定：无正常资料内容且文本含 security check 时阻断', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM('<!doctype html><nav class="global-nav"></nav><main>Security check</main>', {
+    url: 'https://www.linkedin.com/in/unknown/'
+  });
+  const result = await api.createCollector(fakeEnv(dom).env).exec('DETECT_PAGE', {});
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'SECURITY_CHECK');
+});
+
+test('安全判定：正常资料内容含 security check 不能单独触发阻断', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`${PROFILE_HTML('Jan 2023 - Present')}<p>Security check is unrelated profile text.</p>`, {
+    url: 'https://www.linkedin.com/in/ming-sir/'
+  });
+  const result = await api.createCollector(fakeEnv(dom).env).exec('DETECT_PAGE', {});
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.pageType, 'PROFILE');
+});
+
+test('安全判定：资料页验证说明超过 200 字符但没有姓名锚点仍识别 SECURITY_CHECK', async () => {
+  const api = await loadCollectorApi();
+  const explanation = 'We need to verify your identity before continuing. Please complete this security check to keep your account safe. If you have questions, contact support. '.repeat(3);
+  const dom = new JSDOM(`<!doctype html><title>LinkedIn</title>${NAV}<main><p>${explanation}</p></main>`, {
+    url: 'https://www.linkedin.com/in/unknown/'
+  });
+  const result = await api.createCollector(fakeEnv(dom).env).exec('DETECT_PAGE', {});
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'SECURITY_CHECK');
+});
+
 test('未登录页面返回 LOGIN_REQUIRED', async () => {
   const api = await loadCollectorApi();
   const dom = new JSDOM('<!doctype html><main><form><input name="session_key"><input type="password"></form></main>', { url: 'https://www.linkedin.com/login' });

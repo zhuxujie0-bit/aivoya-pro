@@ -361,7 +361,7 @@ test('安全阻断优先于动作：识别 SECURITY_CHECK 与 RATE_LIMITED', asy
   const securityDom = await resultsFixture();
   const captcha = securityDom.window.document.createElement('div');
   captcha.setAttribute('data-captcha', 'true');
-  securityDom.window.document.body.append(captcha);
+  securityDom.window.document.querySelector('main').replaceChildren(captcha);
   const security = await api.createExecutor(fakeEnv(securityDom).env).exec('SEARCH_SELECT_PEOPLE');
   assert.equal(security.blockedReason, 'SECURITY_CHECK');
 
@@ -369,6 +369,121 @@ test('安全阻断优先于动作：识别 SECURITY_CHECK 与 RATE_LIMITED', asy
   limitDom.window.document.querySelector('main').append('You\'ve reached the commercial use limit');
   const limited = await api.createExecutor(fakeEnv(limitDom).env).exec('SEARCH_SELECT_PEOPLE');
   assert.equal(limited.blockedReason, 'RATE_LIMITED');
+});
+
+test('安全判定：正常搜索结果页的隐藏 reCAPTCHA 不阻断', async () => {
+  const api = await loadSearchApi();
+  const dom = await resultsFixture();
+  const iframe = dom.window.document.createElement('iframe');
+  iframe.src = 'https://www.google.com/recaptcha/enterprise/anchor';
+  iframe.setAttribute('width', '256');
+  iframe.setAttribute('height', '60');
+  iframe.style.visibility = 'hidden';
+  dom.window.document.querySelector('main').append(iframe);
+
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  assert.equal(result.status, 'OK');
+  assert.equal(result.blockedReason, null);
+});
+
+test('安全判定：checkpoint URL 优先于正常搜索内容，仍阻断', async () => {
+  const api = await loadSearchApi();
+  const dom = await resultsFixture();
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  assert.equal(result.status, 'OK');
+
+  const checkpointDom = new JSDOM(dom.serialize(), { url: 'https://www.linkedin.com/checkpoint/challenge/' });
+  const checkpoint = await api.createExecutor(fakeEnv(checkpointDom).env).exec('SEARCH_SELECT_PEOPLE');
+  assert.equal(checkpoint.status, 'BLOCKED');
+  assert.equal(checkpoint.blockedReason, 'SECURITY_CHECK');
+});
+
+test('安全判定：无正常内容时可见 captcha iframe 阻断，隐藏改可见会翻转结果', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM('<!doctype html><nav class="global-nav"></nav><main></main>', {
+    url: 'https://www.linkedin.com/search/results/all/?keywords=buyer'
+  });
+  const iframe = dom.window.document.createElement('iframe');
+  iframe.src = 'https://www.google.com/recaptcha/enterprise/anchor';
+  iframe.setAttribute('width', '256');
+  iframe.setAttribute('height', '60');
+  iframe.style.visibility = 'hidden';
+  dom.window.document.body.append(iframe);
+  const executor = api.createExecutor(fakeEnv(dom).env);
+
+  const hidden = await executor.exec('SEARCH_SELECT_PEOPLE');
+  assert.equal(hidden.status, 'BLOCKED');
+  assert.equal(hidden.blockedReason, 'PEOPLE_FILTER_NOT_FOUND');
+
+  iframe.style.visibility = 'visible';
+  const visible = await executor.exec('SEARCH_SELECT_PEOPLE');
+  assert.equal(visible.status, 'BLOCKED');
+  assert.equal(visible.blockedReason, 'SECURITY_CHECK');
+});
+
+test('安全判定：无正常内容且文本含 security check 时阻断', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM('<!doctype html><nav class="global-nav"></nav><main>Security check</main>', {
+    url: 'https://www.linkedin.com/search/results/all/?keywords=buyer'
+  });
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'SECURITY_CHECK');
+});
+
+test('安全判定：正常结果卡 headline 含 Security Challenge 不能单独触发阻断', async () => {
+  const api = await loadSearchApi();
+  const dom = await resultsFixture();
+  dom.window.document.querySelector('.subline').textContent = 'Security Challenge specialist';
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  assert.equal(result.status, 'OK');
+  assert.equal(result.blockedReason, null);
+});
+
+test('安全判定：光秃秃的验证页仍识别 SECURITY_CHECK', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM('<!doctype html><main><h1>Security check</h1></main>', {
+    url: 'https://www.linkedin.com/search/results/all/?keywords=buyer'
+  });
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  assert.equal(result.blockedReason, 'SECURITY_CHECK');
+});
+
+test('安全判定：验证页带一个页脚 li 仍识别 SECURITY_CHECK', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM('<!doctype html><main><h1>Security check</h1><ul><li>Help</li></ul></main>', {
+    url: 'https://www.linkedin.com/search/results/all/?keywords=buyer'
+  });
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  assert.equal(result.blockedReason, 'SECURITY_CHECK');
+});
+
+test('安全判定：验证页带帮助和法律链接列表仍识别 SECURITY_CHECK', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM('<!doctype html><main><h1>Let us know it is really you</h1><p>Please complete this security check to continue</p><ul><li><a href="/help/">Help Center</a></li><li><a href="/legal/">Legal</a></li></ul></main>', {
+    url: 'https://www.linkedin.com/search/results/all/?keywords=buyer'
+  });
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  assert.equal(result.blockedReason, 'SECURITY_CHECK');
+});
+
+test('安全判定：恰好一个 /in/ 链接的验证页仍识别 SECURITY_CHECK', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM('<!doctype html><main><h1>Security check</h1><ul><li><a href="/in/footer-profile/">Footer profile</a></li></ul></main>', {
+    url: 'https://www.linkedin.com/search/results/all/?keywords=buyer'
+  });
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  assert.equal(result.blockedReason, 'SECURITY_CHECK');
+});
+
+test('安全判定：恰好两个 /in/ 链接的正常搜索页放行', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM('<!doctype html><nav class="global-nav"></nav><main><section data-testid="filter-bar"><div role="radio" aria-label="Filter by People">People</div></section><a href="/in/alice/">Alice</a><a href="/in/bob/">Bob</a></main>', {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=buyer'
+  });
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  assert.equal(result.status, 'OK');
+  assert.equal(result.blockedReason, null);
 });
 
 test('SEARCH_SELECT_PEOPLE：缺少 People 返回 PEOPLE_FILTER_NOT_FOUND', async () => {
