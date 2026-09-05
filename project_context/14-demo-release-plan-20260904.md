@@ -51,6 +51,66 @@
 1. 部署链只自动处理 `packages/database/prisma/migrations`，没有识别、备份或迁移 `apps/web/prisma/migrations`。
 2. SMTP/IMAP 认证失败不会可靠地把账号状态持久化为错误，设置页可能仅因存在账号记录而显示“已连接”。
 
+### 1.1.1 2026-09-05 更新：T6 已完成，T7 被运行时权限阻断
+
+T6 已完成：`R = 000ffe31` 于 2026-09-04 部署成功，三条 Web migration 已应用，`pending=0/failed=0`。
+
+T7 未通过。**根因是运行时角色对 Web legacy 表没有表级权限**，生产实测报错：
+
+```
+Invalid `prisma.userLeadRelation.findMany()` invocation
+Database error. Code: `42501`  Message: `permission denied for table ...`
+```
+
+`42501` = PostgreSQL `insufficient_privilege`，是表级 GRANT 缺失，**不是 RLS**
+（RLS 拒绝表现为返回空行或 `violates row-level security policy`）。
+
+成因链条：
+
+```
+a0b01974 feat(database): enforce tenant rls with runtime roles
+  └─ 引入 RLS + 最小权限角色 aivoya_app / aivoya_worker，设计对象是 canonical 库
+生产现实：Web legacy 与 canonical 共用数据库 aivoya（见 project_context/16 §1.3）
+  └─ UserLeadRelation 等表定义在 apps/web/prisma/schema.prisma，由 Web migrator 创建
+     不在那套授权的覆盖范围内 → aivoya_app 读 canonical 表可以，读 Web 表 42501
+```
+
+RLS 迁移全部位于 `packages/database/prisma/migrations`；Web legacy **没有 RLS**。
+
+**本地永远无法复现**：本地 Web 连 `aivoya_migrator`（它是建表者，天然拥有全部权限），
+生产连 `aivoya_app`。任何在本地跑通的运行时权限验证，对生产都没有证明力。
+
+#### 一个必须记住的验收陷阱
+
+首次尝试验收时，用**不带 cookie 的 curl** 测三个业务端点，得到生产 500/503/503、
+本地 200/200/403，据此判定“生产坏了、坏在权限”。这个判据是错的：
+
+```
+生产 NODE_ENV=production → createAuthenticatedActorResolver
+   无 cookie → throw "AUTH_REQUIRED" → 被 catch{} 吞掉 → 500 / 503
+本地 非 production      → createDevelopmentActorResolver → 无条件返回假 actor → 200
+```
+
+生产匿名 500/503 是**正常行为**。`apps/web/vite.config.ts` 与
+`apps/web/src/server/search-leads-runtime.ts` 都用 `catch {}` 把任意异常转成固定文案，
+**响应文案与状态码都不携带根因**，不能作为诊断依据。
+
+两个结论同时成立，不要用其中一个否定另一个：匿名验收判据是错的；权限缺失也是真的。
+后者最终由**登录态下的 42501** 确证，不是由端点状态码确证。
+
+#### 附带查清的事
+
+`/health/ready` 全绿不能反证数据库可用：
+
+```
+postgresql 探针 → SELECT 1                                    ← 不碰任何表
+migration  探针 → SELECT ... FROM app_private.schema_version  ← 不是 public schema
+```
+
+它绕开了全部业务表，这正是权限缺失能穿过 H0–H7 八道门禁的原因。
+
+处置：新增 T8（§4.9）。T7 由 T8 解除阻断；H2 废止并由 H8 取代。
+
 ### 1.2 预期结果
 
 设 integration 候选为 `C`，合入 main 产生的 merge commit 为 `R`。本阶段完成时必须同时成立：
@@ -90,12 +150,13 @@
 |---|---|---|
 | H0 基线冻结 | fresh fetch 后记录完整 SHA、merge-base；候选 worktree 干净 | main/integration 变化则废弃旧候选并重算 |
 | H1 Web DB 身份 | 从运行中 Web MainPID 的进程环境取目标指纹，并用只读 SQL 核验 Web 表与 migration 状态 | 无法确认即停止发布，不猜测 |
-| H2 双库合同 | Web runtime 与 Web migrator 是同一 host/port/database；与 canonical database 不同 | 修正配置合同后重验 |
+| ~~H2 双库合同~~ | ~~Web runtime 与 Web migrator 是同一 host/port/database；与 canonical database 不同~~ | **2026-09-05 废止**：后半条前提在生产不成立（Web 与 canonical 共库，见 §1.1.1）。围绕它建的指纹比对、shared-database 检测与表级 migration 审计已随 `000ffe31` 与 T8 移除。不得据此重新阻断发布 |
 | H3 备份与演练 | 两库备份均可 `pg_restore --list`；Web 三迁移在隔离 PG16 恢复副本成功 | 不进入候选门禁 |
 | H4 候选门禁 | deploy tests、typecheck、build、聚焦回归和无新增 baseline failure | 任何修改产生新候选并重跑相关梯度 |
 | H5 发布授权 | PR head=`C`；main 未漂移；确认 merge commit 会触发生产部署 | main 漂移则回到 T0 |
 | H6 生产验收 | exact SHA、两库、服务、租户隔离和核心演示链通过 | 依停止条件选择应用回滚或暂停写入 |
 | H7 四处对齐 | main/integration/localhost/production 全为 `R` | 未对齐不得宣布完成 |
+| **H8 运行时角色能力** | **登录态下**读写业务表不报 `42501`：线索池、内容资产、Unibox 正常加载。匿名请求不作判据（见 §1.1.1） | 执行 T8 的 `grant-runtime` 修复后重验；“在用受限角色”“health/ready 全绿”均不构成通过 |
 
 ## 2. 文件结构与接口地图
 
@@ -168,6 +229,7 @@ flowchart TD
   T4["T4 SMTP/IMAP 安全降级"]
   T5["T5 单一候选与测试梯度"]
   T6["T6 合入 main 并自动部署 R"]
+  T8["T8 运行时权限修复<br/>与失效门禁纠偏"]
   T7["T7 生产验收与四处对齐"]
 
   T0 --> T1
@@ -176,8 +238,10 @@ flowchart TD
   T1 --> T3
   T3 --> T5
   T4 --> T5
-  T5 --> T6 --> T7
+  T5 --> T6 --> T8 --> T7
 ```
+
+T8 编号取自发现顺序（T7 验收才暴露），执行顺序在 T7 之前。T7 **blocked by** T8。
 
 ### 3.2 波次、Agent 与文件所有权
 
@@ -500,6 +564,51 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
 - [ ] **Step 7：分别核对 GitHub main、GitHub integration、production marker、localhost HEAD 都等于 `R`。**
 
 - [ ] **Step 8：记录满足项、未满足项和回退状态，再结束当前 goal stage。**
+
+### 4.9 T8：运行时权限修复与失效门禁纠偏
+
+> 2026-09-05 追加。不是新需求，是 T7 验收暴露的缺陷加上 T3 引入的失效门禁。
+> 两者必须一起处理：只删门禁生产仍报 42501，只补权限则下次部署仍卡在门禁上。
+
+**Files:**
+- Modify: `scripts/deploy-prebuilt.sh`、`scripts/deploy-production.sh`（新增 `STAGE=grant-runtime`）及其 `.test.mjs`
+- Modify: `package.json`、`scripts/deploy-workflow.test.mjs`、`docs/operations/production-database-migrations.md`
+- Delete: `scripts/diagnose-web-runtime.mjs`、`scripts/diagnose-web-runtime.test.mjs`
+
+**Produces:** 运行时角色对 public schema 全量可读写；解除 T7 阻断；H8 可判定。
+
+**Owner 边界（2026-09-05）：** 我们加的门禁删掉；原本就有但卡住的修好；全部我方执行，
+不等待外部协作。**不引入任何新门禁**——不加指纹、不加状态审计、不加“不匹配就 fail”的检查。
+
+**为什么是 GRANT 而不是删掉整套角色体系：** canonical 的 RLS 是真实的租户隔离，
+删除会造成跨租户泄露，属于“原本就该有”。真正该解除的是它对运行时角色的表级限制——
+补齐 GRANT 后最小权限层名存实亡，等价于取消。另一条路是把生产 Web 改为用 migrator 连接
+（与本地一致），但那需要改 `/opt/aivoya/shared/.env`，不在我方控制范围。
+
+- [x] **Step 1：确认根因。** 端点状态码与文案均被 `catch {}` 吞掉，不可作为判据。
+  最终由登录态下 `prisma.userLeadRelation.findMany()` 报 `42501` 确证。
+- [x] **Step 2：核实 `bootstrap-runtime-roles.sql` 不在部署路径上。**
+  全仓 grep 确认它只被 `db:bootstrap-roles` 调用，而后者只挂在 `infra:up`（本地 docker compose）。
+  生产角色为手工创建，从未执行过该 SQL。故 2026-09-04 对该文件的两次修改
+  （`ad5ec21c`、`6d23ea15`）对生产是死代码，已作废。
+- [x] **Step 3：删除孤儿门禁。** commit `9e03c6fa`。
+- [x] **Step 4：新增 `STAGE=grant-runtime`。** commit `96cdabd9`。关键设计：
+  1. **独立于迁移 if 块**——`source "$ENV_FILE"` 与 `DATABASE_NAME` 已提升到块外，
+     无待应用迁移时仍会执行。照抄原结构会得到一个测试全绿、生产从不运行的步骤。
+  2. 幂等纯修复：不比对、不因权限已正确或角色不存在而 `fail`。
+  3. 凭据复用 `pg_dump` 模式：生产 `sudo -u postgres -- psql`，`TEST_MODE=1` 走连接串。
+  4. 角色从 env 解析（`DATABASE_URL`/`WEB_DATABASE_URL`/`WORKER_DATABASE_URL`），
+     按 `^[A-Za-z0-9_]+$` 校验，缺失则跳过；SQL 内用 `format('%I')` 引用。
+  5. `REVOKE _prisma_migrations` 排在 `GRANT ALL TABLES` 之后；
+     `ALTER DEFAULT PRIVILEGES FOR ROLE <migrator>` 覆盖未来新建表，防止复发。
+- [x] **Step 5：测试。** `test:deploy` 110/110（合并前后各跑一次，主控亲自执行）。
+- [x] **Step 6：推 main 触发部署。** `6e26a1b4`，run `33957196920`。
+  回退点：tag `rollback/before-grant-runtime-20260905` → `000ffe31`；
+  分支 `backup/pre-simplify-20260905` → `3619509f`。
+- [ ] **Step 7：验收。** 登录态下确认线索池、内容资产、Unibox 不再报 42501。
+  **三端点匿名检查不是判据**（§1.1.1）。
+  通过是 T7 的必要不充分条件，仍须走完 §6.2 十条演示价值链。
+- [ ] **Step 8：把角色差异写入长期计划。** `project_context/16` §1.3.1。
 
 ## 5. 测试梯度
 

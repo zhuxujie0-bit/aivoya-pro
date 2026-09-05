@@ -443,7 +443,14 @@ git diff --check
 
 **Produces:** canonical/Web 新 migration 可安全部署的证明。
 
-- [ ] **Step 1：验证两个 runtime/migrator target 指纹与角色。**
+- [ ] **Step 1：验证运行时角色的实际能力，而不是指纹与身份。**
+  ⚠️ 2026-09-05 修正：原文「验证两个 runtime/migrator target 指纹与角色」建立在阶段一 H2
+  「Web database 与 canonical 不同」之上，该前提**在生产不成立**（两者共库），H2 已废止。
+  且“验证角色”若只确认在用哪个角色，无法发现权限为空——这正是阶段一 T8 处理的故障形态
+  （`42501 permission denied for table`）。
+  本步骤改为：确认 `HostedMailbox` 相关新表对运行时角色（生产为 `aivoya_app`）**实际可读写**，
+  且 `ALTER DEFAULT PRIVILEGES` 对新建表生效。
+  依据见 `project_context/14` §1.1.1 与 §4.9 T8、`project_context/16` §1.3.1。
 - [ ] **Step 2：在隔离 PG16 分别应用 HostedMailbox canonical migration 和 managed projection Web migration。**
 - [ ] **Step 3：验证两库备份、status、schema diff、failure injection 和旧 release forward compatibility。**
 - [ ] **Step 4：若阶段一合同仍完整，记录 PASS 且不改文件；若发现缺口，停止 M4 并做独立 deploy PR。**
