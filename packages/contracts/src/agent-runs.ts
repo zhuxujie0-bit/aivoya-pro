@@ -31,12 +31,22 @@ export const agentRunKindSummarySchema = z.object({
   running: countSchema,
   succeededLast24Hours: countSchema,
   failedLast24Hours: countSchema,
+  todayExecutionCount: countSchema,
+  todaySuccessRate: z.number().min(0).max(1).nullable(),
+  todayAverageDurationMs: z.number().nonnegative().nullable(),
+}).strict()
+
+export const agentRunTodaySummarySchema = z.object({
+  executionCount: countSchema,
+  successRate: z.number().min(0).max(1).nullable(),
+  averageDurationMs: z.number().nonnegative().nullable(),
 }).strict()
 
 export const agentRunSummaryResponseSchema = z.object({
   statusCounts: agentRunStatusCountsSchema,
   completedLast24Hours: countSchema,
   lastUpdatedAt: dateTimeSchema.nullable(),
+  today: agentRunTodaySummarySchema,
   byKind: z.array(agentRunKindSummarySchema),
 }).strict()
 export type AgentRunSummaryResponse = z.infer<typeof agentRunSummaryResponseSchema>

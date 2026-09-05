@@ -34,7 +34,16 @@ describe('toKindSummaryMap', () => {
 
     expect(map.zhibi).toEqual({ kind: 'zhibi', running: 2, succeededLast24Hours: 5, failedLast24Hours: 1 })
     // xiwei 在 byKind 中没有记录 —— 必须补零，而不是留空/编造。
-    expect(map.xiwei).toEqual({ running: 0, succeededLast24Hours: 0, failedLast24Hours: 0 })
+    // 今日执行数补 0（确实一次没跑），但成功率与平均耗时补 null：
+    // 零次执行算不出成功率，补 0 会被读成「今天全失败」。
+    expect(map.xiwei).toEqual({
+      running: 0,
+      succeededLast24Hours: 0,
+      failedLast24Hours: 0,
+      todayExecutionCount: 0,
+      todaySuccessRate: null,
+      todayAverageDurationMs: null,
+    })
     for (const agent of AGENTS) {
       expect(map[agent.key]).toBeTruthy()
     }

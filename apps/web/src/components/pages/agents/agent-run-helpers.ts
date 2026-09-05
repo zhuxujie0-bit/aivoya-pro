@@ -17,6 +17,20 @@ const EMPTY_KIND_SUMMARY: Omit<AgentKindSummary, 'kind'> = {
   running: 0,
   succeededLast24Hours: 0,
   failedLast24Hours: 0,
+  todayExecutionCount: 0,
+  todaySuccessRate: null,
+  todayAverageDurationMs: null,
+}
+
+export function formatAgentSuccessRate(rate: number | null | undefined): string {
+  return typeof rate === 'number' && Number.isFinite(rate) ? `${Math.round(rate * 100)}%` : '—'
+}
+
+export function formatAgentDuration(durationMs: number | null | undefined): string {
+  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs)) return '—'
+  if (durationMs < 1_000) return `${Math.round(durationMs)}ms`
+  if (durationMs < 60_000) return `${(durationMs / 1_000).toFixed(1)}s`
+  return `${(durationMs / 60_000).toFixed(1)}分钟`
 }
 
 /**

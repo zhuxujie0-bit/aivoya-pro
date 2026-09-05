@@ -12,6 +12,7 @@ type SummaryRow = Readonly<{
   statusCounts: unknown
   completedLast24Hours: bigint | number
   lastUpdatedAt: Date | string | null
+  today: unknown
   byKind: unknown
 }>
 
@@ -34,6 +35,7 @@ export class AgentRunReadStore {
       statusCounts: row.statusCounts,
       completedLast24Hours: numericCount(row.completedLast24Hours),
       lastUpdatedAt: row.lastUpdatedAt === null ? null : instant(row.lastUpdatedAt),
+      today: row.today,
       byKind: row.byKind,
     })
   }

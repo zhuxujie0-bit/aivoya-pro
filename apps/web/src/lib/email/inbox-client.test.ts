@@ -22,7 +22,10 @@ describe("Unibox email client", () => {
     const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
       ok: true,
       conversations: [],
-      counts: { all_valid: 0, customer_buyer: 0, qualified_prospect: 0, uncertain: 0 },
+      counts: {
+        all_valid: 0, customer_buyer: 0, qualified_prospect: 0, uncertain: 0,
+        unreadCount: 0, averageFirstResponseMinutes: null,
+      },
     }), { status: 200 }))
 
     await listLiveConversations({

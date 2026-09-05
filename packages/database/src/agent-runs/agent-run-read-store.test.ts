@@ -12,7 +12,11 @@ describe('AgentRunReadStore', () => {
       },
       completedLast24Hours: 2n,
       lastUpdatedAt: now,
-      byKind: [{ kind: 'xiwei', running: 1, succeededLast24Hours: 2, failedLast24Hours: 3 }],
+      today: { executionCount: 3, successRate: 0.5, averageDurationMs: 1200 },
+      byKind: [{
+        kind: 'xiwei', running: 1, succeededLast24Hours: 2, failedLast24Hours: 3,
+        todayExecutionCount: 3, todaySuccessRate: 0.5, todayAverageDurationMs: 1200,
+      }],
     }])
     const store = new AgentRunReadStore()
 
@@ -23,7 +27,11 @@ describe('AgentRunReadStore', () => {
         },
         completedLast24Hours: 2,
         lastUpdatedAt: now.toISOString(),
-        byKind: [{ kind: 'xiwei', running: 1, succeededLast24Hours: 2, failedLast24Hours: 3 }],
+        today: { executionCount: 3, successRate: 0.5, averageDurationMs: 1200 },
+        byKind: [{
+          kind: 'xiwei', running: 1, succeededLast24Hours: 2, failedLast24Hours: 3,
+          todayExecutionCount: 3, todaySuccessRate: 0.5, todayAverageDurationMs: 1200,
+        }],
       })
   })
 
@@ -50,5 +58,29 @@ describe('AgentRunReadStore', () => {
       updatedAt: now.toISOString(),
       summary: 'Safe failure.',
     }])
+  })
+
+  it('keeps an empty tenant summary as zero execution count with nullable rate and duration', async () => {
+    const queryRaw = vi.fn().mockResolvedValue([{
+      statusCounts: {
+        RUNNING: 0, SUCCEEDED: 0, FAILED: 0, CANCELLED: 0, BLOCKED: 0, ABORTED: 0,
+      },
+      completedLast24Hours: 0n,
+      lastUpdatedAt: null,
+      today: { executionCount: 0, successRate: null, averageDurationMs: null },
+      byKind: [],
+    }])
+    const store = new AgentRunReadStore()
+
+    await expect(store.summary({ $queryRaw: queryRaw } as never, '33333333-3333-4333-8333-333333333333'))
+      .resolves.toEqual({
+        statusCounts: {
+          RUNNING: 0, SUCCEEDED: 0, FAILED: 0, CANCELLED: 0, BLOCKED: 0, ABORTED: 0,
+        },
+        completedLast24Hours: 0,
+        lastUpdatedAt: null,
+        today: { executionCount: 0, successRate: null, averageDurationMs: null },
+        byKind: [],
+      })
   })
 })

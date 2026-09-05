@@ -154,7 +154,8 @@ export default function Agents() {
 
       <div className="flex flex-col gap-4">
         <StatusBar
-          runningCount={agentRuns.summary?.statusCounts.RUNNING ?? 0}
+          runningCount={agentRuns.error ? null : agentRuns.summary?.statusCounts.RUNNING ?? null}
+          today={agentRuns.error ? null : agentRuns.summary?.today ?? null}
           pendingCount={pendingCount}
           onGoReview={scrollToReview}
         />
@@ -170,8 +171,8 @@ export default function Agents() {
         <AgentGrid
           onSelect={setDrawerAgent}
           takeover={takeover}
-          byKind={agentRuns.summary?.byKind ?? []}
-          recent={agentRuns.recent}
+          byKind={agentRuns.error ? [] : agentRuns.summary?.byKind ?? []}
+          recent={agentRuns.error ? [] : agentRuns.recent}
         />
 
         <motion.div
@@ -210,9 +211,9 @@ export default function Agents() {
         onClose={() => setDrawerAgent(null)}
         takeover={takeover}
         onTakeover={setAgentTakeover}
-        byKind={agentRuns.summary?.byKind ?? []}
-        recent={agentRuns.recent}
-        hasSummary={agentRuns.summary !== null}
+        byKind={agentRuns.error ? [] : agentRuns.summary?.byKind ?? []}
+        recent={agentRuns.error ? [] : agentRuns.recent}
+        hasSummary={!agentRuns.error && agentRuns.summary !== null}
       />
       <Toaster position="top-right" duration={4000} />
     </div>

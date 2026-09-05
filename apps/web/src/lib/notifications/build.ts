@@ -51,7 +51,7 @@ export function buildNotifications(input: BuildNotificationsInput): BuildNotific
 
 function buildInquiryItems(conversations: LiveConversationDto[]): { items: NotificationItem[]; unreadCount: number } {
   const unread = conversations.filter((c) => (c.unread ?? 0) > 0)
-  const unreadCount = unread.length
+  const unreadCount = unread.reduce((total, conversation) => total + (conversation.unread ?? 0), 0)
   const items = [...unread]
     .sort((a, b) => timeOf(b.lastMessageAt) - timeOf(a.lastMessageAt))
     .slice(0, PER_SOURCE.inquiry)

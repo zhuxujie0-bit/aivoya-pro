@@ -21,7 +21,11 @@ describe('agent run read contracts', () => {
       },
       completedLast24Hours: 3,
       lastUpdatedAt: now,
-      byKind: [{ kind: 'xiwei', running: 1, succeededLast24Hours: 2, failedLast24Hours: 0 }],
+      today: { executionCount: 3, successRate: 0.75, averageDurationMs: 1200 },
+      byKind: [{
+        kind: 'xiwei', running: 1, succeededLast24Hours: 2, failedLast24Hours: 0,
+        todayExecutionCount: 3, todaySuccessRate: 0.75, todayAverageDurationMs: 1200,
+      }],
     }
 
     expect(agentRunSummaryResponseSchema.parse(summary)).toEqual(summary)

@@ -15,6 +15,7 @@ describe('AgentRunReadsService', () => {
       },
       completedLast24Hours: 0,
       lastUpdatedAt: null,
+      today: { executionCount: 0, successRate: null, averageDurationMs: null },
       byKind: [],
     }
     const store = {

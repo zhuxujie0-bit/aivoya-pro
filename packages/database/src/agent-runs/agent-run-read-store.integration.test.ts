@@ -30,12 +30,12 @@ describe('AgentRunReadStore restricted functions', () => {
       } })
     )))).map(({ id }) => id)
 
-    const startedAt = new Date(Date.now() - 60 * 60 * 1_000)
+    const startedAt = new Date(Date.now() - 5 * 60 * 1_000)
     await admin.agentRun.createMany({ data: [
       run(tenantA, 'xiwei', 'RUNNING', startedAt),
-      run(tenantA, 'xiwei', 'SUCCEEDED', new Date(Date.now() - 2 * 60 * 60 * 1_000)),
-      run(tenantA, 'guanlan', 'FAILED', new Date(Date.now() - 3 * 60 * 60 * 1_000), 'Safe failure.'),
-      run(tenantB, 'fupan', 'RUNNING', new Date(Date.now() - 30 * 60 * 1_000)),
+      run(tenantA, 'xiwei', 'SUCCEEDED', new Date(Date.now() - 10 * 60 * 1_000)),
+      run(tenantA, 'guanlan', 'FAILED', new Date(Date.now() - 15 * 60 * 1_000), 'Safe failure.'),
+      run(tenantB, 'fupan', 'RUNNING', new Date(Date.now() - 20 * 60 * 1_000)),
     ] })
   })
 
@@ -52,9 +52,16 @@ describe('AgentRunReadStore restricted functions', () => {
         RUNNING: 1, SUCCEEDED: 1, FAILED: 1, CANCELLED: 0, BLOCKED: 0, ABORTED: 0,
       },
       completedLast24Hours: 1,
+      today: expect.objectContaining({ executionCount: 3, successRate: 0.5, averageDurationMs: 0 }),
       byKind: [
-        { kind: 'guanlan', running: 0, succeededLast24Hours: 0, failedLast24Hours: 1 },
-        { kind: 'xiwei', running: 1, succeededLast24Hours: 1, failedLast24Hours: 0 },
+        {
+          kind: 'guanlan', running: 0, succeededLast24Hours: 0, failedLast24Hours: 1,
+          todayExecutionCount: 1, todaySuccessRate: 0, todayAverageDurationMs: 0,
+        },
+        {
+          kind: 'xiwei', running: 1, succeededLast24Hours: 1, failedLast24Hours: 0,
+          todayExecutionCount: 2, todaySuccessRate: 1, todayAverageDurationMs: 0,
+        },
       ],
     })
     expect(result.recent).toHaveLength(3)
@@ -92,6 +99,7 @@ describe('AgentRunReadStore restricted functions', () => {
       },
       completedLast24Hours: 0,
       lastUpdatedAt: null,
+      today: { executionCount: 0, successRate: null, averageDurationMs: null },
       byKind: [],
     })
     expect(result.recent).toEqual([])

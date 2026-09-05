@@ -28,6 +28,10 @@ export interface LiveConversationCounts {
   customer_buyer: number
   qualified_prospect: number
   uncertain: number
+  /** 所有当前可见会话中的未读入站消息数。 */
+  unreadCount: number
+  /** 首条入站消息到其后首条出站消息的会话平均分钟数；无完整配对时为 null。 */
+  averageFirstResponseMinutes: number | null
 }
 
 export const FILTERED_EMAIL_CATEGORIES = [
@@ -236,7 +240,10 @@ export async function handleInboundEmailApiRequest(
       const [conversations, counts] = await Promise.all([
         context.listConversations(context.actor, category),
         context.countConversations?.(context.actor)
-          ?? Promise.resolve({ all_valid: 0, customer_buyer: 0, qualified_prospect: 0, uncertain: 0 }),
+          ?? Promise.resolve({
+            all_valid: 0, customer_buyer: 0, qualified_prospect: 0, uncertain: 0,
+            unreadCount: 0, averageFirstResponseMinutes: null,
+          }),
       ])
       return json({
         ok: true,

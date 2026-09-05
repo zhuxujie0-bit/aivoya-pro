@@ -13,7 +13,7 @@ import {
 import { CHANNEL_MAP, type ChannelKey } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
-  customerOf, TODAY_PENDING,
+  customerOf,
   type ChatMessage, type Conversation, type Intent,
 } from '@/components/pages/inbox/inbox-data'
 import { ConversationList } from '@/components/pages/inbox/ConversationList'
@@ -24,6 +24,7 @@ import { sendConversationReply } from '@/lib/email/client'
 import {
   generateConversationDraft,
   listLiveConversations,
+  type LiveConversationCountsDto,
   setConversationState,
   translateConversationMessage,
   type ConversationUserStateDto,
@@ -44,6 +45,12 @@ function nowTime(): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+function formatMinutes(value: number): string {
+  if (!Number.isFinite(value)) return '—'
+  if (value < 1) return '<1'
+  return value % 1 === 0 ? String(value) : value.toFixed(1)
+}
+
 function replySubject(subject: string): string {
   return /^\s*re\s*:/i.test(subject) ? subject : `Re: ${subject}`
 }
@@ -51,6 +58,8 @@ function replySubject(subject: string): string {
 export default function Inbox() {
   const navigate = useNavigate()
   const [conversations, setConversations] = useState<Conversation[]>([])
+  const [conversationCounts, setConversationCounts] = useState<LiveConversationCountsDto | null>(null)
+  const [conversationCountsError, setConversationCountsError] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [intent, setIntent] = useState<Intent | 'all'>('all')
@@ -72,8 +81,14 @@ export default function Inbox() {
 
   const refreshConversations = useCallback(async () => {
     const result = await listLiveConversations()
-    if (!result.ok || !result.conversations) return
+    if (!result.ok || !result.conversations) {
+      setConversationCounts(null)
+      setConversationCountsError(true)
+      return
+    }
     const live = result.conversations.map(mapLiveConversation)
+    setConversationCounts(result.counts ?? null)
+    setConversationCountsError(!result.counts)
     setConversations(live)
     setThreads(Object.fromEntries(live.map((conversation) => [conversation.conversationId, [...conversation.messages]])))
     setSelectedId((current) => preserveSelectedConversation(
@@ -360,9 +375,17 @@ export default function Inbox() {
       <div className="flex h-14 shrink-0 items-center gap-3 border-b border-sand-200 bg-white px-4">
         <h3 className="shrink-0 text-h3 text-sand-900">统一回复</h3>
         <p className="hidden truncate text-caption text-sand-500 lg:block">
-          今日待回 <span className="font-mono font-semibold text-amber-600">{TODAY_PENDING}</span>
-          {' '}· 平均首响 <span className="font-mono font-semibold text-sand-800">12</span> 分钟
-          <span className="text-sand-400">（行业平均 4 小时+）</span>
+          今日待回 <span className="font-mono font-semibold text-amber-600">
+            {conversationCountsError || !conversationCounts ? '—' : conversationCounts.unreadCount}
+          </span>
+          {' '}· 平均首响 <span className="font-mono font-semibold text-sand-800">
+            {conversationCountsError || !conversationCounts || conversationCounts.averageFirstResponseMinutes === null
+              ? '—'
+              : formatMinutes(conversationCounts.averageFirstResponseMinutes)}
+          </span>{conversationCounts?.averageFirstResponseMinutes !== null && !conversationCountsError && conversationCounts
+            ? ' 分钟'
+            : ''}
+          <span className="text-sand-400">{conversationCountsError ? '（数据暂不可用）' : ''}</span>
         </p>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {/* 渠道筛选图标组 */}
@@ -460,6 +483,7 @@ export default function Inbox() {
             intent={intent}
             onIntentChange={setIntent}
             readIds={readIds}
+            totalUnreadCount={conversationCountsError || !conversationCounts ? null : conversationCounts.unreadCount}
           />
         </motion.div>
 

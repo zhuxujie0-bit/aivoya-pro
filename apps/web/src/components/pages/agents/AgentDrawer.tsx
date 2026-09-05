@@ -8,7 +8,7 @@ import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { AGENT_PROFILES } from './data'
 import type { AgentKindSummary, AgentRecentRunItem } from './agent-run-helpers'
-import { RUN_STATUS_LABEL } from './agent-run-helpers'
+import { formatAgentDuration, formatAgentSuccessRate, RUN_STATUS_LABEL } from './agent-run-helpers'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -63,7 +63,7 @@ export function AgentDrawer({ agent, onClose, takeover, onTakeover, byKind, rece
                       {status === 'running' ? '运行中' : status === 'idle' ? '空闲' : '—'}
                     </span>
                     <span className="font-mono text-caption text-sand-500">
-                      今日 — · 成功率 — · 均耗时 —
+                      今日 {summary?.todayExecutionCount ?? '—'} · 成功率 {formatAgentSuccessRate(summary?.todaySuccessRate)} · 均耗时 {formatAgentDuration(summary?.todayAverageDurationMs)}
                     </span>
                   </div>
                 </div>
@@ -128,12 +128,18 @@ export function AgentDrawer({ agent, onClose, takeover, onTakeover, byKind, rece
                 transition={{ duration: 0.35, delay: 0.14, ease: EASE }}
               >
                 <div className="grid grid-cols-3 gap-2">
-                  {['今日任务', '成功率', '平均耗时'].map((label) => (
-                    <div key={label} className="rounded-lg border border-sand-200 bg-white p-3 text-center shadow-card">
-                      <p className="font-display text-data-md text-sand-900">—</p>
-                      <p className="mt-0.5 text-caption text-sand-500">{label}</p>
-                    </div>
-                  ))}
+                  <div className="rounded-lg border border-sand-200 bg-white p-3 text-center shadow-card">
+                    <p className="font-display text-data-md text-sand-900">{summary?.todayExecutionCount ?? '—'}</p>
+                    <p className="mt-0.5 text-caption text-sand-500">今日任务</p>
+                  </div>
+                  <div className="rounded-lg border border-sand-200 bg-white p-3 text-center shadow-card">
+                    <p className="font-display text-data-md text-sand-900">{formatAgentSuccessRate(summary?.todaySuccessRate)}</p>
+                    <p className="mt-0.5 text-caption text-sand-500">成功率</p>
+                  </div>
+                  <div className="rounded-lg border border-sand-200 bg-white p-3 text-center shadow-card">
+                    <p className="font-display text-data-md text-sand-900">{formatAgentDuration(summary?.todayAverageDurationMs)}</p>
+                    <p className="mt-0.5 text-caption text-sand-500">平均耗时</p>
+                  </div>
                 </div>
               </motion.section>
 

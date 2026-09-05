@@ -12,6 +12,8 @@ export interface NotificationsState {
   loading: boolean
   items: NotificationItem[]
   unreadCount: number
+  /** Unibox 全量未读消息数；请求失败或响应缺少 counts 时为 null。 */
+  inboxUnreadCount: number | null
   /** 待人工审核的活动数（= 草稿活动，与触达活动页「待审核」同源）。 */
   pendingReviewCount: number
   /** 三源是否全部失败（用于展示轻错误提示）。 */
@@ -23,6 +25,7 @@ export function useNotifications(): NotificationsState {
     loading: true,
     items: [],
     unreadCount: 0,
+    inboxUnreadCount: null,
     pendingReviewCount: 0,
     error: false,
   })
@@ -33,8 +36,8 @@ export function useNotifications(): NotificationsState {
     void (async () => {
       const [conversations, campaigns, leads] = await Promise.all([
         listLiveConversations({ category: "all_valid" }).then(
-          (r) => (r.ok ? { data: r.conversations, ok: true } : { data: [], ok: false }),
-          () => ({ data: [], ok: false }),
+          (r) => (r.ok ? { data: r.conversations ?? [], counts: r.counts, ok: true } : { data: [], counts: undefined, ok: false }),
+          () => ({ data: [], counts: undefined, ok: false }),
         ),
         listCampaigns().then(
           (r) => (r.ok ? { data: r.campaigns, ok: true } : { data: [], ok: false }),
@@ -53,9 +56,13 @@ export function useNotifications(): NotificationsState {
         leads: leads.data,
       })
       const allFailed = !conversations.ok && !campaigns.ok && !leads.ok
+      const inboxUnreadCount = conversations.ok && conversations.counts
+        ? conversations.counts.unreadCount
+        : null
+      const resolvedUnreadCount = inboxUnreadCount ?? unreadCount
       // 待审核 = 草稿状态的活动数；接口已按 actor 归属隔离,成员只统计自己的。
       const pendingReviewCount = campaigns.data.filter((campaign) => campaign.status === "draft").length
-      setState({ loading: false, items, unreadCount, pendingReviewCount, error: allFailed })
+      setState({ loading: false, items, unreadCount: resolvedUnreadCount, inboxUnreadCount, pendingReviewCount, error: allFailed })
     })()
     return () => {
       mountedRef.current = false

@@ -1,13 +1,9 @@
 /**
  * 统一回复页面私有数据（inbox.md §1-§3）。
- * 会话围绕 src/data/mock.ts §10 八家目标客户构建；
- * 今日待回总数 23 与侧边栏徽章口径一致（本列表展示其中 8 个会话，未读 6 条）。
+ * 保留会话展示所需的类型与文案元数据；实际 Unibox 页面消费服务端会话接口。
  */
 import { CUSTOMERS, type ChannelKey, type Customer } from '@/data/mock'
 import type { EvidenceItem, TrioScores } from '@/components/shared'
-
-/** 今日待回（= 侧边栏统一回复徽章 23） */
-export const TODAY_PENDING = 23
 
 export type Intent = '询盘' | '要资料' | '约会议' | '砍价' | '一般沟通' | '投诉'
 
@@ -502,9 +498,6 @@ export const CONVERSATIONS: readonly Conversation[] = [
     dealProbability: 9,
   },
 ]
-
-/** 列表未读合计（本页展示部分；全量待回 TODAY_PENDING=23） */
-export const LIST_UNREAD = CONVERSATIONS.reduce((sum, c) => sum + c.unread, 0)
 
 /** 「关系」语气追加的收尾句（按客户语言） */
 export const WARM_CLOSE: Record<string, string> = {

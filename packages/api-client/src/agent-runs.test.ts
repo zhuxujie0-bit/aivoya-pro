@@ -13,7 +13,11 @@ describe('AgentRunsClient', () => {
       },
       completedLast24Hours: 2,
       lastUpdatedAt: now,
-      byKind: [{ kind: 'xiwei', running: 1, succeededLast24Hours: 2, failedLast24Hours: 0 }],
+      today: { executionCount: 2, successRate: 1, averageDurationMs: 800 },
+      byKind: [{
+        kind: 'xiwei', running: 1, succeededLast24Hours: 2, failedLast24Hours: 0,
+        todayExecutionCount: 2, todaySuccessRate: 1, todayAverageDurationMs: 800,
+      }],
     }, {
       items: [{
         id: '11111111-1111-4111-8111-111111111111',

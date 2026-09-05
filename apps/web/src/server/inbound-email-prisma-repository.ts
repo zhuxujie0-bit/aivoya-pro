@@ -73,6 +73,8 @@ export interface LiveConversationCounts {
   customer_buyer: number
   qualified_prospect: number
   uncertain: number
+  unreadCount: number
+  averageFirstResponseMinutes: number | null
 }
 
 export interface ReclassifiedConversationRecord {
@@ -1442,12 +1444,84 @@ export function createPrismaInboundEmailRepository(
         customer_buyer: 0,
         qualified_prospect: 0,
         uncertain: 0,
+        unreadCount: 0,
+        averageFirstResponseMinutes: null,
       }
       for (const row of rows) {
         const category = visibleSalesCategory(row.salesCategory)
         if (!category) continue
         counts[category] = row._count._all
         counts.all_valid += row._count._all
+      }
+
+      const visibleConversations = await client.conversation.findMany({
+        where: {
+          tenantId,
+          OR: [
+            {
+              channel: "email",
+              AND: [
+                { OR: [
+                  { salesCategory: { in: ["customer_buyer", "qualified_prospect", "uncertain"] } },
+                  { salesCategory: null },
+                ] },
+                scopeWhere,
+              ],
+            },
+            {
+              channel: { in: ["linkedin", "whatsapp"] },
+              ...nonEmailConversationWhere(actor),
+            },
+          ],
+        },
+        select: { id: true },
+      })
+      const conversationIds = visibleConversations.map((conversation) => conversation.id)
+      if (conversationIds.length === 0) return counts
+
+      const messages = await client.message.findMany({
+        where: {
+          tenantId,
+          conversationId: { in: conversationIds },
+          direction: { in: ["incoming", "outgoing"] },
+        },
+        orderBy: [{ conversationId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+        select: {
+          conversationId: true,
+          direction: true,
+          readAt: true,
+          createdAt: true,
+          receivedAt: true,
+          sentAt: true,
+        },
+      })
+      counts.unreadCount = messages.filter(
+        (message) => message.direction === "incoming" && message.readAt === null,
+      ).length
+
+      const responseMinutes: number[] = []
+      let currentConversationId: string | null = null
+      let firstIncomingAt: number | null = null
+      let hasResponseForConversation = false
+      for (const message of messages) {
+        if (message.conversationId !== currentConversationId) {
+          currentConversationId = message.conversationId
+          firstIncomingAt = null
+          hasResponseForConversation = false
+        }
+        const timestamp = (message.direction === "incoming" ? message.receivedAt : message.sentAt)?.getTime()
+          ?? message.createdAt.getTime()
+        if (message.direction === "incoming" && firstIncomingAt === null && !hasResponseForConversation) {
+          firstIncomingAt = timestamp
+        } else if (message.direction === "outgoing" && firstIncomingAt !== null && timestamp >= firstIncomingAt) {
+          responseMinutes.push((timestamp - firstIncomingAt) / 60_000)
+          firstIncomingAt = null
+          hasResponseForConversation = true
+        }
+      }
+      if (responseMinutes.length > 0) {
+        const average = responseMinutes.reduce((sum, value) => sum + value, 0) / responseMinutes.length
+        counts.averageFirstResponseMinutes = Math.round(average * 10) / 10
       }
       return counts
     },
@@ -1797,16 +1871,7 @@ async function listNonEmailConversations(
   legacyActor?: RequestActor,
 ): Promise<LiveConversationRecord[]> {
   const tenantId = typeof actor === "string" ? actor : actor.tenantId
-  const actorFilter = typeof actor === "string" || actor.role === "admin"
-    ? {}
-    : {
-        OR: [
-          { ownerUserId: actor.userId },
-          ...(legacyActor?.tenantId === actor.tenantId && legacyActor.userId === actor.userId
-            ? [{ ownerUserId: null }]
-            : []),
-        ],
-      }
+  const actorFilter = nonEmailConversationWhere(actor, legacyActor)
   const rows = await client.conversation.findMany({
     where: { tenantId, channel: { in: ["linkedin", "whatsapp"] }, ...actorFilter },
     orderBy: { lastMessageAt: "desc" },
@@ -1912,6 +1977,21 @@ async function listNonEmailConversations(
     })
   }
   return result
+}
+
+function nonEmailConversationWhere(
+  actor: RequestActor | string,
+  legacyActor?: RequestActor,
+): Prisma.ConversationWhereInput {
+  if (typeof actor === "string" || actor.role === "admin") return {}
+  return {
+    OR: [
+      { ownerUserId: actor.userId },
+      ...(legacyActor?.tenantId === actor.tenantId && legacyActor.userId === actor.userId
+        ? [{ ownerUserId: null }]
+        : []),
+    ],
+  }
 }
 
 async function findInboundConversation(

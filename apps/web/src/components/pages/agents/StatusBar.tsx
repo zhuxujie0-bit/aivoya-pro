@@ -2,6 +2,7 @@ import { motion } from 'framer-motion'
 import { ArrowRight, Bot, CircleCheck, ShieldCheck, Timer } from 'lucide-react'
 import { AGENTS } from '@/data/mock'
 import { cn } from '@/lib/utils'
+import { formatAgentDuration, formatAgentSuccessRate } from './agent-run-helpers'
 
 /** 8 类预设 Agent 的总数（design.md §2.4，固定值，不随后端数据变化）。 */
 const TOTAL_AGENT_KINDS = AGENTS.length
@@ -10,14 +11,20 @@ const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
 interface StatusBarProps {
   /** 运行中 Agent 数（来自 /agent-runs/summary.statusCounts.RUNNING，30s 轮询；无数据时为 0）。 */
-  runningCount: number
+  runningCount: number | null
+  today: {
+    executionCount: number
+    successRate: number | null
+    averageDurationMs: number | null
+  } | null
   pendingCount: number
   onGoReview: () => void
 }
 
 /** 全局状态条（agents.md §Section 0：4 格横排，stagger 60ms + count-up） */
-export function StatusBar({ runningCount, pendingCount, onGoReview }: StatusBarProps) {
+export function StatusBar({ runningCount, today, pendingCount, onGoReview }: StatusBarProps) {
   const allIdle = runningCount === 0
+  const unavailable = runningCount === null
   const cells = [
     {
       key: 'agents',
@@ -26,32 +33,32 @@ export function StatusBar({ runningCount, pendingCount, onGoReview }: StatusBarP
       value: (
         <span className="flex items-center gap-2">
           <span className="relative flex h-2.5 w-2.5">
-            {!allIdle && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-75" />}
-            <span className={cn('relative inline-flex h-2.5 w-2.5 rounded-full', allIdle ? 'bg-sand-300' : 'bg-success')} />
+            {!allIdle && !unavailable && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-75" />}
+            <span className={cn('relative inline-flex h-2.5 w-2.5 rounded-full', allIdle || unavailable ? 'bg-sand-300' : 'bg-success')} />
           </span>
           <span className="font-display text-data-md text-sand-900">
-            {runningCount}/{TOTAL_AGENT_KINDS}
+            {unavailable ? '—' : `${runningCount}/${TOTAL_AGENT_KINDS}`}
           </span>
         </span>
       ),
-      note: allIdle ? '当前无运行中任务' : `${TOTAL_AGENT_KINDS - runningCount} 个空闲`,
-      noteClass: allIdle ? 'text-sand-500' : 'text-success',
+      note: unavailable ? '数据暂不可用' : allIdle ? '当前无运行中任务' : `${TOTAL_AGENT_KINDS - runningCount} 个空闲`,
+      noteClass: unavailable ? 'text-danger' : allIdle ? 'text-sand-500' : 'text-success',
     },
     {
       key: 'tasks',
       icon: Timer,
       label: '今日任务',
-      value: <span className="font-display text-data-md text-sand-900">—</span>,
-      note: '接口未提供今日口径',
-      noteClass: 'text-sand-500',
+      value: <span className="font-display text-data-md text-sand-900">{today ? today.executionCount : '—'}</span>,
+      note: today ? `平均耗时 ${formatAgentDuration(today.averageDurationMs)}` : '数据暂不可用',
+      noteClass: today ? 'text-sand-500' : 'text-danger',
     },
     {
       key: 'rate',
       icon: CircleCheck,
       label: '任务成功率',
-      value: <span className="font-display text-data-md text-sand-900">—</span>,
-      note: '接口未提供成功率与平均耗时',
-      noteClass: 'text-sand-500',
+      value: <span className="font-display text-data-md text-sand-900">{formatAgentSuccessRate(today?.successRate)}</span>,
+      note: today ? `平均耗时 ${formatAgentDuration(today.averageDurationMs)}` : '数据暂不可用',
+      noteClass: today ? 'text-sand-500' : 'text-danger',
     },
     {
       key: 'review',

@@ -23,6 +23,8 @@ export interface LiveConversationCountsDto {
   customer_buyer: number
   qualified_prospect: number
   uncertain: number
+  unreadCount: number
+  averageFirstResponseMinutes: number | null
 }
 
 export interface LiveConversationDto {

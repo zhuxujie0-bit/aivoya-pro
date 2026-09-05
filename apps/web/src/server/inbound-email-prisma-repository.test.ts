@@ -1231,6 +1231,32 @@ describe.skip("Prisma inbound email repository (retired SQLite fixture)", () => 
         receivedAt: new Date("2026-07-30T01:00:00.000Z"),
       },
     })
+    await prisma.message.create({
+      data: {
+        id: "message-live-prospect-reply",
+        tenantId: "tenant-live-categories",
+        conversationId: "conversation-live-prospect",
+        channelAccountId: "account-live-categories",
+        direction: "outgoing",
+        toHandle: "prospect@example.com",
+        originalText: "We can quote this volume.",
+        createdAt: new Date("2026-07-30T01:12:00.000Z"),
+        sentAt: new Date("2026-07-30T01:12:00.000Z"),
+      },
+    })
+    await prisma.message.create({
+      data: {
+        id: "message-live-other-tenant",
+        tenantId: "tenant-live-other",
+        conversationId: "conversation-live-other",
+        channelAccountId: "account-live-other",
+        direction: "incoming",
+        fromHandle: "other@example.com",
+        originalText: "Other tenant message.",
+        createdAt: new Date("2026-07-30T01:00:00.000Z"),
+        receivedAt: new Date("2026-07-30T01:00:00.000Z"),
+      },
+    })
     const repository = createPrismaInboundEmailRepository(prisma)
 
     const prospects = await repository.listLiveConversations(
@@ -1258,6 +1284,21 @@ describe.skip("Prisma inbound email repository (retired SQLite fixture)", () => 
       customer_buyer: 1,
       qualified_prospect: 1,
       uncertain: 1,
+      unreadCount: 1,
+      averageFirstResponseMinutes: 12,
+    })
+  })
+
+  it("returns zero and an empty first-response state for a tenant without conversations", async () => {
+    const repository = createPrismaInboundEmailRepository(prisma)
+
+    await expect(repository.countLiveConversations("tenant-without-unibox-data")).resolves.toEqual({
+      all_valid: 0,
+      customer_buyer: 0,
+      qualified_prospect: 0,
+      uncertain: 0,
+      unreadCount: 0,
+      averageFirstResponseMinutes: null,
     })
   })
 
