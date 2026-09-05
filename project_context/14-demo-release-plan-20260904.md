@@ -739,8 +739,13 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
 
 #### 丙类：库里没有对应的表
 
-- [ ] **Step 10：漏斗「成交」一级。** 现有两套 schema 中**没有 Deal/Order 或等价成交记录**。
-  二选一：建最小成交表并 seed 测试数据；或从漏斗去掉该级。**需铭哥拍板。**
+- [ ] **Step 10：漏斗「成交」一级——建最小成交表。**
+  现有两套 schema 中**没有 Deal/Order 或等价成交记录**。
+  **铭哥 2026-09-05 决定：建最小成交表并写测试数据**（不是去掉该级）。
+  建表落在哪套库需先定：漏斗前六级来自 Web 库的 `Lead`/`Conversation`/`SendJob` 等，
+  成交表跟着放 Web 库可以一次聚合完成；放 canonical 则要跨库拼装。
+  **倾向 Web 库**，但迁移前把理由写进 §2.3 接口地图。
+  seed 的测试数据要能被 §4.10 Step 13 的「改库值看 UI 变」验证。
 - [ ] **Step 11：Analytics 页各分析模块。**
   `Analytics.tsx:134-219` 的 CompareFunnel、StageInsights、ChannelCompare、AttributionFlow、
   ValuePointRank、MarketHeat、AbTestBoard，以及 `TrendChart.tsx:38-62`（90 天伪随机趋势，
@@ -767,13 +772,16 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
 `RecentInquiries.tsx`——这些已经满足新判据。
 `data/worldDots.ts`（地图点阵坐标）、各页 Skeleton 与空状态插图属装饰，不涉及。
 
-**待铭哥决定：**
+**已决（2026-09-05）：**
 
 1. **登录页统计**（`Login.tsx:101-108,360-379`）：「累计发现客户 12,847」「7 国」
    「综合回复率 18.6%」出现在**公开未登录页**，且循环播放 Agent 事件。
-   这是**产品级营销数字**还是**平台实时数据**？前者不适用租户库口径，后者须接真实聚合。
-   **产品定位问题，不由实现方判定。**
-2. **成交一级**（Step 10）：建表 seed，还是去掉该级。
+   **铭哥决定：现阶段保持现状，不在 T9 内改。** 但必须开一个**长期挂着、不关闭**的
+   issue 记录它，**改的时机未定**。
+   → **已开：https://github.com/hackcrr/aivoya-pro/issues/163**
+   **不要关闭它**，也不要因为它长期开着就去"清理"。
+   **这是本阶段唯一被明确豁免 H9 的地方**，不要据此认为 H9 可以打折。
+2. **成交一级**：建最小成交表并写测试数据，见 Step 10。
 
 ### 4.11 T10：智能体启动链路
 
