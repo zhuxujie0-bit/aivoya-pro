@@ -221,6 +221,8 @@ EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE
 EMAIL_ACCOUNT_NOT_CONNECTED
 ```
 
+T9 成交漏斗数据使用 Web 库的最小 `Deal` 表（`apps/web/prisma/migrations/`）。漏斗前六级已经从 Web 库的 `Lead`、`VerificationResult`、`SendJob`、`InteractionEvent`、`Conversation`、`Message` 聚合，成交记录放在同一套库可在一个租户条件下完成最后一级查询，避免 canonical/Web 跨库拼装和不一致；该表只保存支撑成交计数所需的租户、线索、状态和成交时间字段，不扩展为完整 CRM 订单模型。
+
 ## 3. 任务图与调度
 
 ### 3.1 依赖图
@@ -596,7 +598,7 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
   |---|---|---|
   | 登录 | **已验（同租户）** | 2026-09-06 双账号对照通过，见 Step 2b。**跨租户对照仍未做**，见 Step 3 |
   | 产品资料 | **已验** | 2026-09-06 PDF 实测解析成功：486 条内容 / 60 图 / 图片文字 58，标「已读取完整」。此前卡 25% 的问题未再现 |
-  | 内容资产 | **未验** | 预览、下载、手册无空白页均未走 |
+  | 内容资产 | **已验** | 2026-09-06 对生产上已有的 4 份资产（2 海报 2 手册）逐份核对，见 Step 2c。**没有重新生成，未产生任何 provider 费用** |
   | 搜索 | **已验** | 2026-09-05 「印度钢铁」命中 997 家并标「已在我的线索」；「德国汽车轮毂」自动入池 |
   | CSV/裸域 | **未验** | **且已知会 FAIL**：危险 scheme 未被拒绝，`normalizeUrl()` 会给非 HTTP(S) 值补 `https://` |
   | 线索广场 | **已验** | 2026-09-06 完整冲突链走通：认领 → 对方 `CLAIMED_BY_OTHER` → 对方认领 409 → release 复原。见 Step 2b |
@@ -649,6 +651,29 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
   其它值直接 400；而 `/api/v1/leads` 是不分页的旧端点，会忽略全部查询参数、
   按 admin/sales 角色返回全量或仅自己的。**参数被忽略时接口不报错，
   只是安静地回答了另一个问题。**
+
+- [x] **Step 2c：内容资产的预览、下载与手册页面（2026-09-06）。**
+
+  **方法：不重新生成。** 生产上已有 4 份资产（2 份海报 PNG、2 份手册 PDF），
+  直接核对它们即可满足判据。重新生成一次约 7 次 provider 调用，没有必要花这个钱。
+
+  校验在浏览器页面上下文里做（带管理员会话），下载签名 URL 后**用实际字节**核对：
+
+  | 项 | 结果 |
+  |---|---|
+  | 下载链接 | 4/4 返回 200 签名 URL，10 分钟有效期 |
+  | MIME | 记录值 = 响应头 = 文件魔数（`image/png` / `%PDF-1.4`），4/4 一致 |
+  | 字节数 | 与库中 `size` 完全一致，4/4 |
+  | SHA-256 | **对下载到的真实字节重算**，与库中 `sha256` 一致，4/4 |
+  | 手册空白页 | 两份手册各 3 页，**逐页**检查文字与图片：最少的一页也有 69 个字符 + 1 张图。**无空白页** |
+
+  **附带确认了一件更要紧的事：** 两份手册与两张海报的 `generationTruth` 都是
+  `PROVIDER_GENERATED`，**不是 mock 产物**。这与 §4.11 Step 4 记录的
+  「生产 worker 被强制要求真 provider、拿不到就抛错」互相印证——
+  演示时展示的内容资产是真生成的。
+
+  手册由 `Skia/PDF` 输出、A4。这条不影响判据，记下来是因为它决定了
+  后续要不要换渲染器时该去哪里找。
 
 - [ ] **Step 3：执行跨租户对照。**
   任一越权读取/写入立即停止，不得以“演示数据”豁免。
@@ -772,24 +797,24 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
 
 #### 甲类：端点已存在，接上即可
 
-- [ ] **Step 1：设置页账单额度。**
+- [x] **Step 1：设置页账单额度。**
   `settings/BillingSection.tsx:41-70,114-117`、`settings/data.ts:136-141`。
   `/api/v1/me` 已返回 entitlement 的 `limit/used/reserved`，底层是 canonical
   `QuotaBucket`/`UsageLedger`/`TenantSubscription`。改为消费它。
   **建议第一个做**——纯前端改动、后端零风险，用它先验证「UI ↔ canonical 库」这条线。
-- [ ] **Step 2：Agents 页顶部固定「今日已执行 1,284 次任务」。**
+- [x] **Step 2：Agents 页顶部固定「今日已执行 1,284 次任务」。**
   `apps/web/src/pages/Agents.tsx:127-130`。与同屏「0 Agent 运行中」直接矛盾。
   agent-runs 摘要端点已存在，改为消费它；今日计数字段若缺，归入 Step 6。
-- [ ] **Step 3：Agent 抽屉的静态运行数据。**
+- [x] **Step 3：Agent 抽屉的静态运行数据。**
   `components/pages/agents/AgentDrawer.tsx:44-60,118-170`、`agents/data.ts:23-81,173-236`。
   卡片走真实 API（`AgentGrid.tsx:20-29`），点开切换到静态 `AGENT_RUNTIME`/`INITIAL_LOGS`
   且显示「运行中」。**真→假的切换比全假更危险**，前一屏刚建立的可信度会被推翻。
   近期任务列表接 `/api/v1/agent-runs`；今日成功率/耗时归入 Step 6。
-- [ ] **Step 4：仪表盘 `LIVE` 动态流。**
+- [x] **Step 4：仪表盘 `LIVE` 动态流。**
   `Dashboard.tsx:327-346`、`dashboard/AgentLiveFeed.tsx:36-78`、`data/mock.ts:282-290`。
   每 4 秒从固定文案池循环插入。改为消费近期 agent-runs；无记录显示空状态，
   **不保留 `LIVE` 标识除非数据确实来自轮询**。
-- [ ] **Step 5：设置页三个渠道默认「已连接」。**
+- [x] **Step 5：设置页三个渠道默认「已连接」。**
   `settings/data.ts:40-80`、`settings/IntegrationsSection.tsx:120-139`。
   Apollo、Google、海关 `connected: true` 来自 mock。**后果最重的一条**——
   客户会据此认为已开通。现阶段无真实状态源，先改为反映真实状态（未连接）；
@@ -797,27 +822,27 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
 
 #### 乙类：底层有数据，缺聚合端点
 
-- [ ] **Step 6：Agent 今日计数、成功率、平均耗时。**
+- [x] **Step 6：Agent 今日计数、成功率、平均耗时。**
   底层 `agent_runs` 有数据，`app_private.agent_run_summary()` 只给运行中数量。
   扩展摘要或新增 read endpoint，供 Step 2/3 与 `agents/StatusBar.tsx:51-74` 使用。
-- [ ] **Step 7：Unibox 未读数与首响。**
+- [x] **Step 7：Unibox 未读数与首响。**
   `layout/AppLayout.tsx:42,61`（固定 `23`）、`Inbox.tsx:360-365`、
   `inbox/ConversationList.tsx:109-111`（「平均首响 12 分钟」）。
   会话主体已走 `/api/v1/conversations`（真实），头部静态——**同屏自相矛盾**。
   `Conversation`、`Message.readAt`、消息时间戳都在库里，扩展 counts 即可。
-- [ ] **Step 8：仪表盘漏斗前六级、渠道构成、世界地图。**
+- [x] **Step 8：仪表盘漏斗前六级、渠道构成、世界地图。**
   `Dashboard.tsx:280-324`、`GrowthFunnel.tsx:15-24`、`ChannelDonut.tsx:16-25`、
   `shared/WorldMapPanel.tsx:46-150`、`data/mock.ts:139-147,210-230`。
   可由 Web 库的 `Lead`、`VerificationResult`、`InteractionEvent`、`Conversation`、
   `Message`、`SendJob` 以及 campaign channel 聚合得到。地图按 Lead/Company 国家字段聚合。
   **「成交」一级除外**，见丙类 Step 10。
-- [ ] **Step 9：品牌资料的真实读写。**
+- [x] **Step 9：品牌资料的真实读写。**
   `Settings.tsx:29`、`settings/BrandSection.tsx:12-43`。固定「宁波精成」，
   保存只触发 700ms Toast 不写库——**假成功提示违反 §7.2「UI 不得伪装成功」**。
   canonical 已有 `BrandProfile` 关系，补读写端点。
   **假成功提示要在本 Step 第一步就移除**，不等端点做完。
 
-- [ ] **Step 9b：账单页剩余字段——套餐名、合约到期日、客户经理。**
+- [x] **Step 9b：账单页剩余字段——套餐名、合约到期日、客户经理。**
 
   2026-09-05 铭哥问「破折号是库里没这个字段，还是字段是空的」。**逐个核实后的结论：**
 
@@ -842,7 +867,7 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
 
 #### 丙类：库里没有对应的表
 
-- [ ] **Step 10：漏斗「成交」一级——建最小成交表。**
+- [x] **Step 10：漏斗「成交」一级——建最小成交表。**
   现有两套 schema 中**没有 Deal/Order 或等价成交记录**。
   **铭哥 2026-09-05 决定：建最小成交表并写测试数据**（不是去掉该级）。
   建表落在哪套库需先定：漏斗前六级来自 Web 库的 `Lead`/`Conversation`/`SendJob` 等，
@@ -869,10 +894,57 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
   确认显示空状态或 `0`/`—`，**不出现任何固定历史指标**。
 
 **保留不动（真实降级路径，改了等于制造回归）：**
-`Dashboard.tsx:176-244`（线索池、发送、回复率走真实 API，**仅在请求失败时**回退并标「示例」）、
 `CampaignPerformance.tsx:40-187`（无数据显示「数据接入中」，不伪造数值）、
 `Campaigns.tsx`、`Leads.tsx`、`Search.tsx`、`Content.tsx`、`Inbox.tsx` 主体、
 `RecentInquiries.tsx`——这些已经满足新判据。
+
+#### 2026-09-06 修订：失败态不再回退示例数据
+
+原本这份清单把 `Dashboard.tsx:176-244` 也列为「保留不动」，理由是它只在**请求失败时**
+回退到示例数字并打「示例」角标，属于真实降级路径。**这一条现在推翻了**，三张原本会
+回退的卡（线索池客户、触达发送总量、综合回复率）改为失败显示 `—`。
+
+推翻的理由不是判据变严，是同一晚在别处已经按相反方式做完了：T10 把顶栏改成
+「请求失败显示 `— Agent 运行中`，不再降级为 0」，T9 乙类把 Unibox 头部和 footer 也
+改成失败显示 `—`。留着仪表盘这一处继续回退，等于同一个产品里对同一件事有两种答案，
+而两种都写在验收清单上时，下一个人无从判断哪个是现行的。
+
+另一层理由是角标在演示现场不够用。角标小、数字大，客户先看到的是一个像真的数
+——这正是 §7.2「UI 不得伪装成功」要防的。`—` 没有这个问题：它读不出任何业务含义。
+
+**这是收窄不是扩张**：删掉一条回退分支，代码更少，不新增门禁。
+
+#### 2026-09-06：本轮两个新增 schema 对象与 T8 陷阱的核对
+
+本轮加了两处 additive 的 schema 改动：
+
+| 迁移 | 库 | 内容 |
+|---|---|---|
+| `20260906010000_agent_run_today_metrics` | canonical | 重建 `app_private.agent_run_summary(uuid)`，加今日指标返回列 |
+| `20260906011000_add_tenant_account_manager` | canonical | `tenants` 加两个可空列 |
+| `20260906010000_dashboard_deals` | Web | 新建 `Deal` 表 |
+
+两个 canonical 迁移原本都叫 `20260906010000`。目录名相同的时间戳靠字典序决定先后，
+两者互不依赖所以结果正确，但**「正确」是巧合而不是设计**——下一个人加第三个同戳迁移时
+不会有任何东西提醒他。已把 `add_tenant_account_manager` 改名为 `20260906011000`。
+
+新建的 `Deal` 表落在 Web 库，正是 T8 出事的形态：新表建好了，但运行时角色没有权限，
+线上以 `42501 permission denied` 收场。**这次核对过，不会重演**，依据：
+
+- `scripts/deploy-prebuilt.sh:230-241` 的 `DATABASE_NAME` 取自 `DATABASE_DIRECT_URL`
+- `scripts/deploy-prebuilt.sh:289` 的 Web 迁移 `run_database_command web "$DATABASE_DIRECT_URL"`
+  用的是**同一个连接串**——即 canonical 与 Web 两套 Prisma schema 落在同一个物理库
+- `scripts/deploy-prebuilt.sh:293-360` 的 `STAGE=grant-runtime` 排在两次迁移**之后**，
+  对 `DATABASE_URL`/`WEB_DATABASE_URL`/`WORKER_DATABASE_URL` 三个运行时角色逐个授权
+
+也就是说「Web 库」和「canonical 库」是同一个 database 里的两套 schema 管理方式，不是两个
+database。脚本自己的注释写得很直接：`deploy-prebuilt.sh:267`「Web 与 canonical 用的是
+同一个库，dump 一次就够」。这一点值得写下来：名字长得像两个库，T8 当时就是照着名字推断的。
+
+**连带作废一条本文件里的旧要求。** §4.4 T3 Step 6 写的是「Web direct 目标必须等于 T1
+runtime 指纹，**并与 canonical 指纹不同**」。那是双库方案下的校验，实施时收敛成了单库，
+这条已经不成立。留着不改的话，下一个照它写校验的人会得到一个永远失败的断言——
+而失败信息会指向「配置错了」，不会指向「要求错了」。
 `data/worldDots.ts`（地图点阵坐标）、各页 Skeleton 与空状态插图属装饰，不涉及。
 
 **已决（2026-09-05）：**
