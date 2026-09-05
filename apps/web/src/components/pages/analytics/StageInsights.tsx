@@ -1,7 +1,9 @@
 import { motion } from 'framer-motion'
 import type { LucideIcon } from 'lucide-react'
-import { CircleCheck, Clock3, TriangleAlert } from 'lucide-react'
+import { CircleCheck, TriangleAlert } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { AnalyticsLoading, AnalyticsUnavailable } from './AnalyticsBlockState'
+import type { CompareStage } from './CompareFunnel'
 
 interface Insight {
   icon: LucideIcon
@@ -11,35 +13,51 @@ interface Insight {
   desc: string
 }
 
-/** 阶段洞察（analytics.md §2 右卡：复盘 Agent 结论 3 条） */
-const INSIGHTS: readonly Insight[] = [
-  {
-    icon: CircleCheck,
-    edgeClass: 'border-l-success',
-    iconClass: 'text-success',
-    title: '验证→触达 转化 55.9%，高于基准 12pt',
-    desc: '三级验证过滤有效，触达名单质量持续提升。',
-  },
-  {
-    icon: TriangleAlert,
-    edgeClass: 'border-l-warning',
-    iconClass: 'text-warning',
-    title: '打开→回复 18.6%，LinkedIn 渠道显著领先（21.4%）',
-    desc: '建议制造商客群预算向 LinkedIn 倾斜。',
-  },
-  {
-    icon: Clock3,
-    edgeClass: 'border-l-info',
-    iconClass: 'text-info',
-    title: '询盘→成交 9.0%，瓶颈在报价响应时长（平均 26h）',
-    desc: '建议启用 AI 报价草稿，将首响压缩至 2h 内。',
-  },
-]
+function buildInsights(funnel: CompareStage[]): Insight[] {
+  const stages = funnel.slice(1).filter((stage) => stage.rateFromPrev !== null)
+  const strongest = [...stages].sort((a, b) => (b.rateFromPrev ?? 0) - (a.rateFromPrev ?? 0))[0]
+  const weakest = [...stages].sort((a, b) => (a.rateFromPrev ?? 0) - (b.rateFromPrev ?? 0))[0]
+  const improving = [...stages].sort((a, b) => (b.deltaPt ?? 0) - (a.deltaPt ?? 0))[0]
+  const indexOf = (stage: CompareStage) => funnel.findIndex((candidate) => candidate.key === stage.key)
+  const previousLabel = (stage: CompareStage) => funnel[indexOf(stage) - 1]?.label ?? '上一步'
 
-export function StageInsights() {
+  return [
+    strongest && {
+      icon: CircleCheck,
+      edgeClass: 'border-l-success',
+      iconClass: 'text-success',
+      title: `${previousLabel(strongest)}→${strongest.label} 转化 ${strongest.rateFromPrev!.toFixed(1)}%`,
+      desc: '这是当前漏斗中转化率最高的阶段，结论仅基于所选时间窗内的真实记录。',
+    },
+    weakest && {
+      icon: TriangleAlert,
+      edgeClass: 'border-l-warning',
+      iconClass: 'text-warning',
+      title: `${previousLabel(weakest)}→${weakest.label} 转化 ${weakest.rateFromPrev!.toFixed(1)}%`,
+      desc: '这是当前漏斗中转化率最低的阶段，可作为后续复盘优先观察点。',
+    },
+    improving && improving.deltaPt !== null && {
+      icon: improving.deltaPt >= 0 ? CircleCheck : TriangleAlert,
+      edgeClass: improving.deltaPt >= 0 ? 'border-l-info' : 'border-l-danger',
+      iconClass: improving.deltaPt >= 0 ? 'text-info' : 'text-danger',
+      title: `${improving.label}阶段较上期 ${improving.deltaPt >= 0 ? '提升' : '下降'} ${Math.abs(improving.deltaPt).toFixed(1)}pt`,
+      desc: '环比只比较相邻等长时间窗，不包含基准线或人工推断。',
+    },
+  ].filter((item): item is Insight => Boolean(item))
+}
+
+export function StageInsights({ funnel, loading = false, error = null }: { funnel: CompareStage[] | null; loading?: boolean; error?: string | null }) {
+  if (loading) return <AnalyticsLoading />
+  if (error) return <AnalyticsUnavailable message={error} />
+  if (!funnel) return null
+  if (funnel.every((stage) => stage.value === 0)) {
+    return <p className="py-10 text-center text-body-sm text-sand-500">近期开窗内没有阶段记录。</p>
+  }
+
+  const insights = buildInsights(funnel)
   return (
     <div className="flex flex-col gap-3">
-      {INSIGHTS.map((it, i) => {
+      {insights.map((it, i) => {
         const Icon = it.icon
         return (
           <motion.div
@@ -58,7 +76,7 @@ export function StageInsights() {
           </motion.div>
         )
       })}
-      <p className="mt-auto pt-1 text-caption text-sand-500">结论由 复盘 Agent 生成 · 基于本期 vs 上期对比</p>
+      <p className="mt-auto pt-1 text-caption text-sand-500">结论由当前数据库聚合结果生成</p>
     </div>
   )
 }

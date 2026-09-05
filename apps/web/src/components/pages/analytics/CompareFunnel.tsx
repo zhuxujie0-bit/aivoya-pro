@@ -1,7 +1,8 @@
 import { motion } from 'framer-motion'
 import { MoveDown } from 'lucide-react'
-import { fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
+import { formatAnalyticsNumber } from '@/lib/analytics/client'
+import { AnalyticsLoading, AnalyticsUnavailable } from './AnalyticsBlockState'
 
 /** 阶段色：pine-600 → amber-500 线性插值（design.md §7.6） */
 function stageColor(t: number): string {
@@ -11,7 +12,7 @@ function stageColor(t: number): string {
   return `rgb(${c[0]},${c[1]},${c[2]})`
 }
 
-interface CompareStage {
+export interface CompareStage {
   key: string
   label: string
   value: number
@@ -22,26 +23,22 @@ interface CompareStage {
   deltaPt: number | null
 }
 
-/** 漏斗对比数据（analytics.md §2：7 阶段同 design.md §10，上期由 delta 反推） */
-const COMPARE_FUNNEL: readonly CompareStage[] = [
-  { key: 'discovered', label: '发现', value: 12847, prev: 10580, rateFromPrev: null, deltaPt: null },
-  { key: 'verified', label: '验证', value: 3296, prev: 2529, rateFromPrev: 25.7, deltaPt: 1.8 },
-  { key: 'reached', label: '触达', value: 1842, prev: 1333, rateFromPrev: 55.9, deltaPt: 3.2 },
-  { key: 'opened', label: '打开', value: 1000, prev: 700, rateFromPrev: 54.3, deltaPt: 1.8 },
-  { key: 'replied', label: '回复', value: 342, prev: 220, rateFromPrev: 18.6, deltaPt: 2.1 },
-  { key: 'inquiry', label: '询盘', value: 67, prev: 44, rateFromPrev: 19.6, deltaPt: -0.4 },
-  { key: 'deal', label: '成交', value: 6, prev: 4, rateFromPrev: 9.0, deltaPt: -0.1 },
-]
-
 interface CompareFunnelProps {
   /** 「对比上期」开关（默认开）：显示上期幻影条与 delta */
   compare: boolean
+  funnel: CompareStage[] | null
+  loading?: boolean
+  error?: string | null
   className?: string
 }
 
 /** 漏斗对比（analytics.md §2：本期实条 + 上期幻影条 50% 高叠于后，转化率标签带 delta） */
-export function CompareFunnel({ compare, className }: CompareFunnelProps) {
-  const max = Math.max(...COMPARE_FUNNEL.map((s) => s.value))
+export function CompareFunnel({ compare, funnel, loading = false, error = null, className }: CompareFunnelProps) {
+  if (loading) return <AnalyticsLoading />
+  if (error) return <AnalyticsUnavailable message={error} />
+  if (!funnel) return null
+
+  const max = Math.max(...funnel.map((s) => s.value), 0)
   const logMax = Math.log(max)
 
   return (
@@ -56,10 +53,10 @@ export function CompareFunnel({ compare, className }: CompareFunnelProps) {
         </span>
       </div>
 
-      {COMPARE_FUNNEL.map((stage, i) => {
-        const t = COMPARE_FUNNEL.length > 1 ? i / (COMPARE_FUNNEL.length - 1) : 0
-        const widthPct = Math.max((Math.log(stage.value) / logMax) * 100, 12)
-        const prevPct = Math.max((Math.log(stage.prev) / logMax) * 100, 12)
+      {funnel.map((stage, i) => {
+        const t = funnel.length > 1 ? i / (funnel.length - 1) : 0
+        const widthPct = stage.value > 0 && max > 0 ? Math.max((Math.log(stage.value) / logMax) * 100, 12) : 0
+        const prevPct = stage.prev > 0 && max > 0 ? Math.max((Math.log(stage.prev) / logMax) * 100, 12) : 0
         return (
           <div key={stage.key}>
             {i > 0 && (
@@ -107,9 +104,9 @@ export function CompareFunnel({ compare, className }: CompareFunnelProps) {
               </div>
               {/* 右侧数值 */}
               <div className="flex w-[132px] shrink-0 items-baseline justify-end gap-1.5">
-                <span className="font-mono text-body-sm font-medium text-sand-900">{fmtNum(stage.value)}</span>
+                <span className="font-mono text-body-sm font-medium text-sand-900">{formatAnalyticsNumber(stage.value)}</span>
                 {compare && (
-                  <span className="font-mono text-[10px] text-sand-400">/ {fmtNum(stage.prev)}</span>
+                  <span className="font-mono text-[10px] text-sand-400">/ {formatAnalyticsNumber(stage.prev)}</span>
                 )}
               </div>
             </div>
