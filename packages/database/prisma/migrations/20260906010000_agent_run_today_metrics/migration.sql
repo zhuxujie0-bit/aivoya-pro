@@ -87,21 +87,33 @@ AS $$
         WHERE started_at >= starts_at AND started_at < ends_at AND finished_at IS NOT NULL
       ) AS average_duration_ms
     FROM scoped
+  ),
+  -- 整体计数单独成一个 CTE。放在最后的 SELECT 里会让同一层既做聚合、又裸引用
+  -- today_metrics 的列，Postgres 直接拒绝（42803）。
+  overall AS (
+    SELECT
+      jsonb_build_object(
+        'RUNNING', COUNT(*) FILTER (WHERE status = 'RUNNING'),
+        'SUCCEEDED', COUNT(*) FILTER (WHERE status = 'SUCCEEDED'),
+        'FAILED', COUNT(*) FILTER (WHERE status = 'FAILED'),
+        'CANCELLED', COUNT(*) FILTER (WHERE status = 'CANCELLED'),
+        'BLOCKED', COUNT(*) FILTER (WHERE status = 'BLOCKED'),
+        'ABORTED', COUNT(*) FILTER (WHERE status = 'ABORTED')
+      ) AS status_counts,
+      COUNT(*) FILTER (
+        WHERE status = 'SUCCEEDED'
+          AND finished_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
+      ) AS completed_last_24_hours,
+      MAX(updated_at) AS last_updated_at
+    FROM scoped
   )
+  -- overall 与 today_metrics 都是无 GROUP BY 的聚合，各自恒定返回一行，
+  -- 即使该租户一条 run 都没有。所以这个 CROSS JOIN 永远是一行——
+  -- 原来的 FROM scoped 在空租户下整个连接为空，今日指标会退化成 NULL。
   SELECT
-    jsonb_build_object(
-      'RUNNING', COUNT(*) FILTER (WHERE status = 'RUNNING'),
-      'SUCCEEDED', COUNT(*) FILTER (WHERE status = 'SUCCEEDED'),
-      'FAILED', COUNT(*) FILTER (WHERE status = 'FAILED'),
-      'CANCELLED', COUNT(*) FILTER (WHERE status = 'CANCELLED'),
-      'BLOCKED', COUNT(*) FILTER (WHERE status = 'BLOCKED'),
-      'ABORTED', COUNT(*) FILTER (WHERE status = 'ABORTED')
-    ) AS "statusCounts",
-    COUNT(*) FILTER (
-      WHERE status = 'SUCCEEDED'
-        AND finished_at >= CURRENT_TIMESTAMP - INTERVAL '24 hours'
-    ) AS "completedLast24Hours",
-    MAX(updated_at) AS "lastUpdatedAt",
+    overall.status_counts AS "statusCounts",
+    overall.completed_last_24_hours AS "completedLast24Hours",
+    overall.last_updated_at AS "lastUpdatedAt",
     jsonb_build_object(
       'executionCount', today_metrics.execution_count,
       'successRate', today_metrics.success_rate,
@@ -119,7 +131,7 @@ AS $$
       ) ORDER BY kind)
       FROM kind_counts
     ), '[]'::jsonb) AS "byKind"
-  FROM scoped
+  FROM overall
   CROSS JOIN today_metrics
 $$;
 
