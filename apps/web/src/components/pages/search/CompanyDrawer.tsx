@@ -136,6 +136,7 @@ export function CompanyDrawer({
   const [refreshedContacts, setRefreshedContacts] = useState<ContactInfo[] | null>(null)
   const [totalContacts, setTotalContacts] = useState(0)
   const [refreshingContacts, setRefreshingContacts] = useState(false)
+  const [contactsReadState, setContactsReadState] = useState<'idle' | 'loading' | 'error'>('idle')
   const profile = customer ? profiles[customer.id] : null
   const dossier = customer ? dossiers?.[customer.id] : undefined
   const websiteUrl = profile ? normalizeExternalUrl(profile.website) : null
@@ -157,11 +158,13 @@ export function CompanyDrawer({
     setSocialRetryAt(undefined)
     setRefreshedContacts(null)
     setTotalContacts(0)
+    setContactsReadState('idle')
   }, [customer?.id])
 
   useEffect(() => {
     if (!open || !profile?.leadId || !loadContacts) return
     let cancelled = false
+    setContactsReadState('loading')
     void loadContacts(profile.leadId).then((result) => {
       if (cancelled) return
       setRefreshedContacts(result.contacts.map((contact) => ({
@@ -172,9 +175,28 @@ export function CompanyDrawer({
         verified: contact.verificationStatus === 'verified',
       })))
       setTotalContacts(result.totalContacts)
-    }).catch(() => undefined)
+      setContactsReadState('idle')
+    }).catch(() => {
+      if (!cancelled) setContactsReadState('error')
+    })
     return () => { cancelled = true }
   }, [open, profile?.leadId, loadContacts])
+
+  const retryLoadContacts = () => {
+    if (!profile?.leadId || !loadContacts || contactsReadState === 'loading') return
+    setContactsReadState('loading')
+    void loadContacts(profile.leadId).then((result) => {
+      setRefreshedContacts(result.contacts.map((contact) => ({
+        name: contact.fullName,
+        title: contact.title || '采购 / 负责人',
+        channel: contact.email ? 'email' : 'linkedin',
+        value: contact.email || contact.linkedinUrl || '',
+        verified: contact.verificationStatus === 'verified',
+      })))
+      setTotalContacts(result.totalContacts)
+      setContactsReadState('idle')
+    }).catch(() => setContactsReadState('error'))
+  }
 
   const refreshContacts = async (force = false) => {
     if (!profile?.leadId || !onRefreshContacts || refreshingContacts) return
@@ -463,11 +485,11 @@ export function CompanyDrawer({
             <motion.div custom={0} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
               <SectionCard
                 title="关键联系人"
-                actions={profile.leadId && onRefreshContacts ? (
+                actions={profile.leadId && onRefreshContacts && (visibleContacts.length > 0 || contactsReadState === 'error') ? (
                   <div className="flex flex-wrap gap-2">
                     <Button type="button" size="sm" variant="outline" disabled={refreshingContacts} onClick={() => void refreshContacts()}>
                       <RefreshCw size={13} className={refreshingContacts ? 'animate-spin' : undefined} />
-                      {refreshingContacts ? '刷新中…' : '刷新联系人'}
+                      {refreshingContacts ? '获取中…' : '获取联系人数据（消耗配额）'}
                     </Button>
                     {visibleContacts.length > 0 && (
                       <Button type="button" size="sm" variant="ghost" disabled={refreshingContacts} onClick={() => void refreshContacts(true)}>
@@ -478,13 +500,25 @@ export function CompanyDrawer({
                 ) : undefined}
                 contentClassName="p-4"
               >
-                {visibleContacts.length === 0 ? (
+                {contactsReadState === 'loading' ? (
                   <div className="rounded-lg border border-dashed border-sand-300 bg-sand-50 px-4 py-6 text-center">
-                    <p className="text-body-sm text-sand-700">暂无联系人，点击刷新联系人数据</p>
+                    <p className="text-body-sm text-sand-700">正在读取联系人数据…</p>
+                  </div>
+                ) : contactsReadState === 'error' ? (
+                  <div className="rounded-lg border border-dashed border-amber-300 bg-amber-50 px-4 py-6 text-center">
+                    <p className="text-body-sm text-amber-800">联系人数据读取失败，未能确认库中状态</p>
+                    <Button type="button" size="sm" variant="outline" className="mt-3" onClick={retryLoadContacts}>
+                      <RefreshCw size={13} />
+                      重试读取（不消耗配额）
+                    </Button>
+                  </div>
+                ) : visibleContacts.length === 0 ? (
+                  <div className="rounded-lg border border-dashed border-sand-300 bg-sand-50 px-4 py-6 text-center">
+                    <p className="text-body-sm text-sand-700">尚未获取联系人数据</p>
                     {profile.leadId && onRefreshContacts && (
                       <Button type="button" size="sm" className="mt-3 bg-pine-800 text-white hover:bg-pine-700" disabled={refreshingContacts} onClick={() => void refreshContacts()}>
                         <RefreshCw size={13} className={refreshingContacts ? 'animate-spin' : undefined} />
-                        {refreshingContacts ? '刷新中…' : '刷新联系人数据'}
+                        {refreshingContacts ? '获取中…' : '获取联系人数据（消耗配额）'}
                       </Button>
                     )}
                   </div>

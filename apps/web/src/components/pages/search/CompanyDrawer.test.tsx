@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router"
 import type { Customer } from "@/data/mock"
 import type { ResultProfile } from "./data"
 import { CompanyDrawer } from "./CompanyDrawer"
+import { toast } from "sonner"
 
 vi.mock("framer-motion", async () => {
   const React = await import("react")
@@ -39,7 +40,8 @@ describe("CompanyDrawer", () => {
     expect(screen.getByText("Morgan Chen")).toBeTruthy()
   })
 
-  it("shows the new empty state and replaces it with persisted contacts after refresh", async () => {
+  it("shows the not-yet-fetched state and replaces it with persisted contacts after acquisition", async () => {
+    const loadContacts = vi.fn().mockResolvedValue({ contacts: [], totalContacts: 0 })
     const onRefreshContacts = vi.fn().mockResolvedValue({
       contacts: [{
         id: "contact-real-1",
@@ -57,17 +59,62 @@ describe("CompanyDrawer", () => {
           open
           onOpenChange={() => undefined}
           profiles={{ [customer.id]: { ...profile, leadId: "lead-real-1", contacts: [] } }}
+          loadContacts={loadContacts}
           onRefreshContacts={onRefreshContacts}
         />
       </MemoryRouter>,
     )
 
-    expect(screen.getByText("暂无联系人，点击刷新联系人数据")).toBeTruthy()
+    expect(await screen.findByText("尚未获取联系人数据")).toBeTruthy()
     expect(document.body.textContent).not.toContain("待补全联系人")
-    fireEvent.click(screen.getByRole("button", { name: "刷新联系人数据" }))
+    fireEvent.click(screen.getByRole("button", { name: "获取联系人数据（消耗配额）" }))
     expect(await screen.findByText("Alex Morgan")).toBeTruthy()
     expect(screen.getByText("alex@example.com")).toBeTruthy()
     expect(onRefreshContacts).toHaveBeenCalledWith("lead-real-1")
+  })
+
+  it("shows a retryable read error instead of the not-yet-fetched state", async () => {
+    const loadContacts = vi.fn()
+      .mockRejectedValueOnce(new Error("读取失败"))
+      .mockResolvedValueOnce({ contacts: [], totalContacts: 0 })
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{ [customer.id]: { ...profile, leadId: "lead-read-error", contacts: [] } }}
+          loadContacts={loadContacts}
+        />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText("联系人数据读取失败，未能确认库中状态")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "重试读取（不消耗配额）" })).toBeTruthy()
+    expect(document.body.textContent).not.toContain("尚未获取联系人数据")
+
+    fireEvent.click(screen.getByRole("button", { name: "重试读取（不消耗配额）" }))
+    expect(await screen.findByText("尚未获取联系人数据")).toBeTruthy()
+    expect(loadContacts).toHaveBeenCalledTimes(2)
+  })
+
+  it("keeps the no-match feedback after paid acquisition returns no contacts", async () => {
+    const onRefreshContacts = vi.fn().mockResolvedValue({ contacts: [], totalContacts: 0, charged: true })
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{ [customer.id]: { ...profile, leadId: "lead-no-match", contacts: [] } }}
+          onRefreshContacts={onRefreshContacts}
+        />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "获取联系人数据（消耗配额）" }))
+    await waitFor(() => expect(onRefreshContacts).toHaveBeenCalledWith("lead-no-match"))
+    expect(toast.info).toHaveBeenCalledWith("暂未找到可用联系人")
   })
 
   it("labels and sends an explicit forced contact refresh", async () => {
