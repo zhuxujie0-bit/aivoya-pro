@@ -46,6 +46,17 @@ interface FunnelValues {
   deal: number
 }
 
+interface DealSummary {
+  count: number
+  amount: number | null
+  currency: string | null
+}
+
+interface FunnelAggregation {
+  values: FunnelValues
+  deals: DealSummary
+}
+
 export interface DashboardAnalyticsDto {
   ok: true
   range: RangeKey
@@ -71,6 +82,19 @@ export interface DashboardAnalyticsDto {
     customers: number
     monthlyNew: number
   }>
+  summary: {
+    verified: {
+      value: number
+      passRate: number | null
+    }
+    inquiries: {
+      value: number
+      delta: number
+    }
+    deals: DealSummary & {
+      deltaPct: number | null
+    }
+  }
 }
 
 export interface DashboardAnalyticsContext {
@@ -117,10 +141,11 @@ export async function handleDashboardAnalyticsRequest(
       ok: true,
       range,
       asOf: end.toISOString(),
-      funnel: toFunnelDto(funnel),
-      previousFunnel: toFunnelDto(previousFunnel).map(({ key, value }) => ({ key, value })),
+      funnel: toFunnelDto(funnel.values),
+      previousFunnel: toFunnelDto(previousFunnel.values).map(({ key, value }) => ({ key, value })),
       channels,
       markets,
+      summary: toSummaryDto(funnel, previousFunnel),
     } satisfies DashboardAnalyticsDto)
   } catch (error) {
     console.warn("[dashboard-analytics] query failed:", error)
@@ -128,7 +153,7 @@ export async function handleDashboardAnalyticsRequest(
   }
 }
 
-async function aggregateFunnel(prisma: PrismaClient, tenantId: string, range: WindowRange): Promise<FunnelValues> {
+async function aggregateFunnel(prisma: PrismaClient, tenantId: string, range: WindowRange): Promise<FunnelAggregation> {
   const [leads, verifications, sendJobs, interactions, conversations, incomingMessages, deals] = await Promise.all([
     prisma.lead.findMany({
       where: { tenantId, createdAt: { gte: range.start, lt: range.end } },
@@ -156,7 +181,7 @@ async function aggregateFunnel(prisma: PrismaClient, tenantId: string, range: Wi
     }),
     prisma.deal.findMany({
       where: { tenantId, status: "won", closedAt: { gte: range.start, lt: range.end } },
-      select: { leadId: true },
+      select: { leadId: true, amount: true, currency: true },
     }),
   ])
 
@@ -178,7 +203,7 @@ async function aggregateFunnel(prisma: PrismaClient, tenantId: string, range: Wi
     }
   }
 
-  return {
+  const values = {
     discovered: new Set(typedLeads.map((row) => row.id)).size,
     verified: new Set([
       ...typedLeads.filter((row) => row.verificationStatus === "verified").map((row) => row.id),
@@ -190,8 +215,9 @@ async function aggregateFunnel(prisma: PrismaClient, tenantId: string, range: Wi
       .map((row) => row.leadId)).size,
     replied: replied.size,
     inquiry: inquiries.size,
-    deal: new Set((deals as Array<{ leadId: string }>).map((row) => row.leadId)).size,
+    deal: deals.length,
   }
+  return { values, deals: summarizeDeals(deals as Array<{ amount: unknown; currency: string | null }>) }
 }
 
 async function aggregateChannels(prisma: PrismaClient, tenantId: string, range: WindowRange): Promise<DashboardAnalyticsDto["channels"]> {
@@ -269,6 +295,45 @@ function toFunnelDto(values: FunnelValues): DashboardAnalyticsDto["funnel"] {
       definition,
     }
   })
+}
+
+function toSummaryDto(current: FunnelAggregation, previous: FunnelAggregation): DashboardAnalyticsDto["summary"] {
+  const funnel = toFunnelDto(current.values)
+  const verified = funnel.find((stage) => stage.key === "verified")
+  return {
+    verified: {
+      value: current.values.verified,
+      passRate: verified?.rateFromPrev ?? null,
+    },
+    inquiries: {
+      value: current.values.inquiry,
+      delta: current.values.inquiry - previous.values.inquiry,
+    },
+    deals: {
+      ...current.deals,
+      deltaPct: previous.deals.count > 0
+        ? ((current.deals.count - previous.deals.count) / previous.deals.count) * 100
+        : null,
+    },
+  }
+}
+
+function summarizeDeals(rows: Array<{ amount: unknown; currency: string | null }>): DealSummary {
+  if (rows.length === 0) return { count: 0, amount: 0, currency: "USD" }
+
+  const currencies = new Set(rows.map((row) => row.currency?.trim().toUpperCase() || "USD"))
+  const currency = currencies.size === 1 ? [...currencies][0]! : null
+  const amounts = rows.map((row) => toAmount(row.amount))
+  const amount = currency && amounts.every((value) => value !== null)
+    ? amounts.reduce((sum, value) => sum + (value ?? 0), 0)
+    : null
+  return { count: rows.length, amount, currency }
+}
+
+function toAmount(value: unknown): number | null {
+  if (value === null || value === undefined) return null
+  const amount = Number(value)
+  return Number.isFinite(amount) ? amount : null
 }
 
 function parseRange(value: string | null): RangeKey {

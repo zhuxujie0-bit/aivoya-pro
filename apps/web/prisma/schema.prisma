@@ -1015,6 +1015,8 @@ model Deal {
   tenantId String   @default("default")
   leadId   String
   status   String   @default("won") // won | lost | open
+  amount   Decimal? @db.Decimal(18, 2)
+  currency String   @default("USD")
   closedAt DateTime?
   createdAt DateTime @default(now())
 

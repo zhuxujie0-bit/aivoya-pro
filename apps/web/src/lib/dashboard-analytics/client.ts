@@ -12,6 +12,11 @@ export interface DashboardAnalytics {
   previousFunnel: Array<{ key: string; value: number }>
   channels: Array<{ key: 'email' | 'linkedin' | 'whatsapp'; name: string; value: number; replyRate: number; color: string }>
   markets: Array<{ country: string; iso: string; customers: number; monthlyNew: number }>
+  summary: {
+    verified: { value: number; passRate: number | null }
+    inquiries: { value: number; delta: number }
+    deals: { count: number; amount: number | null; currency: string | null; deltaPct: number | null }
+  }
 }
 
 export type DashboardAnalyticsResult =

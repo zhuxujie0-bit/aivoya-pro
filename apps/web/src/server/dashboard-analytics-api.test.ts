@@ -77,6 +77,11 @@ async function get(context: DashboardAnalyticsContext) {
     previousFunnel: Array<{ key: string; value: number }>
     channels: Array<{ key: string; value: number; replyRate: number }>
     markets: Array<{ country: string; customers: number; monthlyNew: number }>
+    summary: {
+      verified: { value: number; passRate: number | null }
+      inquiries: { value: number; delta: number }
+      deals: { count: number; amount: number | null; currency: string | null; deltaPct: number | null }
+    }
   }
 }
 
@@ -106,7 +111,7 @@ describe("dashboard analytics aggregation", () => {
         row("tenant-b", { id: "conversation-foreign", leadId: "foreign", intent: "询盘", salesCategory: "customer_buyer", updatedAt: at }),
       ],
       messages: [row("tenant-a", { conversationId: "conversation-b", direction: "incoming", channel: "email", createdAt: at })],
-      deals: [row("tenant-a", { id: "deal-a", leadId: "lead-b", status: "won", closedAt: at })],
+      deals: [row("tenant-a", { id: "deal-a", leadId: "lead-b", status: "won", amount: 125000.5, currency: "USD", closedAt: at })],
       campaigns: [
         row("tenant-a", { id: "campaign-email", channel: "email" }),
         row("tenant-a", { id: "campaign-linkedin", channel: "linkedin" }),
@@ -132,6 +137,11 @@ describe("dashboard analytics aggregation", () => {
       expect.objectContaining({ country: "美国", customers: 1, monthlyNew: 1 }),
       expect.objectContaining({ country: "墨西哥", customers: 1, monthlyNew: 1 }),
     ])
+    expect(body.summary).toEqual({
+      verified: { value: 2, passRate: (2 / 3) * 100 },
+      inquiries: { value: 1, delta: 1 },
+      deals: { count: 1, amount: 125000.5, currency: "USD", deltaPct: null },
+    })
     expect(calls.length).toBeGreaterThan(0)
     expect(calls.every((call) => call.where?.tenantId === "tenant-a")).toBe(true)
   })
@@ -152,5 +162,14 @@ describe("dashboard analytics aggregation", () => {
     expect((await get(context)).funnel.at(-1)?.value).toBe(0)
     deals.push(row("tenant-a", { id: "deal-uneven-17", leadId: "lead-a", status: "won", closedAt: at }))
     expect((await get(context)).funnel.at(-1)?.value).toBe(1)
+  })
+
+  it("keeps deal amount unavailable when a won deal has no amount", async () => {
+    const at = new Date("2026-08-20T10:00:00.000Z")
+    const { context } = contextFor({
+      deals: [row("tenant-a", { id: "deal-no-amount", leadId: "lead-a", status: "won", currency: "USD", closedAt: at })],
+    })
+    const body = await get(context)
+    expect(body.summary.deals).toEqual({ count: 1, amount: null, currency: "USD", deltaPct: null })
   })
 })

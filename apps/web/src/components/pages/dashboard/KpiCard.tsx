@@ -34,6 +34,8 @@ interface KpiCardProps {
   tip?: string
   /** 标记为示例数据（尚无真实后端来源时，诚实标注「示例」徽标） */
   demo?: boolean
+  /** 真实来源失败时显示不可用态，不把 0 误当作查询结果 */
+  unavailable?: boolean
   /** 首次加载真实数据中（显示骨架而非数值） */
   loading?: boolean
   className?: string
@@ -58,11 +60,16 @@ export function KpiCard({
   accent = false,
   tip,
   demo = false,
+  unavailable = false,
   loading = false,
   className,
 }: KpiCardProps) {
-  const { ref, value: current } = useCountUp<HTMLDivElement>(value, { duration: 800, decimals })
-  const display = format ? format(current) : `${fmtNum(Math.round(current * 10 ** decimals) / 10 ** decimals)}${suffix}`
+  const { ref, value: current } = useCountUp<HTMLDivElement>(unavailable ? 0 : value, { duration: 800, decimals })
+  const display = unavailable
+    ? '—'
+    : format
+      ? format(current)
+      : `${fmtNum(Math.round(current * 10 ** decimals) / 10 ** decimals)}${suffix}`
   const positive = (delta ?? 0) >= 0
   const min = spark ? Math.min(...spark) : 0
   const max = spark ? Math.max(...spark) : 1
