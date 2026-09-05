@@ -440,6 +440,8 @@ model Tenant {
   id                String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   slug              String               @unique @db.VarChar(63)
   name              String               @db.VarChar(160)
+  accountManagerName  String?            @map("account_manager_name") @db.VarChar(160)
+  accountManagerEmail String?            @map("account_manager_email") @db.VarChar(320)
   status            TenantStatus         @default(ACTIVE)
   timezone          String               @default("Asia/Shanghai") @db.VarChar(64)
   locale            String               @default("zh-CN") @db.VarChar(16)

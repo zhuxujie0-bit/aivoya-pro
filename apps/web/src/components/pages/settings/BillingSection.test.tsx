@@ -45,4 +45,19 @@ describe('BillingSection', () => {
     expect(await screen.findAllByText('暂无账单数据')).not.toHaveLength(0)
     expect(screen.queryByText('0 / 0')).toBeNull()
   })
+
+  it('renders plan and contract fields from /api/v1/me, and hides contact without email', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      tenant: { accountManagerName: '张经理', accountManagerEmail: null },
+      subscription: { planName: '专业版', endsAt: null },
+      entitlements: [],
+    }), { headers: { 'Content-Type': 'application/json' } })))
+
+    render(<BillingSection />)
+
+    expect(await screen.findByText('专业版')).toBeTruthy()
+    expect(screen.getByText('长期有效')).toBeTruthy()
+    expect(screen.getByText('张经理')).toBeTruthy()
+    expect(screen.queryByText('联系客户经理')).toBeNull()
+  })
 })

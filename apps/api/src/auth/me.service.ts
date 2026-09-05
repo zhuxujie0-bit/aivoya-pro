@@ -75,9 +75,14 @@ export class MeService {
         name: current.membership.tenant.name,
         timezone: current.membership.tenant.timezone,
         locale: current.membership.tenant.locale,
+        accountManagerName: current.membership.tenant.accountManagerName,
+        accountManagerEmail: current.membership.tenant.accountManagerEmail,
       },
       membership: { id: current.membership.id, roles: [...principal.roles] },
       permissions: [...principal.permissions],
+      subscription: current.subscription
+        ? { planName: current.subscription.plan.name, endsAt: current.subscription.endsAt?.toISOString() ?? null }
+        : null,
       entitlements,
       sessionExpiresAt: principal.expiresAt.toISOString(),
     }

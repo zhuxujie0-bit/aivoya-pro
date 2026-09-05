@@ -9,9 +9,10 @@ import type { SafeStorageAdapter } from './credential-store.js'
 const baseUrl = 'https://aivoya.szyqai.com/api/v1'
 const principal: MeResponse = {
   user: { id: '10000000-0000-4000-8000-000000000001', email: 'admin@aivoya.local', displayName: 'Admin', locale: 'zh-CN' },
-  tenant: { id: '10000000-0000-4000-8000-000000000002', slug: 'aivoya', name: 'Aivoya', timezone: 'Asia/Shanghai', locale: 'zh-CN' },
+  tenant: { id: '10000000-0000-4000-8000-000000000002', slug: 'aivoya', name: 'Aivoya', timezone: 'Asia/Shanghai', locale: 'zh-CN', accountManagerName: null, accountManagerEmail: null },
   membership: { id: '10000000-0000-4000-8000-000000000003', roles: ['owner'] },
   permissions: [],
+  subscription: null,
   entitlements: [],
   sessionExpiresAt: new Date(Date.now() + 7 * 24 * 3600_000).toISOString(),
 }

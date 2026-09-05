@@ -24,6 +24,14 @@ interface MeEntitlement {
 }
 
 interface MeResponse {
+  tenant?: {
+    accountManagerName: string | null
+    accountManagerEmail: string | null
+  }
+  subscription?: {
+    planName: string
+    endsAt: string | null
+  } | null
   entitlements?: MeEntitlement[]
 }
 
@@ -71,6 +79,7 @@ function displayCount(value: string | null): string {
 /** Section 5 — 用量与账单 */
 export function BillingSection() {
   const [quotaBars, setQuotaBars] = useState<QuotaBar[] | null>(null)
+  const [billingSummary, setBillingSummary] = useState<MeResponse | null>(null)
   const [billingLoading, setBillingLoading] = useState(true)
 
   useEffect(() => {
@@ -82,10 +91,14 @@ export function BillingSection() {
       })
       .then((me) => {
         if (cancelled) return
+        setBillingSummary(me)
         setQuotaBars(toQuotaBars(me.entitlements ?? []))
       })
       .catch(() => {
-        if (!cancelled) setQuotaBars([])
+        if (!cancelled) {
+          setBillingSummary(null)
+          setQuotaBars([])
+        }
       })
       .finally(() => {
         if (!cancelled) setBillingLoading(false)
@@ -104,6 +117,14 @@ export function BillingSection() {
     uniqueSearchCount: new Set([...savedBuyerLeads.map((lead) => lead.searchJobId), ...buyerCampaignDrafts.map((handoff) => handoff.searchJobId)]).size,
     cacheHitCount: Math.max(0, savedBuyerLeads.length + buyerCampaignDrafts.length - new Set(savedBuyerLeads.map((lead) => lead.buyer.id ?? lead.buyer.name)).size),
   })
+  const subscription = billingSummary?.subscription ?? null
+  const accountManagerName = billingSummary?.tenant?.accountManagerName ?? null
+  const accountManagerEmail = billingSummary?.tenant?.accountManagerEmail ?? null
+  const endsAt = subscription?.endsAt
+    ? new Intl.DateTimeFormat('zh-CN').format(new Date(subscription.endsAt))
+    : subscription
+      ? '长期有效'
+      : '—'
 
   return (
     <div className="flex flex-col gap-4">
@@ -123,6 +144,31 @@ export function BillingSection() {
             <p className="mt-1.5 text-caption text-pine-200">
               {billingLoading ? '正在读取当前租户的账单数据…' : quotaBars?.length ? '额度来自当前租户的实时授权数据' : '暂无账单数据'}
             </p>
+          </div>
+        </div>
+        <div className="mt-6 grid gap-3 border-t border-pine-800 pt-5 sm:grid-cols-3">
+          <div>
+            <p className="text-caption text-pine-300">当前套餐</p>
+            <p className="mt-1 text-body-sm font-medium text-[#E9F0EA]">{subscription?.planName ?? '—'}</p>
+          </div>
+          <div>
+            <p className="text-caption text-pine-300">合约到期日</p>
+            <p className="mt-1 text-body-sm font-medium text-[#E9F0EA]">{endsAt}</p>
+          </div>
+          <div>
+            <p className="text-caption text-pine-300">客户经理</p>
+            <p className="mt-1 text-body-sm font-medium text-[#E9F0EA]">{accountManagerName ?? accountManagerEmail ?? '—'}</p>
+            {accountManagerEmail && (
+              <>
+                <p className="mt-0.5 truncate text-caption text-pine-300">{accountManagerEmail}</p>
+                <a
+                  className="mt-2 inline-flex text-caption font-medium text-amber-400 underline-offset-2 hover:underline"
+                  href={`mailto:${accountManagerEmail}`}
+                >
+                  联系客户经理
+                </a>
+              </>
+            )}
           </div>
         </div>
       </motion.div>
