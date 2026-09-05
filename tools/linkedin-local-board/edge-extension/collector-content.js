@@ -36,6 +36,9 @@
   const ABOUT_TEXT_MAX_CHARS = 600;
   const CONTACT_ROWS_TIMEOUT_MS = 8000;
   const STEP_TIMEOUT_MS = 45000;
+  const BUSY_WAIT_MAX_MS = 800;
+  const LONG_WAIT_POLL_MS = 250;
+  const HEARTBEAT_INTERVAL_MS = 5000;
 
   const STEPS = Object.freeze(['DETECT_PAGE', 'READ_RESULT_CARDS', 'OPEN_PROFILE', 'READ_PROFILE', 'NEXT_RESULTS_PAGE', 'GO_BACK']);
 
@@ -1328,12 +1331,14 @@
       const started = now();
       let settled = false;
       let timerId;
+      let pollTimerId;
       let frameId;
       let channel;
       let resolveTick;
 
       const cleanup = () => {
         if (timerId !== undefined) root.clearTimeout?.(timerId);
+        if (pollTimerId !== undefined) root.clearTimeout?.(pollTimerId);
         if (frameId !== undefined) root.cancelAnimationFrame?.(frameId);
         try { channel?.port1?.close?.(); } catch { /* 已关闭 */ }
         try { channel?.port2?.close?.(); } catch { /* 已关闭 */ }
@@ -1346,6 +1351,16 @@
       };
       const elapsed = () => {
         try { return Number(now()) - Number(started); } catch { return delay; }
+      };
+      const scheduleLongPoll = () => {
+        if (settled) return;
+        if (typeof root.setTimeout !== 'function') return;
+        // 轮询始终使用固定下限，避免最后一段剩余时间又退化成高频回调。
+        pollTimerId = root.setTimeout(() => {
+          pollTimerId = undefined;
+          if (elapsed() >= delay) finish();
+          else scheduleLongPoll();
+        }, LONG_WAIT_POLL_MS);
       };
       const check = () => {
         if (settled) return;
@@ -1360,15 +1375,32 @@
       };
       const tick = new Promise((resolve) => { resolveTick = resolve; });
 
-      // setTimeout 是最后兜底；MessageChannel 与 rAF 同时运行，谁先能恢复就继续。
-      if (typeof root.setTimeout === 'function') timerId = root.setTimeout(finish, delay);
-      if (typeof root.requestAnimationFrame === 'function') frameId = root.requestAnimationFrame(check);
-      if (typeof root.MessageChannel === 'function') {
-        try {
-          channel = new root.MessageChannel();
-          channel.port1.onmessage = check;
-          channel.port2.postMessage(0);
-        } catch { channel = null; }
+      if (delay < BUSY_WAIT_MAX_MS) {
+        // 短等待保留三路竞速：它专门应对后台标签页对短 setTimeout 的限速。
+        if (typeof root.setTimeout === 'function') timerId = root.setTimeout(finish, delay);
+        if (typeof root.requestAnimationFrame === 'function') frameId = root.requestAnimationFrame(check);
+        if (typeof root.MessageChannel === 'function') {
+          try {
+            channel = new root.MessageChannel();
+            channel.port1.onmessage = check;
+            channel.port2.postMessage(0);
+          } catch { channel = null; }
+        }
+      } else {
+        // 长等待只挂一条主 timer。MessageChannel 只探测一次；只有探测回来时已经
+        // 越过预期时间点，才说明主 timer 可能被限速，此时启用固定 250ms 的嵌套
+        // timer 轮询，绝不占用逐帧 rAF 队列。
+        if (typeof root.setTimeout === 'function') timerId = root.setTimeout(finish, delay);
+        if (typeof root.MessageChannel === 'function') {
+          try {
+            channel = new root.MessageChannel();
+            channel.port1.onmessage = () => {
+              if (settled) return;
+              if (elapsed() >= delay) scheduleLongPoll();
+            };
+            channel.port2.postMessage(0);
+          } catch { channel = null; }
+        }
       }
       if (delay === 0 && !channel && typeof root.requestAnimationFrame !== 'function' && timerId === undefined) finish();
 
@@ -1390,6 +1422,11 @@
     }
 
     const nextTick = (ms) => makeTick(ms).promise;
+
+    const yieldToRenderer = () => new Promise((resolve) => {
+      if (typeof root.setTimeout === 'function') root.setTimeout(resolve, 0);
+      else resolve();
+    });
 
     function setPhase(phase) {
       if (activeStepState) activeStepState.phase = phase;
@@ -1751,7 +1788,11 @@
       let lastObservedMainScrollTop = 0;
       let blockedReason = null;
       let blockedData = null;
-      const take = () => { if (snapshot) { try { snapshots.push(snapshot()); } catch { /* 单次快照失败不影响滚动 */ } } };
+      const take = async () => {
+        if (!snapshot) return;
+        try { snapshots.push(snapshot()); } catch { /* 单次快照失败不影响滚动 */ }
+        await yieldToRenderer();
+      };
       const started = now();
       let budgetExhausted = false;
       let reachedBottom = false;
@@ -1869,7 +1910,7 @@
         };
       };
       const overBudget = () => now() - started >= LAZY_LOAD_BUDGET_MS;
-      take();
+      await take();
       recordPartial({ snapshots: snapshots.slice(), dwell, container: containerDiagnostics });
       if (overBudget()) return result();
       for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
@@ -1886,7 +1927,7 @@
         throwIfStepTimedOut();
         await scrollPace();
         throwIfStepTimedOut();
-        take();
+        await take();
         recordPartial({ snapshots: snapshots.slice(), container: containerDiagnostics });
         const metrics = scrollMetrics();
         const atBottom = metrics.measurable
@@ -1944,7 +1985,7 @@
             dwell.rounds += 1;
             const dwellMetrics = scrollMetrics();
             dwell.heightAtEnd = dwellMetrics.scrollHeight;
-            take();
+            await take();
             recordPartial({ snapshots: snapshots.slice(), dwell, container: containerDiagnostics });
             const dwellMain = document.querySelector('main') ?? document.body;
             scrollSteps.push({
@@ -1992,7 +2033,7 @@
       if (reachedBottom) {
         scrollToTop();
         await waitForProfileContentStable();
-        take();
+        await take();
         recordPartial({ snapshots: snapshots.slice(), dwell, container: containerDiagnostics });
       }
       if (blockedReason) blockedData = blockedData ?? failureData();
@@ -2550,7 +2591,7 @@
         };
         const heartbeatLoop = async () => {
           while (!disconnected && !completed) {
-            await collector.nextTick(10_000);
+            await collector.nextTick(HEARTBEAT_INTERVAL_MS);
             if (!disconnected && !completed) heartbeat();
           }
         };

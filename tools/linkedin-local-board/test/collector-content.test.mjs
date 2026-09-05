@@ -14,7 +14,7 @@ async function loadCollectorApi() {
   return context.globalThis.AivoyaCollector;
 }
 
-async function loadCollectorWithRuntime(dom, runtime, intervals, timeouts = []) {
+async function loadCollectorWithRuntime(dom, runtime, intervals, timeouts = [], frames = []) {
   const source = await readFile(SOURCE_URL, 'utf8');
   const context = vm.createContext({
     document: dom.window.document,
@@ -24,6 +24,8 @@ async function loadCollectorWithRuntime(dom, runtime, intervals, timeouts = []) 
     clearInterval: () => {},
     setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); return timeouts.length; },
     clearTimeout: () => {},
+    requestAnimationFrame: (fn) => { frames.push(fn); return frames.length; },
+    cancelAnimationFrame: () => {},
   });
   context.globalThis = context;
   vm.runInContext(source, context);
@@ -474,6 +476,7 @@ test('content script 的 aivoya-step Port 返回 stepId/response，并用 nextTi
   const outgoing = [];
   const intervals = [];
   const timeouts = [];
+  const frames = [];
   const runtime = {
     onMessage: { addListener: () => {} },
     onConnect: { addListener: (fn) => connectListeners.push(fn) },
@@ -484,14 +487,15 @@ test('content script 的 aivoya-step Port 返回 stepId/response，并用 nextTi
     onDisconnect: { addListener: () => {} },
     postMessage: (message) => outgoing.push(message),
   };
-  await loadCollectorWithRuntime(dom, runtime, intervals, timeouts);
+  await loadCollectorWithRuntime(dom, runtime, intervals, timeouts, frames);
   assert.equal(connectListeners.length, 1);
 
   connectListeners[0](port);
   incoming.forEach((fn) => fn({ stepId: 'step-1', step: 'DETECT_PAGE', input: {} }));
   assert.equal(intervals.length, 0, 'Port 心跳不能依赖会被后台标签页节流的 setInterval');
-  const heartbeatTimeout = timeouts.find((item) => item.ms === 10_000);
-  assert.ok(heartbeatTimeout, 'nextTick 应挂起可触发的 10 秒心跳守卫');
+  const heartbeatTimeout = timeouts.find((item) => item.ms === 5_000);
+  assert.ok(heartbeatTimeout, 'nextTick 应挂起可触发的 5 秒心跳守卫');
+  assert.equal(frames.length, 0, '长间隔心跳不得启动逐帧回调');
   heartbeatTimeout.fn();
   await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -523,7 +527,86 @@ test('READ_PROFILE 总超时返回 NAVIGATION_TIMEOUT，并保留懒加载阶段
   assert.equal(result.data.snapshots[0].experience[0].title, 'Role already visible');
 });
 
-test('nextTick 在 MessageChannel 快通道中持续按 now 判断，不依赖 setTimeout 回调', async () => {
+test('nextTick 长延迟不忙等，短延迟仍保留三路竞速', async () => {
+  let currentNow = 0;
+  let rafCalls = 0;
+  const frames = [];
+  const timers = [];
+  const source = await readFile(SOURCE_URL, 'utf8');
+  const context = vm.createContext({
+    URL, console,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout: () => {},
+    requestAnimationFrame: (fn) => {
+      rafCalls += 1;
+      frames.push(fn);
+      if (rafCalls <= 3) Promise.resolve().then(fn);
+      return rafCalls;
+    },
+    cancelAnimationFrame: () => {},
+  });
+  context.globalThis = context;
+  vm.runInContext(source, context);
+  const collector = context.globalThis.AivoyaCollector.createCollector({ now: () => currentNow });
+
+  const longTick = collector.nextTick(10_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.ok(rafCalls <= 2, `10 秒等待期间 rAF 不应忙等，实际调用 ${rafCalls} 次`);
+  assert.deepEqual(timers.map((item) => item.ms), [10_000]);
+  timers[0].fn();
+  await longTick;
+
+  rafCalls = 0;
+  currentNow = 0;
+  const shortTick = collector.nextTick(300);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.ok(rafCalls > 0, '300ms 短等待仍应使用 rAF 竞速');
+  currentNow = 300;
+  for (const frame of frames) frame();
+  timers.at(-1)?.fn();
+  await shortTick;
+});
+
+test('nextTick 长延迟的分段轮询不低于 250ms', async () => {
+  let currentNow = 0;
+  const timers = [];
+  let postCount = 0;
+  class FakeMessageChannel {
+    constructor() {
+      this.port1 = { onmessage: null, close() {} };
+      this.port2 = {
+        postMessage: () => {
+          postCount += 1;
+          if (postCount !== 1) return;
+          queueMicrotask(() => {
+            currentNow = 10;
+            this.port1.onmessage?.();
+          });
+        },
+        close() {},
+      };
+    }
+  }
+  const source = await readFile(SOURCE_URL, 'utf8');
+  const context = vm.createContext({
+    URL, console, MessageChannel: FakeMessageChannel,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout: () => {},
+  });
+  context.globalThis = context;
+  vm.runInContext(source, context);
+  const collector = context.globalThis.AivoyaCollector.createCollector({ now: () => currentNow });
+  const tick = collector.nextTick(1_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.ok(timers.every((item) => item.ms >= 250), `长等待 timer 间隔不得小于 250ms: ${timers.map((item) => item.ms)}`);
+  timers[0].fn();
+  await tick;
+});
+
+test('nextTick 短延迟仍在 MessageChannel 快通道中按 now 判断', async () => {
   let currentNow = 0;
   let postCount = 0;
   class FakeMessageChannel {
@@ -551,14 +634,54 @@ test('nextTick 在 MessageChannel 快通道中持续按 now 判断，不依赖 s
   context.globalThis = context;
   vm.runInContext(source, context);
   const collector = context.globalThis.AivoyaCollector.createCollector({ now: () => currentNow });
-  await Promise.race([
-    collector.nextTick(50),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('MessageChannel did not continue')), 100)),
-  ]);
+  await collector.nextTick(50);
 
   assert.equal(postCount, 2);
   assert.equal(timers.length, 1);
   assert.equal(timers[0].ms, 50);
+});
+
+test('nextTick 在 setTimeout 主回调失效时可由 MessageChannel 降级完成', async () => {
+  let currentNow = 0;
+  let postCount = 0;
+  let timerCalls = 0;
+  class OneShotMessageChannel {
+    constructor() {
+      this.port1 = { onmessage: null, close() {} };
+      this.port2 = {
+        postMessage: () => {
+          postCount += 1;
+          if (postCount !== 1) return;
+          queueMicrotask(() => {
+            currentNow += 1_001;
+            this.port1.onmessage?.();
+          });
+        },
+        close() {},
+      };
+    }
+  }
+  const source = await readFile(SOURCE_URL, 'utf8');
+  const context = vm.createContext({
+    URL, console, MessageChannel: OneShotMessageChannel,
+    setTimeout: (fn, ms) => {
+      timerCalls += 1;
+      if (timerCalls === 1) return timerCalls;
+      queueMicrotask(() => { currentNow += ms; fn(); });
+      return timerCalls;
+    },
+    clearTimeout: () => {},
+  });
+  context.globalThis = context;
+  vm.runInContext(source, context);
+  const collector = context.globalThis.AivoyaCollector.createCollector({ now: () => currentNow });
+
+  await Promise.race([
+    collector.nextTick(1_000),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('MessageChannel fallback did not complete')), 250)),
+  ]);
+  assert.equal(timerCalls > 1, true, '主 setTimeout 失效后应进入分段轮询');
+  assert.equal(postCount, 1, 'MessageChannel 探测只应投递一次');
 });
 
 test('新版 SDUI Contact info 行异步出现后才解析 rawLines', async () => {
