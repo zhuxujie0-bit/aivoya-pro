@@ -15,8 +15,72 @@ const TASK_KEY = 'aivoyaTask';
 const RECORDS_KEY = 'aivoyaRecords';
 const QUOTA_KEY = 'aivoyaDailyQuota';
 const STEP_TIMEOUT_KEY = 'aivoyaStepTimeout';
+const SW_GENERATION_KEY = 'swGeneration';
 const STEP_TIMEOUT_ALARM_PREFIX = 'aivoya-step-timeout-';
 const STEP_TIMEOUT_ALARM_DELAY_MINUTES = 1;
+
+/* ---- 服务工作者世代：仅用于诊断生命周期，不参与调度 ---- */
+function createServiceWorkerInstanceId() {
+  try {
+    if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
+  } catch { /* 测试环境或旧运行时没有 crypto 时走下面的降级值 */ }
+  return `sw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+}
+
+const serviceWorkerInstanceId = createServiceWorkerInstanceId();
+let serviceWorkerGeneration = {
+  generation: null,
+  instanceId: serviceWorkerInstanceId,
+  startedAt: Date.now(),
+};
+
+function generationStorageAreas() {
+  return [chrome.storage?.session, chrome.storage?.local]
+    .filter((area, index, areas) => area && areas.indexOf(area) === index);
+}
+
+function isServiceWorkerGeneration(value) {
+  return value && typeof value === 'object'
+    && Number.isSafeInteger(value.generation)
+    && value.generation >= 0;
+}
+
+async function initializeServiceWorkerGeneration() {
+  const fallback = { ...serviceWorkerGeneration };
+  try {
+    for (const area of generationStorageAreas()) {
+      let stored;
+      try {
+        stored = await area.get(SW_GENERATION_KEY);
+      } catch {
+        continue;
+      }
+      const previous = stored?.[SW_GENERATION_KEY];
+      const next = {
+        generation: isServiceWorkerGeneration(previous) ? previous.generation + 1 : 1,
+        instanceId: serviceWorkerInstanceId,
+        startedAt: fallback.startedAt,
+      };
+      try {
+        await area.set({ [SW_GENERATION_KEY]: next });
+        serviceWorkerGeneration = next;
+        return next;
+      } catch {
+        // session 写失败时继续尝试 local；两者都失败则返回 generation: null。
+      }
+    }
+  } catch {
+    // 诊断状态初始化绝不能阻断正常的 service worker 启动。
+  }
+  return fallback;
+}
+
+const serviceWorkerGenerationReady = initializeServiceWorkerGeneration();
+
+async function getServiceWorkerGeneration() {
+  await serviceWorkerGenerationReady;
+  return { ...serviceWorkerGeneration };
+}
 
 /* ---- 页面内面板「弹出到独立窗口」/「收回到页面」：独立弹窗窗口的开关与生命周期 ---- */
 const POPUP_WINDOW_ID_KEY = 'aivoyaPopupWindowId';
@@ -1276,6 +1340,7 @@ async function handleActionClick(tab) {
 globalThis.AivoyaScheduler = {
   runLoop, handleTaskMessage, projectState, readTask, writeTask, readRecords, saveRecord, sanitizeRecord, triState, mergeRecord, emptyTask, readQuota, localDateKey, settle,
   execStep, execStepViaPort, navigateStep, activateCollectionTab,
+  getServiceWorkerGeneration,
   recoverPendingStepTimeout, expireStepTimeout, readStepTimeoutState,
   MAX_TASK_TARGET, DAILY_PROFILE_QUOTA, SOFT_THROTTLE_STREAK,
   resolveLinkedInTabId, sanitizeKeyword, buildSearchUrl, navigateToSearchThenRun,

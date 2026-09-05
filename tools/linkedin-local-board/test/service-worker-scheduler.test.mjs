@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const SOURCE_URL = new URL('../edge-extension/service-worker.js', import.meta.url);
 
 /** 内存版 chrome.storage.local；storage.session 单独存，用来证明任务状态没写进去。 */
-function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows = [], lastFocusedWindow = { left: 100, top: 50, width: 1400, height: 900 }, initialLocal = {}, initialSession = {}, alarmsEnabled = false } = {}) {
+function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows = [], lastFocusedWindow = { left: 100, top: 50, width: 1400, height: 900 }, initialLocal = {}, initialSession = {}, alarmsEnabled = false, storageFailures = {} } = {}) {
   const local = new Map();
   const session = new Map();
   const sent = [];
@@ -29,10 +29,19 @@ function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows =
   for (const win of windows) windowsMap.set(win.id, structuredClone(win));
   for (const [key, value] of Object.entries(initialLocal)) local.set(key, structuredClone(value));
   for (const [key, value] of Object.entries(initialSession)) session.set(key, structuredClone(value));
-  const area = (map) => ({
-    get: async (key) => (map.has(key) ? { [key]: structuredClone(map.get(key)) } : {}),
-    set: async (entries) => { for (const [key, value] of Object.entries(entries)) map.set(key, structuredClone(value)); },
-    remove: async (key) => { for (const item of (Array.isArray(key) ? key : [key])) map.delete(item); },
+  const area = (map, areaName) => ({
+    get: async (key) => {
+      if (storageFailures[areaName]?.get) throw new Error(`${areaName}.get failed`);
+      return map.has(key) ? { [key]: structuredClone(map.get(key)) } : {};
+    },
+    set: async (entries) => {
+      if (storageFailures[areaName]?.set) throw new Error(`${areaName}.set failed`);
+      for (const [key, value] of Object.entries(entries)) map.set(key, structuredClone(value));
+    },
+    remove: async (key) => {
+      if (storageFailures[areaName]?.remove) throw new Error(`${areaName}.remove failed`);
+      for (const item of (Array.isArray(key) ? key : [key])) map.delete(item);
+    },
   });
   const chrome = {
     runtime: {
@@ -41,8 +50,8 @@ function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows =
       getURL: (path) => `chrome-extension://ext-id/${path}`,
     },
     storage: {
-      local: area(local),
-      session: area(session),
+      local: area(local, 'local'),
+      session: area(session, 'session'),
       onChanged: { addListener: (fn) => storageChangeListeners.push(fn) },
     },
     tabs: {
@@ -168,6 +177,68 @@ async function loadScheduler(stub) {
 }
 
 const ok = (data, extra = {}) => ({ ok: true, status: 'OK', blockedReason: null, data, ...extra });
+
+test('服务工作者启动时世代计数器自增并生成实例 id，探针读取不改写结果', async () => {
+  const stub = createChromeStub();
+  const scheduler = await loadScheduler(stub);
+
+  const first = await scheduler.getServiceWorkerGeneration();
+  assert.equal(first.generation, 1);
+  assert.equal(typeof first.instanceId, 'string');
+  assert.ok(first.instanceId.length > 0);
+  assert.equal(typeof first.startedAt, 'number');
+  assert.deepEqual(stub.session.get('swGeneration'), JSON.parse(JSON.stringify(first)));
+});
+
+test('模拟服务工作者重启时世代号加一且实例 id 改变', async () => {
+  const stub = createChromeStub();
+  const firstScheduler = await loadScheduler(stub);
+  const first = await firstScheduler.getServiceWorkerGeneration();
+
+  const secondScheduler = await loadScheduler(stub);
+  const second = await secondScheduler.getServiceWorkerGeneration();
+
+  assert.equal(second.generation, first.generation + 1);
+  assert.notEqual(second.instanceId, first.instanceId);
+});
+
+test('同一实例内连续读取世代状态时 generation 与 instanceId 都不变', async () => {
+  const scheduler = await loadScheduler(createChromeStub());
+  const reads = await Promise.all([
+    scheduler.getServiceWorkerGeneration(),
+    scheduler.getServiceWorkerGeneration(),
+    scheduler.getServiceWorkerGeneration(),
+  ]);
+
+  assert.deepEqual(reads[1], reads[0]);
+  assert.deepEqual(reads[2], reads[0]);
+});
+
+test('世代存储读写都失败时静默降级为可识别状态，调度器仍可执行步骤', async () => {
+  const scheduler = await loadScheduler(createChromeStub({
+    steps: { DETECT_PAGE: ok({ pageType: 'PROFILE', loggedIn: true }) },
+    storageFailures: { session: { get: true, set: true }, local: { get: true, set: true } },
+  }));
+  const generation = await scheduler.getServiceWorkerGeneration();
+
+  assert.equal(generation.generation, null);
+  assert.equal(typeof generation.instanceId, 'string');
+  assert.equal(typeof generation.startedAt, 'number');
+  await assert.doesNotReject(() => scheduler.execStep(7, 'DETECT_PAGE'));
+});
+
+test('世代读取接口连续调用三次没有任何存储副作用', async () => {
+  const stub = createChromeStub();
+  const scheduler = await loadScheduler(stub);
+  await scheduler.getServiceWorkerGeneration();
+  const before = { local: [...stub.local.entries()], session: [...stub.session.entries()] };
+
+  await scheduler.getServiceWorkerGeneration();
+  await scheduler.getServiceWorkerGeneration();
+  await scheduler.getServiceWorkerGeneration();
+
+  assert.deepEqual({ local: [...stub.local.entries()], session: [...stub.session.entries()] }, before);
+});
 
 test('sanitizeRecord 对顶部和经历 present 保留 true/false/null 三态，并保留已存在的徽标语义', async () => {
   const scheduler = await loadScheduler(createChromeStub());
