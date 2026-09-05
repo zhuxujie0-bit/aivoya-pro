@@ -2052,7 +2052,16 @@ async function persistImportedRow(
   context: SearchLeadsServerContext,
 ): Promise<{ lead?: LeadRecord; duplicate: boolean; error?: string }> {
   if (!row.company) return { duplicate: false, error: `Row ${rowNumber} is missing company.` }
-  const domain = normalizeDomain(row.website)
+  // Manual entry rejects any scheme other than http(s); CSV import must not be the softer
+  // door into the same column. normalizeUrl() would prefix `javascript:alert(1)` with
+  // `https://`, producing a string that merely looks like a URL and then survives into
+  // storage and into every surface that renders a company website.
+  const rawWebsite = cleanString(row.website)
+  const website = rawWebsite ? normalizeWebsiteUrl(rawWebsite) ?? undefined : undefined
+  if (rawWebsite && !website) {
+    return { duplicate: false, error: `Row ${rowNumber} has a website that is not an http or https URL.` }
+  }
+  const domain = normalizeDomain(website)
   const email = cleanString(row.email).toLowerCase() || undefined
   const existingLead = await context.repository.findLeadByImportIdentity({ domain: domain || undefined, email })
   const source: SearchSource = {
@@ -2070,7 +2079,7 @@ async function persistImportedRow(
     normalizedName: existingLead?.company.normalizedName || normalizeName(row.company),
     importYetiSlug: cleanString(row.importYetiSlug) || existingLead?.company.importYetiSlug,
     domain: existingLead?.company.domain || domain,
-    website: normalizeUrl(row.website) || existingLead?.company.website,
+    website: website || existingLead?.company.website,
     phone: cleanString(row.phone) || existingLead?.company.phone,
     country: cleanString(row.country) || existingLead?.company.country,
     state: cleanString(row.state) || existingLead?.company.state,

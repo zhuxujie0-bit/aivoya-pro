@@ -2710,6 +2710,41 @@ describe("Task 3 search and leads API", () => {
     expect(listed.leads).toHaveLength(1)
   })
 
+  it.each([
+    ["javascript", "javascript:alert(1)"],
+    ["ftp", "ftp://danger.example/private"],
+    ["data", "data:text/html,<script>alert(1)</script>"],
+  ])("rejects a CSV row whose website uses the %s scheme instead of prefixing it with https", async (_scheme, website) => {
+    const repository = createInMemorySearchLeadsRepository()
+    const context = createSearchLeadsServerContext({ repository })
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads/imports", {
+      method: "POST",
+      headers: { "Content-Type": "text/csv" },
+      body: `company,website,contact,email\nDanger Co,${website},Morgan Chen,morgan@danger.example`,
+    }), context)
+    const body = await readJson(response)
+
+    expect(body).toMatchObject({ imported: 0 })
+    expect(JSON.stringify(body.errors)).toContain("http or https")
+    // The row must not land in the pool at all — a rejected website may not be silently
+    // dropped while the rest of the row is kept.
+    expect(await repository.listLeads()).toEqual([])
+  })
+
+  it("still accepts a bare domain in a CSV row and stores it as https", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const context = createSearchLeadsServerContext({ repository })
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads/imports", {
+      method: "POST",
+      headers: { "Content-Type": "text/csv" },
+      body: "company,website,contact,email\nBare Domain Co,bare-domain.example,Morgan Chen,morgan@bare-domain.example",
+    }), context)
+
+    expect(await readJson(response)).toMatchObject({ imported: 1 })
+    const leads = await repository.listLeads()
+    expect(leads[0]?.company.website).toBe("https://bare-domain.example")
+  })
+
   it("returns the current three-channel verification result and records stage history", async () => {
     const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
       status: "valid",
