@@ -11,6 +11,7 @@
  * TYPEAHEAD_EMPTY | TYPEAHEAD_AMBIGUOUS | SELECTION_NOT_REFLECTED |
  * ALL_FILTERS_NOT_FOUND | INDUSTRY_FILTER_NOT_FOUND |
  * COMPANY_FILTER_NOT_FOUND | FILTER_NOT_APPLIED
+ * FILTER_PARAMS_NOT_APPLIED | TYPEAHEAD_RESULTS_TIMEOUT | TAB_NOT_VISIBLE
  *
  * This file intentionally does not import collector-content.js.  It owns only
  * the ten search steps and answers only AIVOYA_SEARCH_STEP messages and
@@ -62,7 +63,10 @@
     'ALL_FILTERS_NOT_FOUND',
     'INDUSTRY_FILTER_NOT_FOUND',
     'COMPANY_FILTER_NOT_FOUND',
-    'FILTER_NOT_APPLIED'
+    'FILTER_NOT_APPLIED',
+    'FILTER_PARAMS_NOT_APPLIED',
+    'TYPEAHEAD_RESULTS_TIMEOUT',
+    'TAB_NOT_VISIBLE'
   ]);
 
   const RATE_LIMIT_RE = /(commercial\s+use\s+limit|you'?ve\s+reached\s+(?:the\s+)?(?:monthly|weekly|daily)?\s*limit|too\s+many\s+requests|try\s+again\s+later|访问过于频繁|操作过于频繁|请稍后再试)/iu;
@@ -73,6 +77,13 @@
   const COMPANY_INPUT_RE = /^(?:add\s+(?:a\s+)?company|search\s+for\s+current\s+company|添加公司|新增公司)/iu;
   const SEE_ALL_RE = /^(?:see\s+all|view\s+all|查看全部|查看全部结果|顯示全部)$/iu;
   const NO_RESULTS_RE = /no\s+results?|没有结果|沒有結果|无结果/iu;
+  const SHOW_RESULTS_RE = /^(?:show(?:\s+[\d,]+)?\s+results|显示结果|顯示結果)$/iu;
+  const FILTER_PARAMETER_NAMES = new Set([
+    'geoUrn', 'industry', 'currentCompany', 'pastCompany', 'school', 'schools',
+    'profileLanguage', 'serviceCategory', 'network', 'connectionOf', 'followersOf',
+    'activelyHiring', 'title', 'company', 'location', 'facet', 'f_TPR', 'f_JT',
+    'f_E', 'f_C', 'f_I', 'f_G', 'f_PP', 'f_AL', 'f_CR', 'f_T', 'f_ST'
+  ]);
 
   function clean(value) {
     if (typeof value !== 'string') return null;
@@ -120,6 +131,16 @@
     } catch { return false; }
   }
 
+  function sameOriginPeopleResultsHref(href, baseHref) {
+    try {
+      const target = new URL(href, baseHref);
+      const base = new URL(baseHref);
+      return target.origin === base.origin
+        && target.origin === 'https://www.linkedin.com'
+        && isPeopleResultsUrl(target.href);
+    } catch { return false; }
+  }
+
   function isFilterBarControl(node) {
     if (node?.closest?.('[data-testid="filter-bar"], [aria-label="Search filters"]')) return true;
     if (node?.closest?.('[role="toolbar"]')) return true;
@@ -132,7 +153,13 @@
     if (node.matches?.('[hidden], [aria-hidden="true"]') || node.closest?.('[hidden], [aria-hidden="true"]')) return false;
     if (node.getAttribute?.('type') === 'hidden') return false;
     const style = node.getAttribute?.('style') ?? '';
-    return !/(?:^|[;\s])(display\s*:\s*none|visibility\s*:\s*hidden)/iu.test(style);
+    if (/(?:^|[;\s])(display\s*:\s*none|visibility\s*:\s*hidden)/iu.test(style)) return false;
+    if (node.id === 'SearchResults_AllFilters') {
+      if (/(?:^|[;\s])width\s*:\s*0(?:px)?(?:\s*;|$)/iu.test(style)) return false;
+      const computed = node.ownerDocument?.defaultView?.getComputedStyle?.(node);
+      if (computed?.width === '0px') return false;
+    }
+    return true;
   }
 
   function accessibleName(node, document) {
@@ -263,7 +290,8 @@
   }
 
   function allFiltersDialogs(document) {
-    return locationDialogs(document).filter((dialog) => {
+    const stablePanels = [...(document?.querySelectorAll?.('#SearchResults_AllFilters') ?? [])];
+    const legacyDialogs = locationDialogs(document).filter((dialog) => {
       const title = normalize(dialog.getAttribute?.('aria-label'));
       const headings = [...(dialog.querySelectorAll?.('h1, h2, h3, h4, h5, h6, [role="heading"]') ?? [])]
         .map((node) => normalize(node.textContent));
@@ -271,6 +299,7 @@
         || headings.some((heading) => /all\s+filters|所有筛选条件|所有篩選條件/iu.test(heading))
         || /all\s+filters|所有筛选条件|所有篩選條件/iu.test(normalize(dialog.textContent));
     });
+    return uniqueVisible([...stablePanels, ...legacyDialogs]);
   }
 
   function typeaheadInputs(scope, placeholderRe, allowTestId = false) {
@@ -334,6 +363,25 @@
 
   function typeaheadReady(input, document) {
     return typeaheadOptions(input, document).length > 0 || NO_RESULTS_RE.test(typeaheadStatus(input, document));
+  }
+
+  function sectionHeadingFor(node, panel) {
+    let scope = node?.parentElement;
+    while (scope && scope !== panel) {
+      let headings = [];
+      try { headings = [...scope.querySelectorAll(':scope h2')]; } catch { headings = []; }
+      if (headings.length === 1) return clean(headings[0].textContent);
+      scope = scope.parentElement;
+    }
+    return null;
+  }
+
+  function isAdvancedControl(node, placeholderRe, document) {
+    if (node.tagName === 'INPUT') {
+      const placeholder = clean(node.getAttribute('placeholder')) ?? '';
+      return placeholderRe.test(placeholder);
+    }
+    return node.tagName === 'BUTTON' && placeholderRe.test(accessibleName(node, document));
   }
 
   function resultBodyLoaded(document) {
@@ -486,6 +534,7 @@
     async function waitFor(predicate, timeoutMs = navigationTimeoutMs) {
       const started = clock();
       for (;;) {
+        if (document?.visibilityState !== 'visible') return false;
         try { if (predicate()) return true; } catch { /* 页面切换期间 DOM 可能暂不可读 */ }
         if (clock() - started >= timeoutMs) return false;
         await sleep(POLL_INTERVAL_MS);
@@ -493,6 +542,9 @@
     }
 
     function safetyStop(step) {
+      if (document?.visibilityState !== 'visible') {
+        return blocked(step, 'TAB_NOT_VISIBLE', { visibilityState: document?.visibilityState ?? null });
+      }
       let path = '';
       try { path = new URL(href()).pathname.toLowerCase(); } catch { /* envelope 会带回原始 URL */ }
       const pageType = detectPageType(document, href());
@@ -613,9 +665,13 @@
       await pace(TYPEAHEAD_MIN_MS, TYPEAHEAD_MAX_MS);
       const ready = await waitFor(() => typeaheadReady(input, document), TYPEAHEAD_TIMEOUT_MS);
       const suggestions = typeaheadSuggestions(input, document);
-      if (input.value !== query || !ready || !suggestions.length) {
+      const stop = safetyStop(step);
+      if (stop) return stop;
+      if (input.value !== query) {
         return blocked(step, 'TYPEAHEAD_EMPTY', { suggestions });
       }
+      if (!ready) return blocked(step, 'TYPEAHEAD_RESULTS_TIMEOUT', { suggestions, timedOut: true });
+      if (!suggestions.length) return blocked(step, 'TYPEAHEAD_EMPTY', { suggestions });
       return { input, query, suggestions, missingReason };
     }
 
@@ -727,24 +783,52 @@
       });
     }
 
-    function findAdvancedInput(panel, label, placeholderRe) {
-      const candidates = filterSectionInputs(panel, label, placeholderRe);
+    function findAdvancedControls(panel, sectionLabel, legacyLabel, placeholderRe) {
+      const semanticControls = [...(panel?.querySelectorAll?.('button, input[data-testid="typeahead-input"], input[placeholder]') ?? [])]
+        .filter(nodeVisible)
+        .filter((node) => isAdvancedControl(node, placeholderRe, document))
+        .filter((node) => normalize(sectionHeadingFor(node, panel)) === normalize(sectionLabel));
+      if (semanticControls.length) return semanticControls;
+      return filterSectionInputs(panel, legacyLabel, placeholderRe);
+    }
+
+    function findAdvancedInput(panel, sectionLabel, legacyLabel, placeholderRe) {
+      const candidates = findAdvancedControls(panel, sectionLabel, legacyLabel, placeholderRe);
       if (candidates.length !== 1) return candidates;
       return candidates;
     }
 
-    async function setAdvancedFilter(step, inputValue, label, placeholderRe, blockedReason, dataKey) {
+    async function expandAdvancedControl(step, panel, control, sectionLabel, legacyLabel, placeholderRe, blockedReason) {
+      if (control.tagName === 'INPUT') {
+        control.focus();
+        return control;
+      }
+      const clickResult = await clickGuarded(control, (node) => !node.hasAttribute('href') && !navigationAnchor(node), { expectNavigation: false });
+      if (clickResult?.blockedReason) return guardFailure(step, clickResult);
+      const opened = await waitFor(() => findAdvancedControls(panel, sectionLabel, legacyLabel, placeholderRe)
+        .filter((node) => node.tagName === 'INPUT').length === 1, 3000);
+      if (!opened) return blocked(step, blockedReason);
+      const input = findAdvancedControls(panel, sectionLabel, legacyLabel, placeholderRe)
+        .find((node) => node.tagName === 'INPUT');
+      if (!input) return blocked(step, blockedReason);
+      input.focus();
+      return input;
+    }
+
+    async function setAdvancedFilter(step, inputValue, sectionLabel, legacyLabel, placeholderRe, blockedReason, dataKey) {
       const stop = safetyStop(step);
       if (stop) return stop;
       const pageStop = ensureSearchResults(step);
       if (pageStop) return pageStop;
       const panel = allFiltersDialogs(document)[0];
       if (!panel) return blocked(step, blockedReason);
-      const candidates = findAdvancedInput(panel, label, placeholderRe);
+      const candidates = findAdvancedInput(panel, sectionLabel, legacyLabel, placeholderRe);
       if (!candidates.length) return blocked(step, blockedReason);
       if (candidates.length !== 1) return blocked(step, 'ANCHOR_NOT_UNIQUE', { candidateCount: candidates.length });
       const query = clean(inputValue);
-      const typeahead = await runTypeahead(step, candidates[0], query);
+      const input = await expandAdvancedControl(step, panel, candidates[0], sectionLabel, legacyLabel, placeholderRe, blockedReason);
+      if (input?.ok === false) return input;
+      const typeahead = await runTypeahead(step, input, query);
       if (typeahead.ok === false) return typeahead;
       const selected = await chooseTypeahead(step, query, typeahead);
       if (selected.ok === false) return selected;
@@ -767,15 +851,7 @@
         .filter(nodeVisible)
         .map((node) => clean(node.textContent))
         .filter(Boolean);
-      if (keyed.length) return [...new Set(keyed)];
-      const selectedContainer = document?.querySelector?.('[data-testid="selected-filters"], [aria-label*="selected filters" i]');
-      const candidates = selectedContainer
-        ? [...selectedContainer.querySelectorAll('[role="button"], button, [data-testid="selected-filter"], [data-testid="filter-chip"], span')]
-        : [...(document?.querySelectorAll?.('[data-testid="selected-filter"], [data-testid="filter-chip"], button[aria-label*="remove" i]') ?? [])];
-      return candidates
-        .filter(nodeVisible)
-        .map((node) => clean(node.textContent))
-        .filter(Boolean);
+      return [...new Set(keyed)];
     }
 
     function appliedState() {
@@ -804,6 +880,27 @@
       });
     }
 
+    function showResultsNavigationException(node, panel, beforeHref) {
+      const anchor = navigationAnchor(node);
+      return Boolean(anchor)
+        && panel.contains(anchor)
+        && SHOW_RESULTS_RE.test(accessibleName(anchor, document))
+        && sameOriginPeopleResultsHref(anchor.getAttribute('href'), beforeHref);
+    }
+
+    function addedFilterParams(beforeHref, afterHref) {
+      try {
+        const before = new URL(beforeHref);
+        const after = new URL(afterHref);
+        const added = [];
+        for (const [key, value] of after.searchParams.entries()) {
+          if (!FILTER_PARAMETER_NAMES.has(key)) continue;
+          if (!before.searchParams.getAll(key).includes(value)) added.push(`${key}=${value}`);
+        }
+        return [...new Set(added)];
+      } catch { return []; }
+    }
+
     async function applyFilters(input) {
       const step = 'SEARCH_APPLY_FILTERS';
       const stop = safetyStop(step);
@@ -814,20 +911,32 @@
       if (!panels.length) return blocked(step, 'ALL_FILTERS_NOT_FOUND');
       if (panels.length !== 1) return blocked(step, 'ANCHOR_NOT_UNIQUE', { candidateCount: panels.length });
       const panel = panels[0];
-      const buttons = uniqueVisible([...(panel.querySelectorAll?.('[role="button"], button') ?? [])])
-        .filter((node) => /^show(?:\s+[\d,]+)?\s+results|^显示结果|^顯示結果/iu.test(accessibleName(node, document)));
+      const buttons = uniqueVisible([...(panel.querySelectorAll?.('[role="button"], button, a[href]') ?? [])])
+        .filter((node) => SHOW_RESULTS_RE.test(accessibleName(node, document)));
       if (!buttons.length) return blocked(step, 'ALL_FILTERS_NOT_FOUND');
       if (buttons.length !== 1) return blocked(step, 'ANCHOR_NOT_UNIQUE', { candidateCount: buttons.length });
       const beforeUrl = href();
       const beforeResults = resultSnapshot();
       await pace();
-      const clickResult = await clickGuarded(buttons[0], (node) => !node.hasAttribute('href') && !navigationAnchor(node), { expectNavigation: true });
+      const clickResult = await clickGuarded(buttons[0], (node, beforeHref) => (
+        (!node.hasAttribute('href') && !navigationAnchor(node))
+        || showResultsNavigationException(node, panel, beforeHref)
+      ), { expectNavigation: true });
       if (clickResult?.blockedReason) return guardFailure(step, clickResult);
       const changed = await waitFor(() => href() !== beforeUrl || resultSnapshot() !== beforeResults, navigationTimeoutMs);
       const afterStop = safetyStop(step);
       if (afterStop) return afterStop;
-      if (!changed) return blocked(step, 'NAVIGATION_TIMEOUT', { applied: appliedState() });
-      if (href() !== beforeUrl && !isPeopleResultsUrl(href())) return unexpectedNavigation(step, beforeUrl);
+      const afterUrl = href();
+      const added = addedFilterParams(beforeUrl, afterUrl);
+      if (!changed || !added.length) {
+        return blocked(step, 'FILTER_PARAMS_NOT_APPLIED', {
+          beforeUrl,
+          afterUrl,
+          addedFilterParams: added,
+          applied: appliedState()
+        });
+      }
+      if (afterUrl !== beforeUrl && !isPeopleResultsUrl(afterUrl)) return unexpectedNavigation(step, beforeUrl);
       if (allFiltersDialogs(document).length) return blocked(step, 'FILTER_NOT_APPLIED', { applied: appliedState() });
       const applied = appliedState();
       if (!appliedMatches(applied, input?.expect)) return blocked(step, 'FILTER_NOT_APPLIED', { applied });
@@ -843,8 +952,8 @@
         case 'SEARCH_TYPE_LOCATION': return typeLocation(input);
         case 'SEARCH_SELECT_LOCATION': return selectLocation(input);
         case 'SEARCH_OPEN_ALL_FILTERS': return openAllFilters();
-        case 'SEARCH_SET_INDUSTRY': return setAdvancedFilter('SEARCH_SET_INDUSTRY', input?.industry, 'Industry', INDUSTRY_INPUT_RE, 'INDUSTRY_FILTER_NOT_FOUND', 'industry');
-        case 'SEARCH_SET_CURRENT_COMPANY': return setAdvancedFilter('SEARCH_SET_CURRENT_COMPANY', input?.company, 'Current company', COMPANY_INPUT_RE, 'COMPANY_FILTER_NOT_FOUND', 'company');
+        case 'SEARCH_SET_INDUSTRY': return setAdvancedFilter('SEARCH_SET_INDUSTRY', input?.industry, 'Industries', 'Industry', INDUSTRY_INPUT_RE, 'INDUSTRY_FILTER_NOT_FOUND', 'industry');
+        case 'SEARCH_SET_CURRENT_COMPANY': return setAdvancedFilter('SEARCH_SET_CURRENT_COMPANY', input?.company, 'Current companies', 'Current company', COMPANY_INPUT_RE, 'COMPANY_FILTER_NOT_FOUND', 'company');
         case 'SEARCH_APPLY_FILTERS': return applyFilters(input);
         default: return undefined;
       }

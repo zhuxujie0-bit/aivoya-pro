@@ -1,7 +1,8 @@
 /*
  * blockedReason union includes the 4–7 DOM adaptations and 8–11 filter steps:
  * ALL_FILTERS_NOT_FOUND | INDUSTRY_FILTER_NOT_FOUND | COMPANY_FILTER_NOT_FOUND |
- * FILTER_NOT_APPLIED | PAGE_TYPE_MISMATCH | TYPEAHEAD_AMBIGUOUS
+ * FILTER_NOT_APPLIED | FILTER_PARAMS_NOT_APPLIED | PAGE_TYPE_MISMATCH |
+ * TYPEAHEAD_AMBIGUOUS | TYPEAHEAD_RESULTS_TIMEOUT | TAB_NOT_VISIBLE
  */
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -48,6 +49,7 @@ async function loadSearchRuntime(dom, { timer = setTimeout } = {}) {
   const source = await readFile(SOURCE_URL, 'utf8');
   const messageListeners = [];
   const connectListeners = [];
+  Object.defineProperty(dom.window.document, 'visibilityState', { configurable: true, value: 'visible' });
   const root = { document: dom.window.document, location: dom.window.location };
   const chrome = {
     runtime: {
@@ -84,6 +86,10 @@ async function loadFixture(name, url) {
 
 function fakeEnv(dom, overrides = {}) {
   const state = { now: 0, sleeps: [], href: dom.window.location.href };
+  Object.defineProperty(dom.window.document, 'visibilityState', {
+    configurable: true,
+    value: overrides.visibilityState ?? 'visible'
+  });
   const storage = new Map();
   const sessionStorage = {
     getItem: (key) => storage.get(key) ?? null,
@@ -987,7 +993,7 @@ test('SEARCH_APPLY_FILTERS：expect 为空且没有筛选参数时不得假成�
     .exec('SEARCH_APPLY_FILTERS', { expect: {} });
 
   assert.equal(result.ok, false);
-  assert.equal(result.blockedReason, 'FILTER_NOT_APPLIED');
+  assert.equal(result.blockedReason, 'FILTER_PARAMS_NOT_APPLIED');
   assert.deepEqual(structuredClone(result.data.applied), {
     location: { chips: [], urlParam: null },
     industry: { chips: [], urlParam: null },
@@ -1103,4 +1109,241 @@ test('仿真端到端：地区候选有歧义时阻断且不取第一条，唯�
   const unique = await uniqueExecutor.exec('SEARCH_SELECT_LOCATION', { location: 'Hamburg' });
   assertOk(unique, 'SEARCH_SELECT_LOCATION');
   assert.equal(unique.data.selectedLocation, 'Hamburg, Germany');
+});
+
+function advancedPanelDom({ industry = 'button', currentCompany = 'button', headingOrder = ['Current companies', 'Past companies'] } = {}) {
+  const dom = new JSDOM(`
+    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
+    <main><a href="/in/one">one</a><a href="/in/two">two</a>
+      <div id="SearchResults_AllFilters" style="width: 640px">
+        <section><h2>${headingOrder[0]}</h2>${currentCompany === 'input'
+          ? '<input data-testid="typeahead-input" placeholder="Add a company">'
+          : '<button type="button">Add a company</button>'}</section>
+        <section><h2>${headingOrder[1]}</h2>${currentCompany === 'input'
+          ? '<input data-testid="typeahead-input" placeholder="Add a company">'
+          : '<button type="button">Add a company</button>'}</section>
+        <section><h2>Industries</h2>${industry === 'input'
+          ? '<input data-testid="typeahead-input" placeholder="Add an industry">'
+          : '<button type="button">Add an industry</button>'}</section>
+        <a role="button" href="/search/results/people/?keywords=buyer">Show results</a>
+      </div>
+    </main>`, {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=buyer',
+    runScripts: 'dangerously'
+  });
+  const panel = dom.window.document.getElementById('SearchResults_AllFilters');
+  let listCounter = 0;
+  const installTypeahead = (input, value) => {
+    const list = dom.window.document.createElement('div');
+    list.id = `results-${listCounter}`;
+    listCounter += 1;
+    list.setAttribute('role', 'listbox');
+    dom.window.document.body.append(list);
+    input.setAttribute('aria-owns', list.id);
+    input.addEventListener('input', () => {
+      list.innerHTML = `<div role="option" aria-selected="false" id="option-${value}"><div role="button" tabindex="-1"><p>${value}</p></div></div>`;
+    });
+    list.addEventListener('click', (event) => {
+      event.target.closest('[role="option"]')?.setAttribute('aria-selected', 'true');
+      input.value = '';
+    });
+  };
+  for (const input of panel.querySelectorAll('input[data-testid="typeahead-input"]')) {
+    installTypeahead(input, input.placeholder === 'Add a company' ? 'Nordwerk Industrie' : 'Automotive');
+  }
+  for (const button of panel.querySelectorAll('button')) {
+    button.addEventListener('click', () => {
+      const input = dom.window.document.createElement('input');
+      input.dataset.testid = 'typeahead-input';
+      input.placeholder = button.textContent.trim();
+      button.replaceWith(input);
+      installTypeahead(input, input.placeholder === 'Add a company' ? 'Nordwerk Industrie' : 'Automotive');
+    });
+  }
+  return { dom, panel };
+}
+
+test('可见性前置：visibilityState=hidden 时任一步立即返回 TAB_NOT_VISIBLE', async () => {
+  const api = await loadSearchApi();
+  const dom = await resultsFixture();
+  const result = await api.createExecutor(fakeEnv(dom, { visibilityState: 'hidden' }).env).exec('SEARCH_OPEN_ALL_FILTERS');
+
+  assert.equal(result.ok, false);
+  assert.equal(result.blockedReason, 'TAB_NOT_VISIBLE');
+});
+
+test('可见性前置双向：visibilityState=visible 不会因此阻断', async () => {
+  const api = await loadSearchApi();
+  const dom = await resultsFixture();
+  const result = await api.createExecutor(fakeEnv(dom, { visibilityState: 'visible' }).env)
+    .exec('SEARCH_OPEN_ALL_FILTERS');
+
+  assert.notEqual(result.blockedReason, 'TAB_NOT_VISIBLE');
+});
+
+test('第 10 步按 h2 语义定位 Current companies，不会误选 Past companies', async () => {
+  const api = await loadSearchApi();
+  const { dom } = advancedPanelDom();
+  const result = await api.createExecutor(fakeEnv(dom).env)
+    .exec('SEARCH_SET_CURRENT_COMPANY', { company: 'Nordwerk' });
+
+  assertOk(result, 'SEARCH_SET_CURRENT_COMPANY');
+  assert.equal(result.data.company, 'Nordwerk Industrie');
+  const sections = [...dom.window.document.querySelectorAll('#SearchResults_AllFilters section')];
+  assert.equal(sections[0].querySelector('h2').textContent, 'Current companies');
+  assert.equal(sections[0].querySelector('input[placeholder="Add a company"]') !== null, true);
+  assert.equal(sections[1].querySelector('input[placeholder="Add a company"]'), null);
+});
+
+test('第 10 步 h2 对调后跟随 Current companies 文本，不依赖控件序号', async () => {
+  const api = await loadSearchApi();
+  const { dom } = advancedPanelDom({ headingOrder: ['Past companies', 'Current companies'] });
+  const result = await api.createExecutor(fakeEnv(dom).env)
+    .exec('SEARCH_SET_CURRENT_COMPANY', { company: 'Nordwerk' });
+
+  assertOk(result, 'SEARCH_SET_CURRENT_COMPANY');
+  assert.equal(result.data.company, 'Nordwerk Industrie');
+  assert.equal(dom.window.document.querySelectorAll('#SearchResults_AllFilters section')[1]
+    .querySelector('input[placeholder="Add a company"]') !== null, true);
+});
+
+test('第 9/10 步幂等展开：已有 input 不点击，button 才点击一次，并在输入前 focus', async () => {
+  const api = await loadSearchApi();
+  const industryFixture = advancedPanelDom();
+  let industryClicks = 0;
+  const industryButton = [...industryFixture.panel.querySelectorAll('button')]
+    .find((node) => node.textContent.trim() === 'Add an industry');
+  industryButton.addEventListener('click', () => { industryClicks += 1; });
+  const industryResult = await api.createExecutor(fakeEnv(industryFixture.dom).env)
+    .exec('SEARCH_SET_INDUSTRY', { industry: 'Automotive' });
+  assertOk(industryResult, 'SEARCH_SET_INDUSTRY');
+  assert.equal(industryResult.data.industry, 'Automotive');
+  assert.equal(industryClicks, 1);
+
+  const inputFixture = advancedPanelDom({ currentCompany: 'input' });
+  let inputClicks = 0;
+  let inputFocus = 0;
+  const input = inputFixture.dom.window.document.querySelector('h2 + input[placeholder="Add a company"]');
+  input.addEventListener('click', () => { inputClicks += 1; });
+  input.addEventListener('focus', () => { inputFocus += 1; });
+  const inputResult = await api.createExecutor(fakeEnv(inputFixture.dom).env)
+    .exec('SEARCH_SET_CURRENT_COMPANY', { company: 'Nordwerk' });
+  assertOk(inputResult, 'SEARCH_SET_CURRENT_COMPANY');
+  assert.equal(inputClicks, 0);
+  assert.ok(inputFocus > 0);
+
+  const buttonFixture = advancedPanelDom();
+  let buttonClicks = 0;
+  const button = [...buttonFixture.panel.querySelectorAll('button')]
+    .find((node) => node.textContent.trim() === 'Add a company');
+  button.addEventListener('click', () => { buttonClicks += 1; });
+  const buttonResult = await api.createExecutor(fakeEnv(buttonFixture.dom).env)
+    .exec('SEARCH_SET_CURRENT_COMPANY', { company: 'Nordwerk' });
+  assertOk(buttonResult, 'SEARCH_SET_CURRENT_COMPANY');
+  assert.equal(buttonClicks, 1);
+});
+
+test('typeahead option 查询使用 document 作用域，portal 到面板外仍可读取', async () => {
+  const api = await loadSearchApi();
+  const { dom, panel } = advancedPanelDom({ currentCompany: 'input' });
+  const input = panel.querySelector('input[placeholder="Add a company"]');
+  const list = dom.window.document.getElementById(input.getAttribute('aria-owns'));
+  assert.equal(list.closest('#SearchResults_AllFilters'), null);
+  const result = await api.createExecutor(fakeEnv(dom).env)
+    .exec('SEARCH_SET_CURRENT_COMPANY', { company: 'Nordwerk' });
+
+  assertOk(result, 'SEARCH_SET_CURRENT_COMPANY');
+  assert.equal(result.data.company, 'Nordwerk Industrie');
+});
+
+test('aria-owns 已存在但 option 为空时持续轮询，超时返回显式 TYPEAHEAD_RESULTS_TIMEOUT', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM(`
+    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
+    <main><a href="/in/one">one</a><a href="/in/two">two</a>
+      <div id="SearchResults_AllFilters" style="width:640px"><section><h2>Current companies</h2>
+        <input data-testid="typeahead-input" placeholder="Add a company" aria-owns="empty-results"></section></div></main>
+    <div id="empty-results" role="listbox"></div>`, {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=buyer'
+  });
+  const { env, state } = fakeEnv(dom, { navigationTimeoutMs: 300 });
+  const result = await api.createExecutor(env).exec('SEARCH_SET_CURRENT_COMPANY', { company: 'Never Found' });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.blockedReason, 'TYPEAHEAD_RESULTS_TIMEOUT');
+  assert.ok(state.sleeps.filter((ms) => ms === 120).length > 1);
+  assert.notEqual(result.blockedReason, 'TAB_NOT_VISIBLE');
+});
+
+function applyAnchorDom({ href = '/search/results/people/?keywords=buyer', text = 'Show results', outside = false, onClick } = {}) {
+  const dom = new JSDOM(`
+    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
+    <main><a href="/in/one">one</a><a href="/in/two">two</a>
+      <div id="SearchResults_AllFilters" style="width:640px"><h2>All filters</h2>
+        ${outside ? '' : `<a role="button" href="${href}">${text}</a>`}</div>
+      ${outside ? `<a role="button" href="${href}">${text}</a>` : ''}
+    </main>`, {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=buyer'
+  });
+  const anchor = dom.window.document.querySelector(outside ? 'main > a[role="button"]' : '#SearchResults_AllFilters a[role="button"]');
+  anchor.addEventListener('click', (event) => {
+    onClick?.(dom, event);
+    dom.window.document.getElementById('SearchResults_AllFilters').style.width = '0px';
+  });
+  return { dom, anchor };
+}
+
+test('第 11 步守卫例外：面板内、Show results、同源 people 搜索 href 三条件满足才放行', async () => {
+  const api = await loadSearchApi();
+  const { dom, anchor } = applyAnchorDom({ onClick: (page) => page.window.history.pushState({}, '', '?keywords=buyer&industry=automotive') });
+  const result = await api.createExecutor(fakeEnv(dom, { location: dom.window.location }).env)
+    .exec('SEARCH_APPLY_FILTERS', { expect: {} });
+
+  assertOk(result, 'SEARCH_APPLY_FILTERS');
+  assert.equal(anchor.getAttribute('href'), '/search/results/people/?keywords=buyer');
+});
+
+test('第 11 步守卫例外三条缺一不可：面板外、文案不符、资料页 href 均拒绝', async () => {
+  const api = await loadSearchApi();
+  const cases = [
+    applyAnchorDom({ outside: true }),
+    applyAnchorDom({ text: 'Apply filters' }),
+    applyAnchorDom({ href: '/in/anna-becker/' }),
+  ];
+  for (const { dom, anchor } of cases) {
+    let clicked = false;
+    anchor.addEventListener('click', () => { clicked = true; });
+    const result = await api.createExecutor(fakeEnv(dom, { location: dom.window.location }).env)
+      .exec('SEARCH_APPLY_FILTERS', { expect: {} });
+    assert.equal(result.ok, false);
+    assert.equal(clicked, false);
+  }
+});
+
+test('第 11 步点击后验证：URL 未变、无新增筛选参数分别阻断，新增筛选参数才通过', async () => {
+  const api = await loadSearchApi();
+  const cases = [
+    { onClick: () => {}, reason: 'FILTER_PARAMS_NOT_APPLIED' },
+    { onClick: (page) => page.window.history.pushState({}, '', '?keywords=buyer&foo=bar'), reason: 'FILTER_PARAMS_NOT_APPLIED' },
+    { onClick: (page) => page.window.history.pushState({}, '', '?keywords=buyer&industry=automotive'), reason: null },
+  ];
+  for (const current of cases) {
+    const { dom } = applyAnchorDom({ onClick: current.onClick });
+    const result = await api.createExecutor(fakeEnv(dom, { location: dom.window.location, navigationTimeoutMs: 240 }).env)
+      .exec('SEARCH_APPLY_FILTERS', { expect: {} });
+    if (current.reason) assert.equal(result.blockedReason, current.reason);
+    else assertOk(result, 'SEARCH_APPLY_FILTERS');
+  }
+});
+
+test('第 11 步原守卫未放宽：面板外任意带 href 的 Show results 仍不触发点击', async () => {
+  const api = await loadSearchApi();
+  const { dom, anchor } = applyAnchorDom({ outside: true });
+  let clicked = false;
+  anchor.addEventListener('click', () => { clicked = true; });
+  const result = await api.createExecutor(fakeEnv(dom, { location: dom.window.location }).env)
+    .exec('SEARCH_APPLY_FILTERS', { expect: {} });
+
+  assert.equal(result.ok, false);
+  assert.equal(clicked, false);
 });
