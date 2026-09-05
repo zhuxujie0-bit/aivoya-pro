@@ -36,6 +36,9 @@ const EMPTY_FORM: BrandForm = {
   signature: '',
 }
 
+/** 接口以 400 拒绝了这份内容——与「服务不可用」是两回事。 */
+class BrandProfileRejected extends Error {}
+
 /** Section 4 — 品牌与签名 */
 export function BrandSection() {
   const [form, setForm] = useState<BrandForm>(EMPTY_FORM)
@@ -50,7 +53,12 @@ export function BrandSection() {
     void fetch('/api/v1/brand-profile', { credentials: 'include', headers: { Accept: 'application/json' } })
       .then(async (response) => {
         if (!response.ok) throw new Error('BRAND_PROFILE_REQUEST_FAILED')
-        return response.json() as Promise<BrandProfileResponse | null>
+        // 租户还没有品牌资料时，接口返回 200 但 body 长度为零。
+        // 直接 response.json() 会抛 SyntaxError，被下面的 catch 当成读取失败，
+        // 于是「还没填过」在界面上显示成「暂不可读取」。空 body 就是「还没有」。
+        const text = await response.text()
+        if (!text.trim()) return null
+        return JSON.parse(text) as BrandProfileResponse | null
       })
       .then((profile) => {
         if (cancelled) return
@@ -89,6 +97,9 @@ export function BrandSection() {
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...form, version: profileVersion }),
       })
+      // 400 是「这份内容不合规」，不是「服务不可用」。两者提示同一句话，
+      // 用户会去等它恢复，而实际上要做的是补一个签名。
+      if (response.status === 400) throw new BrandProfileRejected()
       if (!response.ok) throw new Error('BRAND_PROFILE_SAVE_FAILED')
       const saved = await response.json() as BrandProfileResponse
       setProfileVersion(saved.version)
@@ -103,8 +114,16 @@ export function BrandSection() {
       toast.success('设置已保存', {
         description: kind === 'sign' ? 'AI 生成内容将自动附加此签名与退订链接' : '公司信息已同步至全部外发模板',
       })
-    } catch {
-      toast.error('暂不可保存', { description: '品牌资料接口暂不可用，请稍后重试' })
+    } catch (error) {
+      if (error instanceof BrandProfileRejected) {
+        toast.error('未保存', {
+          description: form.signature.trim()
+            ? '公司名称与签名不能为空，请检查后重试'
+            : '签名不能为空——它会附在全部外发内容末尾。请先填写下方「邮件签名」再保存',
+        })
+      } else {
+        toast.error('暂不可保存', { description: '品牌资料接口暂不可用，请稍后重试' })
+      }
     } finally {
       setLoading(false)
     }
