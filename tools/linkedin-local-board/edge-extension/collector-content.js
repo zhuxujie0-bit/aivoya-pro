@@ -159,21 +159,35 @@
    * container 自身也纳入候选——像 <li>Strategic Sourcing</li> 这种文本直接挂在容器上、
    * 没有再包一层子元素的结构，只查 querySelectorAll(后代) 会漏掉它。
    */
-  function textLines(container, skip) {
+  function collectTextLines(container, skip, skipSubtree) {
     if (!container) return [];
     const lines = [];
     const seen = new Set();
+    // 搜索卡的 skip 是姓名锚点。只排除锚点自己的文本和锚点内重复出现的姓名，
+    // 不能再把整棵锚点子树一起跳过：新版 SDUI 会把整张卡正文包进同一个 <a>。
+    const excludedTexts = skip && !skipSubtree
+      ? new Set([clean([...skip.childNodes].filter((node) => node.nodeType === 3).map((node) => node.textContent).join(' ')), nameFromAnchor(skip)].filter(Boolean))
+      : null;
     const candidates = [container, ...container.querySelectorAll('span, p, div, h1, h2, h3, h4, li, a, time, strong, em')];
     for (const node of candidates) {
-      if (skip && (node === skip || skip.contains(node))) continue;
+      if (skip && (node === skip || (skipSubtree && skip.contains(node)))) continue;
       if (node.closest('nav, aside, footer, [role="navigation"], [role="complementary"], [role="banner"], [aria-hidden="true"][hidden]')) continue;
       if ([...node.children].some((child) => clean(child.textContent))) continue;
       const text = clean(node.textContent);
-      if (!text || text.length > 400 || seen.has(text)) continue;
+      if (!text || text.length > 400 || seen.has(text) || excludedTexts?.has(text)) continue;
       seen.add(text);
       lines.push(text);
     }
     return lines;
+  }
+
+  function textLines(container, skip) {
+    return collectTextLines(container, skip, false);
+  }
+
+  // 资料页通用 sections 的 skip 意图是排除标题整棵子树，和搜索卡的姓名 skip 不同。
+  function textLinesSkippingSubtree(container, skip) {
+    return collectTextLines(container, skip, true);
   }
 
   const SECTION_HEADING_LINE_RE = /^(experience|experiences|education|skills|about|activity|工作经历|教育经历|技能|简介|动态)\s*(?:\(\d+\))?$/iu;
@@ -282,7 +296,7 @@
     return usable(stripped) ? stripped : null;
   }
 
-  function readResultCards(document) {
+  function readResultCards(document, skipOverreachDiagnostics = null) {
     const main = document.querySelector('main') ?? document.body;
     if (!main) return [];
     const buckets = new Map();
@@ -314,7 +328,19 @@
       const nameAnchor = entry.anchors.find((item) => nameFromAnchor(item)) ?? entry.anchors[0];
       const fullName = nameFromAnchor(nameAnchor);
       const rawLines = textLines(entry.container);
-      const lines = meaningfulLines(textLines(entry.container, nameAnchor), fullName);
+      const linesWithSkip = textLines(entry.container, nameAnchor);
+      if (Array.isArray(skipOverreachDiagnostics)) {
+        const skipTextLen = clean(nameAnchor?.textContent)?.length ?? 0;
+        const containerTextLen = clean(entry.container?.textContent)?.length ?? 0;
+        skipOverreachDiagnostics.push({
+          skipTextLen,
+          containerTextLen,
+          ratio: containerTextLen ? skipTextLen / containerTextLen : 0,
+          linesWithSkip: linesWithSkip.length,
+          linesWithoutSkip: rawLines.length
+        });
+      }
+      const lines = meaningfulLines(linesWithSkip, fullName);
       const currentLine = lines.find((line) => /^current\s*:/iu.test(line)) ?? null;
       const currentMatch = currentLine?.match(/^current\s*:\s*(.*?)\s+at\s+(.+)$/iu) ?? null;
       const contentLines = lines.filter((line) => line !== currentLine);
@@ -460,7 +486,7 @@
       const dateLine = lines.find((line) => DATE_LINE_RE.test(line)) ?? null;
       return [{ title, company: splitCompanyLine(companyLine), companyLine, dateLine, present: dateLine ? PRESENT_RE.test(dateLine) : false }];
     }
-    const outerLines = meaningfulLines(textLines(entry, nestedList), fullName);
+    const outerLines = meaningfulLines(textLinesSkippingSubtree(entry, nestedList), fullName);
     const companyLine = outerLines.find((line) => !isDateOrEmploymentLine(line)) ?? null;
     const company = splitCompanyLine(companyLine);
     return nestedItems.map((item) => {
@@ -847,7 +873,7 @@
       const heading = clean(headingNode?.textContent);
       if (!heading || seen.has(heading)) continue;
       seen.add(heading);
-      const rawLines = meaningfulLines(textLines(container, headingNode), fullName);
+      const rawLines = meaningfulLines(textLinesSkippingSubtree(container, headingNode), fullName);
       const truncated = rawLines.length > MAX_SECTION_LINES;
       sections.push({ heading, lines: rawLines.slice(0, MAX_SECTION_LINES), truncated });
     }
@@ -2243,7 +2269,9 @@
       if (stop) return stop;
       await scrollToLoadResultCards();
       if (isCheckpointNow()) return blocked('READ_RESULT_CARDS', 'SECURITY_CHECK', {});
-      return envelope('READ_RESULT_CARDS', 'OK', null, { cards: readResultCards(document) });
+      const skipOverreach = [];
+      const cards = readResultCards(document, skipOverreach);
+      return envelope('READ_RESULT_CARDS', 'OK', null, { cards, collectionDiagnostics: { skipOverreach } });
     }
 
     async function openProfile(input) {
@@ -2554,7 +2582,7 @@
     return { exec, nextTick, envelope, mergeProfileSnapshots, clickProfileAnchor, clickPagerButton, clickExpandButton, clickContactInfoLink, clickOverlayClose };
   }
 
-  root.AivoyaCollector = Object.freeze({ STEPS, STEP_TIMEOUT_MS, READY_GATE_TIMEOUT_MS, createCollector, canonicalProfile, detectPageType, findScrollContainer, readResultCards, readSectionsSnapshot, readProfile });
+  root.AivoyaCollector = Object.freeze({ STEPS, STEP_TIMEOUT_MS, READY_GATE_TIMEOUT_MS, createCollector, canonicalProfile, detectPageType, findScrollContainer, textLines, readResultCards, readSectionsSnapshot, readProfile });
 
   const runtime = typeof chrome === 'undefined' ? null : chrome?.runtime;
   const collector = root.document ? createCollector({}) : null;

@@ -1178,6 +1178,62 @@ test('READ_RESULT_CARDS 解析新版 SDUI 卡片的 headline/location/current �
   }]);
 });
 
+test('新版 SDUI 整卡姓名锚点包裹正文时仍解析 headline/location，并记录 skipOverreach', async () => {
+  const api = await loadCollectorApi();
+  const html = await readFile(new URL('./fixtures/linkedin-sim/search-sdui-overreach.html', import.meta.url), 'utf8');
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/search/results/people/?keywords=operations' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+
+  assert.deepEqual(structuredClone(result.data.cards), [{
+    profileUrl: 'https://www.linkedin.com/in/overreach-example/',
+    fullName: 'Overreach Example',
+    headline: 'Global Operations Director with a long descriptive headline',
+    location: 'Shenzhen, China',
+    connectionDegree: '2nd',
+    currentTitle: null,
+    currentCompany: null
+  }]);
+
+  const diagnostics = result.data.collectionDiagnostics.skipOverreach;
+  assert.equal(diagnostics.length, 1);
+  assert.ok(diagnostics[0].ratio > 0.8);
+  assert.ok(diagnostics[0].linesWithSkip > 0);
+  assert.ok(diagnostics[0].linesWithoutSkip > diagnostics[0].linesWithSkip);
+});
+
+test('textLines 不传 skip 时保留固定叶子行输出，传 skip 时排除重复姓名但保留锚点内正文', async () => {
+  const api = await loadCollectorApi();
+  const html = await readFile(new URL('./fixtures/linkedin-sim/search-sdui-overreach.html', import.meta.url), 'utf8');
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/search/results/people/?keywords=operations' });
+  const container = dom.window.document.querySelector('[data-result-card]');
+  const anchor = container.querySelector('a[href*="/in/"]');
+
+  assert.deepEqual(structuredClone(api.textLines(container)), [
+    'Overreach Example',
+    'Global Operations Director with a long descriptive headline',
+    'Shenzhen, China',
+    '· 2nd'
+  ]);
+  assert.deepEqual(structuredClone(api.textLines(container, anchor)), [
+    'Global Operations Director with a long descriptive headline',
+    'Shenzhen, China',
+    '· 2nd'
+  ]);
+});
+
+test('旧版姓名锚点只裹姓名时仍排除姓名，skipOverreach ratio 明显小于整卡结构', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(SEARCH_HTML, { url: 'https://www.linkedin.com/search/results/people/?keywords=quality' });
+  const { env } = fakeEnv(dom);
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+  const diagnostics = result.data.collectionDiagnostics.skipOverreach;
+
+  assert.equal(result.data.cards[0].headline, 'Quality Engineer at Foo Ltd');
+  assert.equal(result.data.cards[0].location, 'Shenzhen, China');
+  assert.ok(diagnostics.every((item) => item.ratio < 0.8));
+});
+
 test('新版 SDUI 滚动使用可滚动容器而不是 window', async () => {
   const api = await loadCollectorApi();
   const dom = new JSDOM(`<!doctype html><title>Scroll Sample | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto"><h2>Scroll Sample</h2></main>`, { url: 'https://www.linkedin.com/in/scroll-sample/' });
