@@ -37,20 +37,34 @@ describe("non-email Unibox identity projection", () => {
         message: { findMany: vi.fn(async () => []) },
         attachment: { findMany: vi.fn(async () => []) },
         contact: {
-          findMany: vi.fn(async () => []),
-          findFirst: vi.fn(async () => ({ fullName: "CRM Buyer", title: "Procurement" })),
+          // 两个调用方共用这张表：按 id 批量取是身份补全，按 email 扫是证据匹配。
+          // 后者在非邮件会话上取不到发件邮箱，返回空即可。
+          findMany: vi.fn(async ({ where }: { where: { id?: { in: string[] } } }) => (
+            where.id?.in?.includes("contact-1")
+              ? [{ id: "contact-1", companyId: "company-1", fullName: "CRM Buyer", title: "Procurement" }]
+              : []
+          )),
         },
         lead: {
-          findFirst: vi.fn(async () => ({
+          findMany: vi.fn(async () => [{
             id: "lead-1",
             companyId: "company-1",
             contactId: "contact-1",
+            currentCredibilityScore: null,
+            currentMaturityScore: null,
+            currentPriorityScore: null,
             stage: "qualified",
+            verificationStatus: null,
+            conversionProbability: null,
+            conversionState: null,
+            scoreUpdatedAt: null,
             scores: {},
-          })),
+          }]),
         },
         company: {
-          findFirst: vi.fn(async () => ({ name: "CRM Company", country: "DE", city: "Stuttgart" })),
+          findMany: vi.fn(async () => [
+            { id: "company-1", name: "CRM Company", country: "DE", city: "Stuttgart" },
+          ]),
         },
       } as unknown as PrismaClient
 
