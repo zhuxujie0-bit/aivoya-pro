@@ -94,7 +94,9 @@ function isItemActive(pathname: string, to: string): boolean {
 interface SidebarProps {
   collapsed: boolean
   session: WorkspaceSession
-  /** 真实的待人工审核数（草稿活动，已按 actor 隔离）；0 时隐藏审核卡片。 */
+  /** 草稿状态的活动数（已按 actor 隔离）；0 时隐藏卡片。
+   * 它数的是活动，不是待审内容项——Agent 中心那个「待人工审核」数的是内容项，
+   * 两者不同源，所以这里不能沿用同一个词，否则会出现侧栏 11 点进去是 0。 */
   pendingReviewCount: number
   inboxUnreadCount: number | null
   onLogout: () => void
@@ -221,7 +223,7 @@ function Sidebar({ collapsed, session, pendingReviewCount, inboxUnreadCount, onL
               <TooltipTrigger asChild>
                 <button
                   type="button"
-                  onClick={() => go('/agents')}
+                  onClick={() => go('/campaigns')}
                   className="relative mb-2 flex h-9 w-full cursor-pointer items-center justify-center rounded-md text-amber-500 hover:bg-white/[0.05]"
                 >
                   <ShieldCheck size={16} />
@@ -229,18 +231,18 @@ function Sidebar({ collapsed, session, pendingReviewCount, inboxUnreadCount, onL
                 </button>
               </TooltipTrigger>
               <TooltipContent side="right" className="bg-pine-950 text-caption text-white">
-                {pendingReviewCount} 条内容待人工审核
+                {pendingReviewCount} 个活动待审核
               </TooltipContent>
             </Tooltip>
           ) : (
             <button
               type="button"
-              onClick={() => go('/agents')}
+              onClick={() => go('/campaigns')}
               className="mb-2 flex w-full cursor-pointer items-center gap-2.5 rounded-lg bg-pine-900 p-3 text-left transition-colors duration-fast hover:bg-pine-800"
             >
               <ShieldCheck size={16} className="shrink-0 text-amber-500" />
               <span className="min-w-0 flex-1 text-caption leading-4 text-[#9DB3A6]">
-                <span className="font-semibold text-amber-400">{pendingReviewCount}</span> 条内容待人工审核
+                <span className="font-semibold text-amber-400">{pendingReviewCount}</span> 个活动待审核
               </span>
             </button>
           ))}
@@ -386,7 +388,7 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
           type="button"
           onClick={() => navigate('/agents')}
           className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-sand-600 transition-colors duration-fast hover:bg-sand-100"
-          aria-label={notifications.pendingReviewCount > 0 ? `${notifications.pendingReviewCount} 条内容待人工审核` : 'AI Agent 审核队列'}
+          aria-label={notifications.pendingReviewCount > 0 ? `${notifications.pendingReviewCount} 个活动待审核` : 'AI Agent 审核队列'}
         >
           <ShieldCheck size={17} />
           {notifications.pendingReviewCount > 0 && (
