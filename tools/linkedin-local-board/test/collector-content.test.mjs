@@ -306,6 +306,167 @@ test('虚拟滚动使用六字段轻量快照，最终完整读取仍保留顶�
   assert.ok(result.data.evidence.length > 0);
 });
 
+test('主体就绪闸门等待 About/Experience 和高度变化后才开始滚动', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Ready Gate User | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h2>Ready Gate User</h2></section>
+  </main>`, { url: 'https://www.linkedin.com/in/ready-gate-user/' });
+  const document = dom.window.document;
+  const workspace = document.getElementById('workspace');
+  let scrollTop = 0;
+  let scrollHeight = 500;
+  let gateTicks = 0;
+  let firstScrollAt = null;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, get: () => scrollHeight },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const { env, state } = fakeEnv(dom, {
+    random: () => 0,
+    sleep: (ms) => {
+      state.now += ms;
+      state.sleeps.push(ms);
+      if (ms === 600 && gateTicks < 2) {
+        gateTicks += 1;
+        if (gateTicks === 1) {
+          scrollHeight = 700;
+          workspace.insertAdjacentHTML('beforeend', '<section id="about"><h2>About</h2><p>Loaded about text.</p></section>');
+        } else {
+          scrollHeight = 1000;
+          workspace.insertAdjacentHTML('beforeend', '<section id="experience"><h2>Experience</h2><ul><li><div><span>Loaded Role</span><span>Loaded Company · Full-time</span><span>2024 - Present</span></div></li></ul></section>');
+        }
+      }
+      return Promise.resolve();
+    },
+    scrollStep: () => {
+      if (firstScrollAt === null) firstScrollAt = state.now;
+      scrollTop = Math.min(scrollTop + 240, scrollHeight - workspace.clientHeight);
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const diagnostics = result.data.collectionDiagnostics;
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.aboutText, 'Loaded about text.');
+  assert.ok(firstScrollAt >= 1800, '主体未就绪前不得调用滚动');
+  assert.equal(diagnostics.readyGate.satisfied, true);
+  assert.equal(diagnostics.readyGate.startedBeforeReady, false);
+  assert.ok(diagnostics.readyGate.heightSamples.some((height, index, samples) => index > 0 && height !== samples[index - 1]));
+});
+
+test('主体高度永远增长时就绪闸门超时放行，并记录未满足的高度判据', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Growing Gate User | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h2>Growing Gate User</h2></section>
+    <section id="about"><h2>About</h2><p>About is present.</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/growing-gate-user/' });
+  const document = dom.window.document;
+  const workspace = document.getElementById('workspace');
+  let scrollTop = 0;
+  let scrollHeight = 600;
+  let gateActive = true;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, get: () => scrollHeight },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const { env, state } = fakeEnv(dom, {
+    random: () => 0,
+    sleep: (ms) => {
+      state.now += ms;
+      state.sleeps.push(ms);
+      if (gateActive && ms === 600) {
+        scrollHeight += 100;
+        if (state.now >= 15_000) gateActive = false;
+      }
+      return Promise.resolve();
+    },
+    scrollStep: () => { scrollTop = scrollHeight - workspace.clientHeight; }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const diagnostics = result.data.collectionDiagnostics;
+
+  assert.equal(result.status, 'OK');
+  assert.equal(diagnostics.readyGate.satisfied, false);
+  assert.equal(diagnostics.readyGate.startedBeforeReady, true);
+  assert.ok(diagnostics.readyGate.missingAtStart.includes('heightStable'));
+  assert.ok(diagnostics.readyGate.waitedMs >= 15_000);
+  assert.ok(diagnostics.readyGate.heightSamples.some((height, index, samples) => index > 0 && height !== samples[index - 1]));
+});
+
+test('只有顶部卡且没有主体区块时不会被就绪闸门永久卡住', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Top Only User | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h2>Top Only User</h2></section>
+  </main>`, { url: 'https://www.linkedin.com/in/top-only-user/' });
+  const workspace = dom.window.document.getElementById('workspace');
+  let scrollTop = 0;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 600 },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const { env } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => { scrollTop = 300; }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const diagnostics = result.data.collectionDiagnostics;
+
+  assert.equal(result.status, 'OK');
+  assert.equal(diagnostics.readyGate.startedBeforeReady, true);
+  assert.equal(diagnostics.readyGate.satisfied, false);
+  assert.ok(diagnostics.readyGate.missingAtStart.includes('about'));
+});
+
+test('滚回顶部等待内容稳定后，能拍到只在顶部重新挂载的 About', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Top Remount User | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h2>Top Remount User</h2></section>
+    <section id="experience"><h2>Experience</h2><ul><li><div><span>Bottom Role</span><span>Bottom Company · Full-time</span><span>2024 - Present</span></div></li></ul></section>
+  </main>`, { url: 'https://www.linkedin.com/in/top-remount-user/' });
+  const document = dom.window.document;
+  const workspace = document.getElementById('workspace');
+  let scrollTop = 0;
+  let restored = false;
+  let restoreRequested = false;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1000 },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const { env, state } = fakeEnv(dom, {
+    random: () => 0,
+    sleep: (ms) => {
+      state.now += ms;
+      state.sleeps.push(ms);
+      if (restoreRequested && !restored && ms === 600) {
+        restored = true;
+        workspace.insertAdjacentHTML('beforeend', '<section id="about"><h2>About</h2><p>Remounted at the top.</p></section>');
+      }
+      return Promise.resolve();
+    },
+    scrollStep: () => {
+      scrollTop = 700;
+      document.getElementById('experience')?.remove();
+    },
+    scrollToTop: () => {
+      scrollTop = 0;
+      restoreRequested = true;
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.aboutText, 'Remounted at the top.');
+  assert.equal(restored, true);
+});
+
 test('content script 的 aivoya-step Port 返回 stepId/response，并用 nextTick 发送心跳', async () => {
   const dom = new JSDOM(`<!doctype html><title>Port User | LinkedIn</title>${NAV}<main><h1>Port User</h1></main>`, { url: 'https://www.linkedin.com/in/port-user/' });
   const connectListeners = [];
@@ -838,7 +999,7 @@ test('READ_PROFILE 懒加载滚动超过 30 秒预算就提前退出并标记 bu
 
   assert.equal(scrollCalls, 5, '30 秒预算耗尽后不应开始第六次滚动');
   assert.equal(result.data.budgetExhausted, true);
-  assert.ok(state.sleeps.every((ms) => ms === 350 || ms === 120));
+  assert.ok(state.sleeps.every((ms) => ms === 600 || ms === 350 || ms === 120));
 });
 
 test('READ_PROFILE 懒加载滚动：一直增长也要在步数上限处停止', async () => {
@@ -1228,6 +1389,35 @@ test('mergeProfileSnapshots 的空文本不会覆盖已有非空文本', async (
   assert.equal(merged.aboutText, 'Existing about');
   assert.equal(merged.headline, 'Existing headline');
   assert.equal(merged.location, 'Existing location');
+});
+
+test('collectionDiagnostics 区分合并后条数与各快照贡献数组', async () => {
+  const api = await loadCollectorApi();
+  const experience = Array.from({ length: 5 }, (_, index) => `<li><div><span>Role ${index + 1}</span><span>Company ${index + 1} · Full-time</span><span>202${index} - Present</span></div></li>`).join('');
+  const dom = new JSDOM(`<!doctype html><title>Contribution User | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h2>Contribution User</h2></section>
+    <section id="experience"><h2>Experience</h2><ul>${experience}</ul></section>
+  </main>`, { url: 'https://www.linkedin.com/in/contribution-user/' });
+  const workspace = dom.window.document.getElementById('workspace');
+  let scrollTop = 0;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1000 },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const { env } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => { scrollTop = Math.min(scrollTop + 240, 700); }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const diagnostics = result.data.collectionDiagnostics;
+
+  assert.equal(result.status, 'OK');
+  assert.equal(diagnostics.mergedFrom.experience, 5);
+  assert.ok(Array.isArray(diagnostics.contributions.experience));
+  assert.ok(diagnostics.contributions.experience.length >= 2);
+  assert.ok(diagnostics.contributions.experience.every((count) => count === 5));
 });
 
 test('懒加载首次到底后进入驻留，signal 不增长不能提前结束', async () => {

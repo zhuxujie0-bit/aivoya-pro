@@ -13,6 +13,8 @@
   const PACE_MAX_MS = 4000;
   const SCROLL_PACE_MIN_MS = 350;
   const SCROLL_PACE_MAX_MS = 900;
+  const READY_GATE_TIMEOUT_MS = 15000;
+  const READY_GATE_SAMPLE_INTERVAL_MS = 600;
   const NAVIGATION_TIMEOUT_MS = 15000;
   const OVERLAY_TIMEOUT_MS = 8000;
   const POLL_INTERVAL_MS = 120;
@@ -1483,6 +1485,86 @@
       return true;
     }
 
+    function readyGateState() {
+      const main = document.querySelector('main') ?? document.body;
+      const container = findScrollContainer(document);
+      const seen = sectionsSeen(main);
+      return {
+        identity: Boolean(profileIdentityHeading(document)),
+        bodySection: seen.some((name) => ['about', 'experience', 'education', 'skills'].includes(name)),
+        sections: seen,
+        height: Number(container?.scrollHeight) || 0,
+      };
+    }
+
+    /**
+     * 资料页主体是虚拟渲染的：姓名很早出现，但 About 等区块和高度可能还在增长。
+     * 先用 nextTick 观察身份、主体区块和高度，满足三者后才允许进入滚动采集。
+     * 超时只留下诊断并放行；身份锚点完全缺失时仍保留旧的 CONTENT_NOT_READY 保护。
+     */
+    async function waitForProfileReady() {
+      const started = now();
+      const heightSamples = [];
+      let previousHeight = null;
+      let stableSamples = 0;
+      let current = readyGateState();
+
+      for (;;) {
+        heightSamples.push(current.height);
+        if (previousHeight !== null) {
+          if (current.height === previousHeight) stableSamples += 1;
+          else stableSamples = 0;
+        }
+        const satisfied = current.identity && current.bodySection && stableSamples >= 2;
+        const waitedMs = Math.max(0, Number(now()) - Number(started));
+        if (satisfied || waitedMs >= READY_GATE_TIMEOUT_MS) {
+          const missingAtStart = [];
+          if (!current.identity) missingAtStart.push('identity');
+          if (!current.bodySection) missingAtStart.push('about', 'experience', 'education', 'skills');
+          if (stableSamples < 2) missingAtStart.push('heightStable');
+          return {
+            waitedMs,
+            satisfied,
+            startedBeforeReady: !satisfied,
+            missingAtStart: satisfied ? [] : missingAtStart,
+            heightAtStart: current.height,
+            heightSamples,
+          };
+        }
+        previousHeight = current.height;
+        await nextTick(READY_GATE_SAMPLE_INTERVAL_MS);
+        throwIfStepTimedOut();
+        current = readyGateState();
+      }
+    }
+
+    function profileContentSignature() {
+      const main = document.querySelector('main') ?? document.body;
+      const container = findScrollContainer(document);
+      return [
+        Number(container?.scrollHeight) || 0,
+        sectionsSeen(main).join('|'),
+        main?.textContent ?? '',
+      ].join('\u0000');
+    }
+
+    async function waitForProfileContentStable() {
+      const started = now();
+      let previous = profileContentSignature();
+      let stableSamples = 0;
+      const timeoutMs = Math.min(navigationTimeoutMs, READY_GATE_TIMEOUT_MS);
+      for (;;) {
+        await nextTick(READY_GATE_SAMPLE_INTERVAL_MS);
+        throwIfStepTimedOut();
+        const current = profileContentSignature();
+        if (current === previous) stableSamples += 1;
+        else stableSamples = 0;
+        if (stableSamples >= 2) return true;
+        previous = current;
+        if (Math.max(0, Number(now()) - Number(started)) >= timeoutMs) return false;
+      }
+    }
+
     function scrollWithinContainer() {
       const view = document.defaultView ?? root;
       const scrollTarget = findScrollContainer(document);
@@ -1876,7 +1958,7 @@
       dwell.grewDuringDwell = Number(dwell.heightAtEnd) > Number(dwell.heightAtFirstBottom);
       if (reachedBottom) {
         scrollToTop();
-        await nextTick(POLL_INTERVAL_MS);
+        await waitForProfileContentStable();
         take();
         recordPartial({ snapshots: snapshots.slice(), dwell, container: containerDiagnostics });
       }
@@ -2189,8 +2271,21 @@
     }
 
     function mergedContributionCounts(valid) {
+      const limits = {
+        experience: MAX_EXPERIENCE_ENTRIES,
+        education: MAX_EDUCATION_ENTRIES,
+        skills: MAX_SKILLS,
+        activity: MAX_ACTIVITY_POSTS,
+      };
+      return Object.keys(limits).reduce((counts, key) => {
+        counts[key] = mergeSnapshotList(valid, key, limits[key]).length;
+        return counts;
+      }, {});
+    }
+
+    function snapshotContributionCounts(valid) {
       return ['experience', 'education', 'skills', 'activity'].reduce((counts, key) => {
-        counts[key] = valid.reduce((total, snapshot) => total + (Array.isArray(snapshot[key]) ? snapshot[key].length : 0), 0);
+        counts[key] = valid.map((snapshot) => Array.isArray(snapshot[key]) ? snapshot[key].length : 0);
         return counts;
       }, {});
     }
@@ -2236,6 +2331,15 @@
       const stop = guard('READ_PROFILE', ['PROFILE']);
       if (stop) return stop;
       const targetProfileUrl = canonicalProfile(href());
+      try { recordPartial({ snapshots: [readSectionsSnapshot(document)] }); } catch { /* 初始快照失败不阻断就绪等待 */ }
+      const readyGate = await waitForProfileReady();
+      recordPartial({ readyGate });
+      if (!readyGate.satisfied && readyGate.missingAtStart.includes('identity')) {
+        return blocked('READ_PROFILE', 'CONTENT_NOT_READY', {
+          ...(activeStepState?.data ?? {}),
+          profileUrl: targetProfileUrl,
+        });
+      }
       const contact = await enrichProfilePage(targetProfileUrl);
       throwIfStepTimedOut();
       if (contact.navigationBlock?.blockedReason) {
@@ -2249,11 +2353,6 @@
           recovered: false,
         });
       }
-      const contentReady = await waitFor(() => Boolean(profileIdentityHeading(document)));
-      if (!contentReady) return blocked('READ_PROFILE', 'CONTENT_NOT_READY', {
-        ...(activeStepState?.data ?? {}),
-        profileUrl: targetProfileUrl,
-      });
       setPhase('FINAL_READ');
       const finalRead = readProfile(document, href());
       recordPartial(finalRead);
@@ -2289,6 +2388,8 @@
           },
           snapshotCount: sourceSnapshots.length,
           mergedFrom: mergedContributionCounts(sourceSnapshots),
+          contributions: snapshotContributionCounts(sourceSnapshots),
+          readyGate: contact.readyGate ?? activeStepState?.data?.readyGate ?? null,
           contactSkippedReason: contact.contactSkippedReason ?? null,
         },
         wechat: (() => {
@@ -2375,7 +2476,7 @@
     return { exec, nextTick, envelope, mergeProfileSnapshots, clickProfileAnchor, clickPagerButton, clickExpandButton, clickContactInfoLink, clickOverlayClose };
   }
 
-  root.AivoyaCollector = Object.freeze({ STEPS, STEP_TIMEOUT_MS, createCollector, canonicalProfile, detectPageType, findScrollContainer, readResultCards, readSectionsSnapshot, readProfile });
+  root.AivoyaCollector = Object.freeze({ STEPS, STEP_TIMEOUT_MS, READY_GATE_TIMEOUT_MS, createCollector, canonicalProfile, detectPageType, findScrollContainer, readResultCards, readSectionsSnapshot, readProfile });
 
   const runtime = typeof chrome === 'undefined' ? null : chrome?.runtime;
   const collector = root.document ? createCollector({}) : null;
