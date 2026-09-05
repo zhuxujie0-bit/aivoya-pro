@@ -142,6 +142,9 @@ flowchart LR
 - M 系列可与 L2 并行；C 数据模型可在 Lead 身份合同冻结后开展，但 CRM 写入激活必须等 canonical Lead 稳定。
 - X（MCP）永远最后，且只等 M 的 REST 稳定，不与 L/C 抢窗口。
 - D 是横向门禁：lint/test 未归零时，禁止 L3 切读、C3 自动化和 M3 自动替换进入生产。
+- **T1（成员管理 UI，§8.5）无依赖，可随时并行**——后端合同已完整，只补前端。
+  **T2（租户自助注册）依赖 F 冻结的租户/用户映射合同**，不得在 F 之前开工；
+  T2 一旦上线，跨租户越权测试从"无对象可测"变为必测项。
 
 ## 3. 价值流边界
 
@@ -298,6 +301,48 @@ ACTIVE → DEGRADED → PAUSED → REPLACEMENT_REQUESTED → PROVISIONING → WA
 - [ ] **Step 4：密钥治理。** 覆盖 `.env.shared` 历史 key、`admin@szyqai.com` 密码、root SSH、`EMAIL_CREDENTIAL_KEY`；邮箱凭据必须支持带 `keyVersion` 的重加密，避免轮换主密钥后旧密文全部不可读。
 - [ ] **Step 5：确认两个 `ProductFolders 2` 未跟踪副本的来源与处置。** 由主控决定保留或删除，Agent 不得自行提交或删除。
 - [ ] **Step 6：技术债 PR 不夹带功能变更。** 每个 program 只修自身触达文件；跨域债务单独 PR。
+
+## 8.5 T：租户自助开通与团队管理
+
+> 2026-09-05 由 Owner 提出并归档。触发场景：阶段一 T7 需要第二、第三个测试账号做
+> 认领冲突与跨租户隔离验证时，发现当前既没有成员管理 UI，也没有任何创建租户的入口。
+
+### 8.5.1 现状（2026-09-05 实测）
+
+| 能力 | 后端 | 前端 | 结论 |
+|---|---|---|---|
+| 同租户创建成员 | ✅ `POST /api/v1/members`，`@requirePermission('member.manage')`，功能位与 admin 专属功能已隔离（`ADMIN_ONLY_FUNCTION_IDS`） | ❌ 无页面 | **只缺 UI** |
+| 修改成员功能位/状态 | ✅ `PATCH /api/v1/members/:id` | ❌ 无页面 | **只缺 UI** |
+| 创建租户 | ❌ 无任何 controller 端点（仅测试文件中存在） | ❌ | **完全缺失** |
+| 预置账号运维 | ✅ `db:preset-accounts`（provision/rotate/decommission，argon2，写 audit） | — | 需要 `DATABASE_DIRECT_URL`，仅限运维通道 |
+
+生产当前只有一个租户（SZYQAI，即研发团队自用）。Owner 明确未来需要多租户。
+
+### 8.5.2 目标形态（Owner 描述）
+
+```
+公司/团队自助注册 → 第一个账号自动成为该租户的 Admin
+                  → Admin 在 UI 中创建、停用、调整团队成员
+                  → 租户之间数据完全隔离
+```
+
+### 8.5.3 拆分：两块成本差一个量级，不要捆绑
+
+- [ ] **T1：成员管理 UI（小）。** 后端合同已完整，只需前端页面接 `GET/POST/PATCH /api/v1/members`。
+  必须遵守既有约束：`integrations`/`billing`/`compliance`/`team` 四个功能位是 admin 专属
+  （`ADMIN_ONLY_FUNCTION_IDS`），不得授予普通成员；密码最短 12 位。
+  完成后阶段一 T7 的认领冲突验证不再依赖控制台手工调 API。
+- [ ] **T2：租户自助注册（大）。** 需要新建租户 provisioning、首个 Admin 授予、
+  邮箱验证或邀请码、租户级配额与计费边界、以及注册入口的滥用防护。
+  **依赖 F 阶段冻结的租户/用户映射合同**，不得在 F 之前开工。
+
+### 8.5.4 边界与风险
+
+- canonical 的租户 RLS 是真实隔离边界。T2 引入自助注册后，
+  **每新增一个租户就新增一次越权面**，跨租户测试从"当前无对象可测"变成必测项。
+- 在 T2 完成前，阶段一 §6.2 的"跨租户不可见"只能用**不存在的资源 ID**做部分验证
+  （验证返回 404 而非 500 或数据泄露），并在验收记录中标注为部分覆盖。
+- T1 不改变任何权限语义，只是把已有后端能力暴露到 UI；T2 改变产品边界，需要产品裁决。
 
 ## 9. 建议合同
 
