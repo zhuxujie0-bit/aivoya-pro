@@ -950,7 +950,14 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
   未到重试时间不自动付费；另给显式「重新尝试」入口。
   **注意区分**：这不是「买到没存住」，是「没买到、且没记住这件事」。
 
-- [ ] **Step 3：海关完整明细落库——省得最多。**
+- [x] **Step 3：海关完整明细落库——省得最多。** commit `201ebf2b`。
+  落地：新表 `CompanyTradeDetailSnapshot`（Web legacy），唯一键 `tenantId + importYetiSlug`，
+  外键挂 `Company` 并级联删除。读取顺序改为 **内存 → 库（30 天）→ provider**；
+  内存 Map 降级为进程内加速层，不再是唯一副本。抽屉打开自动读持久明细，
+  「刷新」语义改为强制重新采购并标明消耗 1 配额。
+  **快照与 usage 在同一 `$transaction`**——任一失败都不落，
+  避免出现「记了账但数据没存」（那等于同一份数据付两次钱）。
+  `tenantId` 用 `@default("default")` 与该 schema 既有惯例一致。
   当前只有模块级内存 `Map`（key `tenantId:slug`，TTL 24h，
   `search-leads-api.ts:2798-2800`），**进程重启即清空，而生产近期频繁部署**。
   完整的日期、趋势、TEU、供应商从未进库。
