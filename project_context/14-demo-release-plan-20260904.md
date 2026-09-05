@@ -915,14 +915,14 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
   成交表跟着放 Web 库可以一次聚合完成；放 canonical 则要跨库拼装。
   **倾向 Web 库**，但迁移前把理由写进 §2.3 接口地图。
   seed 的测试数据要能被 §4.10 Step 13 的「改库值看 UI 变」验证。
-- [ ] **Step 11：Analytics 页各分析模块。**
+- [x] **Step 11：Analytics 页各分析模块。**
   `Analytics.tsx:134-219` 的 CompareFunnel、StageInsights、ChannelCompare、AttributionFlow、
   ValuePointRank、MarketHeat、AbTestBoard，以及 `TrendChart.tsx:38-62`（90 天伪随机趋势，
   截至 2025-01-14）、`LoopCard.tsx:147-156`。**这些原本带 `DemoBadge`，按旧判据合规，
   按新判据不合规。** 归因、A/B、价值点排名在库中均无数据源。
   处置：统一 Analytics 数据模型（阶段三主体工作），T9 内先确定哪些能由现有表聚合。
   `Analytics.tsx:62-65` 的「数据截至今天 10:00」必须改为真实 `lastUpdatedAt`。
-- [ ] **Step 12：`OrchestrationCanvas.tsx:152-155`。** 明标「静态示意图，尚未接入真实
+- [x] **Step 12：`OrchestrationCanvas.tsx:152-155`。** 明标「静态示意图，尚未接入真实
   工作流引擎」。**它是示意图不是数据展示**，与新判据不冲突，保留。列在此处以免后续
   被误当作遗漏项重复排查。
 
@@ -954,6 +954,34 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
 ——这正是 §7.2「UI 不得伪装成功」要防的。`—` 没有这个问题：它读不出任何业务含义。
 
 **这是收窄不是扩张**：删掉一条回退分支，代码更少，不新增门禁。
+
+#### 2026-09-06：一条根本跑不起来的迁移，在部署前被拦下
+
+`20260906010000_agent_run_today_metrics` 已经进了提交 `b2dc65f3`，等着随本轮一起发。
+它**在任何数据库上都没有成功执行过一次**：
+
+```
+Database error code: 42803
+ERROR: column "today_metrics.execution_count" must appear in the GROUP BY clause
+```
+
+最后那层 SELECT 一边对 `scoped` 做聚合，一边裸引用 `today_metrics.execution_count`。
+Prisma 把它变成 `P3018`——迁移被记为失败，**在此之后该库的所有迁移都被挡住**，需要人工
+`migrate resolve`。发上去就是在生产库上。
+
+它是怎么进来的：写它的 Agent 当时容器起不来（沙箱禁止绑定 `0.0.0.0`，报 `EPERM`），
+于是这段 SQL 从没碰过真的 Postgres。它报告里如实写了这一条，但报告里同时有一串绿色的
+「Database Agent read store：3 passed」——**那些是不连库的测试**。绿灯的数量掩盖了
+唯一一项真正需要的检查没做。
+
+拦下它的不是评审，是部署前跑了一次容器集成套件。**顺序很重要**：如果先部署再跑测试，
+这条迁移会先在生产上失败。
+
+修复顺手带出第二个同源缺陷：原来的 `FROM scoped CROSS JOIN today_metrics`，在一条 run
+都没有的租户上整个连接为空，今日指标返回 NULL 而不是 0。改成 `FROM overall CROSS JOIN
+today_metrics` 后两边都是无 GROUP BY 的聚合，各自恒定一行，空租户得到「执行数 0、
+成功率 null」——**执行 0 次是事实，0 次的成功率不是数字**，补 0 会被读成「今天全失败」。
+这一条正好是 §4.10 Step 14 空租户核对要看的东西。
 
 #### 2026-09-06：本轮两个新增 schema 对象与 T8 陷阱的核对
 
