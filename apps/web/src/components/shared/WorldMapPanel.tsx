@@ -1,5 +1,7 @@
 import { useState } from 'react'
-import { MARKETS, ORIGIN_NINGBO, fmtNum, type Market } from '@/data/mock'
+import { Globe } from 'lucide-react'
+import { EmptyState } from '@/components/shared/EmptyState'
+import { fmtNum } from '@/data/mock'
 import { WORLD_DOTS, WORLD_DOTS_COLS, WORLD_DOTS_ROWS } from '@/data/worldDots'
 import { cn } from '@/lib/utils'
 
@@ -10,6 +12,10 @@ const CH = VH / WORLD_DOTS_ROWS
 
 const gx = (c: number) => (c + 0.5) * CW
 const gy = (r: number) => (r + 0.5) * CH
+const ORIGIN_NINGBO = { name: '宁波', grid: [78, 14] as const }
+const MARKET_GRID_BY_ISO: Record<string, readonly [number, number]> = {
+  DE: [48, 8], US: [20, 12], MX: [18, 16], PL: [50, 8], AE: [60, 16], VN: [74, 19], BR: [31, 27],
+}
 
 /** 五角星 path（宁波出发点标记） */
 function starPath(cx: number, cy: number, r: number): string {
@@ -30,6 +36,9 @@ function arcPath(x1: number, y1: number, x2: number, y2: number): string {
 }
 
 interface WorldMapPanelProps {
+  markets: readonly WorldMarket[]
+  loading?: boolean
+  error?: string | null
   /** 右侧 Top 市场列表 */
   showList?: boolean
   /** 宁波 → 各市场浅弧虚线（dash 流动） */
@@ -39,14 +48,26 @@ interface WorldMapPanelProps {
   className?: string
 }
 
+export interface WorldMarket {
+  country: string
+  iso: string
+  customers: number
+  monthlyNew: number
+}
+
 /**
  * 世界地图客户分布（design.md §7.7）：SVG 点阵（陆地 sand-300）+ 目标市场 amber 脉冲动点
  * + 宁波出发点 pine-600 星标 + 右侧 Top 市场列表。
  */
-export function WorldMapPanel({ showList = true, showArcs = true, fallbackImage = false, className }: WorldMapPanelProps) {
-  const [hover, setHover] = useState<Market | null>(null)
-  const sorted = [...MARKETS].sort((a, b) => b.customers - a.customers)
+export function WorldMapPanel({ markets, loading = false, error, showList = true, showArcs = true, fallbackImage = false, className }: WorldMapPanelProps) {
+  const [hover, setHover] = useState<WorldMarket | null>(null)
+  const sorted = [...markets].sort((a, b) => b.customers - a.customers)
   const maxCustomers = sorted[0]?.customers ?? 1
+
+  if (loading) return <div className={cn('h-[380px] animate-pulse rounded-md bg-sand-100', className)} aria-label="市场数据加载中" />
+  if (error || sorted.length === 0) {
+    return <EmptyState icon={Globe} title="暂无市场分布" description={error ?? '线索还没有关联到可识别的国家。'} className={cn('h-[380px] py-8', className)} />
+  }
 
   return (
     <div className={cn('flex gap-5', className)}>
@@ -62,10 +83,13 @@ export function WorldMapPanel({ showList = true, showArcs = true, fallbackImage 
             ))}
             {/* 宁波 → 市场弧线（dash 流动 3s 由 animate-dash 近似，design §7.7） */}
             {showArcs &&
-              MARKETS.map((m) => (
+              sorted.map((m) => {
+                const grid = MARKET_GRID_BY_ISO[m.iso]
+                if (!grid) return null
+                return (
                 <path
                   key={`arc-${m.iso}`}
-                  d={arcPath(gx(ORIGIN_NINGBO.grid[0]), gy(ORIGIN_NINGBO.grid[1]), gx(m.grid[0]), gy(m.grid[1]))}
+                  d={arcPath(gx(ORIGIN_NINGBO.grid[0]), gy(ORIGIN_NINGBO.grid[1]), gx(grid[0]), gy(grid[1]))}
                   fill="none"
                   stroke="#7AAE97"
                   strokeWidth={1}
@@ -73,11 +97,14 @@ export function WorldMapPanel({ showList = true, showArcs = true, fallbackImage 
                   className="animate-dash"
                   opacity={0.7}
                 />
-              ))}
+                )
+              })}
             {/* 市场脉冲动点 */}
-            {MARKETS.map((m) => {
-              const x = gx(m.grid[0])
-              const y = gy(m.grid[1])
+            {sorted.map((m) => {
+              const grid = MARKET_GRID_BY_ISO[m.iso]
+              if (!grid) return null
+              const x = gx(grid[0])
+              const y = gy(grid[1])
               return (
                 <g
                   key={m.iso}
@@ -107,8 +134,8 @@ export function WorldMapPanel({ showList = true, showArcs = true, fallbackImage 
           <div
             className="pointer-events-none absolute z-10 -translate-x-1/2 rounded-md bg-pine-950 px-2.5 py-1.5 text-caption text-white shadow-raised"
             style={{
-              left: `${((hover.grid[0] + 0.5) / WORLD_DOTS_COLS) * 100}%`,
-              top: `${((hover.grid[1] + 0.5) / WORLD_DOTS_ROWS) * 100}%`,
+              left: `${(((MARKET_GRID_BY_ISO[hover.iso]?.[0] ?? 0) + 0.5) / WORLD_DOTS_COLS) * 100}%`,
+              top: `${(((MARKET_GRID_BY_ISO[hover.iso]?.[1] ?? 0) + 0.5) / WORLD_DOTS_ROWS) * 100}%`,
               transform: 'translate(-50%, -120%)',
             }}
           >

@@ -107,6 +107,7 @@ describe("production Web Runtime startup", () => {
     const expectedProxy = {
       "/api/v1/auth": { target: "http://127.0.0.1:3355" },
       "/api/v1/me": { target: "http://127.0.0.1:3355" },
+      "/api/v1/brand-profile": { target: "http://127.0.0.1:3355" },
       "/api/v1/content-assets": { target: "http://127.0.0.1:3355" },
       "/api/v1/assets": { target: "http://127.0.0.1:3355" },
       "/api/v1/asset-folders": { target: "http://127.0.0.1:3355" },
@@ -122,6 +123,7 @@ describe("production Web Runtime startup", () => {
     expect(Object.keys(config.server?.proxy ?? {})).toEqual([
       "/api/v1/auth",
       "/api/v1/me",
+      "/api/v1/brand-profile",
       "/api/v1/content-assets",
       "/api/v1/assets",
       "/api/v1/asset-folders",
@@ -134,6 +136,7 @@ describe("production Web Runtime startup", () => {
     expect(Object.keys(config.preview?.proxy ?? {})).toEqual([
       "/api/v1/auth",
       "/api/v1/me",
+      "/api/v1/brand-profile",
       "/api/v1/content-assets",
       "/api/v1/assets",
       "/api/v1/asset-folders",
@@ -164,6 +167,7 @@ describe("production Web Runtime startup", () => {
     expect(config.server?.proxy).toEqual({
       "/api/v1/auth": { target: "http://127.0.0.1:43355" },
       "/api/v1/me": { target: "http://127.0.0.1:43355" },
+      "/api/v1/brand-profile": { target: "http://127.0.0.1:43355" },
       "/api/v1/content-assets": { target: "http://127.0.0.1:43355" },
       "/api/v1/assets": { target: "http://127.0.0.1:43355" },
       "/api/v1/asset-folders": { target: "http://127.0.0.1:43355" },
@@ -196,6 +200,7 @@ describe("embedded API session gate", () => {
       "/api/v1/companies/prospeo-enrich",
       "/api/v1/contacts/prospeo-reveal",
       "/api/v1/desktop-leads/sync",
+      "/api/v1/dashboard/analytics",
     ]) {
       expect(requiresAuthenticatedSession(pathname), pathname).toBe(true)
     }

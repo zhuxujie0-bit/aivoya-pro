@@ -26,6 +26,7 @@ import { AiSuggestions } from '@/components/pages/dashboard/AiSuggestions'
 import { RecentInquiries } from '@/components/pages/dashboard/RecentInquiries'
 import { InfoTip } from '@/components/pages/dashboard/InfoTip'
 import { useDashboardKpis } from '@/components/pages/dashboard/useDashboardKpis'
+import { useDashboardAnalytics } from '@/components/pages/dashboard/useDashboardAnalytics'
 import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
@@ -53,6 +54,7 @@ export default function Dashboard() {
   const [exporting, setExporting] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const { loading: kpiLoading, leadsError, campaignsError, kpis } = useDashboardKpis()
+  const dashboardAnalytics = useDashboardAnalytics(range)
   const agentRuns = useAgentRunsPolling({ includeRecent: true, recentLimit: 12 })
 
   /** 时间范围切换：全页 250ms opacity 0.4→1 过渡刷新（数据不变仅演示状态） */
@@ -285,8 +287,8 @@ export default function Dashboard() {
             className="xl:col-span-2"
             title={
               <span className="inline-flex items-center gap-1.5">
-                增长漏斗 · 本月
-                <InfoTip text="口径：发现→验证→触达→打开→回复→询盘→成交，逐级转化率见条间标注" />
+                增长漏斗 · 当前窗口
+                <InfoTip text="真实口径：Lead→VerificationResult→SendJob→InteractionEvent/Message→Conversation→Deal，逐级转化率见条间标注" />
               </span>
             }
             actions={
@@ -296,7 +298,13 @@ export default function Dashboard() {
               </label>
             }
           >
-            <GrowthFunnel compare={compare} />
+            <GrowthFunnel
+              compare={compare}
+              stages={dashboardAnalytics.analytics?.funnel ?? []}
+              previous={Object.fromEntries((dashboardAnalytics.analytics?.previousFunnel ?? []).map((stage) => [stage.key, stage.value]))}
+              loading={dashboardAnalytics.loading}
+              error={dashboardAnalytics.error}
+            />
           </SectionCard>
 
           <SectionCard
@@ -307,7 +315,11 @@ export default function Dashboard() {
               </span>
             }
           >
-            <ChannelDonut />
+            <ChannelDonut
+              slices={dashboardAnalytics.analytics?.channels ?? []}
+              loading={dashboardAnalytics.loading}
+              error={dashboardAnalytics.error}
+            />
           </SectionCard>
         </Section>
 
@@ -320,9 +332,15 @@ export default function Dashboard() {
                 <InfoTip text="累计发现客户的市场分布（合计 12,847），动点大小按客户数" />
               </span>
             }
-            description="宁波出发 · 覆盖 7 国目标市场"
+            description="宁波出发 · 按线索关联公司的国家字段聚合"
           >
-            <WorldMapPanel showList showArcs />
+            <WorldMapPanel
+              markets={dashboardAnalytics.analytics?.markets ?? []}
+              loading={dashboardAnalytics.loading}
+              error={dashboardAnalytics.error}
+              showList
+              showArcs
+            />
           </SectionCard>
         </Section>
 

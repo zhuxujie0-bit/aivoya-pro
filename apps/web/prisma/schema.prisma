@@ -1007,6 +1007,21 @@ model InteractionEvent {
   @@index([tenantId, leadId])
 }
 
+// Minimal won-deal record used by the dashboard conversion funnel.
+// This intentionally is not a CRM order model: the dashboard only needs to
+// count tenant-scoped completed deals by their close date.
+model Deal {
+  id       String   @id
+  tenantId String   @default("default")
+  leadId   String
+  status   String   @default("won") // won | lost | open
+  closedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, status, closedAt])
+  @@index([tenantId, leadId])
+}
+
 model ContentAsset {
   id          String   @id @default(cuid())
   tenantId    String   @default("default")

@@ -45,6 +45,7 @@ import { createWebsiteBackfillRuntime, isWebsiteBackfillApiPath } from "./src/se
 import { createDesktopLeadSyncRuntime, isDesktopLeadSyncApiPath, startDesktopLeadSyncPoll } from "./src/server/desktop-lead-sync-runtime"
 import { createSettingsRuntime, isSettingsApiPath } from "./src/server/settings-runtime"
 import { createComposerAssetsRuntime, isComposerAssetsApiPath } from "./src/server/composer-assets-runtime"
+import { createDashboardAnalyticsRuntime, isDashboardAnalyticsApiPath } from "./src/server/dashboard-analytics-runtime"
 import { PRODUCTS } from "./src/data/mock"
 import {
   createAuthenticatedActorResolver,
@@ -108,6 +109,7 @@ export function requiresAuthenticatedSession(pathname: string): boolean {
     // nothing.
     || isWebsiteBackfillApiPath(pathname)
     || isDesktopLeadSyncApiPath(pathname)
+    || isDashboardAnalyticsApiPath(pathname)
 }
 
 export class RequestBodyTooLargeError extends Error {
@@ -160,6 +162,7 @@ export function createAuthProxyConfig(
   return {
     "/api/v1/auth": { target },
     "/api/v1/me": { target },
+    "/api/v1/brand-profile": { target },
     // Canonical content-assets workflow + uploads live on the API (3355). The SPA calls them
     // with a relative /api/v1 base (see content-assets client), so proxy them here; leads/
     // campaigns keep an empty base and stay on the web embedded server.
@@ -369,6 +372,7 @@ function buyerIntelligenceApiPlugin(
   }
   const desktopLeadSyncRuntime = createDesktopLeadSyncRuntime({ env: desktopSyncEnv })
   const settingsRuntime = createSettingsRuntime({ prisma: webPrismaClient, actorResolver })
+  const dashboardAnalyticsRuntime = createDashboardAnalyticsRuntime({ prisma: webPrismaClient, actorResolver })
   // 工作台「AI 增长建议」：复盘 Agent 基于近 30 天真实经营快照（活动/会话/线索）产出建议，按租户内存缓存。
   const growthSuggestionsRuntime = createGrowthSuggestionsRuntime({
     actorResolver,
@@ -446,6 +450,8 @@ function buyerIntelligenceApiPlugin(
           ? websiteBackfillRuntime
         : isDesktopLeadSyncApiPath(pathname)
           ? desktopLeadSyncRuntime
+        : isDashboardAnalyticsApiPath(pathname)
+          ? dashboardAnalyticsRuntime
         : isSettingsApiPath(pathname)
           ? settingsRuntime
         : isComposerAssetsApiPath(pathname)
