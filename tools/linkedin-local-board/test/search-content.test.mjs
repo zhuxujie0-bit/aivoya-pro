@@ -76,6 +76,12 @@ function assertEnvelope(result, step) {
   assert.match(result.observedAt, /^2026-09-03T/u);
 }
 
+function dataWithoutAuthGate(data) {
+  const clone = structuredClone(data);
+  delete clone.authGate;
+  return clone;
+}
+
 const SEARCH_CHAIN_INPUT = Object.freeze({
   SEARCH_FOCUS_GLOBAL: {},
   SEARCH_TYPE_QUERY: { query: 'industrial procurement' },
@@ -180,7 +186,7 @@ test('SEARCH_OPEN_LOCATIONS 打开语义按钮并确认地点输入框出现', a
   const result = await api.createExecutor(env).exec('SEARCH_OPEN_LOCATIONS');
 
   assertOk(result, 'SEARCH_OPEN_LOCATIONS');
-  assert.deepEqual(structuredClone(result.data), { filter: 'Locations', opened: true });
+  assert.deepEqual(dataWithoutAuthGate(result.data), { filter: 'Locations', opened: true });
   assert.equal(dom.window.document.querySelector('[role="dialog"]')?.hidden, false);
 });
 
@@ -193,7 +199,7 @@ test('SEARCH_TYPE_LOCATION 返回 Hamburg 的唯一候选，不把输入 label �
   const result = await executor.exec('SEARCH_TYPE_LOCATION', { location: 'Hamburg' });
 
   assertOk(result, 'SEARCH_TYPE_LOCATION');
-  assert.deepEqual(structuredClone(result.data), { locationQuery: 'Hamburg', suggestions: ['Hamburg, Germany'] });
+  assert.deepEqual(dataWithoutAuthGate(result.data), { locationQuery: 'Hamburg', suggestions: ['Hamburg, Germany'] });
 });
 
 test('SEARCH_SELECT_LOCATION 只有一个候选时选择该候选并返回 ONE_CANDIDATE', async () => {
@@ -206,7 +212,7 @@ test('SEARCH_SELECT_LOCATION 只有一个候选时选择该候选并返回 ONE_C
   const result = await executor.exec('SEARCH_SELECT_LOCATION', { location: 'Hamburg' });
 
   assertOk(result, 'SEARCH_SELECT_LOCATION');
-  assert.deepEqual(structuredClone(result.data), { selectedLocation: 'Hamburg, Germany', selectionBasis: 'ONE_CANDIDATE' });
+  assert.deepEqual(dataWithoutAuthGate(result.data), { selectedLocation: 'Hamburg, Germany', selectionBasis: 'ONE_CANDIDATE' });
   assert.equal(dom.window.document.querySelector('[role="option"]')?.getAttribute('aria-selected'), 'true');
 });
 
@@ -217,6 +223,66 @@ test('pageType 使用 URL 与导航/role 语义，不依赖 h1 或非导航 href
 
   assert.equal(api.detectPageType(profile.window.document, profile.window.location.href), 'PROFILE');
   assert.equal(api.detectPageType(search.window.document, search.window.location.href), 'SEARCH_RESULTS');
+});
+
+test('新版无正向导航锚点的 feed 仍按页面类型继续，不误报 LOGIN_REQUIRED', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM('<main><p>Feed content</p></main>', { url: 'https://www.linkedin.com/feed/' });
+  const { env } = fakeEnv(dom);
+  const executor = api.createExecutor(env);
+
+  assert.notEqual(api.detectPageType(dom.window.document, dom.window.location.href), 'LOGIN');
+  const result = await executor.exec('SEARCH_FOCUS_GLOBAL');
+  assert.notEqual(result.blockedReason, 'LOGIN_REQUIRED');
+  assert.equal(result.data.authGate.verdict, 'AUTHENTICATED');
+  assert.equal(result.data.authGate.positiveAnchorCount, 0);
+});
+
+test('黑名单仍拦截密码框、登录 URL 和登录表单', async () => {
+  const api = await loadSearchApi();
+  const cases = [
+    ['PASSWORD_FIELD', new JSDOM('<main><input type="password"></main>', { url: 'https://www.linkedin.com/feed/' })],
+    ['LOGIN_URL', new JSDOM('<main><p>Sign in</p></main>', { url: 'https://www.linkedin.com/authwall' })],
+    ['LOGIN_FORM', new JSDOM('<main><form action="/login"><input name="username"></form></main>', { url: 'https://www.linkedin.com/feed/' })],
+  ];
+
+  for (const [reason, dom] of cases) {
+    const gate = api.authGate(dom.window.document, dom.window.location.href);
+    assert.deepEqual(structuredClone(gate), {
+      verdict: 'UNAUTHENTICATED',
+      reason,
+      positiveAnchorsHit: [],
+      positiveAnchorCount: 0,
+    });
+    assert.equal(api.detectPageType(dom.window.document, dom.window.location.href), 'LOGIN');
+  }
+});
+
+test('正向锚点只做诊断：零命中和 messaging 命中都按 AUTHENTICATED', async () => {
+  const api = await loadSearchApi();
+  const withoutPositive = new JSDOM('<main><p>Feed content</p></main>', { url: 'https://www.linkedin.com/feed/' });
+  const withMessaging = new JSDOM('<nav><a href="https://www.linkedin.com/messaging/">Messaging</a></nav><main></main>', { url: 'https://www.linkedin.com/feed/' });
+
+  const emptyGate = api.authGate(withoutPositive.window.document, withoutPositive.window.location.href);
+  const messagingGate = api.authGate(withMessaging.window.document, withMessaging.window.location.href);
+
+  assert.equal(emptyGate.verdict, 'AUTHENTICATED');
+  assert.equal(emptyGate.positiveAnchorCount, 0);
+  assert.equal(messagingGate.verdict, 'AUTHENTICATED');
+  assert.ok(messagingGate.positiveAnchorCount > 0);
+  assert.ok(messagingGate.positiveAnchorsHit.includes('nav-messaging'));
+});
+
+test('负向信号优先于正向锚点：同时出现 messaging 和密码框仍判未登录', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM('<nav><a href="https://www.linkedin.com/messaging/">Messaging</a></nav><main><input type="password"></main>', { url: 'https://www.linkedin.com/feed/' });
+
+  const gate = api.authGate(dom.window.document, dom.window.location.href);
+  assert.equal(gate.verdict, 'UNAUTHENTICATED');
+  assert.equal(gate.reason, 'PASSWORD_FIELD');
+  assert.ok(gate.positiveAnchorCount > 0);
+  assert.equal(api.detectPageType(dom.window.document, dom.window.location.href), 'LOGIN');
+  assert.equal((await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_FOCUS_GLOBAL')).blockedReason, 'LOGIN_REQUIRED');
 });
 
 test('消息类型不匹配时 runtime listener 不响应', async () => {
@@ -411,7 +477,7 @@ test('SEARCH_OPEN_ALL_FILTERS：打开带 All filters 标题的筛选面板', as
   const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_OPEN_ALL_FILTERS');
 
   assertOk(result, 'SEARCH_OPEN_ALL_FILTERS');
-  assert.deepEqual(structuredClone(result.data), { opened: true });
+  assert.deepEqual(dataWithoutAuthGate(result.data), { opened: true });
   assert.equal(dom.window.document.querySelector('[role="dialog"]')?.hidden, false);
 });
 
@@ -566,7 +632,7 @@ test('SEARCH_OPEN_LOCATIONS：已展开时不重复点击，并只确认 aria-ex
   const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_OPEN_LOCATIONS');
 
   assertOk(result, 'SEARCH_OPEN_LOCATIONS');
-  assert.deepEqual(structuredClone(result.data), { filter: 'Locations', opened: true });
+  assert.deepEqual(dataWithoutAuthGate(result.data), { filter: 'Locations', opened: true });
 });
 
 test('步骤 4–11：每步动作前重新确认 SEARCH_RESULTS 页面类型', async () => {

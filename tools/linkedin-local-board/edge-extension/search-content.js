@@ -160,12 +160,43 @@
     return RATE_LIMIT_RE.test(clean(scope?.textContent)?.slice(0, 5000) ?? '');
   }
 
-  function isAuthenticated(document) {
-    // 结果页/资料页的非导航 href 可能被 LinkedIn 改写为当前 URL；身份只看
-    // 导航语义，不把任意 a[href] 当作登录或页面类型证据。
-    return Boolean(document?.querySelector?.(
-      'nav.global-nav, header.global-nav, [role="navigation"], [data-test-global-nav-link]'
-    ));
+  const POSITIVE_AUTH_ANCHORS = Object.freeze([
+    ['nav-messaging', 'nav a[href*="/messaging/"]'],
+    ['role-search', '[role="search"]'],
+    ['nav-global', 'nav.global-nav'],
+    ['header-global', 'header.global-nav'],
+    ['role-navigation', '[role="navigation"]'],
+    ['data-test-global-nav-link', '[data-test-global-nav-link]'],
+  ]);
+
+  function isLoginPath(path) {
+    return path.startsWith('/login')
+      || path.startsWith('/uas/login')
+      || path.startsWith('/signup')
+      || path.startsWith('/authwall')
+      || path.startsWith('/m/logout');
+  }
+
+  function authGate(document, href) {
+    const path = urlPath(href);
+    const positiveAnchorsHit = POSITIVE_AUTH_ANCHORS
+      .filter(([, selector]) => Boolean(document?.querySelector?.(selector)))
+      .map(([name]) => name);
+    let reason = 'NO_NEGATIVE_SIGNAL';
+    if (isLoginPath(path)) reason = 'LOGIN_URL';
+    else if (document?.querySelector?.('input[type="password"]')) reason = 'PASSWORD_FIELD';
+    else if (document?.querySelector?.('form[action*="login" i], form[action*="signup" i]')) reason = 'LOGIN_FORM';
+
+    return {
+      verdict: reason === 'NO_NEGATIVE_SIGNAL' ? 'AUTHENTICATED' : 'UNAUTHENTICATED',
+      reason,
+      positiveAnchorsHit,
+      positiveAnchorCount: positiveAnchorsHit.length,
+    };
+  }
+
+  function isAuthenticated(document, href) {
+    return authGate(document, href).verdict === 'AUTHENTICATED';
   }
 
   function hasPeopleRadio(document) {
@@ -183,8 +214,7 @@
     try { url = new URL(href); } catch { return 'UNKNOWN'; }
     const path = url.pathname.toLowerCase();
     if (hasSecurityCheck(document, path)) return 'CHECKPOINT';
-    if (path.startsWith('/login') || path.startsWith('/uas/login') || path.startsWith('/signup') || path.startsWith('/authwall') || path.startsWith('/m/logout')) return 'LOGIN';
-    if (!isAuthenticated(document)) return 'LOGIN';
+    if (!isAuthenticated(document, href)) return 'LOGIN';
     // URL 路径优先于页面内偶然出现的 role=radio；合成页 /search.html 再用
     // 搜索控件语义兜底，避免资料页里被复用的控件改变 pageType。
     if (path.startsWith('/search/results/')) return 'SEARCH_RESULTS';
@@ -381,16 +411,19 @@
     let focusedInput = null;
 
     const href = () => currentUrl(location, document);
-    const envelope = (step, status, blockedReason, data = {}) => ({
-      ok: status !== 'BLOCKED',
-      step,
-      status,
-      blockedReason: blockedReason ?? null,
-      pageType: detectPageType(document, href()),
-      currentUrl: href(),
-      data,
-      observedAt: stamp()
-    });
+    const envelope = (step, status, blockedReason, data = {}) => {
+      const currentHref = href();
+      return {
+        ok: status !== 'BLOCKED',
+        step,
+        status,
+        blockedReason: blockedReason ?? null,
+        pageType: detectPageType(document, currentHref),
+        currentUrl: currentHref,
+        data: { ...data, authGate: authGate(document, currentHref) },
+        observedAt: stamp()
+      };
+    };
     const blocked = (step, reason, data = {}) => envelope(step, 'BLOCKED', reason, data);
 
     async function recoverUnexpectedNavigation(beforeHref, navigatedTo) {
@@ -840,6 +873,7 @@
     BLOCKED_REASONS,
     createExecutor,
     createSearchOperator: createExecutor,
+    authGate,
     detectPageType,
     suggestionsFrom
   });
