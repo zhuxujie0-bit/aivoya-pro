@@ -348,7 +348,10 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
               : inboundRepository.listLiveConversations(requestActor, category)
             : Promise.resolve([]),
           countConversations: (requestActor) => inboundRepository?.countLiveConversations?.(requestActor)
-            ?? Promise.resolve({ all_valid: 0, customer_buyer: 0, qualified_prospect: 0, uncertain: 0 }),
+            ?? Promise.resolve({
+              all_valid: 0, customer_buyer: 0, qualified_prospect: 0, uncertain: 0,
+              unreadCount: 0, averageFirstResponseMinutes: null,
+            }),
           listFilteredEmail: (input) => classificationRepository.listFiltered(input),
           queueRestore: (input) => classificationRepository.queueRestore(input),
           reclassifyConversation: async (input) => {
