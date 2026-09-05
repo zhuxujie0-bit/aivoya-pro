@@ -15,23 +15,15 @@ const PROVIDERS: ReadonlyArray<{ key: keyof ProviderCreditsDto; label: string }>
   { key: 'openai', label: 'OpenAI' },
 ]
 
-/** Human-readable value + honest sub-label (real balance vs. usage counter). */
+/** Human-readable value + honest sub-label for the tenant-scoped usage ledger. */
 function describeEntry(entry: ProviderCreditEntry | null | undefined): { value: string; note: string } {
   if (!entry) return { value: '—', note: '暂无数据' }
-  if (entry.kind === 'balance') {
-    return entry.unit === 'usd'
-      ? { value: `$${entry.value.toFixed(2)}`, note: entry.status && entry.status !== 'valid' ? `余额 · ${entry.status}` : '账户余额' }
-      : { value: entry.value.toFixed(1), note: '积分余额' }
-  }
-  return entry.unit === 'requests'
-    ? { value: `${entry.used.toLocaleString()}${entry.limit ? ` / ${entry.limit.toLocaleString()}` : ''}`, note: '今日API请求' }
-    : { value: `${entry.used}`, note: '本次会话调用' }
+  return { value: entry.used.toFixed(1), note: '本租户已用配额' }
 }
 
 /**
- * Admin-only provider spend panel. Balances are captured for free from prior
- * calls; the refresh button forces a small live poll (ImportYeti ~0.1 credit,
- * Outscraper profile lookup is free).
+ * Admin-only provider spend panel. Values are tenant-scoped aggregates from
+ * ProviderUsage; refreshing this panel is always a database-only read.
  */
 export function CreditBalanceBox({ collapsed }: CreditBalanceBoxProps) {
   // Admins see the panel. When no one has logged in yet, the app is the default
@@ -64,7 +56,9 @@ export function CreditBalanceBox({ collapsed }: CreditBalanceBoxProps) {
 
   if (collapsed) {
     const iy = credits?.importyeti
-    const title = iy && iy.kind === 'balance' ? `海关贸易数据余额 ${iy.value.toFixed(1)}（点击刷新全部）` : '额度余额（点击刷新）'
+    const title = iy && iy.kind === 'usage' && iy.unit === 'credits'
+      ? `海关贸易数据已用 ${iy.used.toFixed(1)}（点击刷新用量）`
+      : '额度用量（点击刷新）'
     return (
       <button
         type="button"
@@ -81,13 +75,13 @@ export function CreditBalanceBox({ collapsed }: CreditBalanceBoxProps) {
     <div className="mb-2 rounded-lg border border-white/[0.06] bg-pine-900 p-2.5">
       <div className="mb-1.5 flex items-center gap-2">
         <Coins size={14} className="shrink-0 text-amber-400" />
-        <span className="flex-1 text-caption font-medium text-[#9DB3A6]">额度余额</span>
+        <span className="flex-1 text-caption font-medium text-[#9DB3A6]">额度用量</span>
         <button
           type="button"
           onClick={() => void load(true)}
           disabled={refreshing}
-          aria-label="刷新余额"
-          title="刷新余额（部分数据源可能消耗少量积分）"
+          aria-label="刷新用量"
+          title="刷新用量（仅读取本租户账单，不调用数据源）"
           className="shrink-0 rounded p-0.5 text-[#5F7A6D] transition-colors duration-fast hover:bg-white/[0.05] hover:text-[#E9F0EA] disabled:opacity-50"
         >
           <RefreshCw size={12} className={cn(refreshing && 'animate-spin')} />

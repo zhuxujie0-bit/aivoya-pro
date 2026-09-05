@@ -315,11 +315,11 @@ export default function Leads() {
     if (!result.ok) throw new Error(result.error?.message || '社媒补全失败')
     return result.socials ?? null
   }, [leadApiConfig])
-  const refreshContacts = useCallback(async (leadId: string) => {
-    const result = await refreshTask3LeadContacts(leadId, leadApiConfig)
+  const refreshContacts = useCallback(async (leadId: string, options?: { force?: boolean }) => {
+    const result = await refreshTask3LeadContacts(leadId, leadApiConfig, options)
     if (!result.ok) throw new Error(result.error?.message || '联系人数据刷新失败')
     await refreshLeadPage()
-    return { contacts: result.contacts ?? [], totalContacts: result.totalContacts ?? result.contacts?.length ?? 0 }
+    return { contacts: result.contacts ?? [], totalContacts: result.totalContacts ?? result.contacts?.length ?? 0, skipped: result.skipped, charged: result.charged }
   }, [leadApiConfig, refreshLeadPage])
   const loadContacts = useCallback(async (leadId: string) => {
     const result = await getTask3LeadDetail(leadId, leadApiConfig)

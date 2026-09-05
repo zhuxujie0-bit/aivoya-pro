@@ -134,10 +134,10 @@ export default function Search() {
     return result.socials ?? null
   }, [task3ApiConfig])
 
-  const refreshContacts = useCallback(async (leadId: string) => {
-    const result = await refreshTask3LeadContacts(leadId, task3ApiConfig)
+  const refreshContacts = useCallback(async (leadId: string, options?: { force?: boolean }) => {
+    const result = await refreshTask3LeadContacts(leadId, task3ApiConfig, options)
     if (!result.ok) throw new Error(result.error?.message || '联系人数据刷新失败')
-    return { contacts: result.contacts ?? [], totalContacts: result.totalContacts ?? result.contacts?.length ?? 0 }
+    return { contacts: result.contacts ?? [], totalContacts: result.totalContacts ?? result.contacts?.length ?? 0, skipped: result.skipped, charged: result.charged }
   }, [task3ApiConfig])
   const loadContacts = useCallback(async (leadId: string) => {
     const result = await getTask3LeadDetail(leadId, task3ApiConfig)

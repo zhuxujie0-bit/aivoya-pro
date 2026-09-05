@@ -182,8 +182,13 @@ export function contactsFromTask3Lead(value: unknown): PersistedContactDto[] {
 export async function refreshTask3LeadContacts(
   leadId: string,
   config: Task3ClientConfig = {},
-): Promise<Task3ApiResponse<{ leadId: string; contacts: PersistedContactDto[]; totalContacts: number; completedAt: string }>> {
-  return requestTask3Api(`/api/v1/leads/${encodeURIComponent(leadId)}/contacts/refresh`, { method: 'POST' }, config)
+  options: { force?: boolean } = {},
+): Promise<Task3ApiResponse<{ leadId: string; contacts: PersistedContactDto[]; totalContacts: number; completedAt: string; skipped?: boolean; charged?: boolean }>> {
+  return requestTask3Api(`/api/v1/leads/${encodeURIComponent(leadId)}/contacts/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options.force ? { force: true } : {}),
+  }, config)
 }
 
 export async function createTask3Lead(
@@ -317,23 +322,14 @@ export async function fetchTask3CompanyTradeDetail(
   return requestTask3Api(`/api/v1/companies/${encodeURIComponent(slug)}/trade-detail${query}`, { method: "GET" }, config)
 }
 
-export interface ProviderBalanceDto {
-  kind: 'balance'
-  unit: 'credits' | 'usd'
-  value: number
-  status?: string
-  updatedAt: string
-}
-
 export interface ProviderUsageDto {
   kind: 'usage'
-  unit: 'requests' | 'calls'
+  unit: 'credits'
   used: number
-  limit?: number
   updatedAt: string
 }
 
-export type ProviderCreditEntry = ProviderBalanceDto | ProviderUsageDto
+export type ProviderCreditEntry = ProviderUsageDto
 
 export interface ProviderCreditsDto {
   importyeti?: ProviderCreditEntry | null
@@ -368,8 +364,8 @@ export async function enrichTask3CompanySocials(
 }
 
 /**
- * Read the latest provider credit balances. The default read is free (returns the
- * last value captured from prior calls); refresh=true forces a ~0.1-credit poll.
+ * Read tenant-scoped provider usage from the durable ledger. The default read is free (returns the
+ * current aggregate); refresh=true remains a compatibility option and never polls a provider.
  */
 export async function fetchTask3ProviderCredits(
   config: Task3ClientConfig = {},

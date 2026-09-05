@@ -305,6 +305,9 @@ export interface ProviderUsageEntry {
   recordedAt: string
 }
 
+/** Contact data changes faster than company/social/trade data; keep paid results for one week. */
+export const CONTACT_ENRICHMENT_FRESHNESS_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+
 export interface LeadVerificationChannels {
   email: VerificationStatus
   phone: VerificationStatus
@@ -1135,7 +1138,7 @@ export async function handleSearchLeadsApiRequest(
     return requireMethod(request, "GET") ?? handleProviderUsage(context)
   }
   if (path === "/api/v1/provider-credits") {
-    return requireMethod(request, "GET") ?? handleProviderCredits(url, context)
+    return requireMethod(request, "GET") ?? handleProviderCredits(context)
   }
   if (path === "/api/v1/search-jobs") {
     return requireMethod(request, "POST") ?? handleCreateSearchJob(request, context)
@@ -1197,7 +1200,7 @@ export async function handleSearchLeadsApiRequest(
 
   const leadContactsRefreshMatch = path.match(/^\/api\/v1\/leads\/([^/]+)\/contacts\/refresh$/)
   if (leadContactsRefreshMatch) {
-    return requireMethod(request, "POST") ?? handleRefreshLeadContacts(decodeURIComponent(leadContactsRefreshMatch[1]), context)
+    return requireMethod(request, "POST") ?? handleRefreshLeadContacts(decodeURIComponent(leadContactsRefreshMatch[1]), request, context)
   }
 
   const leadClaimMatch = path.match(/^\/api\/v1\/leads\/([^/]+)\/claim$/)
@@ -1590,25 +1593,26 @@ async function handleSearchJobResults(jobId: string, context: SearchLeadsServerC
   return jsonResponse({ ok: true, job, results: await context.repository.getResults(jobId) })
 }
 
-async function handleProviderCredits(url: URL, context: SearchLeadsServerContext): Promise<Response> {
-  if (url.searchParams.get("refresh") === "true") {
-    await Promise.all([refreshImportYetiCredits(context), refreshOutscraperBalance(context)])
-  }
+async function handleProviderCredits(context: SearchLeadsServerContext): Promise<Response> {
+  // This endpoint is intentionally read-only. Provider-side balances are account-scoped and
+  // cannot be truthfully displayed as a tenant quota; the UI exposes only the durable ledger.
   const usage = await context.repository.listUsage()
-  const openaiCalls = usage.filter((entry) => entry.providerId === "openai").reduce((sum, entry) => sum + (entry.totalCallCount ?? 0), 0)
+  const usageCredits = (providerIds: readonly string[]) => {
+    const entries = usage.filter((entry) => providerIds.includes(entry.providerId))
+    return {
+      kind: "usage" as const,
+      unit: "credits" as const,
+      used: entries.reduce((sum, entry) => sum + entry.credits, 0),
+      updatedAt: entries.at(-1)?.recordedAt ?? context.now(),
+    }
+  }
   return jsonResponse({
     ok: true,
     credits: {
-      importyeti: importYetiCreditsRemaining
-        ? { kind: "balance", unit: "credits", value: importYetiCreditsRemaining.remaining, updatedAt: importYetiCreditsRemaining.updatedAt }
-        : null,
-      outscraper: outscraperBalance
-        ? { kind: "balance", unit: "usd", value: outscraperBalance.balanceUsd, status: outscraperBalance.status, updatedAt: outscraperBalance.updatedAt }
-        : null,
-      apollo: apolloDailyUsage
-        ? { kind: "usage", unit: "requests", used: apolloDailyUsage.used, limit: apolloDailyUsage.limit, updatedAt: apolloDailyUsage.updatedAt }
-        : null,
-      openai: { kind: "usage", unit: "calls", used: openaiCalls, updatedAt: context.now() },
+      importyeti: usageCredits(["importyeti"]),
+      outscraper: usageCredits(["outscraper"]),
+      apollo: usageCredits(["apollo", "peopledatalabs"]),
+      openai: usageCredits(["openai"]),
     },
   })
 }
@@ -1866,18 +1870,69 @@ async function handleReleaseLead(leadId: string, request: Request, context: Sear
   }
 }
 
-async function handleRefreshLeadContacts(leadId: string, context: SearchLeadsServerContext): Promise<Response> {
+const contactRefreshInFlight = new Map<string, Promise<void>>()
+
+async function handleRefreshLeadContacts(leadId: string, request: Request, context: SearchLeadsServerContext): Promise<Response> {
+  const force = recordValue(await readJsonBody(request)).force === true
+  const provider = normalizeProviderName(context.env.LEAD_ENRICHMENT_PROVIDER, "manual")
+  const lockKey = `${context.actor.tenantId}:${leadId}:${provider}`
+  let forceThisAttempt = force
+
+  // The durable freshness check below covers deploys and multiple processes. This small lock
+  // closes the remaining same-process race where two tabs arrive before the first write lands.
+  while (true) {
+    const pending = contactRefreshInFlight.get(lockKey)
+    if (pending) {
+      await pending
+      // Two simultaneous explicit refreshes are one user action in practice; do not buy twice.
+      forceThisAttempt = false
+      continue
+    }
+
+    const operation = performLeadContactRefresh(leadId, context, forceThisAttempt)
+    const settled = operation.then(() => undefined, () => undefined)
+    contactRefreshInFlight.set(lockKey, settled)
+    try {
+      return await operation
+    } finally {
+      if (contactRefreshInFlight.get(lockKey) === settled) contactRefreshInFlight.delete(lockKey)
+    }
+  }
+}
+
+async function performLeadContactRefresh(leadId: string, context: SearchLeadsServerContext, force: boolean): Promise<Response> {
   const lead = await context.repository.getLead(leadId, context.actor.userId)
   if (!lead) return leadContractError("LEAD_NOT_FOUND", 404)
   const now = context.now()
+  const contacts = await context.repository.listCompanyContacts(lead.companyId)
+  const latestContactEnrichment = latestTimestamp(contacts.map((contact) => contact.enrichedAt))
+  const refreshMarker = `contact-refresh:${leadId}`
+  const recentRefresh = (await context.repository.listUsage())
+    .filter((entry) => entry.status === "completed" && entry.searchJobId === refreshMarker)
+    .filter((entry) => entry.providerId === normalizeProviderName(context.env.LEAD_ENRICHMENT_PROVIDER, "manual")
+      || (normalizeProviderName(context.env.LEAD_ENRICHMENT_PROVIDER, "manual") === "apollo" && entry.providerId === "peopledatalabs"))
+    .some((entry) => isFreshTimestamp(entry.recordedAt, now, CONTACT_ENRICHMENT_FRESHNESS_WINDOW_MS))
+
+  if (!force && (isFreshTimestamp(latestContactEnrichment, now, CONTACT_ENRICHMENT_FRESHNESS_WINDOW_MS) || recentRefresh)) {
+    if (contacts[0]) await context.repository.setLeadPrimaryContact(leadId, contacts[0].id, now)
+    return jsonResponse({
+      ok: true,
+      leadId,
+      contacts: contacts.slice(0, 3),
+      totalContacts: contacts.length,
+      completedAt: now,
+      skipped: true,
+      charged: false,
+    })
+  }
+
   const enrichment = await createLeadEnrichmentProvider(context).enrich(lead.company, {
     query: lead.company.name,
     limit: 3,
     country: lead.company.country,
     detailLevel: "full",
-  }, `contact-refresh-${stableHash(`${leadId}:${now}`)}`)
+  }, refreshMarker)
   for (const source of enrichment.sources) await context.repository.appendSource(source)
-  for (const usage of enrichment.usage) await context.repository.appendUsage(usage)
   for (const item of enrichment.contacts) {
     await context.repository.upsertContact({
       ...item.contact,
@@ -1886,9 +1941,18 @@ async function handleRefreshLeadContacts(leadId: string, context: SearchLeadsSer
       enrichedAt: now,
     })
   }
-  const contacts = await context.repository.listCompanyContacts(lead.companyId)
-  if (contacts[0]) await context.repository.setLeadPrimaryContact(leadId, contacts[0].id, now)
-  return jsonResponse({ ok: true, leadId, contacts: contacts.slice(0, 3), totalContacts: contacts.length, completedAt: now })
+  const updatedContacts = await context.repository.listCompanyContacts(lead.companyId)
+  if (updatedContacts[0]) await context.repository.setLeadPrimaryContact(leadId, updatedContacts[0].id, now)
+  for (const usage of enrichment.usage) await context.repository.appendUsage(usage)
+  return jsonResponse({
+    ok: true,
+    leadId,
+    contacts: updatedContacts.slice(0, 3),
+    totalContacts: updatedContacts.length,
+    completedAt: now,
+    skipped: false,
+    charged: enrichment.usage.some((entry) => entry.credits > 0),
+  })
 }
 
 function leadContractError(code: "LEAD_NOT_FOUND" | "LEAD_NOT_LISTED" | "LEAD_ALREADY_CLAIMED" | "IDEMPOTENCY_KEY_REQUIRED", status: number): Response {
@@ -2359,7 +2423,6 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
       const payload = await safeJson(response)
       const requestId = requestIdFromPayload(payload) ?? readRequestId(response) ?? `importyeti-${stableHash(`${jobId}:${input.query}`)}`
       if (!response.ok) throw new SearchLeadProviderError(providerError("importyeti", categoryForStatus(response.status), `ImportYeti buyer search returned HTTP ${response.status}.`, retryableStatus(response.status), response.status, requestId))
-      captureImportYetiCredits(payload, context.now())
 
       const source: SearchSource = {
         id: `source-${stableHash(`${jobId}:importyeti:${requestId}`)}`,
@@ -2429,7 +2492,6 @@ function createApolloCompanyDiscoveryProvider(context: SearchLeadsServerContext)
           headers: { "Content-Type": "application/json", "Accept": "application/json", "x-api-key": apiKey },
           body: JSON.stringify(payloadBody),
         })
-        captureApolloUsage(res, context.now())
         const parsed = await safeJson(res)
         if (!res.ok) throw new SearchLeadProviderError(providerError("apollo", categoryForStatus(res.status), `Apollo company search returned HTTP ${res.status}.`, retryableStatus(res.status), res.status, readRequestId(res) ?? undefined))
         return { res, parsed }
@@ -2623,7 +2685,6 @@ function createApolloPeopleDiscoveryProvider(context: SearchLeadsServerContext) 
         body: JSON.stringify(body),
       })
       const requestId = readRequestId(response) ?? `apollo-people-${stableHash(`${jobId}:${input.query}`)}`
-      captureApolloUsage(response, context.now())
       const payload = await safeJson(response)
       if (!response.ok) throw new SearchLeadProviderError(providerError("apollo", categoryForStatus(response.status), `Apollo people search returned HTTP ${response.status}.`, retryableStatus(response.status), response.status, requestId))
 
@@ -2890,6 +2951,19 @@ const TRADE_DETAIL_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 export const TRADE_DETAIL_PERSISTENCE_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const tradeDetailCache = new Map<string, { detail: CompanyTradeDetail; expiresAt: number }>()
 
+function latestTimestamp(values: readonly (string | undefined)[]): string | undefined {
+  return values
+    .filter((value): value is string => typeof value === "string" && Number.isFinite(Date.parse(value)))
+    .sort((left, right) => Date.parse(right) - Date.parse(left))[0]
+}
+
+function isFreshTimestamp(value: string | undefined, now: string, maxAgeMs: number): boolean {
+  if (!value) return false
+  const valueMs = Date.parse(value)
+  const nowMs = Date.parse(now)
+  return Number.isFinite(valueMs) && Number.isFinite(nowMs) && valueMs <= nowMs && nowMs - valueMs <= maxAgeMs
+}
+
 function isFreshCompanyTradeDetail(detail: CompanyTradeDetail, now: string, maxAgeMs: number): boolean {
   const capturedAtMs = Date.parse(detail.capturedAt)
   const nowMs = Date.parse(now)
@@ -2902,63 +2976,6 @@ function cloneCompanyTradeDetail(detail: CompanyTradeDetail): CompanyTradeDetail
   return {
     ...detail,
     ...(detail.suppliers ? { suppliers: detail.suppliers.map((supplier) => ({ ...supplier })) } : {}),
-  }
-}
-
-// Provider balances/usage, captured for free from responses we already make.
-let importYetiCreditsRemaining: { remaining: number; updatedAt: string } | null = null
-let apolloDailyUsage: { used: number; limit: number; updatedAt: string } | null = null
-let outscraperBalance: { balanceUsd: number; status: string; updatedAt: string } | null = null
-
-function captureImportYetiCredits(payload: unknown, now: string): void {
-  const remaining = numberValue(recordValue(payload).creditsRemaining)
-  if (remaining !== undefined) importYetiCreditsRemaining = { remaining, updatedAt: now }
-}
-
-/** Apollo returns daily API-request usage in response headers (free, every call). */
-function captureApolloUsage(response: Response, now: string): void {
-  const used = Number(response.headers.get("x-24-hour-usage"))
-  const limit = Number(response.headers.get("x-rate-limit-24-hour"))
-  if (Number.isFinite(used) && Number.isFinite(limit) && limit > 0) {
-    apolloDailyUsage = { used, limit, updatedAt: now }
-  }
-}
-
-/** Outscraper exposes account balance on a free /profile lookup. */
-async function refreshOutscraperBalance(context: SearchLeadsServerContext): Promise<void> {
-  const apiKey = cleanString(context.env.OUTSCRAPER_API_KEY)
-  if (!apiKey || !context.fetch) return
-  try {
-    const response = await context.fetch(new URL("https://api.outscraper.cloud/profile"), {
-      method: "GET",
-      headers: { "X-API-KEY": apiKey },
-    })
-    if (!response.ok) return
-    const payload = recordValue(await safeJson(response))
-    const balanceUsd = numberValue(payload.account_balance) ?? numberValue(payload.balance)
-    if (balanceUsd !== undefined) {
-      outscraperBalance = { balanceUsd, status: cleanString(payload.account_status) || "unknown", updatedAt: context.now() }
-    }
-  } catch {
-    // Balance widget must not break on a transient profile-lookup failure.
-  }
-}
-
-async function refreshImportYetiCredits(context: SearchLeadsServerContext): Promise<void> {
-  const apiKey = cleanString(context.env.IMPORTYETI_API_KEY)
-  if (!apiKey || !context.fetch) return
-  const baseUrl = cleanString(context.env.IMPORTYETI_BASE_URL) || "https://data.importyeti.com"
-  const url = new URL(cleanString(context.env.IMPORTYETI_SEARCH_URL) || `${baseUrl.replace(/\/+$/, "")}/v1.0/powerquery/us-import/companies`)
-  url.searchParams.set("page_size", "1")
-  url.searchParams.set("offset", "0")
-  url.searchParams.set("product_description", "status")
-  url.searchParams.set("supplier_country", "China")
-  try {
-    const response = await context.fetch(url, { method: "GET", headers: { "Accept": "application/json", "IYApiKey": apiKey } })
-    const payload = await safeJson(response)
-    if (response.ok) captureImportYetiCredits(payload, context.now())
-  } catch {
-    // A refresh failure must not break the balance widget.
   }
 }
 
@@ -2982,7 +2999,6 @@ async function fetchImportYetiCompanyDetail(
   if (!response.ok) {
     return { error: providerError("importyeti", categoryForStatus(response.status), `ImportYeti company detail returned HTTP ${response.status}.`, retryableStatus(response.status), response.status, requestId) }
   }
-  captureImportYetiCredits(payload, context.now())
   const detail = normalizeImportYetiCompanyDetail(clean, payload, now)
   const usage = usageEntry({
     providerId: "importyeti",
@@ -3304,7 +3320,6 @@ function createApolloProvider(context: SearchLeadsServerContext) {
         },
       })
       const requestId = readRequestId(response) ?? `apollo-${stableHash(`${jobId}:${company.id}`)}`
-      captureApolloUsage(response, context.now())
       const payload = await safeJson(response)
       if (!response.ok) throw new SearchLeadProviderError(providerError("apollo", categoryForStatus(response.status), `Apollo people search returned HTTP ${response.status}.`, retryableStatus(response.status), response.status, requestId))
       const selectedPerson = selectApolloPerson(payload, company)

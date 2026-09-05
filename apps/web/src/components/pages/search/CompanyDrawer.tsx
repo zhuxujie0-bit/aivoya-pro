@@ -94,7 +94,7 @@ interface CompanyDrawerProps {
   onCreateCampaignDraft?: (id: string) => void | Promise<void>
   loadTradeDetail?: (slug: string, options?: { force?: boolean }) => Promise<CompanyTradeDetailDto | null>
   onEnrichSocials?: (input: { domain: string; name?: string; force?: boolean }) => Promise<CompanySocialLinksDto | null>
-  onRefreshContacts?: (leadId: string) => Promise<{ contacts: PersistedContactDto[]; totalContacts: number }>
+  onRefreshContacts?: (leadId: string, options?: { force?: boolean }) => Promise<{ contacts: PersistedContactDto[]; totalContacts: number; skipped?: boolean; charged?: boolean }>
   loadContacts?: (leadId: string) => Promise<{ contacts: PersistedContactDto[]; totalContacts: number }>
   /** Optional footer override (receives the customer id); used by the Lead Pool. */
   footer?: (id: string) => ReactNode
@@ -176,11 +176,13 @@ export function CompanyDrawer({
     return () => { cancelled = true }
   }, [open, profile?.leadId, loadContacts])
 
-  const refreshContacts = async () => {
+  const refreshContacts = async (force = false) => {
     if (!profile?.leadId || !onRefreshContacts || refreshingContacts) return
     setRefreshingContacts(true)
     try {
-      const result = await onRefreshContacts(profile.leadId)
+      const result = force
+        ? await onRefreshContacts(profile.leadId, { force: true })
+        : await onRefreshContacts(profile.leadId)
       setRefreshedContacts(result.contacts.map((contact) => ({
         name: contact.fullName,
         title: contact.title || '采购 / 负责人',
@@ -189,7 +191,8 @@ export function CompanyDrawer({
         verified: contact.verificationStatus === 'verified',
       })))
       setTotalContacts(result.totalContacts)
-      if (result.contacts.length > 0) toast.success('联系人数据已更新')
+      if (result.skipped) toast.info('已返回近期联系人，未消耗配额')
+      else if (result.contacts.length > 0) toast.success('联系人数据已更新')
       else toast.info('暂未找到可用联系人')
     } catch (error) {
       toast.error('联系人数据刷新失败', { description: error instanceof Error ? error.message : '请稍后重试' })
@@ -461,10 +464,17 @@ export function CompanyDrawer({
               <SectionCard
                 title="关键联系人"
                 actions={profile.leadId && onRefreshContacts ? (
-                  <Button type="button" size="sm" variant="outline" disabled={refreshingContacts} onClick={() => void refreshContacts()}>
-                    <RefreshCw size={13} className={refreshingContacts ? 'animate-spin' : undefined} />
-                    {refreshingContacts ? '刷新中…' : '刷新联系人'}
-                  </Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" size="sm" variant="outline" disabled={refreshingContacts} onClick={() => void refreshContacts()}>
+                      <RefreshCw size={13} className={refreshingContacts ? 'animate-spin' : undefined} />
+                      {refreshingContacts ? '刷新中…' : '刷新联系人'}
+                    </Button>
+                    {visibleContacts.length > 0 && (
+                      <Button type="button" size="sm" variant="ghost" disabled={refreshingContacts} onClick={() => void refreshContacts(true)}>
+                        强制刷新（消耗配额）
+                      </Button>
+                    )}
+                  </div>
                 ) : undefined}
                 contentClassName="p-4"
               >

@@ -210,7 +210,7 @@ function Sidebar({ collapsed, session, pendingReviewCount, onLogout, onToggleCol
           ))}
         </nav>
 
-        {/* 底部：额度余额（管理员）+ 待审核快捷卡 + 用户卡 + 折叠按钮 */}
+        {/* 底部：额度用量（管理员）+ 待审核快捷卡 + 用户卡 + 折叠按钮 */}
         <div className="shrink-0 border-t border-white/[0.06] p-3">
           <CreditBalanceBox collapsed={collapsed} />
           {pendingReviewCount > 0 && (collapsed ? (

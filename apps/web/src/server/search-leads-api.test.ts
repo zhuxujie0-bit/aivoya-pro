@@ -151,6 +151,82 @@ describe("lead square relationships", () => {
     const detail = await repository.getLead(lead.id, "sales-a")
     expect(detail?.contacts?.[0]).toMatchObject({ fullName: "Morgan Chen", title: "Procurement Manager" })
   })
+
+  it("returns fresh persisted contacts without calling the provider or recording usage again", async () => {
+    let now = "2026-09-15T00:00:00.000Z"
+    const repository = createInMemorySearchLeadsRepository()
+    const { lead } = await seedUnrelatedLead(repository)
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify(apolloResponse()), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createSearchLeadsServerContext({
+      actor: { tenantId: "tenant-contact-fresh", userId: "sales-contact-fresh", role: "sales" },
+      repository,
+      env: { LEAD_ENRICHMENT_PROVIDER: "apollo", APOLLO_API_KEY: "configured" },
+      fetch: fetchSpy,
+      now: () => now,
+    })
+
+    const first = await readJson(await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contacts/refresh`, { method: "POST", body: "{}" }), context))
+    now = "2026-09-16T00:00:00.000Z"
+    const second = await readJson(await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contacts/refresh`, { method: "POST", body: "{}" }), context))
+
+    expect(first.skipped).toBe(false)
+    expect(second).toMatchObject({ skipped: true, charged: false, totalContacts: 1 })
+    expect(second.contacts).toEqual(expect.arrayContaining([expect.objectContaining({ fullName: "Morgan Chen", enrichedAt: "2026-09-15T00:00:00.000Z" })]))
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect(await repository.listUsage()).toHaveLength(1)
+  })
+
+  it("purchases contacts again after the freshness window and when force is requested", async () => {
+    let now = "2026-09-15T00:00:00.000Z"
+    const repository = createInMemorySearchLeadsRepository()
+    const { lead } = await seedUnrelatedLead(repository)
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify(apolloResponse()), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createSearchLeadsServerContext({
+      actor: { tenantId: "tenant-contact-force", userId: "sales-contact-force", role: "sales" },
+      repository,
+      env: { LEAD_ENRICHMENT_PROVIDER: "apollo", APOLLO_API_KEY: "configured" },
+      fetch: fetchSpy,
+      now: () => now,
+    })
+    const refresh = (body = "{}") => handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contacts/refresh`, { method: "POST", body }), context)
+
+    await refresh()
+    now = "2026-09-23T00:00:00.000Z"
+    const outsideWindow = await readJson(await refresh())
+    const forced = await readJson(await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contacts/refresh`, { method: "POST", body: JSON.stringify({ force: true }) }), context))
+
+    expect(outsideWindow).toMatchObject({ skipped: false, charged: true })
+    expect(forced).toMatchObject({ skipped: false, charged: true })
+    expect(fetchSpy).toHaveBeenCalledTimes(3)
+    expect(await repository.listUsage()).toHaveLength(3)
+  })
+
+  it("coalesces simultaneous contact refreshes in one process", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const { lead } = await seedUnrelatedLead(repository)
+    let resolveProvider: (() => void) | undefined
+    const providerStarted = new Promise<void>((resolve) => { resolveProvider = resolve })
+    const fetchSpy = vi.fn(async () => {
+      resolveProvider?.()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      return new Response(JSON.stringify(apolloResponse()), { status: 200, headers: { "Content-Type": "application/json" } })
+    })
+    const context = createSearchLeadsServerContext({
+      actor: { tenantId: "tenant-contact-race", userId: "sales-contact-race", role: "sales" },
+      repository,
+      env: { LEAD_ENRICHMENT_PROVIDER: "apollo", APOLLO_API_KEY: "configured" },
+      fetch: fetchSpy,
+      now: () => "2026-09-15T00:00:00.000Z",
+    })
+    const request = () => handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contacts/refresh`, { method: "POST", body: "{}" }), context)
+    const first = request()
+    await providerStarted
+    const second = request()
+    await Promise.all([first, second])
+
+    expect(fetchSpy).toHaveBeenCalledOnce()
+    expect((await repository.listUsage())).toHaveLength(1)
+  })
 })
 
 async function readJson(response: Response) {
@@ -1453,18 +1529,14 @@ describe("Task 3 search and leads API", () => {
     expect((await repository.listUsage()).filter((entry) => entry.operation === "trade_company_detail")).toHaveLength(2)
   })
 
-  it("reports the ImportYeti credit balance, refreshing from a minimal poll on demand", async () => {
-    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
-      if (String(input).includes("powerquery/us-import/companies")) {
-        return new Response(JSON.stringify({ data: { data: [] }, creditsRemaining: 41.3, requestCost: 0.1 }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        })
-      }
-      return new Response("unexpected", { status: 500 })
-    })
+  it("reports tenant-scoped provider usage from the database and never polls a provider", async () => {
+    const fetchSpy = vi.fn()
+    const repository = createInMemorySearchLeadsRepository()
+    await repository.appendUsage({ id: "usage-importyeti-1", providerId: "importyeti", operation: "trade_company_detail", credits: 2.5, totalCallCount: 1, cachedCallCount: 0, newCallCount: 1, status: "completed", recordedAt: "2026-09-14T00:00:00.000Z" })
+    await repository.appendUsage({ id: "usage-apollo-1", providerId: "apollo", operation: "contact_enrichment", credits: 0.5, totalCallCount: 1, cachedCallCount: 0, newCallCount: 1, status: "completed", recordedAt: "2026-09-15T00:00:00.000Z" })
+    await repository.appendUsage({ id: "usage-pdl-1", providerId: "peopledatalabs", operation: "person_search", credits: 1, totalCallCount: 1, cachedCallCount: 0, newCallCount: 1, status: "completed", recordedAt: "2026-09-15T00:01:00.000Z" })
     const context = createSearchLeadsServerContext({
-      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "importyeti_secret" },
+      repository,
       fetch: fetchSpy,
       now: () => "2026-09-15T00:00:00.000Z",
     })
@@ -1475,18 +1547,16 @@ describe("Task 3 search and leads API", () => {
     )
     const refreshedBody = await readJson(refreshed)
     expect(refreshed.status).toBe(200)
-    const credits = refreshedBody.credits as Record<string, { kind: string; value?: number; used?: number } | null>
-    expect(credits.importyeti).toEqual(expect.objectContaining({ kind: "balance", unit: "credits", value: 41.3 }))
-    // OpenAI is always reported as a session usage counter (no live balance available).
-    expect(credits.openai).toEqual(expect.objectContaining({ kind: "usage", unit: "calls" }))
+    const credits = refreshedBody.credits as Record<string, { kind: string; unit: string; value?: number; used?: number } | null>
+    expect(credits.importyeti).toEqual(expect.objectContaining({ kind: "usage", unit: "credits", used: 2.5 }))
+    expect(credits.apollo).toEqual(expect.objectContaining({ kind: "usage", unit: "credits", used: 1.5 }))
+    expect(credits.openai).toEqual(expect.objectContaining({ kind: "usage", unit: "credits", used: 0 }))
 
-    // A plain read returns cached values without re-polling ImportYeti.
-    const importYetiCalls = fetchSpy.mock.calls.filter((c) => String(c[0]).includes("powerquery")).length
+    // A plain read returns the same database aggregate; refresh=true remains read-only.
     const read = await handleSearchLeadsApiRequest(apiRequest("/api/v1/provider-credits"), context)
     const readBody = await readJson(read)
-    expect((readBody.credits as Record<string, { value: number }>).importyeti.value).toBe(41.3)
-    expect(fetchSpy.mock.calls.filter((c) => String(c[0]).includes("powerquery")).length).toBe(importYetiCalls)
-    expect(JSON.stringify(readBody)).not.toContain("importyeti_secret")
+    expect((readBody.credits as Record<string, { used: number }>).importyeti.used).toBe(2.5)
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 
   it("enriches company social links on demand via Outscraper, records the credit, and persists them", async () => {

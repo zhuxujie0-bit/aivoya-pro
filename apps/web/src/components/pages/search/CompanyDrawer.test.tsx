@@ -70,6 +70,24 @@ describe("CompanyDrawer", () => {
     expect(onRefreshContacts).toHaveBeenCalledWith("lead-real-1")
   })
 
+  it("labels and sends an explicit forced contact refresh", async () => {
+    const onRefreshContacts = vi.fn().mockResolvedValue({ contacts: [], totalContacts: 0, charged: true })
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{ [customer.id]: { ...profile, leadId: "lead-force-1" } }}
+          onRefreshContacts={onRefreshContacts}
+        />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByRole("button", { name: "强制刷新（消耗配额）" }))
+    await waitFor(() => expect(onRefreshContacts).toHaveBeenCalledWith("lead-force-1", { force: true }))
+  })
+
   it("loads persisted deep detail when opened and forces a paid refresh only on click", async () => {
     const loadTradeDetail = vi.fn()
       .mockResolvedValueOnce({
