@@ -1484,23 +1484,27 @@ scripts/use-node24 npm run lint
 | 设置页六个分区 | 团队与权限 / API 集成 / 买家情报源 / 合规与安全 / 品牌与签名 / 用量与账单 全部渲染 |
 | 分析页空数据来源标注 | 成交归因流、高转化价值点 Top 5、内容 A/B 测试榜均显示「尚无数据来源」并说明缺什么表，未编造数据 |
 
-### 9.3 阻塞项：`GET /api/v1/conversations` 在生产上永不返回
+### 9.3 `GET /api/v1/conversations` 慢查询，并发下退化成看起来挂死
 
-**证据（两条互相独立）**
+**先纠正一次误判。** 最初记录为「永不返回」，那是错的。硬刷新后单次实测
+`/api/v1/conversations?category=all_valid` **7746ms 返回**，页面正常渲染。
+之前观察到的 6 分钟无响应，是我反复加载收件箱页把并发压上去、请求排队所致，
+不是接口本身挂死。定性从「挂死」改为「慢，且在并发下退化成不可用」。
 
-1. CDP 抓包：同一次页面加载内，`provider-credits` / `agent-runs/summary` /
-   `campaigns` / `leads` / `me` 五个请求全部 200 完成，而
-   `/api/v1/conversations` 与 `/api/v1/conversations?category=all_valid`
-   连续轮询 3 分钟仍为 `completed:false`。
-2. 页内 `performance.getEntriesByType('resource')`：加载后 469 秒，
-   上述五个请求都有条目（campaigns 4115ms、leads 4599ms），
-   `/api/v1/conversations` **没有任何条目**——resource timing 只在请求完成后写入。
+**实测数据**
 
-**后果**
+- 单次冷启动：`conversations?category=all_valid` 7746ms。
+- **一次收件箱页加载会打出 6 个 conversations 请求**，耗时
+  7746 / 4038 / 4186 / 4563 / 4017 / 4296 ms。同一份数据取 6 遍。
+- 反复加载后，认证且走数据库的接口整体排队：`campaigns` 从 874ms 涨到 4046ms，
+  `leads` 4942ms，`conversations` 超过 6 分钟仍无 resource timing 条目。
+- 未认证请求在鉴权处短路、不碰数据库，始终秒回——**不能用它判断服务是否健康**。
 
-- 「统一回复」页恒为「已显示 0 个会话 · 未读 — 条」「今日待回 — · 平均首响 —」。
-- 侧栏「统一回复」徽章恒为 `—`（`useNotifications` 的 `inboxUnreadCount` 为 null）。
-- 首页「最近询盘」用同一接口（`RecentInquiries` → `listLiveConversations`），同样受影响。
+**恢复后的真实渲染（本次新增指标已验证生效）**
+
+侧栏「统一回复 **17**」；页头「今日待回 **17** · 平均首响 **372.4** 分钟」；
+会话列表为真实发件人与时间。即 `countLiveConversations` 的 `unreadCount` 与
+`averageFirstResponseMinutes` 已在生产上按真实数据渲染。
 
 **根因**（`apps/web/src/server/inbound-email-prisma-repository.ts`）
 
@@ -1509,15 +1513,12 @@ scripts/use-node24 npm run lint
   `loadEvidence`、`lead.findFirst`、`loadLeadIdentity` 五类查询——无上限 N+1。
 - `countLiveConversations`（1424 行起，本次新加）：把全部可见会话的**所有消息行**
   物化进内存，只为算 `unreadCount` 与 `averageFirstResponseMinutes`。
-- 两者在 `inbound-email-api.ts:240` 的 `Promise.all` 里并发，任一挂死则整个请求挂死。
+- 两者在 `inbound-email-api.ts:240` 的 `Promise.all` 里并发；单次请求的成本因此翻倍。
+- 前端一次加载重复请求 6 次，把单次成本再放大 6 倍。
 
-**为什么部署当时没发现**：部署后立即验证时该接口是能返回的（当时确认过
-`unreadCount` 与 `averageFirstResponseMinutes` 已出现）。它是随会话/消息量增长而
-退化的，不是一上线就坏——单次冒烟验证抓不到这类问题。
-
-**放大效应**：排查期间反复加载收件箱页，每次再压入三个挂死请求，
-认证后走数据库的接口整体变慢（campaigns 从 <1s 变成 4.1s）。
-未认证请求在鉴权处短路、不碰数据库，所以仍是秒回——不能用它判断服务是否健康。
+**为什么单次冒烟验证抓不到**：部署后立即验证时它返回正常，只是慢。
+慢查询在单次点击下表现为「稍等一下就出来了」，只有连续操作才暴露成不可用。
 
 **处置**：已派 Codex 改为批量查询 + 会话数上限 + 聚合计数，保持
 `{ ok, conversations, counts }` 响应契约与 `counts` 各字段语义不变。
+前端重复请求（同一页 6 次）单独记为待办，不与后端修复混在一起。
