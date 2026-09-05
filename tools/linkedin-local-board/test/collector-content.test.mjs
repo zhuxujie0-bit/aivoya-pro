@@ -684,8 +684,7 @@ test('READ_PROFILE 找不到 Contact info 入口就返回 null，不强求', asy
   assert.equal(result.data.website, null);
   assert.equal(result.data.email, null);
   assert.equal(result.data.phone, null);
-  // 没有入口就不该有任何一次点击相关的节流停顿来自 Contact info 流程本身。
-  assert.ok(state.sleeps.length <= 2);
+  assert.equal(result.data.collectionDiagnostics.contactSkippedReason, 'CONTACT_TRIGGER_NOT_FOUND_AFTER_SCROLL_TO_TOP');
 });
 
 test('READ_PROFILE 仿真字段尾巴：Contact 多值、顶部卡语义、WeChat 来源与反例', async () => {
@@ -779,7 +778,7 @@ test('READ_PROFILE 通用 sections 兜底捕获未类型化区块并按上限截
 
 test('READ_PROFILE 懒加载滚动：内容不再增长就提前停止，不做无限滚动', async () => {
   const api = await loadCollectorApi();
-  const html = `<!doctype html><title>Gigi Grower | LinkedIn</title>${NAV}<main>
+  const html = `<!doctype html><title>Gigi Grower | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
     <section><div><div><div><h1>Gigi Grower</h1></div></div></div></section>
     <section id="experience"><h2>Experience</h2><ul id="exp-list">
       <li><div><span aria-hidden="true">Role 1</span><span><span aria-hidden="true">Company 1 · Full-time</span></span><span><span aria-hidden="true">Jan 2020 - Dec 2020</span></span></div></li>
@@ -787,11 +786,18 @@ test('READ_PROFILE 懒加载滚动：内容不再增长就提前停止，不做�
   </main>`;
   const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/gigi-grower/' });
   const document = dom.window.document;
+  const workspace = document.getElementById('workspace');
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1000 },
+    scrollTop: { configurable: true, value: 0, writable: true }
+  });
   let scrollCalls = 0;
   const { env, state } = fakeEnv(dom, {
     random: () => 0,
     scrollStep: () => {
       scrollCalls += 1;
+      workspace.scrollTop = Math.min(workspace.scrollTop + 240, 700);
       if (scrollCalls <= 2) {
         const li = document.createElement('li');
         li.innerHTML = `<div><span aria-hidden="true">Role ${scrollCalls + 1}</span><span><span aria-hidden="true">Company ${scrollCalls + 1} · Full-time</span></span><span><span aria-hidden="true">Jan 202${scrollCalls} - Dec 202${scrollCalls}</span></span></div>`;
@@ -806,12 +812,18 @@ test('READ_PROFILE 懒加载滚动：内容不再增长就提前停止，不做�
   assert.equal(result.data.experience.length, 3);
 });
 
-test('READ_PROFILE 懒加载滚动超过 12 秒预算就提前退出并标记 budgetExhausted', async () => {
+test('READ_PROFILE 懒加载滚动超过 30 秒预算就提前退出并标记 budgetExhausted', async () => {
   const api = await loadCollectorApi();
-  const dom = new JSDOM(`<!doctype html><title>Budget User | LinkedIn</title>${NAV}<main>
+  const dom = new JSDOM(`<!doctype html><title>Budget User | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
     <section><h1>Budget User</h1></section>
     <section id="experience"><h2>Experience</h2><ul id="exp-list"><li><span>Role 0</span></li></ul></section>
   </main>`, { url: 'https://www.linkedin.com/in/budget-user/' });
+  const workspace = dom.window.document.getElementById('workspace');
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1200 },
+    scrollTop: { configurable: true, value: 0, writable: true }
+  });
   let scrollCalls = 0;
   const { env, state } = fakeEnv(dom, {
     random: () => 0,
@@ -821,9 +833,9 @@ test('READ_PROFILE 懒加载滚动超过 12 秒预算就提前退出并标记 bu
 
   const result = await api.createCollector(env).exec('READ_PROFILE', {});
 
-  assert.equal(scrollCalls, 2, '12 秒预算耗尽后不应开始第三次滚动');
+  assert.equal(scrollCalls, 5, '30 秒预算耗尽后不应开始第六次滚动');
   assert.equal(result.data.budgetExhausted, true);
-  assert.ok(state.sleeps.every((ms) => ms === 350));
+  assert.ok(state.sleeps.every((ms) => ms === 350 || ms === 120));
 });
 
 test('READ_PROFILE 懒加载滚动：一直增长也要在步数上限处停止', async () => {
@@ -848,7 +860,7 @@ test('READ_PROFILE 懒加载滚动：一直增长也要在步数上限处停止'
   });
   await api.createCollector(env).exec('READ_PROFILE', {});
 
-  assert.equal(scrollCalls, 6, '即使内容一直增长，也必须在 MAX_SCROLL_STEPS 处硬停，不能无限滚');
+  assert.equal(scrollCalls, 14, '即使内容一直增长，也必须在 MAX_SCROLL_STEPS(14) 处硬停，不能无限滚');
 });
 
 test('READ_RESULT_CARDS 读出结果卡并排除推荐卡与侧栏', async () => {
@@ -889,8 +901,175 @@ test('新版 SDUI 滚动使用可滚动容器而不是 window', async () => {
   dom.window.scrollTo = () => { windowScrollCalls += 1; };
   const { env } = fakeEnv(dom);
   await api.createCollector(env).exec('READ_PROFILE', {});
-  assert.ok(workspace.scrollTop > 0);
+  assert.equal(workspace.scrollTop, 0, '到底后必须滚回顶部，补抓顶部虚拟区块');
   assert.equal(windowScrollCalls, 0);
+});
+
+test('虚拟滚动分批渲染时跨快照保留 About、Experience 与 Skills', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Virtual Sections | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Virtual Sections</h1></section>
+    <section id="about"><h2>About</h2><p>About survives only in the first viewport.</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/virtual-sections/' });
+  const document = dom.window.document;
+  const workspace = document.getElementById('workspace');
+  let scrollTop = 0;
+  let stage = 0;
+  let scrollHeight = 700;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, get: () => scrollHeight },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const renderStage = () => {
+    const section = stage === 0
+      ? '<section id="about"><h2>About</h2><p>About survives only in the first viewport.</p></section>'
+      : stage === 1
+        ? '<section id="experience"><h2>Experience</h2><ul><li><div><span>Senior Buyer</span><span>Example Corp · Full-time</span><span>2020 - Present</span></div></li></ul></section>'
+        : '<section id="skills"><h2>Skills (34)</h2><ul><li><div><span>Supplier Negotiation</span></div></li></ul></section>';
+    workspace.innerHTML = `<section><h1>Virtual Sections</h1></section>${section}`;
+  };
+  let scrollCalls = 0;
+  const { env } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => {
+      scrollCalls += 1;
+      scrollTop = Math.min(scrollTop + 240, scrollHeight - workspace.clientHeight);
+      if (scrollCalls === 1) { stage = 1; scrollHeight = 900; renderStage(); }
+      if (scrollCalls === 2) { stage = 2; scrollHeight = 1100; renderStage(); }
+    },
+    scrollToTop: () => {
+      scrollTop = 0;
+      stage = 0;
+      scrollHeight = 700;
+      renderStage();
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.aboutText, 'About survives only in the first viewport.');
+  assert.deepEqual(structuredClone(result.data.experience).map((item) => item.title), ['Senior Buyer']);
+  assert.deepEqual(structuredClone(result.data.skills).map((item) => item.name), ['Supplier Negotiation']);
+  assert.equal(result.data.skillsTotal, 34);
+  assert.ok(scrollCalls >= 4);
+  assert.ok(result.data.collectionDiagnostics.snapshotCount >= 4);
+  assert.equal(result.data.collectionDiagnostics.reachedBottom, true);
+});
+
+test('mergeProfileSnapshots 对互斥快照按稳定业务键逐项取并集且不重复', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Merge User | LinkedIn</title>${NAV}<main><h1>Merge User</h1></main>`, { url: 'https://www.linkedin.com/in/merge-user/' });
+  const collector = api.createCollector(fakeEnv(dom).env);
+
+  const merged = collector.mergeProfileSnapshots([
+    { experience: [
+      { title: 'Role 1', company: 'Company A', dateLine: '2020 - 2021', present: false },
+      { title: 'Role 2', company: 'Company A', dateLine: '2021 - Present', present: true }
+    ] },
+    { experience: [
+      { title: 'Role 2', company: 'Company A', dateLine: '2021 - Present', present: true },
+      { title: 'Role 3', company: 'Company B', dateLine: '2018 - 2020', present: false }
+    ] }
+  ]);
+
+  assert.deepEqual(structuredClone(merged.experience).map((item) => item.title), ['Role 1', 'Role 2', 'Role 3']);
+});
+
+test('mergeProfileSnapshots 的空文本不会覆盖已有非空文本', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Empty Merge | LinkedIn</title>${NAV}<main><h1>Empty Merge</h1></main>`, { url: 'https://www.linkedin.com/in/empty-merge/' });
+  const collector = api.createCollector(fakeEnv(dom).env);
+
+  const merged = collector.mergeProfileSnapshots([
+    { aboutText: 'Existing about', headline: 'Existing headline', location: 'Existing location' },
+    { aboutText: '', headline: null, location: null }
+  ]);
+
+  assert.equal(merged.aboutText, 'Existing about');
+  assert.equal(merged.headline, 'Existing headline');
+  assert.equal(merged.location, 'Existing location');
+});
+
+test('懒加载只有真正到底连续两次才停止，signal 不增长不能提前结束', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Bottom Guard | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Bottom Guard</h1></section><section id="experience"><h2>Experience</h2><ul><li><span>Role</span></li></ul></section>
+  </main>`, { url: 'https://www.linkedin.com/in/bottom-guard/' });
+  const workspace = dom.window.document.getElementById('workspace');
+  let scrollTop = 0;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1000 },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  let scrollCalls = 0;
+  const { env } = fakeEnv(dom, {
+    scrollStep: () => { scrollCalls += 1; scrollTop = Math.min(scrollTop + 240, 700); }
+  });
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(scrollCalls, 4);
+  assert.deepEqual(structuredClone(result.data.collectionDiagnostics.scrollSteps).map((item) => item.atBottom), [false, false, true, true]);
+  assert.equal(result.data.collectionDiagnostics.reachedBottom, true);
+});
+
+test('Contact 触发器在滚到底后不可见时先滚回顶部再点击', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Contact Top | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Contact Top</h1><a id="contact-link" href="/in/contact-top/overlay/contact-info/">Contact info</a></section>
+    <section id="about"><h2>About</h2><p>Top content</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/contact-top/' });
+  const document = dom.window.document;
+  const workspace = document.getElementById('workspace');
+  let scrollTop = 0;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1000 },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const events = [];
+  document.getElementById('contact-link').addEventListener('click', (event) => {
+    event.preventDefault();
+    events.push('click');
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.innerHTML = '<h2>Contact Info</h2><div><p>Contact Top’s profile</p><p>linkedin.com/in/contact-top</p></div><button aria-label="Dismiss">Dismiss</button>';
+    dialog.querySelector('button').addEventListener('click', () => dialog.remove());
+    document.body.append(dialog);
+  });
+  const { env } = fakeEnv(dom, {
+    scrollStep: () => {
+      scrollTop = 700;
+      document.getElementById('contact-link')?.remove();
+    },
+    scrollToTop: () => {
+      events.push('top');
+      scrollTop = 0;
+      if (!document.getElementById('contact-link')) {
+        const top = document.querySelector('main > section');
+        top.insertAdjacentHTML('beforeend', '<a id="contact-link" href="/in/contact-top/overlay/contact-info/">Contact info</a>');
+        top.querySelector('#contact-link').addEventListener('click', (event) => {
+          event.preventDefault();
+          events.push('click');
+          const dialog = document.createElement('div');
+          dialog.setAttribute('role', 'dialog');
+          dialog.innerHTML = '<h2>Contact Info</h2><div><p>Contact Top’s profile</p><p>linkedin.com/in/contact-top</p></div><button aria-label="Dismiss">Dismiss</button>';
+          dialog.querySelector('button').addEventListener('click', () => dialog.remove());
+          document.body.append(dialog);
+        });
+      }
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.status, 'OK');
+  assert.deepEqual(structuredClone(result.data.contact.rawLines), [{ label: 'Contact Top’s profile', values: ['linkedin.com/in/contact-top'] }]);
+  assert.ok(events.indexOf('top') >= 0);
+  assert.ok(events.lastIndexOf('top') < events.lastIndexOf('click'));
+  assert.equal(result.data.collectionDiagnostics.contactSkippedReason, null);
 });
 
 test('READ_RESULT_CARDS 滚动预加载：卡片数连续两次不再增长就提前停，读完滚回顶部', async () => {

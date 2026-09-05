@@ -15,8 +15,8 @@
   const NAVIGATION_TIMEOUT_MS = 15000;
   const OVERLAY_TIMEOUT_MS = 8000;
   const POLL_INTERVAL_MS = 120;
-  const MAX_SCROLL_STEPS = 6;
-  const LAZY_LOAD_BUDGET_MS = 12000;
+  const MAX_SCROLL_STEPS = 14;
+  const LAZY_LOAD_BUDGET_MS = 30000;
   const SCROLL_STABLE_LIMIT = 2;
   /** 搜索结果页懒加载预滚：一页 10 人通常 2-3 步就够，8 步是硬上限，不是期望值。 */
   const MAX_SEARCH_SCROLL_STEPS = 8;
@@ -338,6 +338,16 @@
       return container;
     }
     return null;
+  }
+
+  function sectionsSeen(main) {
+    return [
+      ['about', ABOUT_HEADING_RE],
+      ['experience', EXPERIENCE_HEADING_RE],
+      ['education', EDUCATION_HEADING_RE],
+      ['skills', SKILLS_HEADING_RE],
+      ['activity', ACTIVITY_HEADING_RE],
+    ].filter(([, re]) => Boolean(findSectionByHeading(main, re))).map(([name]) => name);
   }
 
   function experienceSection(main) {
@@ -700,13 +710,16 @@
       const bodyCandidates = lines.filter((line) => line !== time && line !== headline && !authorLines.has(line) && !headerLines.has(line) && !activityNoiseLine(line));
       const body = bodyFromBlock || bodyCandidates.sort((a, b) => b.length - a.length)[0] || null;
       const truncated = Boolean(body && body.length > 2000);
-      return {
+      const post = {
         body: body ? body.slice(0, 2000) : null,
         time,
         interactionCounts: countValues,
         countsSource,
         ...(truncated ? { bodyTruncated: true } : {})
       };
+      // 供快照合并使用，但不改变现有 Activity 对外序列化形状。
+      Object.defineProperty(post, 'permalink', { value: clean(permalink?.href), enumerable: false });
+      return post;
     }).filter((post) => post.body || post.time || post.interactionCounts.length);
   }
 
@@ -843,7 +856,7 @@
     const heading = [...main.querySelectorAll('h1, h2')].find((node) => clean(node.textContent) === titleName) ?? main.querySelector('h1, h2');
     const fullName = clean(heading?.textContent) ?? titleName;
     const { aboutText, topSkills } = readAbout(main, fullName);
-    return {
+    const snapshot = {
       experience: readExperience(experienceSection(main), fullName),
       education: readEducation(main, fullName),
       skills: readSkills(main, fullName),
@@ -851,6 +864,9 @@
       aboutText,
       topSkills,
     };
+    // skillsTotal 只用于跨虚拟滚动快照合并，不改变轻量快照的公开六字段形状。
+    Object.defineProperty(snapshot, 'skillsTotal', { value: readSkillsTotal(main), enumerable: false });
+    return snapshot;
   }
 
   function readProfile(document, href) {
@@ -1451,6 +1467,20 @@
       try { scrollTarget.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
     }
 
+    function scrollMetrics() {
+      const container = findScrollContainer(document);
+      if (!container) return { scrollTop: 0, scrollHeight: 0, clientHeight: 0, measurable: false };
+      const scrollTop = Number(container.scrollTop) || 0;
+      const scrollHeight = Number(container.scrollHeight) || 0;
+      const clientHeight = Number(container.clientHeight) || 0;
+      return {
+        scrollTop,
+        scrollHeight,
+        clientHeight,
+        measurable: clientHeight > 0 && scrollHeight > clientHeight,
+      };
+    }
+
     function isMenuButton(node) {
       const hasPopup = clean(node?.getAttribute?.('aria-haspopup'))?.toLowerCase();
       if (hasPopup === 'true' || hasPopup === 'menu') return true;
@@ -1581,48 +1611,66 @@
       return null;
     }
 
-    /** Experience/Education/Skills 等区块在真实页面上懒加载：滚动触发渲染，内容不再增长或到达步数上限就停止。 */
+    /** Experience/Education/Skills 等区块在真实页面上懒加载：滚动触发渲染，真正到底才停止。 */
     /**
      * 实机结论（2026-09-03）：新版资料页是虚拟滚动——滚过去的区块会被从 DOM 卸载。
      * 滚到底再读，About/Skills 早就不在了（只剩 Experience 和顶部卡）。
      * 所以必须边滚边读：每一步都对当前 DOM 快照一次，最后按区块合并。
      * 返回快照数组，由 readProfileStep 与最终读取合并。
-     */
+    */
     async function scrollToLoadLazyContent(snapshot = null) {
-      const signal = () => (document.querySelector('main') ?? document.body)?.querySelectorAll('li, [role="listitem"], section').length ?? 0;
       const snapshots = [];
+      const scrollSteps = [];
       const take = () => { if (snapshot) { try { snapshots.push(snapshot()); } catch { /* 单次快照失败不影响滚动 */ } } };
       const started = now();
       let budgetExhausted = false;
-      const result = () => ({ snapshots, budgetExhausted });
+      let reachedBottom = false;
+      const result = () => ({ snapshots, budgetExhausted, reachedBottom, scrollSteps });
       const overBudget = () => now() - started >= LAZY_LOAD_BUDGET_MS;
       take();
       recordPartial({ snapshots: snapshots.slice() });
       if (overBudget()) return result();
-      let previous = signal();
-      let stable = 0;
+      let bottomStreak = 0;
       for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
         if (isCheckpointNow()) return result();
         if (overBudget()) { budgetExhausted = true; break; }
         scrollStep(document);
         await waitForScrollHeightStable(findScrollContainer(document));
         throwIfStepTimedOut();
-        if (overBudget()) { budgetExhausted = true; break; }
         await scrollPace();
         throwIfStepTimedOut();
         take();
         recordPartial({ snapshots: snapshots.slice() });
-        if (overBudget()) { budgetExhausted = true; break; }
-        const current = signal();
-        if (current <= previous) {
-          stable += 1;
-          if (stable >= SCROLL_STABLE_LIMIT) break;
+        const metrics = scrollMetrics();
+        const atBottom = metrics.measurable
+          && metrics.scrollTop + metrics.clientHeight >= metrics.scrollHeight - 24;
+        const main = document.querySelector('main') ?? document.body;
+        scrollSteps.push({
+          step: step + 1,
+          scrollTop: metrics.scrollTop,
+          scrollHeight: metrics.scrollHeight,
+          clientHeight: metrics.clientHeight,
+          atBottom,
+          sectionsSeen: sectionsSeen(main),
+        });
+        if (atBottom) {
+          bottomStreak += 1;
+          if (bottomStreak >= SCROLL_STABLE_LIMIT) {
+            reachedBottom = true;
+            break;
+          }
         } else {
-          stable = 0;
+          bottomStreak = 0;
         }
-        previous = current;
+        if (overBudget()) { budgetExhausted = true; break; }
       }
-      return result();
+      if (reachedBottom) {
+        scrollToTop();
+        await nextTick(POLL_INTERVAL_MS);
+        take();
+        recordPartial({ snapshots: snapshots.slice() });
+      }
+      return { snapshots, budgetExhausted, reachedBottom, scrollSteps };
     }
 
     /**
@@ -1666,26 +1714,61 @@
     }
 
     function readContactInfoEmpty(targetProfileUrl) {
-      return { contact: emptyContact(targetProfileUrl), website: null, email: null, phone: null, contactEvidence: [] };
+      return {
+        contact: emptyContact(targetProfileUrl), website: null, email: null, phone: null,
+        contactEvidence: [], contactSkippedReason: null,
+      };
     }
 
-    /** 点开 Contact info 浮层读取网站／邮箱／电话，读完立即关闭；找不到入口或超时就返回空值，不强求。 */
+    function isContactTriggerVisible(node) {
+      if (!node) return false;
+      const style = document.defaultView?.getComputedStyle?.(node);
+      if (style && (style.display === 'none' || style.visibility === 'hidden')) return false;
+      const rect = node.getBoundingClientRect?.();
+      if (!rect || (rect.width === 0 && rect.height === 0)) return true;
+      const view = document.defaultView ?? root;
+      const viewportHeight = Number(view.innerHeight) || Number(document.documentElement?.clientHeight) || Infinity;
+      const viewportWidth = Number(view.innerWidth) || Number(document.documentElement?.clientWidth) || Infinity;
+      return rect.bottom >= 0 && rect.right >= 0 && rect.top <= viewportHeight && rect.left <= viewportWidth;
+    }
+
+    /** 点开 Contact info 浮层读取网站／邮箱／电话，读完立即关闭；找不到入口时留下诊断原因。 */
     async function readContactInfo(targetProfileUrl) {
-      const empty = { contact: emptyContact(targetProfileUrl), website: null, email: null, phone: null, contactEvidence: [] };
+      const empty = {
+        contact: emptyContact(targetProfileUrl), website: null, email: null, phone: null,
+        contactEvidence: [], contactSkippedReason: null,
+      };
+      scrollToTop();
       const main = document.querySelector('main') ?? document.body;
       // 只在点击前找一次真正的触发器：精确文本 + 自己资料的 overlay href。
       // 浮层打开后不再用 overlay href 选择器扫描页面，避免 LinkedIn 的 href 污染。
-      const link = [...(main?.querySelectorAll('a') ?? [])].find((node) => isOwnContactInfoLink(node, targetProfileUrl));
-      if (!link || isCheckpointNow()) return empty;
+      const findContactLink = () => [...(main?.querySelectorAll('a') ?? [])]
+        .find((node) => isOwnContactInfoLink(node, targetProfileUrl) && isContactTriggerVisible(node));
+      let link = findContactLink();
+      if (!link && scrollMetrics().measurable) {
+        await waitFor(() => {
+          link = findContactLink();
+          return Boolean(link);
+        }, Math.min(overlayTimeoutMs, 1000));
+      }
+      if (isCheckpointNow()) return { ...empty, contactSkippedReason: 'CHECKPOINT_BEFORE_CONTACT' };
+      if (!link) return { ...empty, contactSkippedReason: 'CONTACT_TRIGGER_NOT_FOUND_AFTER_SCROLL_TO_TOP' };
       await pace();
       throwIfStepTimedOut();
       let clickResult;
-      try { clickResult = await clickContactInfoLink(link, targetProfileUrl); } catch { return empty; }
+      try { clickResult = await clickContactInfoLink(link, targetProfileUrl); } catch {
+        return { ...empty, contactSkippedReason: 'CONTACT_TRIGGER_CLICK_FAILED' };
+      }
       if (clickResult?.blockedReason) return { ...empty, navigationBlock: clickResult };
       const appeared = await waitFor(() => Boolean(findContactOverlay(document)), overlayTimeoutMs);
       throwIfStepTimedOut();
-      if (isCheckpointNow()) return empty;
+      if (isCheckpointNow()) return { ...empty, contactSkippedReason: 'CHECKPOINT_AFTER_CONTACT_CLICK' };
       const overlay = appeared ? findContactOverlay(document) : null;
+      if (!overlay) {
+        const closeResult = await closeContactOverlay(null, targetProfileUrl);
+        if (closeResult?.blockedReason) return { ...empty, navigationBlock: closeResult };
+        return { ...empty, contactSkippedReason: 'CONTACT_OVERLAY_TIMEOUT' };
+      }
       let result = empty;
       if (overlay) {
         const rowsReady = await waitFor(() => overlay.querySelectorAll('p').length >= 2, Math.min(overlayTimeoutMs, CONTACT_ROWS_TIMEOUT_MS));
@@ -1701,6 +1784,7 @@
       }
       const closeResult = await closeContactOverlay(overlay, targetProfileUrl);
       if (closeResult?.blockedReason) return { ...empty, navigationBlock: closeResult };
+      result.contactSkippedReason = result.contact.rawLines.length ? null : 'CONTACT_ROWS_EMPTY';
       return result;
     }
 
@@ -1736,8 +1820,8 @@
       setPhase('LAZY_LOAD');
       const lazyLoad = await scrollToLoadLazyContent(() => readSectionsSnapshot(document));
       throwIfStepTimedOut();
-      const { snapshots, budgetExhausted } = lazyLoad;
-      recordPartial({ snapshots: snapshots.slice(), budgetExhausted });
+      const { snapshots, budgetExhausted, reachedBottom, scrollSteps } = lazyLoad;
+      recordPartial({ snapshots: snapshots.slice(), budgetExhausted, reachedBottom, scrollSteps });
       if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted };
       const main = document.querySelector('main') ?? document.body;
       setPhase('EXPAND_ABOUT');
@@ -1751,7 +1835,9 @@
       throwIfStepTimedOut();
       if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted };
       setPhase('CONTACT');
-      return { ...(await readContactInfo(targetProfileUrl)), snapshots, budgetExhausted };
+      return {
+        ...(await readContactInfo(targetProfileUrl)), snapshots, budgetExhausted, reachedBottom, scrollSteps,
+      };
     }
 
     async function detectPage() {
@@ -1803,26 +1889,104 @@
       return envelope('OPEN_PROFILE', 'OK', null, { profileUrl: target });
     }
 
-    /** 多份快照按字段合并：列表取最长的，文本取非空且最长的，布尔取或，证据去重合并。 */
+    function mergeValueScore(value) {
+      if (value === null || value === undefined) return 0;
+      if (typeof value === 'string') return clean(value) ? 1 : 0;
+      if (Array.isArray(value)) return value.length ? 1 : 0;
+      if (typeof value === 'object') return Object.values(value).reduce((score, item) => score + mergeValueScore(item), 0);
+      return 1;
+    }
+
+    function mergeLengthScore(value) {
+      if (value === null || value === undefined) return 0;
+      if (typeof value === 'string') return clean(value)?.length ?? 0;
+      return JSON.stringify(value)?.length ?? 0;
+    }
+
+    function mergeKeyPart(value) {
+      return clean(value == null ? '' : String(value))?.toLocaleLowerCase() ?? '';
+    }
+
+    function snapshotListKey(key, item, index) {
+      if (!item || typeof item !== 'object') return `__invalid__${index}`;
+      if (key === 'experience') return [item.title, item.company, item.dateLine].map(mergeKeyPart).join('|');
+      if (key === 'education') {
+        const dateLine = item.dateLine ?? [item.startDate, item.endDate].filter(Boolean).join(' - ');
+        return [item.school, item.degree, dateLine].map(mergeKeyPart).join('|');
+      }
+      if (key === 'skills') return mergeKeyPart(item.name);
+      if (key === 'activity') return mergeKeyPart(item.permalink ?? item.body?.slice(0, 80));
+      return mergeKeyPart(JSON.stringify(item));
+    }
+
+    function sameActivityWithoutPermalink(left, right) {
+      if (!left || !right || left.permalink || right.permalink) return false;
+      const leftBody = clean(left.body);
+      const rightBody = clean(right.body);
+      if (!leftBody || !rightBody) return false;
+      if (left.time && right.time && mergeKeyPart(left.time) !== mergeKeyPart(right.time)) return false;
+      return leftBody.startsWith(rightBody) || rightBody.startsWith(leftBody)
+        || leftBody.slice(0, 80) === rightBody.slice(0, 80);
+    }
+
+    function mergeSnapshotList(valid, key, limit) {
+      const entries = new Map();
+      for (const snapshot of valid) {
+        const items = Array.isArray(snapshot[key]) ? snapshot[key] : [];
+        items.forEach((item, index) => {
+          const itemKey = snapshotListKey(key, item, index);
+          const matchedKey = key === 'activity' && !entries.has(itemKey)
+            ? [...entries.entries()].find(([, entry]) => sameActivityWithoutPermalink(entry.item, item))?.[0]
+            : itemKey;
+          const existing = entries.get(matchedKey ?? itemKey);
+          if (!existing) {
+            entries.set(itemKey, { item, valueScore: mergeValueScore(item), lengthScore: mergeLengthScore(item) });
+            return;
+          }
+          const valueScore = mergeValueScore(item);
+          const lengthScore = mergeLengthScore(item);
+          if (valueScore > existing.valueScore || (valueScore === existing.valueScore && lengthScore > existing.lengthScore)) {
+            existing.item = item;
+            existing.valueScore = valueScore;
+            existing.lengthScore = lengthScore;
+          }
+        });
+      }
+      return [...entries.values()].map(({ item }) => item).slice(0, limit);
+    }
+
+    function mergedContributionCounts(valid) {
+      return ['experience', 'education', 'skills', 'activity'].reduce((counts, key) => {
+        counts[key] = valid.reduce((total, snapshot) => total + (Array.isArray(snapshot[key]) ? snapshot[key].length : 0), 0);
+        return counts;
+      }, {});
+    }
+
+    /** 多份快照按字段合并：列表逐项并集，文本保留非空且较完整值，布尔取或。 */
     function mergeProfileSnapshots(snapshots) {
       const valid = snapshots.filter((item) => item && typeof item === 'object');
       if (!valid.length) return readProfile(document, href());
       const base = { ...valid[valid.length - 1] };
-      const listKeys = ['experience', 'education', 'skills', 'activity', 'topSkills', 'sections'];
+      const listKeys = ['topSkills', 'sections'];
       const textKeys = ['aboutText', 'headline', 'location', 'currentTitle', 'currentCompany', 'avatar'];
-      // 列表取条数最多的；条数相同时以内容体量（序列化长度）大者胜，
-      // 这样最终读取（在 see more 展开之后）不会输给展开前的快照。
       const weight = (list) => list.length * 1e6 + JSON.stringify(list).length;
+      base.experience = mergeSnapshotList(valid, 'experience', MAX_EXPERIENCE_ENTRIES);
+      base.education = mergeSnapshotList(valid, 'education', MAX_EDUCATION_ENTRIES);
+      base.skills = mergeSnapshotList(valid, 'skills', MAX_SKILLS);
+      base.activity = mergeSnapshotList(valid, 'activity', MAX_ACTIVITY_POSTS);
       for (const key of listKeys) {
         const candidates = valid.map((item) => item[key]).filter(Array.isArray);
         base[key] = candidates.sort((a, b) => weight(b) - weight(a))[0] ?? base[key] ?? [];
       }
       for (const key of textKeys) {
-        const best = valid.map((item) => item[key]).filter((value) => typeof value === 'string' && value).sort((a, b) => b.length - a.length)[0];
+        const best = valid.map((item) => item[key]).filter((value) => typeof value === 'string' && clean(value)).sort((a, b) => b.length - a.length)[0];
         if (best) base[key] = best;
       }
       const numeric = valid.map((item) => item.followers).filter((value) => typeof value === 'number');
       if (numeric.length) base.followers = Math.max(...numeric);
+      const skillsTotals = valid.map((item) => item.skillsTotal).filter((value) => typeof value === 'number');
+      if (skillsTotals.length) base.skillsTotal = Math.max(...skillsTotals);
+      base.skillsShownCount = base.skills.length;
       base.presentConfirmed = valid.some((item) => item.presentConfirmed === true);
       base.verifiedBadge = valid.some((item) => item.verifiedBadge === true) ? true : null;
       base.openToWorkVisible = valid.some((item) => item.openToWorkVisible === true) ? true : null;
@@ -1855,7 +2019,8 @@
       setPhase('FINAL_READ');
       const finalRead = readProfile(document, href());
       recordPartial(finalRead);
-      const data = mergeProfileSnapshots([...(contact.snapshots ?? []), finalRead]);
+      const sourceSnapshots = [...(contact.snapshots ?? []), finalRead];
+      const data = mergeProfileSnapshots(sourceSnapshots);
       const merged = {
         ...data,
         // 身份锁定在进入时的规范主页：Contact info 浮层会把 href 变成
@@ -1866,6 +2031,14 @@
         phone: contact.phone,
         contact: contact.contact ?? emptyContact(targetProfileUrl),
         budgetExhausted: contact.budgetExhausted === true,
+        collectionDiagnostics: {
+          scrollSteps: contact.scrollSteps ?? [],
+          budgetExhausted: contact.budgetExhausted === true,
+          reachedBottom: contact.reachedBottom === true,
+          snapshotCount: sourceSnapshots.length,
+          mergedFrom: mergedContributionCounts(sourceSnapshots),
+          contactSkippedReason: contact.contactSkippedReason ?? null,
+        },
         wechat: (() => {
           const structured = contact.contact?.instantMessengers?.find((item) => /wechat|微信|weixin/iu.test(item.type ?? '') && item.id);
           return structured
@@ -1947,7 +2120,7 @@
       }
     }
 
-    return { exec, nextTick, envelope, clickProfileAnchor, clickPagerButton, clickExpandButton, clickContactInfoLink, clickOverlayClose };
+    return { exec, nextTick, envelope, mergeProfileSnapshots, clickProfileAnchor, clickPagerButton, clickExpandButton, clickContactInfoLink, clickOverlayClose };
   }
 
   root.AivoyaCollector = Object.freeze({ STEPS, STEP_TIMEOUT_MS, createCollector, canonicalProfile, detectPageType, findScrollContainer, readResultCards, readSectionsSnapshot, readProfile });
