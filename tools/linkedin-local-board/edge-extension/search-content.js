@@ -122,6 +122,7 @@
 
   function isFilterBarControl(node) {
     if (node?.closest?.('[data-testid="filter-bar"], [aria-label="Search filters"]')) return true;
+    if (node?.closest?.('[role="toolbar"]')) return true;
     const section = node?.closest?.('section');
     return Boolean(section?.querySelector?.('[role="radio"]'));
   }
@@ -294,12 +295,9 @@
   }
 
   function locationInputs(document) {
-    const found = [];
-    for (const dialog of locationDialogs(document)) {
-      if (allFiltersDialogs(document).includes(dialog)) continue;
-      found.push(...typeaheadInputs(dialog, LOCATION_INPUT_RE, true));
-    }
-    return uniqueVisible(found);
+    // 真机地点浮层没有 dialog/aria-modal；文档范围查找后仍要求可见且唯一，
+    // 依据是地点 placeholder/testid 的语义匹配和调用方的唯一候选检查。
+    return typeaheadInputs(document, LOCATION_INPUT_RE, true);
   }
 
   function typeaheadListbox(input, document) {
@@ -811,8 +809,8 @@
       if (keyed.length) return [...new Set(keyed)];
       const selectedContainer = document?.querySelector?.('[data-testid="selected-filters"], [aria-label*="selected filters" i]');
       const candidates = selectedContainer
-        ? [...selectedContainer.querySelectorAll('[role="listitem"], [role="button"], button, [data-testid="selected-filter"], [data-testid="filter-chip"], span')]
-        : [...(document?.querySelectorAll?.('[data-testid="selected-filter"], [data-testid="filter-chip"], [role="listitem"], button[aria-label*="remove" i]') ?? [])];
+        ? [...selectedContainer.querySelectorAll('[role="button"], button, [data-testid="selected-filter"], [data-testid="filter-chip"], span')]
+        : [...(document?.querySelectorAll?.('[data-testid="selected-filter"], [data-testid="filter-chip"], button[aria-label*="remove" i]') ?? [])];
       return candidates
         .filter(nodeVisible)
         .map((node) => clean(node.textContent))

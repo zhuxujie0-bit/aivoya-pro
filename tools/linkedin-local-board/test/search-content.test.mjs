@@ -179,6 +179,111 @@ test('SEARCH_SELECT_PEOPLE 只按 role=radio 的 People 语义确认选择', asy
   assert.equal(dom.window.document.querySelector('[role="radio"]')?.getAttribute('aria-checked'), 'true');
 });
 
+test('筛选栏控件：仅位于 role=toolbar 时也能打开 Locations', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM(`
+    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
+    <main><div role="toolbar">
+      <div role="button" aria-label="Locations" aria-expanded="false">Locations</div>
+    </div><ul><li>result</li></ul></main>`, {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=buyer',
+    runScripts: 'dangerously'
+  });
+  const button = dom.window.document.querySelector('[role="button"]');
+  button.addEventListener('click', () => button.setAttribute('aria-expanded', 'true'));
+
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_OPEN_LOCATIONS');
+
+  assertOk(result, 'SEARCH_OPEN_LOCATIONS');
+  assert.equal(button.getAttribute('aria-expanded'), 'true');
+});
+
+test('筛选栏控件：toolbar 内的 People radio 排除 aside 同名 radio，不报 ANCHOR_NOT_UNIQUE', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM(`
+    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
+    <main><div role="toolbar">
+      <div id="toolbar-people" role="radio" aria-label="Filter by People" aria-checked="false">People</div>
+    </div><ul><li>result</li></ul></main>
+    <aside><div role="group"><div><div id="aside-people" role="radio" aria-label="Filter by People" aria-checked="false">People</div></div></div></aside>`, {
+    url: 'https://www.linkedin.com/search/results/all/?keywords=buyer',
+    runScripts: 'dangerously'
+  });
+  const { env, state } = fakeEnv(dom);
+  const toolbarPeople = dom.window.document.querySelector('#toolbar-people');
+  const asidePeople = dom.window.document.querySelector('#aside-people');
+  toolbarPeople.addEventListener('click', () => {
+    toolbarPeople.setAttribute('aria-checked', 'true');
+    state.href = 'https://www.linkedin.com/search/results/people/?keywords=buyer';
+  });
+
+  const result = await api.createExecutor(env).exec('SEARCH_SELECT_PEOPLE');
+
+  assertOk(result, 'SEARCH_SELECT_PEOPLE');
+  assert.notEqual(result.blockedReason, 'ANCHOR_NOT_UNIQUE');
+  assert.equal(toolbarPeople.getAttribute('aria-checked'), 'true');
+  assert.equal(asidePeople.getAttribute('aria-checked'), 'false');
+});
+
+test('筛选栏控件：既不在 toolbar 也没有旧标记时不放行', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM(`
+    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
+    <main><div role="radio" aria-label="Filter by People" aria-checked="false">People</div>
+      <ul><li>result</li></ul></main>`, {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=buyer'
+  });
+
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+
+  assert.equal(result.ok, false);
+  assert.equal(result.blockedReason, 'PEOPLE_FILTER_NOT_FOUND');
+});
+
+test('SEARCH_TYPE_LOCATION：无 dialog/aria-modal 时仍能定位文档范围内的地点 typeahead', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM(`
+    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
+    <main><ul><li>result</li></ul>
+      <input data-testid="typeahead-input" placeholder="Add a location" aria-owns="location-options">
+      <div id="location-options" role="listbox">
+        <div role="option" aria-selected="false" id="hamburg"><p>Hamburg, Germany</p></div>
+      </div>
+    </main>`, {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=buyer'
+  });
+  const input = dom.window.document.querySelector('[data-testid="typeahead-input"]');
+
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_TYPE_LOCATION', { location: 'Hamburg' });
+
+  assertOk(result, 'SEARCH_TYPE_LOCATION');
+  assert.equal(input.value, 'Hamburg');
+  assert.deepEqual(structuredClone(result.data.suggestions), ['Hamburg, Germany']);
+});
+
+test('SEARCH_TYPE_LOCATION：文档范围定位仍以可见且唯一的地点候选为约束，不误选页脚输入框', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM(`
+    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
+    <main><ul><li>result</li></ul>
+      <input data-testid="typeahead-input" placeholder="Add a location" aria-owns="location-options">
+      <div id="location-options" role="listbox">
+        <div role="option" aria-selected="false" id="hamburg"><p>Hamburg, Germany</p></div>
+      </div>
+    </main>
+    <footer><input type="email" placeholder="Subscribe to updates" value="keep-empty"></footer>`, {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=buyer'
+  });
+  const locationInput = dom.window.document.querySelector('[data-testid="typeahead-input"]');
+  const unrelatedInput = dom.window.document.querySelector('footer input');
+
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_TYPE_LOCATION', { location: 'Hamburg' });
+
+  assertOk(result, 'SEARCH_TYPE_LOCATION');
+  assert.equal(locationInput.value, 'Hamburg');
+  assert.equal(unrelatedInput.value, 'keep-empty');
+});
+
 test('SEARCH_OPEN_LOCATIONS 打开语义按钮并确认地点输入框出现', async () => {
   const api = await loadSearchApi();
   const dom = await resultsFixture();
@@ -674,6 +779,58 @@ test('SEARCH_APPLY_FILTERS：Show results 后读取 chip 与 URL 参数并校验
   assert.equal(result.data.applied.location.chips[0], 'Hamburg, Germany');
   assert.equal(result.data.applied.industry.urlParam, 'automotive');
   assert.equal(result.data.applied.company.urlParam, '123');
+});
+
+test('SEARCH_APPLY_FILTERS：没有专用筛选标记时不把 10 个结果 listitem 当成筛选 chip', async () => {
+  const api = await loadSearchApi();
+  const cards = Array.from({ length: 10 }, (_, index) => `<li role="listitem">Candidate ${index} — Hamburg</li>`).join('');
+  const dom = new JSDOM(`
+    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
+    <main><div role="dialog" aria-label="All filters"><h2>All filters</h2><button>Show results</button></div>
+      <ul data-testid="result-list">${cards}</ul></main>`, {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=buyer',
+    runScripts: 'dangerously'
+  });
+  const dialog = dom.window.document.querySelector('[role="dialog"]');
+  const resultList = dom.window.document.querySelector('[data-testid="result-list"]');
+  dom.window.document.querySelector('button').addEventListener('click', () => {
+    resultList.innerHTML = '<li role="listitem">Refreshed candidate — Hamburg</li>';
+    dialog.hidden = true;
+    dom.window.history.pushState({}, '', '?keywords=buyer&geoUrn=urn%3Ali%3Ageo%3A101165590');
+  });
+
+  const result = await api.createExecutor(fakeEnv(dom, { location: dom.window.location }).env)
+    .exec('SEARCH_APPLY_FILTERS', { expect: { location: 'Hamburg' } });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.blockedReason, 'FILTER_NOT_APPLIED');
+  assert.deepEqual(structuredClone(result.data.applied.location.chips), []);
+});
+
+test('SEARCH_APPLY_FILTERS：专用 data-filter-key 芯片仍正常返回，不会被删掉的兜底一并影响', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM(`
+    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
+    <main><div role="dialog" aria-label="All filters"><h2>All filters</h2><button>Show results</button></div>
+      <div data-testid="selected-filters"></div><ul data-testid="result-list"><li>before</li></ul></main>`, {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=buyer',
+    runScripts: 'dangerously'
+  });
+  const dialog = dom.window.document.querySelector('[role="dialog"]');
+  const selected = dom.window.document.querySelector('[data-testid="selected-filters"]');
+  const resultList = dom.window.document.querySelector('[data-testid="result-list"]');
+  dom.window.document.querySelector('button').addEventListener('click', () => {
+    selected.innerHTML = '<span data-filter-key="location">Hamburg, Germany</span>';
+    resultList.innerHTML = '<li>after</li>';
+    dialog.hidden = true;
+    dom.window.history.pushState({}, '', '?keywords=buyer&geoUrn=urn%3Ali%3Ageo%3A101165590');
+  });
+
+  const result = await api.createExecutor(fakeEnv(dom, { location: dom.window.location }).env)
+    .exec('SEARCH_APPLY_FILTERS', { expect: { location: 'Hamburg, Germany' } });
+
+  assertOk(result, 'SEARCH_APPLY_FILTERS');
+  assert.deepEqual(structuredClone(result.data.applied.location.chips), ['Hamburg, Germany']);
 });
 
 test('SEARCH_SET_INDUSTRY：多个候选返回 TYPEAHEAD_AMBIGUOUS 且不点第一条', async () => {
