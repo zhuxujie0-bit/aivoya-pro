@@ -96,6 +96,18 @@ const PANEL_HOST_KEY = 'aivoyaPanelHost';
 /* ---- 任务二：自动搜索。只允许跳到人物搜索结果页，不允许直接跳资料页。 ---- */
 const SEARCH_URL_PREFIX = 'https://www.linkedin.com/search/results/people/';
 const MAX_KEYWORD_LENGTH = 120;
+const SEARCH_STEPS = Object.freeze([
+  'SEARCH_FOCUS_GLOBAL',
+  'SEARCH_TYPE_QUERY',
+  'SEARCH_SUBMIT',
+  'SEARCH_OPEN_LOCATIONS',
+  'SEARCH_TYPE_LOCATION',
+  'SEARCH_SELECT_LOCATION',
+  'SEARCH_OPEN_ALL_FILTERS',
+  'SEARCH_SET_INDUSTRY',
+  'SEARCH_SET_CURRENT_COMPANY',
+  'SEARCH_APPLY_FILTERS',
+]);
 
 /* ---- 账号安全配额（改这三个常量即可，逻辑里不再出现裸数字） ---- */
 /** 单次任务上限。表单选更大也强制截断。 */
@@ -115,7 +127,7 @@ const STEP_PORT_TIMEOUT_MS = 90_000;
 const SETTLE_ATTEMPTS = 4;
 const SETTLE_RETRY_MS = 700;
 /** 导航后重新注入的内容脚本清单，顺序与 manifest 一致。 */
-const COLLECTOR_FILES = ['content-auth.js', 'collector-content.js', 'linkedin-content.js', 'panel.bundle.js'];
+const COLLECTOR_FILES = ['content-auth.js', 'collector-content.js', 'search-content.js', 'linkedin-content.js', 'panel.bundle.js'];
 const PORT_STEPS = new Set(['READ_PROFILE', 'READ_RESULT_CARDS', 'OPEN_PROFILE', 'NEXT_RESULTS_PAGE']);
 
 /** 软节流信号：页面变慢、锚点读不到，账号可能已被标记但还没被限制。 */
@@ -152,6 +164,8 @@ const TASK_MESSAGES = new Set([
 
 /** 只有一个循环在跑；同一时刻只有一个 step 在执行，不并发。 */
 let loopRunning = false;
+/** 关键词搜索链在进入采集循环前占用同一条任务执行槽，避免轮询抢跑。 */
+let searchRunning = false;
 
 function emptyTask() {
   return {
@@ -493,6 +507,19 @@ function normalizeResponse(response, step) {
 
 let stepPortSequence = 0;
 
+function isSearchStep(step) {
+  return typeof step === 'string' && step.startsWith('SEARCH_');
+}
+
+function isSearchPortResponse(response) {
+  // collector-content.js 也监听同一个 aivoya-step Port。它会把不认识的搜索
+  // step 变成 PAGE_TYPE_MISMATCH；等待 search-content.js 的真实响应，避免误结算。
+  return response && typeof response === 'object'
+    && !(response.status === 'BLOCKED'
+      && response.blockedReason === 'PAGE_TYPE_MISMATCH'
+      && !response.data?.authGate);
+}
+
 async function activateCollectionTab(tabId) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const activated = await chrome.tabs.update(tabId, { active: true }).catch(() => null);
@@ -658,6 +685,7 @@ async function execStepViaPort(tabId, step, input = {}, { timeoutMs = STEP_PORT_
     }, timeoutMs);
     port.onMessage.addListener((message) => {
       if (!message || message.stepId !== stepId || message.heartbeat === true || !Object.hasOwn(message, 'response')) return;
+      if (isSearchStep(step) && !isSearchPortResponse(message.response)) return;
       responseReceived = true;
       finish(normalizeResponse(message.response, step));
     });
@@ -744,6 +772,48 @@ function buildSearchUrl(keyword) {
   return clean ? `${SEARCH_URL_PREFIX}?keywords=${encodeURIComponent(clean)}` : null;
 }
 
+function isPeopleSearchResultsUrl(href) {
+  try { return new URL(href).pathname.toLowerCase().startsWith('/search/results/people/'); } catch { return false; }
+}
+
+function searchStepInput(step, input = {}) {
+  const query = sanitizeKeyword(input.query ?? input.keyword);
+  if (step === 'SEARCH_FOCUS_GLOBAL' || step === 'SEARCH_OPEN_LOCATIONS' || step === 'SEARCH_OPEN_ALL_FILTERS') return {};
+  if (step === 'SEARCH_TYPE_QUERY' || step === 'SEARCH_SUBMIT') return { query };
+  if (step === 'SEARCH_TYPE_LOCATION' || step === 'SEARCH_SELECT_LOCATION') return { location: input.location ?? null };
+  if (step === 'SEARCH_SET_INDUSTRY') return { industry: input.industry ?? null };
+  if (step === 'SEARCH_SET_CURRENT_COMPANY') return { company: input.company ?? null };
+  if (step === 'SEARCH_APPLY_FILTERS') return { expect: input.expect ?? {} };
+  return {};
+}
+
+/** 搜索页面自己的 Port 链；严格按声明顺序执行，BLOCKED 不重试、不跳过。 */
+async function runSearchSteps(tabId, input = {}) {
+  const results = [];
+  for (const step of SEARCH_STEPS) {
+    const result = await execStepViaPort(tabId, step, searchStepInput(step, input));
+    results.push(result);
+    if (result.status === 'BLOCKED') {
+      return {
+        ok: false,
+        status: 'BLOCKED',
+        blockedReason: result.blockedReason,
+        currentUrl: result.currentUrl,
+        failedStep: step,
+        results,
+      };
+    }
+  }
+  return {
+    ok: true,
+    status: 'OK',
+    blockedReason: null,
+    currentUrl: results.at(-1)?.currentUrl ?? null,
+    failedStep: null,
+    results,
+  };
+}
+
 /**
  * 把目标标签页导航到搜索结果页，再进入既有的采集循环。
  * 复用 settle()：等 content script 在新页面上重新就位、确认落点一次，
@@ -751,19 +821,39 @@ function buildSearchUrl(keyword) {
  * 顺带处理登录失效/安全验证这些阻断（不在这里重复判断）。
  * 用户在等待期间按了暂停/停止，runLoop 会在读到最新状态后自己收住，这里不用管。
  */
-async function navigateToSearchThenRun(tabId, keyword) {
+async function navigateToSearchThenRun(tabId, keyword, searchInput = {}) {
+  if (searchRunning) return null;
+  searchRunning = true;
+  try {
+    return await navigateToSearchThenRunExclusive(tabId, keyword, searchInput);
+  } finally {
+    searchRunning = false;
+  }
+}
+
+async function navigateToSearchThenRunExclusive(tabId, keyword, searchInput = {}) {
   const url = buildSearchUrl(keyword);
   if (!url) { void runLoop(); return; }
   const clean = sanitizeKeyword(keyword);
+  const currentTab = await chrome.tabs.get(tabId).catch(() => null);
+  const alreadyOnPeopleResults = isPeopleSearchResultsUrl(currentTab?.url);
   const task = await readTask();
   await writeTask(withLog({
     ...task,
     currentStep: null,
     currentStepLabel: `正在搜索「${clean}」并打开结果页`,
   }, null, 'SEARCHING', `正在跳转到搜索结果页：${clean}`));
-  await chrome.tabs.update(tabId, { url }).catch(() => undefined);
-  await settle(tabId);
+  if (!alreadyOnPeopleResults) {
+    await chrome.tabs.update(tabId, { url }).catch(() => undefined);
+    await settle(tabId);
+  }
+  const search = await runSearchSteps(tabId, { ...searchInput, query: clean });
+  if (search.status === 'BLOCKED') {
+    await blockTask(search.failedStep, search.blockedReason);
+    return search;
+  }
   void runLoop();
+  return search;
 }
 
 /** 把落点页型翻译成阻断原因；不是阻断就返回 null。 */
@@ -1045,7 +1135,7 @@ async function handleTaskMessage(message, sender) {
     await recoverPendingStepTimeout();
     const task = await readTask();
     // 面板 1 秒一次的轮询同时兼作保活：被休眠后重新唤醒时把未完成的任务接回去。
-    if (task.status === 'RUNNING' && !loopRunning) void runLoop();
+    if (task.status === 'RUNNING' && !loopRunning && !searchRunning) void runLoop();
     return projectState();
   }
 
@@ -1090,7 +1180,7 @@ async function handleTaskMessage(message, sender) {
     }, null, tabId === null ? 'STOPPED' : 'RUNNING', startNote),
     null, notice ? 'TRUNCATED' : null, notice));
     if (tabId !== null) {
-      if (keyword) void navigateToSearchThenRun(tabId, keyword);
+      if (keyword) void navigateToSearchThenRun(tabId, keyword, message.input ?? {});
       else void runLoop();
     }
     return projectState();
@@ -1344,6 +1434,7 @@ globalThis.AivoyaScheduler = {
   recoverPendingStepTimeout, expireStepTimeout, readStepTimeoutState,
   MAX_TASK_TARGET, DAILY_PROFILE_QUOTA, SOFT_THROTTLE_STREAK,
   resolveLinkedInTabId, sanitizeKeyword, buildSearchUrl, navigateToSearchThenRun,
+  SEARCH_STEPS, runSearchSteps,
   openOrFocusPopupWindow, handleActionClick, readPopupWindowSize, rememberPopupWindowSize,
   readPopupWindowPosition, computePopupWindowBounds,
   handlePanelPopout, handlePanelRetract, retractToPage,

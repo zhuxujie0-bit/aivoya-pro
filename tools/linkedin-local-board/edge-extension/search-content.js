@@ -6,14 +6,15 @@
  * INPUT_NOT_EDITABLE | VALUE_NOT_REFLECTED | SUBMIT_NOT_CONFIRMED |
  * NAVIGATION_TIMEOUT | RATE_LIMITED | SECURITY_CHECK |
  * UNEXPECTED_NAVIGATION |
- * PEOPLE_FILTER_NOT_FOUND | PAGE_TYPE_MISMATCH |
+ * PAGE_TYPE_MISMATCH |
  * LOCATIONS_FILTER_NOT_FOUND | LOCATION_INPUT_NOT_FOUND |
  * TYPEAHEAD_EMPTY | TYPEAHEAD_AMBIGUOUS | SELECTION_NOT_REFLECTED |
  * ALL_FILTERS_NOT_FOUND | INDUSTRY_FILTER_NOT_FOUND |
  * COMPANY_FILTER_NOT_FOUND | FILTER_NOT_APPLIED
  *
  * This file intentionally does not import collector-content.js.  It owns only
- * the eleven search steps and answers only AIVOYA_SEARCH_STEP messages.
+ * the ten search steps and answers only AIVOYA_SEARCH_STEP messages and
+ * aivoya-step Port requests.
  */
 (function installSearchOperator(root) {
   if (root.__aivoyaSearchOperatorInstalled) return;
@@ -26,12 +27,12 @@
   const TYPEAHEAD_TIMEOUT_MS = 3000;
   const NAVIGATION_TIMEOUT_MS = 15000;
   const POLL_INTERVAL_MS = 120;
+  const HEARTBEAT_INTERVAL_MS = 5000;
 
   const STEPS = Object.freeze([
     'SEARCH_FOCUS_GLOBAL',
     'SEARCH_TYPE_QUERY',
     'SEARCH_SUBMIT',
-    'SEARCH_SELECT_PEOPLE',
     'SEARCH_OPEN_LOCATIONS',
     'SEARCH_TYPE_LOCATION',
     'SEARCH_SELECT_LOCATION',
@@ -52,7 +53,6 @@
     'RATE_LIMITED',
     'SECURITY_CHECK',
     'UNEXPECTED_NAVIGATION',
-    'PEOPLE_FILTER_NOT_FOUND',
     'PAGE_TYPE_MISMATCH',
     'LOCATIONS_FILTER_NOT_FOUND',
     'LOCATION_INPUT_NOT_FOUND',
@@ -227,29 +227,17 @@
     return authGate(document, href).verdict === 'AUTHENTICATED';
   }
 
-  function hasPeopleRadio(document) {
-    return [...(document?.querySelectorAll?.('[role="radio"]') ?? [])]
-      .some((node) => nodeVisible(node) && isPeopleRadio(node, document));
-  }
-
-  function isPeopleRadio(node, document) {
-    const name = normalize(accessibleName(node, document));
-    return name === 'people' || name === 'filter by people' || name === '人脉' || name === '人员';
-  }
-
   function detectPageType(document, href) {
     let url;
     try { url = new URL(href); } catch { return 'UNKNOWN'; }
     const path = url.pathname.toLowerCase();
     if (hasSecurityCheck(document, path)) return 'CHECKPOINT';
     if (!isAuthenticated(document, href)) return 'LOGIN';
-    // URL 路径优先于页面内偶然出现的 role=radio；合成页 /search.html 再用
-    // 搜索控件语义兜底，避免资料页里被复用的控件改变 pageType。
+    // 搜索结果页必须由 URL 明确标识，避免页面内偶然出现 radio 改变 pageType。
     if (path.startsWith('/search/results/')) return 'SEARCH_RESULTS';
     if (/^\/in\/[^/]+/u.test(path)) return 'PROFILE';
     if (/^\/(?:company|school|showcase)\/[^/]+/u.test(path)) return 'COMPANY';
     if (path.startsWith('/feed') || path === '/' || path === '' || path.endsWith('/feed.html')) return 'FEED';
-    if (hasPeopleRadio(document)) return 'SEARCH_RESULTS';
     return 'UNKNOWN';
   }
 
@@ -592,33 +580,6 @@
       return envelope('SEARCH_SUBMIT', 'OK', null, { submittedQuery: query });
     }
 
-    async function selectPeople() {
-      const stop = safetyStop('SEARCH_SELECT_PEOPLE');
-      if (stop) return stop;
-      const pageStop = ensureSearchResults('SEARCH_SELECT_PEOPLE');
-      if (pageStop) return pageStop;
-      const candidates = uniqueVisible([...(document?.querySelectorAll?.('[role="radio"]') ?? [])])
-        .filter((node) => isPeopleRadio(node, document) && isFilterBarControl(node));
-      if (!candidates.length) return blocked('SEARCH_SELECT_PEOPLE', 'PEOPLE_FILTER_NOT_FOUND');
-      if (candidates.length !== 1) return blocked('SEARCH_SELECT_PEOPLE', 'ANCHOR_NOT_UNIQUE', { candidateCount: candidates.length });
-      const alreadySelected = isPeopleResultsUrl(href());
-      if (alreadySelected) return envelope('SEARCH_SELECT_PEOPLE', 'OK', null, { selected: 'People' });
-      await pace();
-      const beforeHref = href();
-      const clickResult = await clickGuarded(candidates[0], (node, before) => {
-        const anchor = navigationAnchor(node);
-        return isPeopleRadio(node, document)
-          && (!anchor || isPeopleResultsUrl(new URL(anchor.getAttribute('href'), before).href));
-      }, { expectNavigation: true });
-      if (clickResult?.blockedReason) return guardFailure('SEARCH_SELECT_PEOPLE', clickResult);
-      const selected = await waitFor(() => isPeopleResultsUrl(href()) || href() !== beforeHref, 3000);
-      if (!selected) return blocked('SEARCH_SELECT_PEOPLE', 'PEOPLE_FILTER_NOT_FOUND');
-      if (!isPeopleResultsUrl(href())) return unexpectedNavigation('SEARCH_SELECT_PEOPLE', beforeHref);
-      const afterPageStop = ensureSearchResults('SEARCH_SELECT_PEOPLE');
-      if (afterPageStop) return afterPageStop;
-      return envelope('SEARCH_SELECT_PEOPLE', 'OK', null, { selected: 'People' });
-    }
-
     async function openLocations() {
       const stop = safetyStop('SEARCH_OPEN_LOCATIONS');
       if (stop) return stop;
@@ -878,7 +839,6 @@
         case 'SEARCH_FOCUS_GLOBAL': return focusGlobal();
         case 'SEARCH_TYPE_QUERY': return typeQuery(input);
         case 'SEARCH_SUBMIT': return submit(input);
-        case 'SEARCH_SELECT_PEOPLE': return selectPeople();
         case 'SEARCH_OPEN_LOCATIONS': return openLocations();
         case 'SEARCH_TYPE_LOCATION': return typeLocation(input);
         case 'SEARCH_SELECT_LOCATION': return selectLocation(input);
@@ -890,7 +850,7 @@
       }
     }
 
-    return { exec, envelope, detectPageType };
+    return { exec, nextTick: (ms) => sleep(ms), envelope, detectPageType };
   }
 
   const api = Object.freeze({
@@ -906,23 +866,64 @@
   root.AivoyaSearchOperator = api;
 
   const runtime = typeof chrome === 'undefined' ? null : chrome?.runtime;
+  function fallbackResponse(step) {
+    return {
+      ok: false,
+      step: step ?? 'UNKNOWN',
+      status: 'BLOCKED',
+      blockedReason: 'NAVIGATION_TIMEOUT',
+      pageType: 'UNKNOWN',
+      currentUrl: '',
+      data: {},
+      observedAt: new Date().toISOString()
+    };
+  }
+
   if (runtime?.onMessage?.addListener && root.document) {
     const executor = createExecutor({});
     runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!message || message.type !== 'AIVOYA_SEARCH_STEP') return undefined;
       executor.exec(message.step, message.input ?? {})
         .then(sendResponse)
-        .catch(() => sendResponse({
-          ok: false,
-          step: message.step ?? 'UNKNOWN',
-          status: 'BLOCKED',
-          blockedReason: 'NAVIGATION_TIMEOUT',
-          pageType: 'UNKNOWN',
-          currentUrl: '',
-          data: {},
-          observedAt: new Date().toISOString()
-        }));
+        .catch(() => sendResponse(fallbackResponse(message.step)));
       return true;
+    });
+  }
+  if (runtime?.onConnect?.addListener && root.document) {
+    const executor = createExecutor({});
+    runtime.onConnect.addListener((port) => {
+      if (!port || port.name !== 'aivoya-step') return;
+      let disconnected = false;
+      port.onDisconnect?.addListener?.(() => { disconnected = true; });
+      port.onMessage?.addListener?.((message) => {
+        if (disconnected || !message || typeof message.stepId !== 'string') return;
+        let completed = false;
+        const heartbeat = () => {
+          if (!disconnected) {
+            try { port.postMessage({ stepId: message.stepId, heartbeat: true }); } catch { disconnected = true; }
+          }
+        };
+        const heartbeatLoop = async () => {
+          while (!disconnected && !completed) {
+            await executor.nextTick(HEARTBEAT_INTERVAL_MS);
+            if (!disconnected && !completed) heartbeat();
+          }
+        };
+        void heartbeatLoop().catch(() => { disconnected = true; });
+        Promise.resolve()
+          .then(() => executor.exec(message.step, message.input ?? {}))
+          .then((response) => {
+            if (!disconnected) {
+              try { port.postMessage({ stepId: message.stepId, response }); } catch { disconnected = true; }
+            }
+          })
+          .catch((error) => {
+            if (!disconnected) {
+              try { port.postMessage({ stepId: message.stepId, response: fallbackResponse(message.step) }); } catch { disconnected = true; }
+            }
+          })
+          .finally(() => { completed = true; });
+      });
     });
   }
 })(globalThis);

@@ -20,6 +20,56 @@ async function loadSearchApi() {
   return context.globalThis.AivoyaSearch;
 }
 
+function createRuntimePort(name = 'aivoya-step') {
+  const incoming = [];
+  const outgoing = [];
+  const disconnectListeners = [];
+  let disconnected = false;
+  return {
+    name,
+    incoming,
+    outgoing,
+    onMessage: { addListener: (fn) => incoming.push(fn) },
+    onDisconnect: { addListener: (fn) => disconnectListeners.push(fn) },
+    postMessage: (message) => {
+      if (disconnected) throw new Error('port is disconnected');
+      outgoing.push(structuredClone(message));
+    },
+    disconnect: () => {
+      if (disconnected) return;
+      disconnected = true;
+      disconnectListeners.forEach((fn) => fn());
+    },
+    send: (message) => incoming.forEach((fn) => fn(message)),
+  };
+}
+
+async function loadSearchRuntime(dom, { timer = setTimeout } = {}) {
+  const source = await readFile(SOURCE_URL, 'utf8');
+  const messageListeners = [];
+  const connectListeners = [];
+  const root = { document: dom.window.document, location: dom.window.location };
+  const chrome = {
+    runtime: {
+      onMessage: { addListener: (fn) => messageListeners.push(fn) },
+      onConnect: { addListener: (fn) => connectListeners.push(fn) },
+    },
+  };
+  const context = vm.createContext({ globalThis: root, chrome, URL, setTimeout: timer, clearTimeout, console });
+  vm.runInContext(source, context);
+  return { messageListeners, connectListeners };
+}
+
+async function waitForPortMessage(port, predicate, timeoutMs = 1000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const message = port.outgoing.find(predicate);
+    if (message) return message;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  return undefined;
+}
+
 async function loadCollectorApi() {
   const source = await readFile(COLLECTOR_SOURCE_URL, 'utf8');
   const context = vm.createContext({ globalThis: {}, URL, setTimeout, clearTimeout, console });
@@ -86,7 +136,6 @@ const SEARCH_CHAIN_INPUT = Object.freeze({
   SEARCH_FOCUS_GLOBAL: {},
   SEARCH_TYPE_QUERY: { query: 'industrial procurement' },
   SEARCH_SUBMIT: { query: 'industrial procurement' },
-  SEARCH_SELECT_PEOPLE: {},
   SEARCH_OPEN_LOCATIONS: {},
   SEARCH_TYPE_LOCATION: { location: 'Hamburg' },
   SEARCH_SELECT_LOCATION: { location: 'Hamburg' },
@@ -168,17 +217,6 @@ test('SEARCH_SUBMIT 只发 Enter、写入 pending，并以结果页主体加载�
   });
 });
 
-test('SEARCH_SELECT_PEOPLE 只按 role=radio 的 People 语义确认选择', async () => {
-  const api = await loadSearchApi();
-  const dom = await resultsFixture();
-  const { env } = fakeEnv(dom);
-  const result = await api.createExecutor(env).exec('SEARCH_SELECT_PEOPLE');
-
-  assertOk(result, 'SEARCH_SELECT_PEOPLE');
-  assert.equal(result.data.selected, 'People');
-  assert.equal(dom.window.document.querySelector('[role="radio"]')?.getAttribute('aria-checked'), 'true');
-});
-
 test('筛选栏控件：仅位于 role=toolbar 时也能打开 Locations', async () => {
   const api = await loadSearchApi();
   const dom = new JSDOM(`
@@ -196,48 +234,6 @@ test('筛选栏控件：仅位于 role=toolbar 时也能打开 Locations', async
 
   assertOk(result, 'SEARCH_OPEN_LOCATIONS');
   assert.equal(button.getAttribute('aria-expanded'), 'true');
-});
-
-test('筛选栏控件：toolbar 内的 People radio 排除 aside 同名 radio，不报 ANCHOR_NOT_UNIQUE', async () => {
-  const api = await loadSearchApi();
-  const dom = new JSDOM(`
-    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
-    <main><div role="toolbar">
-      <div id="toolbar-people" role="radio" aria-label="Filter by People" aria-checked="false">People</div>
-    </div><ul><li>result</li></ul></main>
-    <aside><div role="group"><div><div id="aside-people" role="radio" aria-label="Filter by People" aria-checked="false">People</div></div></div></aside>`, {
-    url: 'https://www.linkedin.com/search/results/all/?keywords=buyer',
-    runScripts: 'dangerously'
-  });
-  const { env, state } = fakeEnv(dom);
-  const toolbarPeople = dom.window.document.querySelector('#toolbar-people');
-  const asidePeople = dom.window.document.querySelector('#aside-people');
-  toolbarPeople.addEventListener('click', () => {
-    toolbarPeople.setAttribute('aria-checked', 'true');
-    state.href = 'https://www.linkedin.com/search/results/people/?keywords=buyer';
-  });
-
-  const result = await api.createExecutor(env).exec('SEARCH_SELECT_PEOPLE');
-
-  assertOk(result, 'SEARCH_SELECT_PEOPLE');
-  assert.notEqual(result.blockedReason, 'ANCHOR_NOT_UNIQUE');
-  assert.equal(toolbarPeople.getAttribute('aria-checked'), 'true');
-  assert.equal(asidePeople.getAttribute('aria-checked'), 'false');
-});
-
-test('筛选栏控件：既不在 toolbar 也没有旧标记时不放行', async () => {
-  const api = await loadSearchApi();
-  const dom = new JSDOM(`
-    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
-    <main><div role="radio" aria-label="Filter by People" aria-checked="false">People</div>
-      <ul><li>result</li></ul></main>`, {
-    url: 'https://www.linkedin.com/search/results/people/?keywords=buyer'
-  });
-
-  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
-
-  assert.equal(result.ok, false);
-  assert.equal(result.blockedReason, 'PEOPLE_FILTER_NOT_FOUND');
 });
 
 test('SEARCH_TYPE_LOCATION：无 dialog/aria-modal 时仍能定位文档范围内的地点 typeahead', async () => {
@@ -402,6 +398,72 @@ test('消息类型不匹配时 runtime listener 不响应', async () => {
   assert.equal(responded, false);
 });
 
+test('aivoya-step Port 收到搜索 step 后返回同一 stepId 的 response', async () => {
+  const api = await loadSearchApi();
+  const dom = await resultsFixture();
+  const fastTimer = (fn) => setTimeout(fn, 0);
+  const runtime = await loadSearchRuntime(dom, { timer: fastTimer });
+  const port = createRuntimePort();
+  runtime.connectListeners[0](port);
+  port.send({ stepId: 'search-step-1', step: 'SEARCH_OPEN_LOCATIONS', input: {} });
+
+  const response = await waitForPortMessage(port, (message) => message.response);
+
+  assert.ok(response);
+  assert.equal(response.stepId, 'search-step-1');
+  assert.equal(response.response.step, 'SEARCH_OPEN_LOCATIONS');
+  assert.equal(response.response.status, 'OK');
+  assert.equal(api.STEPS.includes('SEARCH_SELECT_PEOPLE'), false);
+});
+
+test('搜索 Port 算子执行超过心跳间隔时仍发送带同一 stepId 的 heartbeat', async () => {
+  const dom = await resultsFixture();
+  dom.window.document.querySelector('[role="search"] input').value = 'buyer';
+  const scaledTimer = (fn, ms) => setTimeout(fn, ms === 5_000 ? 2 : (ms >= 15_000 ? 10 : 1));
+  const runtime = await loadSearchRuntime(dom, { timer: scaledTimer });
+  const port = createRuntimePort();
+  runtime.connectListeners[0](port);
+  port.send({ stepId: 'search-heartbeat-1', step: 'SEARCH_SUBMIT', input: { query: 'buyer' } });
+
+  const heartbeat = await waitForPortMessage(port, (message) => message.heartbeat === true, 500);
+
+  assert.ok(heartbeat);
+  assert.equal(heartbeat.stepId, 'search-heartbeat-1');
+  port.disconnect();
+});
+
+test('搜索 content script 只接管 name 为 aivoya-step 的 Port', async () => {
+  const dom = await resultsFixture();
+  const fastTimer = (fn) => setTimeout(fn, 0);
+  const runtime = await loadSearchRuntime(dom, { timer: fastTimer });
+  const port = createRuntimePort('other-port');
+  runtime.connectListeners[0](port);
+  port.send({ stepId: 'wrong-port-1', step: 'SEARCH_OPEN_LOCATIONS', input: {} });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.deepEqual(port.outgoing, []);
+});
+
+test('搜索 Port 与 AIVOYA_SEARCH_STEP 共用同一个算子返回结构', async () => {
+  const dom = await resultsFixture();
+  const fastTimer = (fn) => setTimeout(fn, 0);
+  const runtime = await loadSearchRuntime(dom, { timer: fastTimer });
+  const port = createRuntimePort();
+  runtime.connectListeners[0](port);
+  port.send({ stepId: 'search-compatible-1', step: 'SEARCH_OPEN_LOCATIONS', input: {} });
+  const portMessage = await waitForPortMessage(port, (message) => message.response);
+  const legacyResponse = await new Promise((resolve) => {
+    runtime.messageListeners[0]({ type: 'AIVOYA_SEARCH_STEP', step: 'SEARCH_OPEN_LOCATIONS', input: {} }, {}, resolve);
+  });
+  const withoutObservedAt = (value) => {
+    const clone = structuredClone(value);
+    delete clone.observedAt;
+    return clone;
+  };
+
+  assert.deepEqual(withoutObservedAt(portMessage.response), withoutObservedAt(legacyResponse));
+});
+
 test('SEARCH_FOCUS_GLOBAL：登录页返回 LOGIN_REQUIRED', async () => {
   const api = await loadSearchApi();
   const dom = new JSDOM('<main><p>Sign in</p></main>', { url: 'https://www.linkedin.com/login' });
@@ -467,12 +529,12 @@ test('安全阻断优先于动作：识别 SECURITY_CHECK 与 RATE_LIMITED', asy
   const captcha = securityDom.window.document.createElement('div');
   captcha.setAttribute('data-captcha', 'true');
   securityDom.window.document.querySelector('main').replaceChildren(captcha);
-  const security = await api.createExecutor(fakeEnv(securityDom).env).exec('SEARCH_SELECT_PEOPLE');
+  const security = await api.createExecutor(fakeEnv(securityDom).env).exec('SEARCH_OPEN_LOCATIONS');
   assert.equal(security.blockedReason, 'SECURITY_CHECK');
 
   const limitDom = await resultsFixture();
   limitDom.window.document.querySelector('main').append('You\'ve reached the commercial use limit');
-  const limited = await api.createExecutor(fakeEnv(limitDom).env).exec('SEARCH_SELECT_PEOPLE');
+  const limited = await api.createExecutor(fakeEnv(limitDom).env).exec('SEARCH_OPEN_LOCATIONS');
   assert.equal(limited.blockedReason, 'RATE_LIMITED');
 });
 
@@ -486,7 +548,7 @@ test('安全判定：正常搜索结果页的隐藏 reCAPTCHA 不阻断', async 
   iframe.style.visibility = 'hidden';
   dom.window.document.querySelector('main').append(iframe);
 
-  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_OPEN_LOCATIONS');
   assert.equal(result.status, 'OK');
   assert.equal(result.blockedReason, null);
 });
@@ -494,11 +556,11 @@ test('安全判定：正常搜索结果页的隐藏 reCAPTCHA 不阻断', async 
 test('安全判定：checkpoint URL 优先于正常搜索内容，仍阻断', async () => {
   const api = await loadSearchApi();
   const dom = await resultsFixture();
-  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_OPEN_LOCATIONS');
   assert.equal(result.status, 'OK');
 
   const checkpointDom = new JSDOM(dom.serialize(), { url: 'https://www.linkedin.com/checkpoint/challenge/' });
-  const checkpoint = await api.createExecutor(fakeEnv(checkpointDom).env).exec('SEARCH_SELECT_PEOPLE');
+  const checkpoint = await api.createExecutor(fakeEnv(checkpointDom).env).exec('SEARCH_OPEN_LOCATIONS');
   assert.equal(checkpoint.status, 'BLOCKED');
   assert.equal(checkpoint.blockedReason, 'SECURITY_CHECK');
 });
@@ -516,12 +578,12 @@ test('安全判定：无正常内容时可见 captcha iframe 阻断，隐藏改�
   dom.window.document.body.append(iframe);
   const executor = api.createExecutor(fakeEnv(dom).env);
 
-  const hidden = await executor.exec('SEARCH_SELECT_PEOPLE');
+  const hidden = await executor.exec('SEARCH_OPEN_LOCATIONS');
   assert.equal(hidden.status, 'BLOCKED');
-  assert.equal(hidden.blockedReason, 'PEOPLE_FILTER_NOT_FOUND');
+  assert.equal(hidden.blockedReason, 'LOCATIONS_FILTER_NOT_FOUND');
 
   iframe.style.visibility = 'visible';
-  const visible = await executor.exec('SEARCH_SELECT_PEOPLE');
+  const visible = await executor.exec('SEARCH_OPEN_LOCATIONS');
   assert.equal(visible.status, 'BLOCKED');
   assert.equal(visible.blockedReason, 'SECURITY_CHECK');
 });
@@ -531,7 +593,7 @@ test('安全判定：无正常内容且文本含 security check 时阻断', asyn
   const dom = new JSDOM('<!doctype html><nav class="global-nav"></nav><main>Security check</main>', {
     url: 'https://www.linkedin.com/search/results/all/?keywords=buyer'
   });
-  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_OPEN_LOCATIONS');
   assert.equal(result.status, 'BLOCKED');
   assert.equal(result.blockedReason, 'SECURITY_CHECK');
 });
@@ -540,7 +602,7 @@ test('安全判定：正常结果卡 headline 含 Security Challenge 不能单�
   const api = await loadSearchApi();
   const dom = await resultsFixture();
   dom.window.document.querySelector('.subline').textContent = 'Security Challenge specialist';
-  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_OPEN_LOCATIONS');
   assert.equal(result.status, 'OK');
   assert.equal(result.blockedReason, null);
 });
@@ -550,7 +612,7 @@ test('安全判定：光秃秃的验证页仍识别 SECURITY_CHECK', async () =>
   const dom = new JSDOM('<!doctype html><main><h1>Security check</h1></main>', {
     url: 'https://www.linkedin.com/search/results/all/?keywords=buyer'
   });
-  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_OPEN_LOCATIONS');
   assert.equal(result.blockedReason, 'SECURITY_CHECK');
 });
 
@@ -559,7 +621,7 @@ test('安全判定：验证页带一个页脚 li 仍识别 SECURITY_CHECK', asyn
   const dom = new JSDOM('<!doctype html><main><h1>Security check</h1><ul><li>Help</li></ul></main>', {
     url: 'https://www.linkedin.com/search/results/all/?keywords=buyer'
   });
-  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_OPEN_LOCATIONS');
   assert.equal(result.blockedReason, 'SECURITY_CHECK');
 });
 
@@ -568,7 +630,7 @@ test('安全判定：验证页带帮助和法律链接列表仍识别 SECURITY_C
   const dom = new JSDOM('<!doctype html><main><h1>Let us know it is really you</h1><p>Please complete this security check to continue</p><ul><li><a href="/help/">Help Center</a></li><li><a href="/legal/">Legal</a></li></ul></main>', {
     url: 'https://www.linkedin.com/search/results/all/?keywords=buyer'
   });
-  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_OPEN_LOCATIONS');
   assert.equal(result.blockedReason, 'SECURITY_CHECK');
 });
 
@@ -577,7 +639,7 @@ test('安全判定：恰好一个 /in/ 链接的验证页仍识别 SECURITY_CHEC
   const dom = new JSDOM('<!doctype html><main><h1>Security check</h1><ul><li><a href="/in/footer-profile/">Footer profile</a></li></ul></main>', {
     url: 'https://www.linkedin.com/search/results/all/?keywords=buyer'
   });
-  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
+  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_OPEN_LOCATIONS');
   assert.equal(result.blockedReason, 'SECURITY_CHECK');
 });
 
@@ -586,24 +648,7 @@ test('安全判定：恰好两个 /in/ 链接的正常搜索页放行', async ()
   const dom = new JSDOM('<!doctype html><nav class="global-nav"></nav><main><section data-testid="filter-bar"><div role="radio" aria-label="Filter by People">People</div></section><a href="/in/alice/">Alice</a><a href="/in/bob/">Bob</a></main>', {
     url: 'https://www.linkedin.com/search/results/people/?keywords=buyer'
   });
-  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
-  assert.equal(result.status, 'OK');
-  assert.equal(result.blockedReason, null);
-});
-
-test('SEARCH_SELECT_PEOPLE：缺少 People 返回 PEOPLE_FILTER_NOT_FOUND', async () => {
-  const api = await loadSearchApi();
-  const dom = await resultsFixture();
-  dom.window.document.querySelector('[role="radio"]')?.remove();
-  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
-  assert.equal(result.blockedReason, 'PEOPLE_FILTER_NOT_FOUND');
-});
-
-test('SEARCH_SELECT_PEOPLE：非结果页返回 PAGE_TYPE_MISMATCH', async () => {
-  const api = await loadSearchApi();
-  const dom = await loadFixture('search.html', 'https://www.linkedin.com/in/anna-becker/');
-  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
-  assert.equal(result.blockedReason, 'PAGE_TYPE_MISMATCH');
+  assert.equal(api.detectPageType(dom.window.document, dom.window.location.href), 'SEARCH_RESULTS');
 });
 
 test('SEARCH_OPEN_LOCATIONS：缺少 Locations 返回 LOCATIONS_FILTER_NOT_FOUND', async () => {
@@ -853,48 +898,6 @@ test('SEARCH_SET_INDUSTRY：多个候选返回 TYPEAHEAD_AMBIGUOUS 且不点第�
   assert.deepEqual([...dom.window.document.querySelectorAll('[role="option"]')].map((node) => node.getAttribute('aria-selected')), ['false', 'false']);
 });
 
-test('SEARCH_SELECT_PEOPLE：允许 people 结果落点，落到 jobs 结果则阻断并回退', async () => {
-  const api = await loadSearchApi();
-
-  const peopleDom = await loadFixture('search.html', 'https://www.linkedin.com/search/results/all/?keywords=buyer');
-  const peopleRadio = peopleDom.window.document.querySelector('[role="radio"][aria-label="Filter by People"]');
-  peopleRadio.setAttribute('aria-checked', 'false');
-  const peopleEnv = fakeEnv(peopleDom);
-  peopleRadio.addEventListener('click', () => {
-    peopleEnv.state.href = 'https://www.linkedin.com/search/results/people/?keywords=buyer';
-  });
-  const peopleResult = await api.createExecutor(peopleEnv.env).exec('SEARCH_SELECT_PEOPLE');
-  assertOk(peopleResult, 'SEARCH_SELECT_PEOPLE');
-  assert.equal(peopleResult.pageType, 'SEARCH_RESULTS');
-
-  const jobsDom = await loadFixture('search.html', 'https://www.linkedin.com/search/results/all/?keywords=buyer');
-  const jobsRadio = jobsDom.window.document.querySelector('[role="radio"][aria-label="Filter by People"]');
-  jobsRadio.setAttribute('aria-checked', 'false');
-  const jobsEnv = fakeEnv(jobsDom);
-  const jobsBefore = jobsEnv.state.href;
-  jobsEnv.env.history = { back: () => { jobsEnv.state.href = jobsBefore; } };
-  jobsRadio.addEventListener('click', () => {
-    jobsEnv.state.href = 'https://www.linkedin.com/search/results/jobs/?keywords=buyer';
-  });
-  const jobsResult = await api.createExecutor(jobsEnv.env).exec('SEARCH_SELECT_PEOPLE');
-  assert.equal(jobsResult.ok, false);
-  assert.equal(jobsResult.blockedReason, 'UNEXPECTED_NAVIGATION');
-  assert.equal(jobsResult.data.recovered, true);
-  assert.equal(jobsEnv.state.href, jobsBefore);
-});
-
-test('SEARCH_SELECT_PEOPLE：URL 已在 people 结果页时不重复点击 People', async () => {
-  const api = await loadSearchApi();
-  const dom = await resultsFixture();
-  const people = dom.window.document.querySelector('[role="radio"][aria-label="Filter by People"]');
-  let clicks = 0;
-  people.addEventListener('click', () => { clicks += 1; });
-  const result = await api.createExecutor(fakeEnv(dom).env).exec('SEARCH_SELECT_PEOPLE');
-
-  assertOk(result, 'SEARCH_SELECT_PEOPLE');
-  assert.equal(clicks, 0);
-});
-
 test('SEARCH_OPEN_LOCATIONS：已展开时不重复点击，并只确认 aria-expanded=true', async () => {
   const api = await loadSearchApi();
   const dom = await resultsFixture();
@@ -907,12 +910,12 @@ test('SEARCH_OPEN_LOCATIONS：已展开时不重复点击，并只确认 aria-ex
   assert.deepEqual(dataWithoutAuthGate(result.data), { filter: 'Locations', opened: true });
 });
 
-test('步骤 4–11：每步动作前重新确认 SEARCH_RESULTS 页面类型', async () => {
+test('步骤 5–11：每步动作前重新确认 SEARCH_RESULTS 页面类型', async () => {
   const api = await loadSearchApi();
   const dom = await loadFixture('feed.html', 'https://www.linkedin.com/feed/');
   const executor = api.createExecutor(fakeEnv(dom).env);
   for (const step of [
-    'SEARCH_SELECT_PEOPLE', 'SEARCH_OPEN_LOCATIONS', 'SEARCH_TYPE_LOCATION',
+    'SEARCH_OPEN_LOCATIONS', 'SEARCH_TYPE_LOCATION',
     'SEARCH_SELECT_LOCATION', 'SEARCH_OPEN_ALL_FILTERS', 'SEARCH_SET_INDUSTRY',
     'SEARCH_SET_CURRENT_COMPANY', 'SEARCH_APPLY_FILTERS'
   ]) {
@@ -992,13 +995,12 @@ test('SEARCH_APPLY_FILTERS：expect 为空且没有筛选参数时不得假成�
   });
 });
 
-test('SEARCH_SELECT_LOCATION 到 SEARCH_APPLY_FILTERS：真机形态夹具完整跑通 4–11', async () => {
+test('SEARCH_SELECT_LOCATION 到 SEARCH_APPLY_FILTERS：真机形态夹具完整跑通 5–11', async () => {
   const api = await loadSearchApi();
   const dom = await resultsFixture();
   const env = fakeEnv(dom, { location: dom.window.location }).env;
   const executor = api.createExecutor(env);
 
-  assertOk(await executor.exec('SEARCH_SELECT_PEOPLE'), 'SEARCH_SELECT_PEOPLE');
   assertOk(await executor.exec('SEARCH_OPEN_LOCATIONS'), 'SEARCH_OPEN_LOCATIONS');
   assertOk(await executor.exec('SEARCH_TYPE_LOCATION', { location: 'Hamburg' }), 'SEARCH_TYPE_LOCATION');
   assertOk(await executor.exec('SEARCH_SELECT_LOCATION', { location: 'Hamburg' }), 'SEARCH_SELECT_LOCATION');
@@ -1014,7 +1016,7 @@ test('SEARCH_SELECT_LOCATION 到 SEARCH_APPLY_FILTERS：真机形态夹具完整
   assert.equal(dom.window.document.querySelector('[role="dialog"][aria-label="All filters"]').hidden, true);
 });
 
-test('仿真端到端：11 步算子链从全局搜索框跑到筛选应用，并读出 SDUI 结果卡', async () => {
+test('仿真端到端：10 步算子链从全局搜索框跑到筛选应用，并读出 SDUI 结果卡', async () => {
   const api = await loadSearchApi();
   const collector = await loadCollectorApi();
   // 页面内容已是结果页形态，但初始 URL 是 feed；Enter 后用 SPA pushState
@@ -1032,7 +1034,7 @@ test('仿真端到端：11 步算子链从全局搜索框跑到筛选应用，�
   assert.equal(outcome.failedStep, null);
   assert.deepEqual(outcome.results.map((result) => result.step), [...api.STEPS]);
   assert.ok(outcome.results.every((result) => result.status === 'OK'));
-  assert.equal(outcome.results[10].data.applied.industry.urlParam, 'automotive');
+  assert.equal(outcome.results[9].data.applied.industry.urlParam, 'automotive');
 
   const cards = await collector.createCollector({
     ...env,
@@ -1069,11 +1071,11 @@ test('仿真端到端：任一步 BLOCKED 即停止后续步骤，并保留首�
   assert.equal(blockedOutcome.status, 'BLOCKED');
   assert.equal(blockedOutcome.failedStep, 'SEARCH_OPEN_LOCATIONS');
   assert.equal(blockedOutcome.blockedReason, 'LOCATIONS_FILTER_NOT_FOUND');
-  assert.deepEqual(blockedCalls, structuredClone(api.STEPS.slice(0, 5)));
-  assert.equal(blockedOutcome.results.length, 5);
-  assert.equal(blockedOutcome.results[4].blockedReason, 'LOCATIONS_FILTER_NOT_FOUND');
+  assert.deepEqual(blockedCalls, structuredClone(api.STEPS.slice(0, 4)));
+  assert.equal(blockedOutcome.results.length, 4);
+  assert.equal(blockedOutcome.results[3].blockedReason, 'LOCATIONS_FILTER_NOT_FOUND');
 
-  // 对应的正常断言：同一条链在完整夹具上必须走完 11 步。
+  // 对应的正常断言：同一条链在完整夹具上必须走完 10 步。
   const healthyDom = await chainFixture();
   const healthyOutcome = await runSearchChain(api, api.createExecutor(fakeEnv(healthyDom, { location: healthyDom.window.location }).env));
   assert.equal(healthyOutcome.status, 'OK');

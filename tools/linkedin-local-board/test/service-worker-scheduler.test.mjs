@@ -178,6 +178,19 @@ async function loadScheduler(stub) {
 
 const ok = (data, extra = {}) => ({ ok: true, status: 'OK', blockedReason: null, data, ...extra });
 
+const SEARCH_STEPS = Object.freeze([
+  'SEARCH_FOCUS_GLOBAL',
+  'SEARCH_TYPE_QUERY',
+  'SEARCH_SUBMIT',
+  'SEARCH_OPEN_LOCATIONS',
+  'SEARCH_TYPE_LOCATION',
+  'SEARCH_SELECT_LOCATION',
+  'SEARCH_OPEN_ALL_FILTERS',
+  'SEARCH_SET_INDUSTRY',
+  'SEARCH_SET_CURRENT_COMPANY',
+  'SEARCH_APPLY_FILTERS',
+]);
+
 test('服务工作者启动时世代计数器自增并生成实例 id，探针读取不改写结果', async () => {
   const stub = createChromeStub();
   const scheduler = await loadScheduler(stub);
@@ -982,6 +995,71 @@ test('buildSearchUrl 只拼人物搜索结果页前缀，关键词按 URL 编码
   // 不会被当成导航目标——真正决定去哪的只有写死的 SEARCH_URL_PREFIX。
   const withUrlLikeKeyword = scheduler.buildSearchUrl('https://www.linkedin.com/in/someone/');
   assert.equal(withUrlLikeKeyword, `${scheduler.SEARCH_URL_PREFIX}?keywords=${encodeURIComponent('https://www.linkedin.com/in/someone/')}`);
+});
+
+test('搜索 Port 驱动按 STEPS 顺序下发，遇到 BLOCKED 立即停止并透出原始原因与 URL', async () => {
+  const steps = Object.fromEntries(SEARCH_STEPS.map((step) => [step, ok({}, { currentUrl: `https://www.linkedin.com/search/results/people/?step=${step}` })]));
+  steps.SEARCH_OPEN_LOCATIONS = {
+    ok: false,
+    status: 'BLOCKED',
+    blockedReason: 'LOCATIONS_FILTER_NOT_FOUND',
+    currentUrl: 'https://www.linkedin.com/search/results/people/?keywords=buyer',
+    data: {},
+  };
+  const stub = createChromeStub({ steps });
+  const scheduler = await loadScheduler(stub);
+
+  const outcome = await scheduler.runSearchSteps(7, { query: 'buyer', location: 'Hamburg' });
+
+  assert.equal(outcome.status, 'BLOCKED');
+  assert.equal(outcome.failedStep, 'SEARCH_OPEN_LOCATIONS');
+  assert.equal(outcome.blockedReason, 'LOCATIONS_FILTER_NOT_FOUND');
+  assert.equal(outcome.currentUrl, 'https://www.linkedin.com/search/results/people/?keywords=buyer');
+  assert.deepEqual(stub.portRequests.map((request) => request.message.step), SEARCH_STEPS.slice(0, 4));
+});
+
+test('搜索 Port 驱动全部 OK 时完整下发 STEPS 且保持顺序', async () => {
+  const stub = createChromeStub({ steps: Object.fromEntries(SEARCH_STEPS.map((step) => [step, ok({ step })])) });
+  const scheduler = await loadScheduler(stub);
+
+  const outcome = await scheduler.runSearchSteps(7, {
+    query: 'buyer', location: 'Hamburg', industry: 'Automotive', company: 'Nordwerk',
+  });
+
+  assert.deepEqual(Array.from(scheduler.SEARCH_STEPS), SEARCH_STEPS);
+  assert.equal(outcome.status, 'OK');
+  assert.equal(outcome.blockedReason, null);
+  assert.equal(stub.portRequests.length, SEARCH_STEPS.length);
+  assert.deepEqual(stub.portRequests.map((request) => request.message.step), SEARCH_STEPS);
+});
+
+test('搜索链开始前不在 /people/ 时先导航，已在 /people/ 时不重复导航', async () => {
+  const handlers = Object.fromEntries(SEARCH_STEPS.map((step) => [step, ok({ step })]));
+  handlers.DETECT_PAGE = ok({ pageType: 'SEARCH_RESULTS', loggedIn: true });
+
+  const firstStub = createChromeStub({ steps: handlers });
+  let firstUrl = 'https://www.linkedin.com/feed/';
+  const firstUpdates = [];
+  firstStub.chrome.tabs.get = async (id) => ({ id, url: firstUrl });
+  firstStub.chrome.tabs.update = async (id, patch) => {
+    firstUpdates.push({ id, patch });
+    if (patch.url) firstUrl = patch.url;
+  };
+  const firstScheduler = await loadScheduler(firstStub);
+  await firstScheduler.navigateToSearchThenRun(7, 'buyer', { location: 'Hamburg' });
+  assert.equal(firstUpdates.filter(({ patch }) => typeof patch.url === 'string').length, 1);
+
+  const secondStub = createChromeStub({ steps: handlers });
+  let secondUrl = 'https://www.linkedin.com/search/results/people/?keywords=buyer';
+  const secondUpdates = [];
+  secondStub.chrome.tabs.get = async (id) => ({ id, url: secondUrl });
+  secondStub.chrome.tabs.update = async (id, patch) => {
+    secondUpdates.push({ id, patch });
+    if (patch.url) secondUrl = patch.url;
+  };
+  const secondScheduler = await loadScheduler(secondStub);
+  await secondScheduler.navigateToSearchThenRun(7, 'buyer', { location: 'Hamburg' });
+  assert.equal(secondUpdates.filter(({ patch }) => typeof patch.url === 'string').length, 0);
 });
 
 test('AIVOYA_TASK_START 带关键词时，先把目标标签页导航到搜索结果页再进入既有采集循环', async () => {
