@@ -157,6 +157,11 @@ migration  探针 → SELECT ... FROM app_private.schema_version  ← 不是 pub
 | H6 生产验收 | exact SHA、两库、服务、租户隔离和核心演示链通过 | 依停止条件选择应用回滚或暂停写入 |
 | H7 四处对齐 | main/integration/localhost/production 全为 `R` | 未对齐不得宣布完成 |
 | **H8 运行时角色能力** | **登录态下**读写业务表不报 `42501`：线索池、内容资产、Unibox 正常加载。匿名请求不作判据（见 §1.1.1） | 执行 T8 的 `grant-runtime` 修复后重验；“在用受限角色”“health/ready 全绿”均不构成通过 |
+| **H9 显示真实性** | UI 上每个业务数字都追得到库里的一行或一次聚合；**改库中的值，UI 跟着变**。无数据显示 `0`/`—`/空状态 | 加“演示”标识**不算通过**——那只是承认数字是假的，没有让显示反映库。详见 §4.10 |
+
+**H9 的适用范围超出本阶段。** 它是铭哥 2026-09-05 给出的长期判据，对阶段二、三同样成立：
+*显示必须真实，内容不必真实。* 库里放测试数据是允许的（现阶段没有真客户），
+但 UI 不得显示任何追不到库的数字。新写的每个展示项都按此验收，不只是存量整改。
 
 ## 2. 文件结构与接口地图
 
@@ -611,7 +616,13 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
 - [x] **Step 2：核实 `bootstrap-runtime-roles.sql` 不在部署路径上。**
   全仓 grep 确认它只被 `db:bootstrap-roles` 调用，而后者只挂在 `infra:up`（本地 docker compose）。
   生产角色为手工创建，从未执行过该 SQL。故 2026-09-04 对该文件的两次修改
-  （`ad5ec21c`、`6d23ea15`）对生产是死代码，已作废。
+  （`ad5ec21c`、`6d23ea15`）**对生产**是死代码，修不好 42501。
+  **但不要因此删除它们。** 2026-09-05 曾有一次未提交的删除（连同
+  `bootstrap-runtime-roles.integration.test.ts`），跑 `packages/database` 集成测试后
+  129 项失败，全是 `permission denied for schema public`——该 SQL 的 ownership 收敛
+  与 grant 循环是**本地测试 fixture 的承重件**（`src/testing/postgres16-fixture.ts` 调用）。
+  已 `git checkout` 恢复。**「对生产是死代码」与「可以删」是两件事**，
+  同一份文件可以在一条路径上无效、在另一条路径上承重。
 - [x] **Step 3：删除孤儿门禁。** commit `9e03c6fa`。
 - [x] **Step 4：新增 `STAGE=grant-runtime`。** commit `96cdabd9`。关键设计：
   1. **独立于迁移 if 块**——`source "$ENV_FILE"` 与 `DATABASE_NAME` 已提升到块外，
@@ -641,6 +652,172 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
 - `WORKER_DATABASE_URL` 在生产是否设置未经确认。若未设置，worker 角色未被本次 grant 覆盖。
   产品资料 PDF 解析曾卡在 25%，需重测确认是否属于此类。
 - 最小权限层现已“形式保留、实质取消”，处置见 `project_context/16` §1.3.1 D-ROLE-3。
+
+### 4.10 T9：UI 数据源真实化
+
+> 2026-09-05 追加，同日按铭哥指令重写。
+
+**铭哥的判据（2026-09-05 17:58，取代此前的「止血」思路）：**
+
+> 「从现在开始始终显示真实数据，我们可以改数据库中的东西，但是一定要准确的反映数据库
+> 里面的内容。显示要真实，但是内容不一定真实（现阶段是这样的因为没有客户，都是测试的，
+> 但是要保证和数据库联通没问题）。」
+
+拆成两条不变量：
+
+1. **显示必须真实** —— UI 上每一个业务数字，都要能追到库里的一行或一次聚合查询。
+   追不到就不显示（空状态 / `—` / `0`），**不允许写死值冒充**。
+2. **内容不必真实** —— 库里放测试数据是允许的，因为现阶段本来就没有真客户。
+   **可以改数据库内容**（已授权）。目的是验证「UI ↔ 库」这条线通不通。
+
+**这条判据把 `DemoBadge` 从「合规处置」降级为「不达标」。** 加标识只是承认数字是假的，
+并没有让显示反映库。此前盘点里判为 B 类（已标注演示）的部分，因此**也要重新处置**——
+不是缺陷，但不满足新判据。
+
+**同时它把范围扩大了：** 新增端点、新增表、往库里 seed 测试数据，现在**都在 T9 内**。
+此前写的「只改 UI，不碰后端」作废。
+
+**Produces:** §6.2 Analytics/Agents 一行可判定；UI 与两套库的连通性得到实测验证。
+
+**处置分三类**（按「离库有多远」，不按页面）：
+
+| 类 | 判据 | 做法 |
+|---|---|---|
+| **甲** | 真实端点已存在，UI 没接 | 直接接。工作量最小，优先做完 |
+| **乙** | 底层表有数据，缺聚合端点 | 加 read endpoint，不建表 |
+| **丙** | 库里没有对应的表 | 建表 + seed 测试数据，或与铭哥确认去掉该展示项 |
+
+**先做甲类**——它同时验证了「UI ↔ 库」这条线本身通不通。这条线要是不通，
+乙丙两类做多少都是白做。
+
+#### 甲类：端点已存在，接上即可
+
+- [ ] **Step 1：设置页账单额度。**
+  `settings/BillingSection.tsx:41-70,114-117`、`settings/data.ts:136-141`。
+  `/api/v1/me` 已返回 entitlement 的 `limit/used/reserved`，底层是 canonical
+  `QuotaBucket`/`UsageLedger`/`TenantSubscription`。改为消费它。
+  **建议第一个做**——纯前端改动、后端零风险，用它先验证「UI ↔ canonical 库」这条线。
+- [ ] **Step 2：Agents 页顶部固定「今日已执行 1,284 次任务」。**
+  `apps/web/src/pages/Agents.tsx:127-130`。与同屏「0 Agent 运行中」直接矛盾。
+  agent-runs 摘要端点已存在，改为消费它；今日计数字段若缺，归入 Step 6。
+- [ ] **Step 3：Agent 抽屉的静态运行数据。**
+  `components/pages/agents/AgentDrawer.tsx:44-60,118-170`、`agents/data.ts:23-81,173-236`。
+  卡片走真实 API（`AgentGrid.tsx:20-29`），点开切换到静态 `AGENT_RUNTIME`/`INITIAL_LOGS`
+  且显示「运行中」。**真→假的切换比全假更危险**，前一屏刚建立的可信度会被推翻。
+  近期任务列表接 `/api/v1/agent-runs`；今日成功率/耗时归入 Step 6。
+- [ ] **Step 4：仪表盘 `LIVE` 动态流。**
+  `Dashboard.tsx:327-346`、`dashboard/AgentLiveFeed.tsx:36-78`、`data/mock.ts:282-290`。
+  每 4 秒从固定文案池循环插入。改为消费近期 agent-runs；无记录显示空状态，
+  **不保留 `LIVE` 标识除非数据确实来自轮询**。
+- [ ] **Step 5：设置页三个渠道默认「已连接」。**
+  `settings/data.ts:40-80`、`settings/IntegrationsSection.tsx:120-139`。
+  Apollo、Google、海关 `connected: true` 来自 mock。**后果最重的一条**——
+  客户会据此认为已开通。现阶段无真实状态源，先改为反映真实状态（未连接）；
+  provider health 端点归入乙类。SMTP/LinkedIn/WhatsApp 已有真实接口，不动。
+
+#### 乙类：底层有数据，缺聚合端点
+
+- [ ] **Step 6：Agent 今日计数、成功率、平均耗时。**
+  底层 `agent_runs` 有数据，`app_private.agent_run_summary()` 只给运行中数量。
+  扩展摘要或新增 read endpoint，供 Step 2/3 与 `agents/StatusBar.tsx:51-74` 使用。
+- [ ] **Step 7：Unibox 未读数与首响。**
+  `layout/AppLayout.tsx:42,61`（固定 `23`）、`Inbox.tsx:360-365`、
+  `inbox/ConversationList.tsx:109-111`（「平均首响 12 分钟」）。
+  会话主体已走 `/api/v1/conversations`（真实），头部静态——**同屏自相矛盾**。
+  `Conversation`、`Message.readAt`、消息时间戳都在库里，扩展 counts 即可。
+- [ ] **Step 8：仪表盘漏斗前六级、渠道构成、世界地图。**
+  `Dashboard.tsx:280-324`、`GrowthFunnel.tsx:15-24`、`ChannelDonut.tsx:16-25`、
+  `shared/WorldMapPanel.tsx:46-150`、`data/mock.ts:139-147,210-230`。
+  可由 Web 库的 `Lead`、`VerificationResult`、`InteractionEvent`、`Conversation`、
+  `Message`、`SendJob` 以及 campaign channel 聚合得到。地图按 Lead/Company 国家字段聚合。
+  **「成交」一级除外**，见丙类 Step 10。
+- [ ] **Step 9：品牌资料的真实读写。**
+  `Settings.tsx:29`、`settings/BrandSection.tsx:12-43`。固定「宁波精成」，
+  保存只触发 700ms Toast 不写库——**假成功提示违反 §7.2「UI 不得伪装成功」**。
+  canonical 已有 `BrandProfile` 关系，补读写端点。
+  **假成功提示要在本 Step 第一步就移除**，不等端点做完。
+
+#### 丙类：库里没有对应的表
+
+- [ ] **Step 10：漏斗「成交」一级。** 现有两套 schema 中**没有 Deal/Order 或等价成交记录**。
+  二选一：建最小成交表并 seed 测试数据；或从漏斗去掉该级。**需铭哥拍板。**
+- [ ] **Step 11：Analytics 页各分析模块。**
+  `Analytics.tsx:134-219` 的 CompareFunnel、StageInsights、ChannelCompare、AttributionFlow、
+  ValuePointRank、MarketHeat、AbTestBoard，以及 `TrendChart.tsx:38-62`（90 天伪随机趋势，
+  截至 2025-01-14）、`LoopCard.tsx:147-156`。**这些原本带 `DemoBadge`，按旧判据合规，
+  按新判据不合规。** 归因、A/B、价值点排名在库中均无数据源。
+  处置：统一 Analytics 数据模型（阶段三主体工作），T9 内先确定哪些能由现有表聚合。
+  `Analytics.tsx:62-65` 的「数据截至今天 10:00」必须改为真实 `lastUpdatedAt`。
+- [ ] **Step 12：`OrchestrationCanvas.tsx:152-155`。** 明标「静态示意图，尚未接入真实
+  工作流引擎」。**它是示意图不是数据展示**，与新判据不冲突，保留。列在此处以免后续
+  被误当作遗漏项重复排查。
+
+#### 验收
+
+- [ ] **Step 13：seed 测试数据并逐项核对。** 已获授权改库。为每个展示项在库中造出
+  **可辨识的**测试值（例如刻意用非整数、非常规数量），再打开 UI 逐项比对。
+  **判据是「改库里的值，UI 跟着变」**——只看数字好不好看无法区分真接了还是又写死了。
+- [ ] **Step 14：空租户核对。** 用无数据租户走 §6.2 的 Analytics/Agents 两页，
+  确认显示空状态或 `0`/`—`，**不出现任何固定历史指标**。
+
+**保留不动（真实降级路径，改了等于制造回归）：**
+`Dashboard.tsx:176-244`（线索池、发送、回复率走真实 API，**仅在请求失败时**回退并标「示例」）、
+`CampaignPerformance.tsx:40-187`（无数据显示「数据接入中」，不伪造数值）、
+`Campaigns.tsx`、`Leads.tsx`、`Search.tsx`、`Content.tsx`、`Inbox.tsx` 主体、
+`RecentInquiries.tsx`——这些已经满足新判据。
+`data/worldDots.ts`（地图点阵坐标）、各页 Skeleton 与空状态插图属装饰，不涉及。
+
+**待铭哥决定：**
+
+1. **登录页统计**（`Login.tsx:101-108,360-379`）：「累计发现客户 12,847」「7 国」
+   「综合回复率 18.6%」出现在**公开未登录页**，且循环播放 Agent 事件。
+   这是**产品级营销数字**还是**平台实时数据**？前者不适用租户库口径，后者须接真实聚合。
+   **产品定位问题，不由实现方判定。**
+2. **成交一级**（Step 10）：建表 seed，还是去掉该级。
+
+### 4.11 T10：智能体启动链路
+
+> 2026-09-05 追加。来源：铭哥「8 个智能体目前通了但是没有启动」。
+
+**先纠正现象的读法：** 顶栏 `N Agent 运行中` 的 `N` 来自
+`AppLayout.tsx:326-328` → `GET /api/v1/agent-runs/summary` → `app_private.agent_run_summary(tenant_id)`
+→ `COUNT(public.agent_runs WHERE status='RUNNING')`。
+**它统计在途 run，不统计已启用的 agent 定义。** 空闲时 `0` 是正确显示，
+八个全部就位也不会显示 8。**所以 `0` 本身不是缺陷证据。**
+
+真实缺口有三个：
+
+- [ ] **Step 1：UI 没有启动入口——这是「通了没启动」的准确含义。**
+  `UploadPanel.tsx:137-167` 的链路止于 `product.parse` + 轮询。
+  服务端 `POST /api/v1/growth-run/jobs` 已实现（`growth-run-api.ts:122-140`）、
+  `setGrowthRunRef` 已定义，但 **`apps/web/src` 中无任何调用点**。
+  处置：解析完成后接上增长工作流发起。**这是本任务的主要工作量。**
+- [ ] **Step 2：八个中只有四个进了生产调度。**
+  `apps/worker/src/processors/processor-registry.ts:12-35` 仅注册
+  析微 xiwei、观澜 guanlan、猎影 lieying、知音 zhiyin。
+  执笔、守衡、拾节、复盘有 manifest 与合约，无 processor。
+  处置：确认这四个是「未实现」还是「有意未启用」，再决定注册或在 UI 标「未上线」。
+  **未确认前不要注册**——注册一个没有实现的 processor 会让任务卡在队列里，
+  比不注册更难排查。
+- [ ] **Step 3：顶栏 `0` 的口径缺陷。**
+  `AppLayout.tsx:328` 用 `?? 0` 降级，`use-agent-runs.ts` 请求失败只 set error 不抛。
+  于是**真实 RUNNING=0、401/403/404/500、迁移未应用、租户上下文失败，四种情况显示相同**。
+  这正是本次「0 是故障还是空闲」判断不了的原因。
+  处置：失败时显示 `—` 或错误态，不降级为 `0`。**这条独立于 Step 1/2，可先做。**
+- [ ] **Step 4：生产配置核验（只读）。** 确认 `PHASE_ONE_ENABLED=true`、
+  `WORKER_ROLES` 含 `processors`、`WORKER_FIND_CUSTOMERS=true`、
+  `WORKER_CANONICAL_API_BASE_URL` 已设，以及迁移
+  `20260903164800_agent_run_read_functions` 已应用。
+  可走 `.github/workflows/deploy-production.yml` 的 `diagnose_worker_runtime`
+  只读入口，**无需 SSH**。
+
+**硬边界：**
+
+- **不得手工向 `agent_runs` 插记录让顶栏数字变好看**——那是伪造运行 telemetry，
+  比显示 `0` 严重得多。
+- `DIGITAL_HUMAN` 与 `FACTORY_TOUR` 保持 `enabled:false`，不在本任务范围。
+- 不得为「让 agent 有事做」而调用按量计费的外部 API。
+- `agent:run-file` 默认 registry 为空是**有意的 fail-closed**，不要绕过。
 
 ## 5. 测试梯度
 
@@ -751,7 +928,7 @@ scripts/use-node24 npm run lint
 | CSV/裸域 | 带引号/重复/坏行 CSV；裸域输入 | preview/commit 可重读；HTTPS 归一化；危险 scheme 拒绝 |
 | 线索广场 | A claim、B 冲突、A release、B claim | 单 active claim；409；刷新后保持；release 不删 Lead |
 | 客户 360 | 从搜索与 Unibox 打开关联 Lead | leadId/联系人正确；不存在/跨租户返回安全结果 |
-| Analytics/Agents | 有数据租户与空租户各打开 | 真实数据或明确“演示/接入中”，无伪 LIVE |
+| Analytics/Agents | 有数据租户与空租户各打开；**改库里的值再看 UI 是否跟着变** | 每个数字都追得到库；空租户显示 `0`/`—`/空状态。**“已标注演示”不再算通过**，见 §4.10 |
 | Unibox | 两用户星标/翻译/刷新/重登 | 状态不串；缓存按消息；失败无成功提示 |
 | 邮箱降级 | 对失效账号做一次受控测试/发送 | 认证失败或未连接；`sent:false`；核心服务仍健康 |
 
