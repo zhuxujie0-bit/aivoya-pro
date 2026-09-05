@@ -2,7 +2,7 @@
 /**
  * blockedReason 联合类型：null | SECURITY_CHECK | LOGIN_REQUIRED | RATE_LIMITED |
  * PAGE_TYPE_MISMATCH | ANCHOR_NOT_FOUND | ANCHOR_NOT_UNIQUE | NAVIGATION_TIMEOUT |
- * UNEXPECTED_NAVIGATION
+ * UNEXPECTED_NAVIGATION | CONTENT_NOT_READY
  */
 (function installCollector(root) {
   if (root.__aivoyaCollectorInstalled) return;
@@ -18,6 +18,9 @@
   const MAX_SCROLL_STEPS = 14;
   const LAZY_LOAD_BUDGET_MS = 30000;
   const SCROLL_STABLE_LIMIT = 2;
+  const BOTTOM_DWELL_INTERVAL_MS = 800;
+  const BOTTOM_DWELL_STABLE_ROUNDS = 3;
+  const MAX_DWELL_ROUNDS = 12;
   /** 搜索结果页懒加载预滚：一页 10 人通常 2-3 步就够，8 步是硬上限，不是期望值。 */
   const MAX_SEARCH_SCROLL_STEPS = 8;
   const MAX_EXPERIENCE_ENTRIES = 15;
@@ -28,7 +31,7 @@
   const MAX_ACTIVITY_POSTS = 5;
   const MAX_SEE_MORE_PER_ACTIVITY_POST = 1;
   const ABOUT_TEXT_MAX_CHARS = 600;
-  const CONTACT_ROWS_TIMEOUT_MS = 3000;
+  const CONTACT_ROWS_TIMEOUT_MS = 8000;
   const STEP_TIMEOUT_MS = 45000;
 
   const STEPS = Object.freeze(['DETECT_PAGE', 'READ_RESULT_CARDS', 'OPEN_PROFILE', 'READ_PROFILE', 'NEXT_RESULTS_PAGE', 'GO_BACK']);
@@ -869,6 +872,17 @@
     return snapshot;
   }
 
+  function profileIdentityHeading(document) {
+    const main = document?.querySelector('main') ?? document?.body;
+    if (!main) return null;
+    const titleName = clean(document.title?.replace(/\s*[|｜]\s*LinkedIn.*$/iu, ''));
+    const headings = [...main.querySelectorAll('h1, h2')];
+    if (titleName && !/^linkedin$/iu.test(titleName)) {
+      return headings.find((node) => clean(node.textContent) === titleName) ?? null;
+    }
+    return headings.find((node) => node.tagName === 'H1') ?? null;
+  }
+
   function readProfile(document, href) {
     const main = document.querySelector('main') ?? document.body;
     const evidence = [];
@@ -1110,6 +1124,12 @@
       seen.add(key);
       return true;
     });
+  }
+
+  function renderedContactRowCount(overlay) {
+    return contactLabelNodes(overlay).reduce((count, labelNode) => (
+      contactRowAtoms(labelNode).length ? count + 1 : count
+    ), 0);
   }
 
   function websiteLabel(rawLabel) {
@@ -1481,6 +1501,16 @@
       };
     }
 
+    function pinToBottom() {
+      const view = document.defaultView ?? root;
+      const scrollTarget = findScrollContainer(document);
+      if (!scrollTarget) return;
+      const scrollHeight = Number(scrollTarget.scrollHeight) || 0;
+      const clientHeight = Number(scrollTarget.clientHeight) || 0;
+      try { scrollTarget.scrollTop = Math.max(0, scrollHeight - clientHeight); } catch { /* 部分环境不支持，忽略 */ }
+      try { scrollTarget.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
+    }
+
     function isMenuButton(node) {
       const hasPopup = clean(node?.getAttribute?.('aria-haspopup'))?.toLowerCase();
       if (hasPopup === 'true' || hasPopup === 'menu') return true;
@@ -1625,12 +1655,18 @@
       const started = now();
       let budgetExhausted = false;
       let reachedBottom = false;
-      const result = () => ({ snapshots, budgetExhausted, reachedBottom, scrollSteps });
+      const dwell = {
+        rounds: 0,
+        heightAtFirstBottom: null,
+        heightAtEnd: null,
+        grewDuringDwell: false,
+        exitReason: null,
+      };
+      const result = () => ({ snapshots, budgetExhausted, reachedBottom, scrollSteps, dwell });
       const overBudget = () => now() - started >= LAZY_LOAD_BUDGET_MS;
       take();
-      recordPartial({ snapshots: snapshots.slice() });
+      recordPartial({ snapshots: snapshots.slice(), dwell });
       if (overBudget()) return result();
-      let bottomStreak = 0;
       for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
         if (isCheckpointNow()) return result();
         if (overBudget()) { budgetExhausted = true; break; }
@@ -1647,6 +1683,7 @@
         const main = document.querySelector('main') ?? document.body;
         scrollSteps.push({
           step: step + 1,
+          phase: 'SCROLL',
           scrollTop: metrics.scrollTop,
           scrollHeight: metrics.scrollHeight,
           clientHeight: metrics.clientHeight,
@@ -1654,23 +1691,74 @@
           sectionsSeen: sectionsSeen(main),
         });
         if (atBottom) {
-          bottomStreak += 1;
-          if (bottomStreak >= SCROLL_STABLE_LIMIT) {
-            reachedBottom = true;
+          dwell.heightAtFirstBottom = metrics.scrollHeight;
+          let previousHeight = metrics.scrollHeight;
+          let stableRounds = 0;
+          for (let dwellRound = 0; dwellRound < MAX_DWELL_ROUNDS; dwellRound += 1) {
+            if (overBudget()) {
+              budgetExhausted = true;
+              dwell.exitReason = 'BUDGET';
+              break;
+            }
+            await nextTick(BOTTOM_DWELL_INTERVAL_MS);
+            throwIfStepTimedOut();
+            dwell.rounds += 1;
+            const dwellMetrics = scrollMetrics();
+            dwell.heightAtEnd = dwellMetrics.scrollHeight;
+            take();
+            recordPartial({ snapshots: snapshots.slice(), dwell });
+            const dwellMain = document.querySelector('main') ?? document.body;
+            scrollSteps.push({
+              step: step + 1,
+              phase: 'DWELL',
+              dwellRound: dwell.rounds,
+              scrollTop: dwellMetrics.scrollTop,
+              scrollHeight: dwellMetrics.scrollHeight,
+              clientHeight: dwellMetrics.clientHeight,
+              atBottom: dwellMetrics.measurable
+                && dwellMetrics.scrollTop + dwellMetrics.clientHeight >= dwellMetrics.scrollHeight - 24,
+              sectionsSeen: sectionsSeen(dwellMain),
+            });
+            if (overBudget()) {
+              budgetExhausted = true;
+              dwell.exitReason = 'BUDGET';
+              break;
+            }
+            if (dwellMetrics.scrollHeight > previousHeight) {
+              stableRounds = 0;
+              previousHeight = dwellMetrics.scrollHeight;
+              pinToBottom();
+            } else {
+              stableRounds += 1;
+              if (stableRounds >= BOTTOM_DWELL_STABLE_ROUNDS) {
+                reachedBottom = true;
+                dwell.exitReason = 'STABLE';
+                break;
+              }
+            }
+            if (dwellRound + 1 >= MAX_DWELL_ROUNDS) dwell.exitReason = 'MAX_ROUNDS';
+          }
+          dwell.grewDuringDwell = Number(dwell.heightAtEnd) > Number(dwell.heightAtFirstBottom);
+          if (dwell.exitReason === 'MAX_ROUNDS') {
+            reachedBottom = false;
+          }
+          if (dwell.exitReason === 'BUDGET') {
+            reachedBottom = false;
+          }
+          if (dwell.exitReason) {
             break;
           }
-        } else {
-          bottomStreak = 0;
         }
         if (overBudget()) { budgetExhausted = true; break; }
       }
+      dwell.grewDuringDwell = Number(dwell.heightAtEnd) > Number(dwell.heightAtFirstBottom);
       if (reachedBottom) {
         scrollToTop();
         await nextTick(POLL_INTERVAL_MS);
         take();
-        recordPartial({ snapshots: snapshots.slice() });
+        recordPartial({ snapshots: snapshots.slice(), dwell });
       }
-      return { snapshots, budgetExhausted, reachedBottom, scrollSteps };
+      return result();
     }
 
     /**
@@ -1771,20 +1859,28 @@
       }
       let result = empty;
       if (overlay) {
-        const rowsReady = await waitFor(() => overlay.querySelectorAll('p').length >= 2, Math.min(overlayTimeoutMs, CONTACT_ROWS_TIMEOUT_MS));
+        let previousRows = 0;
+        let stableRows = 0;
+        const rowsReady = await waitFor(() => {
+          const rows = renderedContactRowCount(overlay);
+          if (rows > previousRows) stableRows = 0;
+          else if (rows > 0) stableRows += 1;
+          previousRows = rows;
+          return rows > 0 && stableRows >= 2;
+        }, CONTACT_ROWS_TIMEOUT_MS);
         throwIfStepTimedOut();
         result = parseContactOverlay(overlay, targetProfileUrl);
         recordPartial(result);
-        if (rowsReady && result.contact.rawLines.length === 0) {
-          await nextTick(500);
-          throwIfStepTimedOut();
-          result = parseContactOverlay(overlay, targetProfileUrl);
-          recordPartial(result);
-        }
+        const renderedRows = renderedContactRowCount(overlay);
+        if (!rowsReady) result.contactSkippedReason = renderedRows > 0
+          ? 'CONTACT_ROWS_TIMEOUT_WHILE_GROWING'
+          : 'CONTACT_ROWS_NEVER_RENDERED';
       }
       const closeResult = await closeContactOverlay(overlay, targetProfileUrl);
       if (closeResult?.blockedReason) return { ...empty, navigationBlock: closeResult };
-      result.contactSkippedReason = result.contact.rawLines.length ? null : 'CONTACT_ROWS_EMPTY';
+      if (result.contactSkippedReason === null || result.contactSkippedReason === undefined) {
+        result.contactSkippedReason = result.contact.rawLines.length ? null : 'CONTACT_ROWS_NEVER_RENDERED';
+      }
       return result;
     }
 
@@ -1820,23 +1916,23 @@
       setPhase('LAZY_LOAD');
       const lazyLoad = await scrollToLoadLazyContent(() => readSectionsSnapshot(document));
       throwIfStepTimedOut();
-      const { snapshots, budgetExhausted, reachedBottom, scrollSteps } = lazyLoad;
-      recordPartial({ snapshots: snapshots.slice(), budgetExhausted, reachedBottom, scrollSteps });
-      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted };
+      const { snapshots, budgetExhausted, reachedBottom, scrollSteps, dwell } = lazyLoad;
+      recordPartial({ snapshots: snapshots.slice(), budgetExhausted, reachedBottom, scrollSteps, dwell });
+      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted, dwell };
       const main = document.querySelector('main') ?? document.body;
       setPhase('EXPAND_ABOUT');
       const aboutExpansion = await expandSeeMoreIn(findSectionByHeading(main, ABOUT_HEADING_RE), 1);
       if (aboutExpansion?.blockedReason) return { navigationBlock: aboutExpansion, snapshots, budgetExhausted };
       throwIfStepTimedOut();
-      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted };
+      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted, dwell };
       setPhase('EXPAND_ACTIVITY');
       const activityExpansion = await expandActivitySeeMore();
       if (activityExpansion?.blockedReason) return { navigationBlock: activityExpansion, snapshots, budgetExhausted };
       throwIfStepTimedOut();
-      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted };
+      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted, dwell };
       setPhase('CONTACT');
       return {
-        ...(await readContactInfo(targetProfileUrl)), snapshots, budgetExhausted, reachedBottom, scrollSteps,
+        ...(await readContactInfo(targetProfileUrl)), snapshots, budgetExhausted, reachedBottom, scrollSteps, dwell,
       };
     }
 
@@ -2016,6 +2112,11 @@
           recovered: false,
         });
       }
+      const contentReady = await waitFor(() => Boolean(profileIdentityHeading(document)));
+      if (!contentReady) return blocked('READ_PROFILE', 'CONTENT_NOT_READY', {
+        ...(activeStepState?.data ?? {}),
+        profileUrl: targetProfileUrl,
+      });
       setPhase('FINAL_READ');
       const finalRead = readProfile(document, href());
       recordPartial(finalRead);
@@ -2035,6 +2136,13 @@
           scrollSteps: contact.scrollSteps ?? [],
           budgetExhausted: contact.budgetExhausted === true,
           reachedBottom: contact.reachedBottom === true,
+          dwell: contact.dwell ?? {
+            rounds: 0,
+            heightAtFirstBottom: null,
+            heightAtEnd: null,
+            grewDuringDwell: false,
+            exitReason: null,
+          },
           snapshotCount: sourceSnapshots.length,
           mergedFrom: mergedContributionCounts(sourceSnapshots),
           contactSkippedReason: contact.contactSkippedReason ?? null,

@@ -807,8 +807,8 @@ test('READ_PROFILE 懒加载滚动：内容不再增长就提前停止，不做�
   });
   const result = await api.createCollector(env).exec('READ_PROFILE', {});
 
-  assert.equal(scrollCalls, 4, '两次新增后连续两次没有增长就该停，不是滚到步数上限');
-  assert.equal(state.sleeps.filter((ms) => ms === 350).length, 4, '滚动步间停顿必须使用 scrollPace 的 350ms 下限');
+  assert.equal(scrollCalls, 3, '首次到底后进入驻留，稳定三轮后停止，不是继续多滚一整步');
+  assert.equal(state.sleeps.filter((ms) => ms === 350).length, 3, '滚动步间停顿必须使用 scrollPace 的 350ms 下限');
   assert.equal(result.data.experience.length, 3);
 });
 
@@ -958,6 +958,241 @@ test('虚拟滚动分批渲染时跨快照保留 About、Experience 与 Skills',
   assert.equal(result.data.collectionDiagnostics.reachedBottom, true);
 });
 
+test('到底后驻留等待新增 Experience，直到高度稳定才完成采集', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Dwell Growth | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Dwell Growth</h1></section>
+    <section id="about"><h2>About</h2><p>About content</p></section>
+    <section id="activity"><h2>Activity</h2><p>Activity content</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/dwell-growth/' });
+  const document = dom.window.document;
+  const workspace = document.getElementById('workspace');
+  let scrollTop = 0;
+  let scrollHeight = 2925;
+  let appended = false;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 900 },
+    scrollHeight: { configurable: true, get: () => scrollHeight },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const { env, state } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => { scrollTop = scrollHeight - workspace.clientHeight; },
+    sleep: (ms) => {
+      state.now += ms;
+      state.sleeps.push(ms);
+      if (!appended && ms === 800) {
+        appended = true;
+        scrollHeight = 3905;
+        const section = document.createElement('section');
+        section.id = 'experience';
+        section.innerHTML = '<h2>Experience</h2><ul>'
+          + Array.from({ length: 5 }, (_, index) => `<li><div><span>Role ${index + 1}</span><span>Company ${index + 1} · Full-time</span><span>202${index} - Present</span></div></li>`).join('')
+          + '</ul>';
+        workspace.append(section);
+      }
+      return Promise.resolve();
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const diagnostics = result.data.collectionDiagnostics;
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.experience.length, 5);
+  assert.equal(diagnostics.dwell.grewDuringDwell, true);
+  assert.equal(diagnostics.dwell.exitReason, 'STABLE');
+  assert.ok(diagnostics.dwell.rounds >= 2);
+  assert.equal(diagnostics.dwell.heightAtFirstBottom, 2925);
+  assert.equal(diagnostics.dwell.heightAtEnd, 3905);
+  assert.equal(diagnostics.reachedBottom, true);
+  assert.ok(diagnostics.scrollSteps.some((item) => item.phase === 'SCROLL'));
+  assert.ok(diagnostics.scrollSteps.some((item) => item.phase === 'DWELL'));
+});
+
+test('底部高度持续增长时在 MAX_DWELL_ROUNDS 退出且不伪报 reachedBottom', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Infinite Dwell | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Infinite Dwell</h1></section>
+  </main>`, { url: 'https://www.linkedin.com/in/infinite-dwell/' });
+  const workspace = dom.window.document.getElementById('workspace');
+  let scrollTop = 0;
+  let scrollHeight = 1200;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, get: () => scrollHeight },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const { env, state } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => { scrollTop = scrollHeight - workspace.clientHeight; },
+    sleep: (ms) => {
+      state.now += ms;
+      state.sleeps.push(ms);
+      if (ms === 800) scrollHeight += 100;
+      return Promise.resolve();
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const diagnostics = result.data.collectionDiagnostics;
+
+  assert.equal(diagnostics.dwell.rounds, 12);
+  assert.equal(diagnostics.dwell.exitReason, 'MAX_ROUNDS');
+  assert.equal(diagnostics.reachedBottom, false);
+});
+
+test('驻留期间预算耗尽时返回 budgetExhausted 且不伪报到底', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Dwell Budget | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Dwell Budget</h1></section>
+  </main>`, { url: 'https://www.linkedin.com/in/dwell-budget/' });
+  const workspace = dom.window.document.getElementById('workspace');
+  let scrollTop = 0;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1200 },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const { env, state } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => { scrollTop = 900; },
+    sleep: (ms) => {
+      state.now += ms;
+      state.sleeps.push(ms);
+      if (ms === 800) state.now += 30_000;
+      return Promise.resolve();
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const diagnostics = result.data.collectionDiagnostics;
+
+  assert.equal(result.data.budgetExhausted, true);
+  assert.equal(diagnostics.budgetExhausted, true);
+  assert.equal(diagnostics.reachedBottom, false);
+  assert.equal(diagnostics.dwell.exitReason, 'BUDGET');
+});
+
+test('Contact 行从 0 增长到 2 后才返回，不在浮层刚出现时提前解析', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Contact Growth | LinkedIn</title>${NAV}<main>
+    <section><h1>Contact Growth</h1><a id="contact-link" href="/in/contact-growth/overlay/contact-info/">Contact info</a></section>
+  </main>`, { url: 'https://www.linkedin.com/in/contact-growth/' });
+  const document = dom.window.document;
+  let dialog = null;
+  let rowPolls = 0;
+  const appendRow = (index) => {
+    const row = document.createElement('div');
+    row.innerHTML = `<p>Website</p><p><a href="https://example.invalid/site-${index}">site-${index}</a></p>`;
+    dialog.append(row);
+  };
+  document.getElementById('contact-link').addEventListener('click', (event) => {
+    event.preventDefault();
+    dialog = document.createElement('dialog');
+    dialog.open = true;
+    dialog.innerHTML = '<h2>Contact Info</h2><button aria-label="Dismiss">Dismiss</button>';
+    dialog.querySelector('button').addEventListener('click', () => dialog.remove());
+    document.body.append(dialog);
+  });
+  const { env, state } = fakeEnv(dom, {
+    random: () => 0,
+    sleep: (ms) => {
+      state.now += ms;
+      state.sleeps.push(ms);
+      if (dialog && ms === 120) {
+        rowPolls += 1;
+        if (rowPolls === 1) appendRow(1);
+        if (rowPolls === 2) appendRow(2);
+      }
+      return Promise.resolve();
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.contact.rawLines.length, 2);
+  assert.equal(result.data.website, 'https://example.invalid/site-1');
+  assert.equal(result.data.collectionDiagnostics.contactSkippedReason, null);
+});
+
+test('Contact 浮层始终没有完整行时报告 CONTACT_ROWS_NEVER_RENDERED', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Contact Empty | LinkedIn</title>${NAV}<main>
+    <section><h1>Contact Empty</h1><a id="contact-link" href="/in/contact-empty/overlay/contact-info/">Contact info</a></section>
+  </main>`, { url: 'https://www.linkedin.com/in/contact-empty/' });
+  const document = dom.window.document;
+  document.getElementById('contact-link').addEventListener('click', (event) => {
+    event.preventDefault();
+    const dialog = document.createElement('dialog');
+    dialog.open = true;
+    dialog.innerHTML = '<h2>Contact Info</h2><button aria-label="Dismiss">Dismiss</button>';
+    dialog.querySelector('button').addEventListener('click', () => dialog.remove());
+    document.body.append(dialog);
+  });
+  const { env, state } = fakeEnv(dom, {
+    random: () => 0,
+    sleep: (ms) => { state.now += ms === 120 ? 1000 : ms; state.sleeps.push(ms); return Promise.resolve(); }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.data.contact.rawLines.length, 0);
+  assert.equal(result.data.collectionDiagnostics.contactSkippedReason, 'CONTACT_ROWS_NEVER_RENDERED');
+});
+
+test('Contact 行持续增长至超时仍返回已解析行并报告增长中超时', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Contact Growing | LinkedIn</title>${NAV}<main>
+    <section><h1>Contact Growing</h1><a id="contact-link" href="/in/contact-growing/overlay/contact-info/">Contact info</a></section>
+  </main>`, { url: 'https://www.linkedin.com/in/contact-growing/' });
+  const document = dom.window.document;
+  let dialog = null;
+  let nextRow = 0;
+  document.getElementById('contact-link').addEventListener('click', (event) => {
+    event.preventDefault();
+    dialog = document.createElement('dialog');
+    dialog.open = true;
+    dialog.innerHTML = '<h2>Contact Info</h2><button aria-label="Dismiss">Dismiss</button>';
+    dialog.querySelector('button').addEventListener('click', () => dialog.remove());
+    document.body.append(dialog);
+  });
+  const { env, state } = fakeEnv(dom, {
+    random: () => 0,
+    sleep: (ms) => {
+      state.now += ms === 120 ? 1000 : ms;
+      state.sleeps.push(ms);
+      if (dialog && ms === 120) {
+        nextRow += 1;
+        const row = document.createElement('div');
+        row.innerHTML = `<p>Website</p><p><a href="https://example.invalid/growing-${nextRow}">growing-${nextRow}</a></p>`;
+        dialog.append(row);
+      }
+      return Promise.resolve();
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.ok(result.data.contact.rawLines.length >= 1);
+  assert.equal(result.data.collectionDiagnostics.contactSkippedReason, 'CONTACT_ROWS_TIMEOUT_WHILE_GROWING');
+});
+
+test('地址匹配但顶部姓名结构缺失时返回 CONTENT_NOT_READY', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Content Not Ready | LinkedIn</title>${NAV}<main>
+    <section><h2>Experience</h2><p>Sections are not the profile identity.</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/content-not-ready/' });
+  const { env } = fakeEnv(dom, { random: () => 0, navigationTimeoutMs: 240, stepTimeoutMs: 1000 });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'CONTENT_NOT_READY');
+  assert.notEqual(result.blockedReason, 'IDENTITY_MISMATCH');
+});
+
 test('mergeProfileSnapshots 对互斥快照按稳定业务键逐项取并集且不重复', async () => {
   const api = await loadCollectorApi();
   const dom = new JSDOM(`<!doctype html><title>Merge User | LinkedIn</title>${NAV}<main><h1>Merge User</h1></main>`, { url: 'https://www.linkedin.com/in/merge-user/' });
@@ -992,7 +1227,7 @@ test('mergeProfileSnapshots 的空文本不会覆盖已有非空文本', async (
   assert.equal(merged.location, 'Existing location');
 });
 
-test('懒加载只有真正到底连续两次才停止，signal 不增长不能提前结束', async () => {
+test('懒加载首次到底后进入驻留，signal 不增长不能提前结束', async () => {
   const api = await loadCollectorApi();
   const dom = new JSDOM(`<!doctype html><title>Bottom Guard | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
     <section><h1>Bottom Guard</h1></section><section id="experience"><h2>Experience</h2><ul><li><span>Role</span></li></ul></section>
@@ -1010,8 +1245,8 @@ test('懒加载只有真正到底连续两次才停止，signal 不增长不能�
   });
   const result = await api.createCollector(env).exec('READ_PROFILE', {});
 
-  assert.equal(scrollCalls, 4);
-  assert.deepEqual(structuredClone(result.data.collectionDiagnostics.scrollSteps).map((item) => item.atBottom), [false, false, true, true]);
+  assert.equal(scrollCalls, 3);
+  assert.deepEqual(structuredClone(result.data.collectionDiagnostics.scrollSteps).filter((item) => item.phase === 'SCROLL').map((item) => item.atBottom), [false, false, true]);
   assert.equal(result.data.collectionDiagnostics.reachedBottom, true);
 });
 
