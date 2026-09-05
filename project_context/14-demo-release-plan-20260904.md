@@ -915,12 +915,35 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
   于是**真实 RUNNING=0、401/403/404/500、迁移未应用、租户上下文失败，四种情况显示相同**。
   这正是本次「0 是故障还是空闲」判断不了的原因。
   处置：失败时显示 `—` 或错误态，不降级为 `0`。**这条独立于 Step 1/2，可先做。**
-- [ ] **Step 4：生产配置核验（只读）。** 确认 `PHASE_ONE_ENABLED=true`、
-  `WORKER_ROLES` 含 `processors`、`WORKER_FIND_CUSTOMERS=true`、
-  `WORKER_CANONICAL_API_BASE_URL` 已设，以及迁移
-  `20260903164800_agent_run_read_functions` 已应用。
-  可走 `.github/workflows/deploy-production.yml` 的 `diagnose_worker_runtime`
-  只读入口，**无需 SSH**。
+- [x] **Step 4：生产配置核验（只读）。** 2026-09-06 完成，走
+  `.github/workflows/deploy-production.yml` 的 `diagnose_worker_runtime` 入口
+  （run `33981320151`，deploy job 被跳过，无 SSH）。
+
+  **核验通过：** `phaseOneEnabled=true`、`roles.processors=true`、
+  worker 服务在跑且 `commandTargetsCanonicalWorker=true`、
+  数据库/Redis/BullMQ 前缀与 shared 配置一致、进程指向当前 release、
+  systemd 无异常重启。
+
+  **诊断脚本没有报告的两项**（不代表未配置，是脚本不输出）：
+  `WORKER_FIND_CUSTOMERS`、`WORKER_CANONICAL_API_BASE_URL`，
+  以及迁移 `20260903164800_agent_run_read_functions` 的应用状态。
+  需要时另行确认，**不要因为诊断里没有就判定为缺失**。
+
+  **两项看起来像故障、实际是设计如此——不要再去"修"：**
+
+  1. **`productVisionKeyConfigured=false` / `productVisionModelConfigured=false`。**
+     没有专用视觉模型是**允许的**：`packages/config/src/node-config.ts:516-522`
+     在没有任何专用视觉配置、且 `LLM_MODEL` 匹配 Luna 时，
+     自动复用 Luna 作为产品视觉的回退。生产 `llmModelIsLuna=true`，
+     所以视觉能力是通的——这也解释了 PDF 实测能解析出图片文字。
+  2. **`contentAssetRequireProvider` 两处不一致**（worker 报 `true`，
+     shared provider config 报 `false`）。**这不是配置漂移。**
+     `node-config.ts:512-515,680` 的推导是
+     `requireProvider = (serviceName==='worker' && production && phaseOne && 含 processors) || CONTENT_ASSET_REQUIRE_PROVIDER`。
+     只有 worker 真正生成内容资产，所以只有 worker 被强制要求真 provider
+     （拿不到就抛错，**不会退回离线占位内容**）；非 worker 侧算出 `false` 是必然的。
+     **这一点对 H9 很关键**：生产的内容资产不可能是 mock 产物——
+     `providers.ts:580-598,826-832` 的离线端口在 `requireProvider=true` 时直接抛错。
 
 **硬边界：**
 
