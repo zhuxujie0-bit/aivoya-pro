@@ -3,6 +3,7 @@
  *
  * blockedReason union:
  * LOGIN_REQUIRED | ANCHOR_NOT_FOUND | ANCHOR_NOT_UNIQUE |
+ * CLICK_NOT_ALLOWED | NAVIGATION_TARGET_REJECTED |
  * INPUT_NOT_EDITABLE | VALUE_NOT_REFLECTED | SUBMIT_NOT_CONFIRMED |
  * NAVIGATION_TIMEOUT | RATE_LIMITED | SECURITY_CHECK |
  * UNEXPECTED_NAVIGATION |
@@ -47,6 +48,8 @@
     'LOGIN_REQUIRED',
     'ANCHOR_NOT_FOUND',
     'ANCHOR_NOT_UNIQUE',
+    'CLICK_NOT_ALLOWED',
+    'NAVIGATION_TARGET_REJECTED',
     'INPUT_NOT_EDITABLE',
     'VALUE_NOT_REFLECTED',
     'SUBMIT_NOT_CONFIRMED',
@@ -139,6 +142,15 @@
         && target.origin === 'https://www.linkedin.com'
         && isPeopleResultsUrl(target.href);
     } catch { return false; }
+  }
+
+  function showResultsNavigationException(node, panel, beforeHref) {
+    const anchor = navigationAnchor(node);
+    const document = node?.ownerDocument ?? panel?.ownerDocument;
+    return Boolean(anchor)
+      && panel?.contains?.(anchor)
+      && SHOW_RESULTS_RE.test(accessibleName(anchor, document))
+      && sameOriginPeopleResultsHref(anchor.getAttribute('href'), beforeHref);
   }
 
   function isFilterBarControl(node) {
@@ -510,11 +522,11 @@
       const beforeHref = href();
       const beforePath = urlPath(beforeHref);
       if (!node || !isAllowed(node, beforeHref, beforePath)) {
-        return { blockedReason: 'ANCHOR_NOT_FOUND', data: {} };
+        return { blockedReason: 'CLICK_NOT_ALLOWED', data: {} };
       }
       const anchor = navigationAnchor(node);
       if (anchor && (!expectNavigation || !sameOriginSearchResultsHref(anchor.getAttribute('href'), beforeHref))) {
-        return { blockedReason: 'ANCHOR_NOT_FOUND', data: {} };
+        return { blockedReason: 'NAVIGATION_TARGET_REJECTED', data: {} };
       }
       node.click();
       if (expectNavigation) return { ok: true };
@@ -880,14 +892,6 @@
       });
     }
 
-    function showResultsNavigationException(node, panel, beforeHref) {
-      const anchor = navigationAnchor(node);
-      return Boolean(anchor)
-        && panel.contains(anchor)
-        && SHOW_RESULTS_RE.test(accessibleName(anchor, document))
-        && sameOriginPeopleResultsHref(anchor.getAttribute('href'), beforeHref);
-    }
-
     function addedFilterParams(beforeHref, afterHref) {
       try {
         const before = new URL(beforeHref);
@@ -918,10 +922,12 @@
       const beforeUrl = href();
       const beforeResults = resultSnapshot();
       await pace();
-      const clickResult = await clickGuarded(buttons[0], (node, beforeHref) => (
-        (!node.hasAttribute('href') && !navigationAnchor(node))
-        || showResultsNavigationException(node, panel, beforeHref)
-      ), { expectNavigation: true });
+      const clickResult = await clickGuarded(buttons[0], (node, beforeHref) => {
+        const anchor = navigationAnchor(node);
+        return (!node.hasAttribute('href') && !anchor)
+          || showResultsNavigationException(node, panel, beforeHref)
+          || (anchor && !sameOriginSearchResultsHref(anchor.getAttribute('href'), beforeHref));
+      }, { expectNavigation: true });
       if (clickResult?.blockedReason) return guardFailure(step, clickResult);
       const changed = await waitFor(() => href() !== beforeUrl || resultSnapshot() !== beforeResults, navigationTimeoutMs);
       const afterStop = safetyStop(step);
@@ -969,7 +975,8 @@
     createSearchOperator: createExecutor,
     authGate,
     detectPageType,
-    suggestionsFrom
+    suggestionsFrom,
+    showResultsNavigationException
   });
   root.AivoyaSearch = api;
   root.AivoyaSearchOperator = api;

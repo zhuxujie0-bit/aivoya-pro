@@ -728,7 +728,7 @@ test('SEARCH_SELECT_LOCATION：option 的锚点祖先会被守卫拦截且不导
   const result = await executor.exec('SEARCH_SELECT_LOCATION', { location: 'Chicago Metropolitan Area' });
 
   assert.equal(result.ok, false);
-  assert.equal(result.blockedReason, 'ANCHOR_NOT_FOUND');
+  assert.equal(result.blockedReason, 'CLICK_NOT_ALLOWED');
   assert.equal(state.href, 'https://www.linkedin.com/search/results/people/?keywords=buyer');
   assert.equal(dom.window.document.querySelector('#option-chicago-metropolitan-area')?.getAttribute('aria-selected'), 'false');
 });
@@ -1296,6 +1296,8 @@ function applyAnchorDom({ href = '/search/results/people/?keywords=buyer', text 
 test('第 11 步守卫例外：面板内、Show results、同源 people 搜索 href 三条件满足才放行', async () => {
   const api = await loadSearchApi();
   const { dom, anchor } = applyAnchorDom({ onClick: (page) => page.window.history.pushState({}, '', '?keywords=buyer&industry=automotive') });
+  const panel = dom.window.document.getElementById('SearchResults_AllFilters');
+  assert.equal(api.showResultsNavigationException(anchor, panel, dom.window.location.href), true);
   const result = await api.createExecutor(fakeEnv(dom, { location: dom.window.location }).env)
     .exec('SEARCH_APPLY_FILTERS', { expect: {} });
 
@@ -1303,21 +1305,68 @@ test('第 11 步守卫例外：面板内、Show results、同源 people 搜索 h
   assert.equal(anchor.getAttribute('href'), '/search/results/people/?keywords=buyer');
 });
 
-test('第 11 步守卫例外三条缺一不可：面板外、文案不符、资料页 href 均拒绝', async () => {
+test('第 11 步上游候选筛选：面板外与文案不符返回 ALL_FILTERS_NOT_FOUND', async () => {
   const api = await loadSearchApi();
   const cases = [
-    applyAnchorDom({ outside: true }),
-    applyAnchorDom({ text: 'Apply filters' }),
-    applyAnchorDom({ href: '/in/anna-becker/' }),
+    { ...applyAnchorDom({ outside: true }), reason: 'ALL_FILTERS_NOT_FOUND' },
+    { ...applyAnchorDom({ text: 'Apply filters' }), reason: 'ALL_FILTERS_NOT_FOUND' },
   ];
-  for (const { dom, anchor } of cases) {
+  for (const { dom, anchor, reason } of cases) {
     let clicked = false;
     anchor.addEventListener('click', () => { clicked = true; });
     const result = await api.createExecutor(fakeEnv(dom, { location: dom.window.location }).env)
       .exec('SEARCH_APPLY_FILTERS', { expect: {} });
-    assert.equal(result.ok, false);
+    assert.equal(result.blockedReason, reason);
     assert.equal(clicked, false);
   }
+});
+
+test('第 11 步上游导航闸：资料页 href 返回 NAVIGATION_TARGET_REJECTED', async () => {
+  const api = await loadSearchApi();
+  const { dom, anchor } = applyAnchorDom({ href: '/in/profile-target/' });
+  let clicked = false;
+  anchor.addEventListener('click', () => { clicked = true; });
+  const result = await api.createExecutor(fakeEnv(dom, { location: dom.window.location }).env)
+    .exec('SEARCH_APPLY_FILTERS', { expect: {} });
+
+  assert.equal(result.blockedReason, 'NAVIGATION_TARGET_REJECTED');
+  assert.equal(clicked, false);
+});
+
+test('第 11 步谓词：面板外条件为 false', async () => {
+  const api = await loadSearchApi();
+  const { dom, anchor } = applyAnchorDom({ outside: true });
+  const panel = dom.window.document.getElementById('SearchResults_AllFilters');
+
+  assert.equal(api.showResultsNavigationException(anchor, panel, dom.window.location.href), false);
+});
+
+test('第 11 步谓词：Show results 文案条件为 false', async () => {
+  const api = await loadSearchApi();
+  const { dom, anchor } = applyAnchorDom({ text: 'Apply filters' });
+  const panel = dom.window.document.getElementById('SearchResults_AllFilters');
+
+  assert.equal(api.showResultsNavigationException(anchor, panel, dom.window.location.href), false);
+});
+
+test('第 11 步谓词：people 搜索 href 条件为 false', async () => {
+  const api = await loadSearchApi();
+  const { dom, anchor } = applyAnchorDom({ href: '/search/results/companies/?keywords=buyer' });
+  const panel = dom.window.document.getElementById('SearchResults_AllFilters');
+
+  assert.equal(api.showResultsNavigationException(anchor, panel, dom.window.location.href), false);
+});
+
+test('第 11 步 href 守卫：同源 companies 搜索页不放行，返回 CLICK_NOT_ALLOWED', async () => {
+  const api = await loadSearchApi();
+  const { dom, anchor } = applyAnchorDom({ href: '/search/results/companies/?keywords=buyer' });
+  let clicked = false;
+  anchor.addEventListener('click', () => { clicked = true; });
+  const result = await api.createExecutor(fakeEnv(dom, { location: dom.window.location }).env)
+    .exec('SEARCH_APPLY_FILTERS', { expect: {} });
+
+  assert.equal(result.blockedReason, 'CLICK_NOT_ALLOWED');
+  assert.equal(clicked, false);
 });
 
 test('第 11 步点击后验证：URL 未变、无新增筛选参数分别阻断，新增筛选参数才通过', async () => {
