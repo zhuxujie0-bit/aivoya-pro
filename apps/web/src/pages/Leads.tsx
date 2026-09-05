@@ -20,7 +20,7 @@ import {
   ALL_SOURCES, ALL_STAGES, SCORE_BANDS,
   type Lead, type LeadStageEx, type ScoreBand,
 } from '@/components/pages/leads/leads-data'
-import { LeadsTable, type SortKey, type SortState } from '@/components/pages/leads/LeadsTable'
+import { LeadsTable, type LeadClaimState, type SortKey, type SortState } from '@/components/pages/leads/LeadsTable'
 import { BatchBar } from '@/components/pages/leads/BatchBar'
 import { MultiSelect } from '@/components/pages/leads/MultiSelect'
 import { ImportCsvDialog } from '@/components/pages/leads/ImportCsvDialog'
@@ -910,46 +910,38 @@ export default function Leads() {
             />
           ) : (
             <>
-              {tab === 'square' ? (
-                <div className="grid gap-4 p-1 md:grid-cols-2 xl:grid-cols-3">
-                  {leads.map((lead) => {
-                    const raw = rawLeadsRef.current.get(lead.id) as { claimState?: string; myRelations?: Array<{ relationType?: string }>; sourceCategory?: string; updatedAt?: string } | undefined
-                    const claimState = raw?.claimState ?? 'AVAILABLE'
-                    return (
-                      <article key={lead.id} className="rounded-xl border border-sand-200 bg-white p-4 shadow-card transition-shadow hover:shadow-raised">
-                        <button type="button" className="w-full cursor-pointer text-left" onClick={() => openDrawer(lead)}>
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="min-w-0">
-                              <h3 className="truncate text-body font-semibold text-sand-900">{lead.company}</h3>
-                              <p className="mt-1 text-caption text-sand-500">{lead.country} · {lead.role}</p>
-                            </div>
-                            <span className="rounded-full bg-pine-50 px-2 py-1 font-mono text-caption font-semibold text-pine-700">{lead.scores.priority}</span>
-                          </div>
-                          <p className="mt-3 line-clamp-2 text-body-sm text-sand-700">{lead.aiInsight}</p>
-                          <div className="mt-3 flex flex-wrap gap-1.5 text-caption text-sand-500">
-                            <span className="rounded-full bg-sand-100 px-2 py-0.5">{raw?.sourceCategory ?? lead.source}</span>
-                            {raw?.updatedAt && <span className="rounded-full bg-sand-100 px-2 py-0.5">发现于 {raw.updatedAt.slice(0, 10)}</span>}
-                            <span className="rounded-full bg-sand-100 px-2 py-0.5">{lead.email ? '1 个邮箱' : '暂无邮箱'}</span>
-                            <span className="rounded-full bg-sand-100 px-2 py-0.5">{lead.verification.includes('pass') ? '已核验' : '待核验'}</span>
-                          </div>
-                        </button>
-                        <div className="mt-4 flex items-center gap-2 border-t border-sand-200 pt-3">
-                          <Button
-                            size="sm"
-                            disabled={claimState !== 'AVAILABLE' || claiming.has(lead.id)}
-                            onClick={() => void claimLead(lead)}
-                            className="bg-pine-800 text-white hover:bg-pine-700 disabled:bg-sand-200 disabled:text-sand-500"
-                          >
-                            {claiming.has(lead.id) ? <Loader2 size={13} className="animate-spin" /> : null}
-                            {claimState === 'ALREADY_IN_MY_LEADS' ? '已在我的线索' : claimState === 'CLAIMED_BY_OTHER' ? '已被认领' : claiming.has(lead.id) ? '认领中…' : '认领'}
-                          </Button>
-                          <Button size="sm" variant="ghost" onClick={() => openDrawer(lead)}>查看</Button>
-                        </div>
-                      </article>
-                    )
-                  })}
-                </div>
-              ) : <LeadsTable
+              {tab === 'square' ? <LeadsTable
+                showPoolDetails
+                poolDetailsForLead={(lead) => {
+                  const raw = rawLeadsRef.current.get(lead.id) as { sourceCategory?: string; updatedAt?: string } | undefined
+                  return { sourceCategory: raw?.sourceCategory, updatedAt: raw?.updatedAt }
+                }}
+                showClaim
+                claiming={claiming}
+                claimStateForLead={(lead): LeadClaimState => {
+                  const raw = rawLeadsRef.current.get(lead.id) as { claimState?: LeadClaimState } | undefined
+                  return raw?.claimState ?? 'AVAILABLE'
+                }}
+                onClaim={(lead) => void claimLead(lead)}
+                leads={leads}
+                selected={selected}
+                onToggleSelect={(id) => setSelected((s) => toggleInSet(s, id))}
+                onToggleSelectAll={toggleSelectAll}
+                expandedId={expandedId}
+                onToggleExpand={(id) => setExpandedId((prev) => (prev === id ? null : id))}
+                onOpenDrawer={openDrawer}
+                verifying={verifying}
+                sort={sort}
+                onSort={onSort}
+                onSendContent={(lead) => navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })}
+                onReverify={(lead) => runVerification(new Set([lead.id]))}
+                onManualReview={(lead) =>
+                  toast.info('已提交人工复核', { description: `${lead.company} · 守衡 Agent 将在 2 小时内处理` })
+                }
+                onRowAction={onRowAction}
+                showOwner={canAssign}
+                onAssign={canAssign ? (lead) => setAssignTarget([lead]) : undefined}
+              /> : <LeadsTable
                 leads={leads}
                 selected={selected}
                 onToggleSelect={(id) => setSelected((s) => toggleInSet(s, id))}

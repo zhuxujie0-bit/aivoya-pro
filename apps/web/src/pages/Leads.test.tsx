@@ -125,6 +125,70 @@ describe("Leads", () => {
     expect(screen.getByText(/暂无邮箱/)).toBeTruthy()
   })
 
+  it("keeps square source metadata and the AI insight in the expandable row", async () => {
+    const target = persistedManualLead({
+      sourceCategory: "海外展会",
+      updatedAt: "2026-09-03T12:34:56.000Z",
+      evidence: [{ providerId: "manual", claim: "Evidence-backed buyer signal", capturedAt: "2026-08-04T10:01:00.000Z" }],
+    })
+    vi.stubGlobal("fetch", async () => json(pageResponse([target])))
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    expect(await screen.findByText("海外展会")).toBeTruthy()
+    expect(screen.getByText("发现于 2026-09-03")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "展开验证详情" }))
+    expect(screen.getByText("建议先复核联系人，再基于证据切入：Evidence-backed buyer signal")).toBeTruthy()
+  })
+
+  it("preserves the square empty-state copy after switching from cards to the list", async () => {
+    vi.stubGlobal("fetch", async () => json(pageResponse([])))
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    expect(await screen.findByText("广场还没有线索")).toBeTruthy()
+    expect(screen.getByText("运行一次客户搜索，搜索结果会自动出现在这里。")).toBeTruthy()
+  })
+
+  it("preserves available and disabled claim states in square list rows", async () => {
+    const leads = [
+      persistedManualLead({ id: "claim-available", company: { name: "Available Buyer", country: "Germany" }, claimState: "AVAILABLE" }),
+      persistedManualLead({ id: "claim-mine", company: { name: "Mine Buyer", country: "Germany" }, claimState: "ALREADY_IN_MY_LEADS" }),
+      persistedManualLead({ id: "claim-other", company: { name: "Other Buyer", country: "Germany" }, claimState: "CLAIMED_BY_OTHER" }),
+    ]
+    vi.stubGlobal("fetch", async () => json(pageResponse(leads)))
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    expect(await screen.findByRole("button", { name: "认领" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "已在我的线索" })).toHaveProperty("disabled", true)
+    expect(screen.getByRole("button", { name: "已被认领" })).toHaveProperty("disabled", true)
+  })
+
+  it("shows the disabled claiming state while a square claim is pending", async () => {
+    let resolveClaim: ((response: Response) => void) | undefined
+    const claimResponse = new Promise<Response>((resolve) => { resolveClaim = resolve })
+    const target = persistedManualLead({
+      id: "claim-pending",
+      company: { name: "Pending Buyer", country: "Germany" },
+      claimState: "AVAILABLE",
+    })
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      if (path.endsWith("/api/v1/leads/claim-pending/claim") && init?.method === "POST") return claimResponse
+      if (path.startsWith("/api/v1/leads/page?")) return json(pageResponse([target]))
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    fireEvent.click(await screen.findByRole("button", { name: "认领" }))
+    expect(await screen.findByRole("button", { name: "认领中…" })).toHaveProperty("disabled", true)
+
+    resolveClaim?.(json({ ok: true, lead: target }))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("认领成功", { description: "Pending Buyer 已加入「我的线索」" }))
+  })
+
   it("reports feedback when mount loading fails", async () => {
     vi.stubGlobal("fetch", async () => json({
       ok: false,

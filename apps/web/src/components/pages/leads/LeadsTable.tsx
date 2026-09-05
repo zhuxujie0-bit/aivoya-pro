@@ -1,10 +1,11 @@
 import { Fragment } from 'react'
 import {
-  ArrowUpDown, ChevronRight, Info, Mail, MailCheck, MoreHorizontal, Phone, Ship, UserRound, UserRoundPlus,
+  ArrowUpDown, ChevronRight, Info, Loader2, Mail, MailCheck, MoreHorizontal, Phone, Ship, UserRound, UserRoundPlus,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { ScoreTrio, VerificationBadge } from '@/components/shared'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Button } from '@/components/ui/button'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
@@ -64,7 +65,16 @@ interface LeadsTableProps {
   /** 管理员：显示「归属」列并在行内提供分配入口。 */
   showOwner?: boolean
   onAssign?: (lead: Lead) => void
+  /** 线索广场：显示来源/发现时间/邮箱摘要及认领入口。 */
+  showPoolDetails?: boolean
+  poolDetailsForLead?: (lead: Lead) => { sourceCategory?: string; updatedAt?: string }
+  showClaim?: boolean
+  claiming?: ReadonlySet<string>
+  claimStateForLead?: (lead: Lead) => LeadClaimState
+  onClaim?: (lead: Lead) => void
 }
+
+export type LeadClaimState = 'AVAILABLE' | 'ALREADY_IN_MY_LEADS' | 'CLAIMED_BY_OTHER'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -74,9 +84,12 @@ export function LeadsTable({
   verifying, sort, onSort,
   onSendContent, onReverify, onManualReview, onRowAction,
   showOwner = false, onAssign,
+  showPoolDetails = false, poolDetailsForLead,
+  showClaim = false, claiming, claimStateForLead, onClaim,
 }: LeadsTableProps) {
   const allSelected = leads.length > 0 && leads.every((l) => selected.has(l.id))
   const someSelected = leads.some((l) => selected.has(l.id))
+  const columnCount = 9 + (showOwner ? 1 : 0) + (showPoolDetails ? 1 : 0)
 
   return (
     <TooltipProvider delayDuration={200}>
@@ -106,6 +119,7 @@ export function LeadsTable({
                 </button>
               </th>
               <th className="bg-sand-100 px-3 py-2.5">国家</th>
+              {showPoolDetails && <th className="bg-sand-100 px-3 py-2.5">线索信息</th>}
               <th className="bg-sand-100 px-3 py-2.5">三级验证</th>
               <th className="bg-sand-100 px-3 py-2.5">
                 <span className="inline-flex items-center gap-1">
@@ -201,7 +215,18 @@ export function LeadsTable({
                           </span>
                           <span className="text-caption text-sand-700">{lead.country}</span>
                         </span>
+                        {showPoolDetails && <span className="mt-1 block truncate text-caption text-sand-500">{lead.role}</span>}
                       </td>
+                      {showPoolDetails && (() => {
+                        const details = poolDetailsForLead?.(lead)
+                        return (
+                          <td className="max-w-[190px] px-3 py-2">
+                            <span className="block truncate text-caption text-sand-700">{details?.sourceCategory ?? lead.source}</span>
+                            {details?.updatedAt && <span className="block truncate text-caption text-sand-500">发现于 {details.updatedAt.slice(0, 10)}</span>}
+                            <span className="block truncate text-caption text-sand-500">{lead.email ? '1 个邮箱' : '暂无邮箱'}</span>
+                          </td>
+                        )
+                      })()}
                       <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
                         {isVerifying ? (
                           <VerifyingTrio />
@@ -241,8 +266,25 @@ export function LeadsTable({
                         <span className="block truncate text-caption text-sand-500">{lead.lastActivity}</span>
                       </td>
                       <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center justify-end gap-0.5 opacity-0 transition-opacity duration-fast group-hover:opacity-100">
-                          {onAssign && (
+                        <div className="flex items-center justify-end gap-0.5">
+                          {showClaim && onClaim && (() => {
+                            const claimState = claimStateForLead?.(lead) ?? 'AVAILABLE'
+                            const isClaiming = claiming?.has(lead.id) ?? false
+                            return (
+                              <Button
+                                type="button"
+                                size="sm"
+                                disabled={claimState !== 'AVAILABLE' || isClaiming}
+                                onClick={() => onClaim(lead)}
+                                className="h-7 px-2 text-caption bg-pine-800 text-white hover:bg-pine-700 disabled:bg-sand-200 disabled:text-sand-500"
+                              >
+                                {isClaiming ? <Loader2 size={13} className="animate-spin" /> : null}
+                                {claimState === 'ALREADY_IN_MY_LEADS' ? '已在我的线索' : claimState === 'CLAIMED_BY_OTHER' ? '已被认领' : isClaiming ? '认领中…' : '认领'}
+                              </Button>
+                            )
+                          })()}
+                          <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-fast group-hover:opacity-100">
+                            {onAssign && (
                             <Tooltip>
                               <TooltipTrigger asChild>
                                 <button
@@ -256,8 +298,8 @@ export function LeadsTable({
                               </TooltipTrigger>
                               <TooltipContent side="top" className="bg-pine-950 text-caption text-white">分配销售</TooltipContent>
                             </Tooltip>
-                          )}
-                          <Tooltip>
+                            )}
+                            <Tooltip>
                             <TooltipTrigger asChild>
                               <button
                                 type="button"
@@ -269,8 +311,8 @@ export function LeadsTable({
                               </button>
                             </TooltipTrigger>
                             <TooltipContent side="top" className="bg-pine-950 text-caption text-white">发内容</TooltipContent>
-                          </Tooltip>
-                          <Tooltip>
+                            </Tooltip>
+                            <Tooltip>
                             <TooltipTrigger asChild>
                               <button
                                 type="button"
@@ -282,8 +324,8 @@ export function LeadsTable({
                               </button>
                             </TooltipTrigger>
                             <TooltipContent side="top" className="bg-pine-950 text-caption text-white">客户 360</TooltipContent>
-                          </Tooltip>
-                          <DropdownMenu>
+                            </Tooltip>
+                            <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <button
                                 type="button"
@@ -311,14 +353,15 @@ export function LeadsTable({
                                 移出我的线索
                               </DropdownMenuItem>
                             </DropdownMenuContent>
-                          </DropdownMenu>
+                            </DropdownMenu>
+                          </div>
                         </div>
                       </td>
                     </motion.tr>
                     <AnimatePresence>
                       {isExpanded && (
                         <tr key={`${lead.id}-expand`}>
-                          <td colSpan={showOwner ? 10 : 9} className="border-b border-sand-200 bg-sand-50 p-0">
+                          <td colSpan={columnCount} className="border-b border-sand-200 bg-sand-50 p-0">
                             <motion.div
                               initial={{ height: 0, opacity: 0 }}
                               animate={{ height: 'auto', opacity: 1 }}
@@ -326,6 +369,11 @@ export function LeadsTable({
                               transition={{ duration: 0.3, ease: EASE }}
                               className="overflow-hidden"
                             >
+                              {showPoolDetails && (
+                                <div className="border-b border-sand-200 px-4 py-3">
+                                  <p className="line-clamp-2 text-body-sm text-sand-700">{lead.aiInsight}</p>
+                                </div>
+                              )}
                               <VerificationDetailPanel
                                 lead={lead}
                                 onReverify={onReverify}
