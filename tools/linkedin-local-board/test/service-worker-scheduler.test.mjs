@@ -6,17 +6,13 @@ import vm from 'node:vm';
 const SOURCE_URL = new URL('../edge-extension/service-worker.js', import.meta.url);
 
 /** 内存版 chrome.storage.local；storage.session 单独存，用来证明任务状态没写进去。 */
-function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows = [], lastFocusedWindow = { left: 100, top: 50, width: 1400, height: 900 } } = {}) {
+function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows = [], lastFocusedWindow = { left: 100, top: 50, width: 1400, height: 900 }, initialLocal = {}, initialSession = {}, alarmsEnabled = false } = {}) {
   const local = new Map();
   const session = new Map();
   const sent = [];
   const portRequests = [];
   const portEvents = [];
   const injections = [];
-  const area = (map) => ({
-    get: async (key) => (map.has(key) ? { [key]: structuredClone(map.get(key)) } : {}),
-    set: async (entries) => { for (const [key, value] of Object.entries(entries)) map.set(key, structuredClone(value)); },
-  });
   const listeners = [];
   const connectListeners = [];
   const storageChangeListeners = [];
@@ -27,8 +23,17 @@ function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows =
   const lastFocusedCalls = [];
   const windowCreateCalls = [];
   const windowUpdateCalls = [];
+  const alarmCalls = { create: [], clear: [] };
+  const alarmListeners = [];
   let nextWindowId = 100;
   for (const win of windows) windowsMap.set(win.id, structuredClone(win));
+  for (const [key, value] of Object.entries(initialLocal)) local.set(key, structuredClone(value));
+  for (const [key, value] of Object.entries(initialSession)) session.set(key, structuredClone(value));
+  const area = (map) => ({
+    get: async (key) => (map.has(key) ? { [key]: structuredClone(map.get(key)) } : {}),
+    set: async (entries) => { for (const [key, value] of Object.entries(entries)) map.set(key, structuredClone(value)); },
+    remove: async (key) => { for (const item of (Array.isArray(key) ? key : [key])) map.delete(item); },
+  });
   const chrome = {
     runtime: {
       onMessage: { addListener: (fn) => listeners.push(fn) },
@@ -110,6 +115,13 @@ function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows =
     },
     scripting: { executeScript: async ({ files }) => { injections.push(files); } },
     action: { onClicked: { addListener: (fn) => actionListeners.push(fn) } },
+    ...(alarmsEnabled ? {
+      alarms: {
+        create: async (name, info) => { alarmCalls.create.push({ name, info: structuredClone(info) }); },
+        clear: async (name) => { alarmCalls.clear.push(name); return true; },
+        onAlarm: { addListener: (fn) => alarmListeners.push(fn) },
+      },
+    } : {}),
     windows: {
       get: async (id) => {
         windowGetCalls.push(id);
@@ -144,7 +156,7 @@ function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows =
       onBoundsChanged: { addListener: (fn) => windowListeners.onBoundsChanged.push(fn) },
     },
   };
-  return { chrome, local, session, sent, portRequests, portEvents, listeners, connectListeners, injections, storageChangeListeners, actionListeners, windowListeners, windowsMap, windowGetCalls, lastFocusedCalls, windowCreateCalls, windowUpdateCalls };
+  return { chrome, local, session, sent, portRequests, portEvents, listeners, connectListeners, injections, storageChangeListeners, actionListeners, windowListeners, windowsMap, windowGetCalls, lastFocusedCalls, windowCreateCalls, windowUpdateCalls, alarmCalls, alarmListeners };
 }
 
 async function loadScheduler(stub) {
@@ -156,6 +168,136 @@ async function loadScheduler(stub) {
 }
 
 const ok = (data, extra = {}) => ({ ok: true, status: 'OK', blockedReason: null, data, ...extra });
+
+test('sanitizeRecord 对顶部和经历 present 保留 true/false/null 三态，并保留已存在的徽标语义', async () => {
+  const scheduler = await loadScheduler(createChromeStub());
+  const make = (presentConfirmed, experience) => scheduler.sanitizeRecord({
+    profileUrl: 'https://www.linkedin.com/in/tri-state/',
+    presentConfirmed,
+    verifiedBadge: true,
+    openToWorkVisible: true,
+    experience,
+  });
+
+  assert.equal(make(true, [{ title: 'Current', present: true }]).presentConfirmed, true);
+  assert.equal(make(false, [{ title: 'Ended', present: false }]).presentConfirmed, false);
+  assert.equal(make(undefined, [{ title: 'Unknown' }]).presentConfirmed, null);
+  assert.equal(make(0, []).presentConfirmed, null);
+  assert.equal(make('', []).presentConfirmed, null);
+  assert.deepEqual(make(true, [
+    { title: 'Current', present: true },
+    { title: 'Ended', present: false },
+    { title: 'Unknown' },
+  ]).experience.map((item) => item.present), [true, false, null]);
+  assert.equal(make(undefined, []).verifiedBadge, true);
+  assert.equal(make(undefined, []).openToWorkVisible, true);
+  assert.equal(scheduler.sanitizeRecord({ profileUrl: 'https://www.linkedin.com/in/tri-state/', verifiedBadge: false }).verifiedBadge, null);
+  assert.equal(scheduler.sanitizeRecord({ profileUrl: 'https://www.linkedin.com/in/tri-state/', openToWorkVisible: false }).openToWorkVisible, null);
+  assert.equal(scheduler.sanitizeRecord({ profileUrl: 'https://www.linkedin.com/in/tri-state/', connections: { lowerBound: 1 } }).connections.isCapped, null);
+  assert.equal(scheduler.sanitizeRecord({ profileUrl: 'https://www.linkedin.com/in/tri-state/', sections: [{ heading: 'Other' }] }).sections[0].truncated, null);
+  assert.equal(scheduler.sanitizeRecord({ profileUrl: 'https://www.linkedin.com/in/tri-state/' }).verifiedBadge, null);
+  assert.equal(scheduler.sanitizeRecord({ profileUrl: 'https://www.linkedin.com/in/tri-state/' }).openToWorkVisible, null);
+});
+
+test('saveRecord 按来源合并：空联系方式和空经历不覆盖已有值，非空经历替换，observedAt 更新', async () => {
+  const stub = createChromeStub();
+  const scheduler = await loadScheduler(stub);
+  const profileUrl = 'https://www.linkedin.com/in/merge-target/';
+  const old = await scheduler.saveRecord({
+    profileUrl,
+    observedAt: '2026-09-05T12:00:00.000Z',
+    fullName: 'Merge Target',
+    contact: { emails: [{ value: 'old@example.test', source: 'TEXT' }] },
+    experience: Array.from({ length: 5 }, (_, index) => ({ title: `Old ${index}`, present: false })),
+    presentConfirmed: true,
+  });
+  assert.equal((await scheduler.readRecords()).length, 1);
+  assert.equal((await scheduler.readQuota()).used, 1);
+  const next = await scheduler.saveRecord({ profileUrl, observedAt: '2026-09-05T12:01:00.000Z', contact: {}, experience: [] });
+  assert.equal(next.contact.emails[0].value, 'old@example.test');
+  assert.equal(next.experience.length, 5);
+  assert.notEqual(next.observedAt, old.observedAt);
+  assert.equal(next.fieldProvenance['contact.emails'].source, 'inherited');
+  assert.equal(next.fieldProvenance['contact.emails'].observedAt, old.observedAt);
+
+  const replaced = await scheduler.saveRecord({
+    profileUrl,
+    observedAt: '2026-09-05T12:02:00.000Z',
+    experience: [{ title: 'New 1' }, { title: 'New 2' }, { title: 'New 3' }],
+  });
+  assert.deepEqual(replaced.experience.map((item) => item.title), ['New 1', 'New 2', 'New 3']);
+  assert.equal(replaced.fieldProvenance.experience.source, 'current');
+});
+
+test('saveRecord 的三态 present 区分未观察与明确结束', async () => {
+  const stub = createChromeStub();
+  const scheduler = await loadScheduler(stub);
+  const profileUrl = 'https://www.linkedin.com/in/present-merge/';
+  await scheduler.saveRecord({ profileUrl, experience: [{ title: 'Role', present: true }] });
+  const unknown = await scheduler.saveRecord({ profileUrl, experience: [{ title: 'Role' }] });
+  assert.equal(unknown.experience[0].present, true);
+  const ended = await scheduler.saveRecord({ profileUrl, experience: [{ title: 'Role', present: false }] });
+  assert.equal(ended.experience[0].present, false);
+});
+
+test('步骤超时状态可在服务工作者重启后过期回收，并清理持久化状态', async () => {
+  const stub = createChromeStub({
+    alarmsEnabled: true,
+    initialLocal: { aivoyaTask: { status: 'RUNNING', currentStep: 'READ_PROFILE' } },
+    initialSession: { aivoyaStepTimeout: { stepId: 'READ_PROFILE-restore-expired', step: 'READ_PROFILE', tabId: 7, deadlineAt: Date.now() - 1, alarmName: 'aivoya-step-timeout-restore-expired' } },
+  });
+  const scheduler = await loadScheduler(stub);
+  const result = await scheduler.recoverPendingStepTimeout();
+  assert.equal(result.expired, true);
+  assert.equal(stub.session.has('aivoyaStepTimeout'), false);
+  assert.equal((await scheduler.readTask()).status, 'BLOCKED');
+});
+
+test('步骤超时状态重启后未过期时重新挂闹钟，不误判', async () => {
+  const stub = createChromeStub({
+    alarmsEnabled: true,
+    initialSession: { aivoyaStepTimeout: { stepId: 'READ_PROFILE-restore-live', step: 'READ_PROFILE', tabId: 7, deadlineAt: Date.now() + 60_000, alarmName: 'aivoya-step-timeout-restore-live' } },
+  });
+  const scheduler = await loadScheduler(stub);
+  const result = await scheduler.recoverPendingStepTimeout();
+  assert.equal(result.expired, false);
+  assert.equal(stub.session.has('aivoyaStepTimeout'), true);
+  assert.equal(stub.alarmCalls.create.length, 1);
+  assert.equal(stub.alarmCalls.create[0].info.delayInMinutes, 1);
+});
+
+test('步骤正常结束清掉持久化超时状态和闹钟', async () => {
+  const stub = createChromeStub({ alarmsEnabled: true, steps: { READ_PROFILE: ok({ fullName: 'Done' }) } });
+  const scheduler = await loadScheduler(stub);
+  const result = await scheduler.execStepViaPort(7, 'READ_PROFILE', {}, { timeoutMs: 100 });
+  assert.equal(result.status, 'OK');
+  assert.equal(stub.alarmCalls.create.length, 1);
+  assert.equal(stub.session.has('aivoyaStepTimeout'), false);
+  assert.equal(stub.alarmCalls.clear.length, 1);
+});
+
+test('内存定时器和闹钟同时触发时，步骤超时结果只产生一次', async () => {
+  const stub = createChromeStub({ alarmsEnabled: true, portBehaviors: { READ_PROFILE: 'timeout' } });
+  const scheduler = await loadScheduler(stub);
+  const pending = scheduler.execStepViaPort(7, 'READ_PROFILE', {}, { timeoutMs: 25 });
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  const alarm = stub.alarmCalls.create[0];
+  await stub.alarmListeners[0]({ name: alarm.name });
+  const result = await pending;
+  assert.equal(result.blockedReason, 'CONTENT_BRIDGE_UNAVAILABLE');
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.equal(stub.alarmCalls.clear.length, 1);
+});
+
+test('没有 alarms 权限时，启动过期检查仍回收超时状态', async () => {
+  const stub = createChromeStub({
+    initialLocal: { aivoyaStepTimeout: { stepId: 'READ_PROFILE-no-alarms', step: 'READ_PROFILE', tabId: 7, deadlineAt: Date.now() - 1, alarmName: 'aivoya-step-timeout-no-alarms' } },
+  });
+  const scheduler = await loadScheduler(stub);
+  const result = await scheduler.recoverPendingStepTimeout();
+  assert.equal(result.expired, true);
+  assert.equal(stub.local.has('aivoyaStepTimeout'), false);
+});
 
 test('长步骤通过 aivoya-step Port，收到 response 后正常收尾', async () => {
   const stub = createChromeStub({ steps: { READ_PROFILE: ok({ fullName: 'Port User' }) } });
@@ -595,7 +737,8 @@ test('存储里只有公开资料字段，没有凭据、Cookie 或 token', asyn
       'aboutText', 'activity', 'avatar', 'collectedAt', 'connections',
       'contact',
       'currentCompany', 'currentTitle', 'education', 'email', 'evidence',
-      'experience', 'followers', 'fullName', 'headline', 'location',
+      'experience', 'fieldProvenance', 'followers', 'fullName', 'headline', 'location',
+      'observedAt',
       'openToWork', 'openToWorkVisible', 'phone', 'presentConfirmed', 'profileUrl',
       'sections', 'skills', 'topSkills', 'verifiedBadge', 'website', 'wechat',
     ],

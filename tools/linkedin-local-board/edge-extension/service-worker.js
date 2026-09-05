@@ -7,12 +7,16 @@ const PROTOCOL_VERSION = 1;
  * 因此任务游标（phase / queue / counts）每一步都写 chrome.storage.local，
  * 不用 storage.session（扩展重载即清空），也不在这里做长时间 setTimeout 等待——
  * 节奏停顿归页面执行层，调度器只负责一步接一步发指令。
- * 被休眠后由面板的 1 秒轮询唤醒，唤醒时若任务仍是 RUNNING 会自动续跑。
+ * 被休眠后由面板的 1 秒轮询唤醒，唤醒时若任务仍是 RUNNING 会自动续跑；长步骤的
+ * 超时同时由内存 timer 和可跨回收的 alarms 兜底，避免单靠内存定时器挂死。
  * ------------------------------------------------------------------ */
 
 const TASK_KEY = 'aivoyaTask';
 const RECORDS_KEY = 'aivoyaRecords';
 const QUOTA_KEY = 'aivoyaDailyQuota';
+const STEP_TIMEOUT_KEY = 'aivoyaStepTimeout';
+const STEP_TIMEOUT_ALARM_PREFIX = 'aivoya-step-timeout-';
+const STEP_TIMEOUT_ALARM_DELAY_MINUTES = 1;
 
 /* ---- 页面内面板「弹出到独立窗口」/「收回到页面」：独立弹窗窗口的开关与生命周期 ---- */
 const POPUP_WINDOW_ID_KEY = 'aivoyaPopupWindowId';
@@ -210,6 +214,9 @@ function licdnUrl(value) {
   try { const u = new URL(raw); return u.protocol === 'https:' && /(^|\.)licdn\.(com|cn)$/u.test(u.hostname) ? u.href : null; } catch { return null; }
 }
 
+/** 只有明确的布尔值才有结论；缺失、null 和其他类型都代表未观察到。 */
+function triState(value) { return value === true ? true : value === false ? false : null; }
+
 function sanitizeRecord(data) {
   // 只收规范主页 URL。宽容回退曾让 /overlay/contact-info/ 尾巴混进主键，
   // 去重失效、同一个人被追加成两条（实机踩过）。
@@ -219,6 +226,7 @@ function sanitizeRecord(data) {
     .slice(0, MAX_EVIDENCE)
     .map((item) => ({ field: text(item?.field), excerpt: boundedLine(item?.excerpt, 200) }))
     .filter((item) => item.field);
+  const observedAt = boundedLine(data?.observedAt, 80) ?? new Date().toISOString();
   return {
     profileUrl,
     fullName: text(data?.fullName),
@@ -226,13 +234,13 @@ function sanitizeRecord(data) {
     currentTitle: text(data?.currentTitle),
     currentCompany: text(data?.currentCompany),
     location: text(data?.location),
-    presentConfirmed: data?.presentConfirmed === true,
+    presentConfirmed: triState(data?.presentConfirmed),
     evidence,
     /* 顶部卡与徽标 */
     avatar: licdnUrl(data?.avatar),
     followers: typeof data?.followers === 'number' && Number.isFinite(data.followers) ? data.followers : null,
     connections: data?.connections && typeof data.connections === 'object' && Number.isFinite(data.connections.lowerBound) && data.connections.lowerBound >= 0 ? {
-      rawValue: boundedLine(data.connections.rawValue, 300), lowerBound: data.connections.lowerBound, isCapped: data.connections.isCapped === true,
+      rawValue: boundedLine(data.connections.rawValue, 300), lowerBound: data.connections.lowerBound, isCapped: triState(data.connections.isCapped),
     } : null,
     verifiedBadge: data?.verifiedBadge === true ? true : null,
     openToWorkVisible: data?.openToWorkVisible === true ? true : null,
@@ -249,7 +257,7 @@ function sanitizeRecord(data) {
     /* 结构化区块 */
     experience: boundedList(data?.experience, (item) => item && typeof item === 'object' ? {
       title: boundedLine(item.title, 200), company: boundedLine(item.company, 200),
-      dateLine: boundedLine(item.dateLine, 120), present: item.present === true,
+      dateLine: boundedLine(item.dateLine, 120), present: triState(item.present),
     } : null),
     education: boundedList(data?.education, (item) => item && typeof item === 'object' ? {
       school: boundedLine(item.school, 200), degree: boundedLine(item.degree, 200), dateLine: boundedLine(item.dateLine, 120),
@@ -268,10 +276,122 @@ function sanitizeRecord(data) {
     sections: (Array.isArray(data?.sections) ? data.sections : []).slice(0, MAX_SECTIONS).map((item) => item && typeof item === 'object' ? {
       heading: boundedLine(item.heading, 120),
       lines: (Array.isArray(item.lines) ? item.lines : []).slice(0, MAX_SECTION_LINES).map((line) => boundedLine(line)).filter(Boolean),
-      truncated: item.truncated === true,
+      truncated: triState(item.truncated),
     } : null).filter((item) => item && item.heading),
-    collectedAt: new Date().toISOString(),
+    collectedAt: observedAt,
+    observedAt,
   };
+}
+
+const RECORD_METADATA_FIELDS = new Set(['profileUrl', 'collectedAt', 'observedAt']);
+
+function hasRecordValue(value) {
+  if (value === undefined || value === null) return false;
+  if (typeof value === 'string') return value.trim() !== '';
+  if (Array.isArray(value)) return value.length > 0;
+  return true;
+}
+
+function provenanceEntry(source, observedAt) { return { source, observedAt: observedAt ?? null }; }
+
+function addInitialProvenance(value, path, observedAt, output) {
+  const entry = provenanceEntry(hasRecordValue(value) ? 'current' : 'unobserved', observedAt);
+  if (path) output[path] = entry;
+  if (Array.isArray(value)) return;
+  if (!value || typeof value !== 'object') return;
+  for (const [key, child] of Object.entries(value)) addInitialProvenance(child, path ? `${path}.${key}` : key, observedAt, output);
+}
+
+function oldProvenanceEntry(path, oldValue, oldRecord, oldProvenance) {
+  const previous = oldProvenance[path] ?? provenanceEntry('inherited', oldRecord?.observedAt ?? oldRecord?.collectedAt ?? null);
+  return { ...previous, source: 'inherited' };
+}
+
+function mergeRecordValue(oldValue, newValue, path, incomingObservedAt, oldRecord, oldProvenance, output) {
+  if (Array.isArray(newValue)) {
+    if (newValue.length > 0) {
+      // 数组整体以本次非空采集为准；经历条目若能按 title/company 对上，
+      // 仍逐字段继承未观察到的 present，避免同一职位从资料页回到搜索页时丢三态结论。
+      const mergedItems = path === 'experience' && Array.isArray(oldValue)
+        ? newValue.map((item, index) => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+          const oldItem = oldValue.find((candidate) => candidate && typeof candidate === 'object'
+            && candidate.title === item.title
+            && (!item.company || candidate.company === item.company)) ?? null;
+          return oldItem ? mergeRecordValue(oldItem, item, `${path}[${index}]`, incomingObservedAt, oldRecord, oldProvenance, output) : item;
+        })
+        : newValue;
+      output[path] = provenanceEntry('current', incomingObservedAt);
+      return mergedItems;
+    }
+    if (hasRecordValue(oldValue)) {
+      output[path] = oldProvenanceEntry(path, oldValue, oldRecord, oldProvenance);
+      return oldValue;
+    }
+    output[path] = provenanceEntry('unobserved', incomingObservedAt);
+    return newValue;
+  }
+
+  if (newValue && typeof newValue === 'object') {
+    if (Object.keys(newValue).length === 0) {
+      if (hasRecordValue(oldValue)) {
+        output[path] = oldProvenanceEntry(path, oldValue, oldRecord, oldProvenance);
+        return oldValue;
+      }
+      output[path] = provenanceEntry('unobserved', incomingObservedAt);
+      return newValue;
+    }
+    const oldObject = oldValue && typeof oldValue === 'object' && !Array.isArray(oldValue) ? oldValue : {};
+    const merged = {};
+    const childEntries = [];
+    for (const [key, child] of Object.entries(newValue)) {
+      const childPath = path ? `${path}.${key}` : key;
+      merged[key] = mergeRecordValue(oldObject[key], child, childPath, incomingObservedAt, oldRecord, oldProvenance, output);
+      childEntries.push(output[childPath]);
+    }
+    const hasCurrent = childEntries.some((entry) => entry?.source === 'current');
+    const hasInherited = childEntries.some((entry) => entry?.source === 'inherited');
+    output[path] = provenanceEntry(hasCurrent ? 'current' : hasInherited ? 'inherited' : 'unobserved', hasCurrent ? incomingObservedAt : childEntries.find((entry) => entry?.observedAt)?.observedAt ?? incomingObservedAt);
+    return merged;
+  }
+
+  if (hasRecordValue(newValue)) {
+    output[path] = provenanceEntry('current', incomingObservedAt);
+    return newValue;
+  }
+  if (hasRecordValue(oldValue)) {
+    output[path] = oldProvenanceEntry(path, oldValue, oldRecord, oldProvenance);
+    return oldValue;
+  }
+  output[path] = provenanceEntry('unobserved', incomingObservedAt);
+  return newValue;
+}
+
+function mergeRecord(oldRecord, newRecord) {
+  const oldProvenance = oldRecord?.fieldProvenance && typeof oldRecord.fieldProvenance === 'object' ? oldRecord.fieldProvenance : {};
+  const fieldProvenance = {};
+  const merged = {};
+  for (const [key, value] of Object.entries(newRecord)) {
+    if (key === 'fieldProvenance') continue;
+    if (RECORD_METADATA_FIELDS.has(key)) {
+      merged[key] = value;
+      fieldProvenance[key] = provenanceEntry('current', newRecord.observedAt);
+      continue;
+    }
+    merged[key] = mergeRecordValue(oldRecord?.[key], value, key, newRecord.observedAt, oldRecord, oldProvenance, fieldProvenance);
+  }
+  // 新记录的 schema 是白名单 schema；旧记录的额外键不带入，避免历史未知字段逃逸进库。
+  merged.fieldProvenance = fieldProvenance;
+  return merged;
+}
+
+function withInitialProvenance(record) {
+  const fieldProvenance = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key === 'fieldProvenance') continue;
+    addInitialProvenance(value, key, record.observedAt, fieldProvenance);
+  }
+  return { ...record, fieldProvenance };
 }
 
 /** 每采到一位立即写库，不攒批；同一 profileUrl 更新而不是追加。 */
@@ -280,13 +400,14 @@ async function saveRecord(data) {
   if (!record) return null;
   const records = await readRecords();
   const index = records.findIndex((item) => item?.profileUrl === record.profileUrl);
+  const saved = index >= 0 ? mergeRecord(records[index], record) : withInitialProvenance(record);
   const next = index >= 0
-    ? records.map((item, position) => (position === index ? record : item))
-    : [...records, record];
+    ? records.map((item, position) => (position === index ? saved : item))
+    : [...records, saved];
   await chrome.storage.local.set({ [RECORDS_KEY]: next }).catch(() => undefined);
   // 只有新主页才计入当日配额；重复主页是更新，不是新增一次资料查看。
   if (index < 0) await bumpQuota();
-  return record;
+  return saved;
 }
 
 function normalizeResponse(response, step) {
@@ -331,31 +452,146 @@ function contentBridgeUnavailable(step, note = '页面执行层连接已断开')
   };
 }
 
+function isStepTimeoutState(value) {
+  return value && typeof value === 'object'
+    && typeof value.stepId === 'string'
+    && typeof value.step === 'string'
+    && typeof value.tabId === 'number'
+    && Number.isFinite(value.deadlineAt)
+    && typeof value.alarmName === 'string';
+}
+
+function stepTimeoutStorageAreas() {
+  return [chrome.storage?.session, chrome.storage?.local].filter((area, index, areas) => area && areas.indexOf(area) === index);
+}
+
+async function readStepTimeoutState() {
+  for (const area of stepTimeoutStorageAreas()) {
+    const stored = await area.get(STEP_TIMEOUT_KEY).catch(() => ({}));
+    if (isStepTimeoutState(stored?.[STEP_TIMEOUT_KEY])) return stored[STEP_TIMEOUT_KEY];
+  }
+  return null;
+}
+
+async function persistStepTimeoutState(state) {
+  for (const area of stepTimeoutStorageAreas()) {
+    try {
+      await area.set({ [STEP_TIMEOUT_KEY]: state });
+      return true;
+    } catch { /* storage.session 不可用时回退 storage.local */ }
+  }
+  return false;
+}
+
+async function clearPersistedStepTimeout(state) {
+  for (const area of stepTimeoutStorageAreas()) {
+    const stored = await area.get(STEP_TIMEOUT_KEY).catch(() => ({}));
+    if (state?.stepId && stored?.[STEP_TIMEOUT_KEY]?.stepId !== state.stepId) continue;
+    try {
+      if (typeof area.remove === 'function') await area.remove(STEP_TIMEOUT_KEY);
+      else await area.set({ [STEP_TIMEOUT_KEY]: null });
+    } catch { /* 清理失败不应阻断步骤已经产生的结果 */ }
+  }
+  if (state?.alarmName) {
+    try { await chrome.alarms?.clear?.(state.alarmName); } catch { /* 无 alarms 权限时自然降级 */ }
+  }
+}
+
+async function scheduleStepTimeoutAlarm(state) {
+  if (typeof chrome.alarms?.create !== 'function') return false;
+  try {
+    await chrome.alarms.create(state.alarmName, { delayInMinutes: STEP_TIMEOUT_ALARM_DELAY_MINUTES });
+    return true;
+  } catch { return false; }
+}
+
+let activeStepTimeouts = new Map();
+let stepTimeoutFinalizations = new Map();
+let timeoutRecoveryPromise = null;
+
+async function expireStepTimeout(stepId) {
+  const pending = stepTimeoutFinalizations.get(stepId);
+  if (pending) return pending;
+  const current = (async () => {
+    const state = await readStepTimeoutState();
+    if (!state || state.stepId !== stepId) return { handled: false, expired: false };
+    if (Date.now() < state.deadlineAt) {
+      await scheduleStepTimeoutAlarm(state);
+      return { handled: true, expired: false };
+    }
+    const active = activeStepTimeouts.get(stepId);
+    if (active) {
+      // finish() 先同步设置 settled，再异步清理，内存 timer/alarms 两条路径只能结算一次。
+      active.finish(contentBridgeUnavailable(state.step, '页面执行层步骤超时'));
+    } else {
+      await clearPersistedStepTimeout(state);
+      const task = await readTask();
+      if (task.status === 'RUNNING' && task.currentStep === state.step) await blockTask(state.step, 'CONTENT_BRIDGE_UNAVAILABLE');
+    }
+    return { handled: true, expired: true };
+  })();
+  stepTimeoutFinalizations.set(stepId, current);
+  try {
+    return await current;
+  } finally {
+    if (stepTimeoutFinalizations.get(stepId) === current) stepTimeoutFinalizations.delete(stepId);
+  }
+}
+
+async function recoverPendingStepTimeout() {
+  if (timeoutRecoveryPromise) return timeoutRecoveryPromise;
+  timeoutRecoveryPromise = (async () => {
+    const state = await readStepTimeoutState();
+    if (!state) return { handled: false, expired: false };
+    return expireStepTimeout(state.stepId);
+  })();
+  try { return await timeoutRecoveryPromise; } finally { timeoutRecoveryPromise = null; }
+}
+
 /** 长步骤用 Port 保持消息通道存活；心跳只作保活/进度信号，不是步骤响应。 */
 async function execStepViaPort(tabId, step, input = {}, { timeoutMs = STEP_PORT_TIMEOUT_MS } = {}) {
   const stepId = `${step}-${++stepPortSequence}`;
+  const timeoutState = {
+    stepId,
+    step,
+    tabId,
+    deadlineAt: Date.now() + timeoutMs,
+    alarmName: `${STEP_TIMEOUT_ALARM_PREFIX}${stepId}`,
+  };
+  await persistStepTimeoutState(timeoutState);
+  await scheduleStepTimeoutAlarm(timeoutState);
   await activateCollectionTab(tabId);
   let port;
   try {
     port = chrome.tabs.connect(tabId, { name: 'aivoya-step' });
   } catch {
+    await clearPersistedStepTimeout(timeoutState);
     return contentBridgeUnavailable(step, '无法建立页面执行层端口');
   }
   if (!port?.onMessage?.addListener || !port?.onDisconnect?.addListener || typeof port.postMessage !== 'function') {
+    await clearPersistedStepTimeout(timeoutState);
     return contentBridgeUnavailable(step, '页面执行层端口接口不可用');
   }
   await trace('STEP_PORT_OPENED', { tabId, step });
   return new Promise((resolve) => {
     let settled = false;
     let responseReceived = false;
-    const timer = setTimeout(() => finish(contentBridgeUnavailable(step, '页面执行层端口超时')), timeoutMs);
-    const finish = (result) => {
+    let timer;
+    const finish = async (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      activeStepTimeouts.delete(stepId);
       try { port.disconnect?.(); } catch { /* 端口已经断开 */ }
+      await clearPersistedStepTimeout(timeoutState);
       resolve(result);
     };
+    activeStepTimeouts.set(stepId, { finish });
+    timer = setTimeout(() => {
+      void expireStepTimeout(stepId).then((result) => {
+        if (!result.handled) activeStepTimeouts.get(stepId)?.finish(contentBridgeUnavailable(step, '页面执行层步骤超时'));
+      });
+    }, timeoutMs);
     port.onMessage.addListener((message) => {
       if (!message || message.stepId !== stepId || message.heartbeat === true || !Object.hasOwn(message, 'response')) return;
       responseReceived = true;
@@ -742,6 +978,7 @@ function numberOrZero(value) { return typeof value === 'number' && Number.isFini
 
 async function handleTaskMessage(message, sender) {
   if (message.type === 'AIVOYA_GET_STATE') {
+    await recoverPendingStepTimeout();
     const task = await readTask();
     // 面板 1 秒一次的轮询同时兼作保活：被休眠后重新唤醒时把未完成的任务接回去。
     if (task.status === 'RUNNING' && !loopRunning) void runLoop();
@@ -1037,8 +1274,9 @@ async function handleActionClick(tab) {
 }
 
 globalThis.AivoyaScheduler = {
-  runLoop, handleTaskMessage, projectState, readTask, writeTask, readRecords, saveRecord, emptyTask, readQuota, localDateKey, settle,
+  runLoop, handleTaskMessage, projectState, readTask, writeTask, readRecords, saveRecord, sanitizeRecord, triState, mergeRecord, emptyTask, readQuota, localDateKey, settle,
   execStep, execStepViaPort, navigateStep, activateCollectionTab,
+  recoverPendingStepTimeout, expireStepTimeout, readStepTimeoutState,
   MAX_TASK_TARGET, DAILY_PROFILE_QUOTA, SOFT_THROTTLE_STREAK,
   resolveLinkedInTabId, sanitizeKeyword, buildSearchUrl, navigateToSearchThenRun,
   openOrFocusPopupWindow, handleActionClick, readPopupWindowSize, rememberPopupWindowSize,
@@ -1047,7 +1285,16 @@ globalThis.AivoyaScheduler = {
   POPUP_WINDOW_ID_KEY, POPUP_WINDOW_SIZE_KEY, DEFAULT_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT,
   POPUP_DOCK_RIGHT_MARGIN_PX, POPUP_DOCK_TOP_OFFSET_PX,
   PANEL_VISIBLE_KEY, PANEL_HOST_KEY, SEARCH_URL_PREFIX, MAX_KEYWORD_LENGTH, STEP_PORT_TIMEOUT_MS,
+  STEP_TIMEOUT_KEY, STEP_TIMEOUT_ALARM_PREFIX, STEP_TIMEOUT_ALARM_DELAY_MINUTES,
 };
+
+const stepTimeoutStartupRecovery = recoverPendingStepTimeout();
+globalThis.AivoyaScheduler.startupRecovery = stepTimeoutStartupRecovery;
+
+chrome.alarms?.onAlarm?.addListener((alarm) => {
+  if (typeof alarm?.name !== 'string' || !alarm.name.startsWith(STEP_TIMEOUT_ALARM_PREFIX)) return;
+  void expireStepTimeout(alarm.name.slice(STEP_TIMEOUT_ALARM_PREFIX.length));
+});
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === 'complete' && isLinkedInUrl(tab.url)) void ensureContentBridge(tabId);
