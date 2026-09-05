@@ -8,7 +8,6 @@ OLD_BACKEND=
 OLD_WEBSITE=
 CANONICAL_MIGRATION_REQUIRED=0
 WEB_MIGRATION_REQUIRED=0
-WEB_SHARES_CANONICAL_DATABASE=0
 
 fail() {
   printf '%s\n' "$1" >&2
@@ -94,7 +93,7 @@ ENV_FILE="$SHARED_DIR/.env"
 BACKUP_ROOT="$DEPLOY_ROOT/backups"
 INCOMING_DIR="$DEPLOY_ROOT/incoming"
 
-for command in tar realpath node npm diff pg_dump pg_dumpall pg_restore systemctl nginx curl install; do
+for command in tar realpath node npm diff pg_dump pg_dumpall pg_restore psql sudo systemctl nginx curl install; do
   command -v "$command" >/dev/null || fail "required command unavailable: $command"
 done
 
@@ -144,7 +143,7 @@ run_as_application() {
   if [[ "$TEST_MODE" == 1 ]]; then
     "$@"
   else
-    sudo -u aivoya --preserve-env=DATABASE_URL,DATABASE_DIRECT_URL,WEB_DATABASE_DIRECT_URL -- "$@"
+    sudo -u aivoya --preserve-env=DATABASE_URL,DATABASE_DIRECT_URL -- "$@"
   fi
 }
 
@@ -223,214 +222,129 @@ while IFS= read -r -d '' database; do
   install -m 600 "$database" "$BACKUP_DIR/sqlite/$(basename "$database")"
 done < <(find "$SHARED_DIR" -maxdepth 1 -type f \( -name '*.db' -o -name '*.db-wal' -o -name '*.db-shm' \) -print0)
 
+set -a
+# shellcheck disable=SC1090
+source "$ENV_FILE"
+set +a
+
+DATABASE_NAME=
+if [[ -n "${DATABASE_DIRECT_URL:-}" ]]; then
+  if DATABASE_NAME="$(node -e '
+    const url = new URL(process.argv[1])
+    const name = decodeURIComponent(url.pathname.replace(/^\/+/, ""))
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) process.exit(1)
+    process.stdout.write(name)
+  ' "$DATABASE_DIRECT_URL")"; then
+    :
+  else
+    DATABASE_NAME=
+  fi
+fi
+
 if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 || "$WEB_MIGRATION_REQUIRED" == 1 ]]; then
-  set -a
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-  set +a
-  target_fingerprint() {
-    local target_url="$1" diagnostic_script="$2"
-    DIAGNOSTIC_SCRIPT="$diagnostic_script" TARGET_URL="$target_url" node --input-type=module -e '
-      const { parseWebTargetUrl } = await import(process.env.DIAGNOSTIC_SCRIPT)
-      const target = parseWebTargetUrl(process.env.TARGET_URL)
-      if (target === null) process.exit(1)
-      process.stdout.write(target.targetFingerprint)
-    '
-  }
-
-  database_name() {
-    local target_url="$1" diagnostic_script="$2"
-    DIAGNOSTIC_SCRIPT="$diagnostic_script" TARGET_URL="$target_url" node --input-type=module -e '
-      const { parseWebTargetUrl } = await import(process.env.DIAGNOSTIC_SCRIPT)
-      const target = parseWebTargetUrl(process.env.TARGET_URL)
-      if (target === null) process.exit(1)
-      process.stdout.write(target.databaseName)
-    '
-  }
-
-  verify_web_migration_state() {
-    local database_url="$1" diagnostic_script="$2" migration_root="$3"
-    (cd "$BACKEND_RELEASE" && run_as_application env \
-      DATABASE_URL="$database_url" \
-      DIAGNOSTIC_SCRIPT="$diagnostic_script" \
-      WEB_MIGRATIONS_ROOT="$migration_root" \
-      node --input-type=module -e '
-        import { readdirSync } from "node:fs"
-        import { createRequire } from "node:module"
-        import { join } from "node:path"
-        const { readWebMigrationStatusWithClient } = await import(process.env.DIAGNOSTIC_SCRIPT)
-        const expectedMigrations = readdirSync(process.env.WEB_MIGRATIONS_ROOT, { withFileTypes: true })
-          .filter((entry) => entry.isDirectory() && /^[0-9]{14}_[A-Za-z0-9][A-Za-z0-9_-]*$/.test(entry.name))
-          .map((entry) => entry.name)
-          .sort()
-        if (expectedMigrations.length === 0) process.exit(1)
-        const { Client } = createRequire(join(process.cwd(), "package.json"))("pg")
-        const client = new Client({ connectionString: process.env.DATABASE_URL })
-        let connected = false
-        let transactionStarted = false
-        let statusClean = false
-        try {
-          await client.connect()
-          connected = true
-          await client.query("BEGIN READ ONLY")
-          transactionStarted = true
-          const status = await readWebMigrationStatusWithClient(client, expectedMigrations)
-          statusClean = status.pendingMigrationCount === 0 && status.failedMigrationCount === 0
-        } finally {
-          if (transactionStarted) await client.query("ROLLBACK").catch(() => undefined)
-          if (connected) await client.end().catch(() => undefined)
-        }
-        if (!statusClean) process.exit(1)
-      ' 2>/dev/null)
-  }
-
-  run_web_runtime_target() {
-    if [[ "$TEST_MODE" == 1 && -n "${AIVOYA_TEST_WEB_RUNTIME_URL:-}" ]]; then
-      target_fingerprint "$AIVOYA_TEST_WEB_RUNTIME_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs"
-      return
-    fi
-    DIAGNOSTIC_SCRIPT="$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs" node --input-type=module -e '
-      import { execFileSync } from "node:child_process"
-      import { readFileSync } from "node:fs"
-      const { parseWebProcessEnvironment, parseWebTargetUrl } = await import(process.env.DIAGNOSTIC_SCRIPT)
-      execFileSync("systemctl", ["is-active", "--quiet", "aivoya-web-runtime.service"], { stdio: "ignore" })
-      const pid = execFileSync("systemctl", ["show", "--property", "MainPID", "--value", "aivoya-web-runtime.service"], { encoding: "utf8" }).trim()
-      if (!/^[1-9][0-9]*$/.test(pid)) process.exit(1)
-      const env = parseWebProcessEnvironment(readFileSync(`/proc/${pid}/environ`))
-      const target = parseWebTargetUrl(env.DATABASE_URL)
-      if (target === null) process.exit(1)
-      process.stdout.write(target.targetFingerprint)
-    '
-  }
-
-  if [[ "$WEB_MIGRATION_REQUIRED" == 1 ]]; then
-    WEB_DIRECT_URL_SOURCE=explicit
-    if [[ -z "${WEB_DATABASE_DIRECT_URL+x}" ]]; then
-      WEB_DIRECT_URL_SOURCE=derived-from-canonical
-    fi
-    printf 'deployment webDirectUrlSource=%s stage=%s sha=%s\n' \
-      "$WEB_DIRECT_URL_SOURCE" "$STAGE" "$SHA"
-
-    web_direct_failure() {
-      local message="$1"
-      if [[ "$WEB_DIRECT_URL_SOURCE" == derived-from-canonical ]]; then
-        fail "$message; set WEB_DATABASE_DIRECT_URL explicitly"
-      else
-        fail "$message"
-      fi
-    }
-
-    if [[ "$WEB_DIRECT_URL_SOURCE" == derived-from-canonical ]]; then
-      [[ -n "${DATABASE_DIRECT_URL+x}" && -n "$DATABASE_DIRECT_URL" ]] \
-        || web_direct_failure 'DATABASE_DIRECT_URL is required to derive Web database direct URL'
-      WEB_DATABASE_DIRECT_URL="$DATABASE_DIRECT_URL"
-      export WEB_DATABASE_DIRECT_URL
-    fi
-    : "${WEB_DATABASE_DIRECT_URL:?WEB_DATABASE_DIRECT_URL is required}"
-    [[ -f "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs" ]] \
-      || web_direct_failure 'Web runtime diagnostic is unavailable'
-    WEB_RUNTIME_FINGERPRINT="$(run_web_runtime_target)" \
-      || web_direct_failure 'unable to determine running Web database target'
-    WEB_DIRECT_FINGERPRINT="$(target_fingerprint "$WEB_DATABASE_DIRECT_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs")" \
-      || web_direct_failure 'invalid Web database direct URL'
-    [[ "$WEB_RUNTIME_FINGERPRINT" == "$WEB_DIRECT_FINGERPRINT" ]] \
-      || web_direct_failure 'Web database target mismatch'
-    CANONICAL_REFERENCE_URL="${DATABASE_DIRECT_URL:-${DATABASE_URL:-}}"
-    [[ -n "$CANONICAL_REFERENCE_URL" ]] || fail 'canonical database runtime URL is required'
-    CANONICAL_FINGERPRINT="$(target_fingerprint "$CANONICAL_REFERENCE_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs")" \
-      || fail 'invalid canonical database URL'
-    if [[ "$WEB_DIRECT_FINGERPRINT" == "$CANONICAL_FINGERPRINT" ]]; then
-      WEB_SHARES_CANONICAL_DATABASE=1
-    fi
-    printf 'deployment webSharesCanonicalDatabase=%s stage=%s sha=%s\n' \
-      "$WEB_SHARES_CANONICAL_DATABASE" "$STAGE" "$SHA"
-  fi
-
-  if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 ]]; then
-    : "${DATABASE_DIRECT_URL:?DATABASE_DIRECT_URL is required}"
-    DATABASE_NAME="$(database_name "$DATABASE_DIRECT_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs")" \
-      || fail 'invalid canonical database URL'
-    if [[ "$TEST_MODE" == 1 ]]; then
-      pg_dump --format=custom --file="$BACKUP_DIR/canonical-database.dump" "$DATABASE_DIRECT_URL"
-      pg_dumpall --roles-only --database="$DATABASE_DIRECT_URL" >"$BACKUP_DIR/canonical-roles.sql"
-    else
-      sudo -u postgres -- pg_dump --format=custom --dbname="$DATABASE_NAME" >"$BACKUP_DIR/canonical-database.dump"
-      sudo -u postgres -- pg_dumpall --roles-only >"$BACKUP_DIR/canonical-roles.sql"
-    fi
-    pg_restore --list "$BACKUP_DIR/canonical-database.dump" >/dev/null \
-      || fail 'canonical database backup verification failed'
-    chmod 600 "$BACKUP_DIR/canonical-database.dump" "$BACKUP_DIR/canonical-roles.sql"
-  fi
-
-  if [[ "$WEB_MIGRATION_REQUIRED" == 1 ]]; then
-    if [[ "$WEB_SHARES_CANONICAL_DATABASE" == 1 && "$CANONICAL_MIGRATION_REQUIRED" == 1 ]]; then
-      printf 'deployment databaseBackup=shared canonicalAndWeb=1 stage=%s sha=%s\n' \
-        "$STAGE" "$SHA"
-    else
-      if [[ "$TEST_MODE" == 1 ]]; then
-        pg_dump --format=custom --file="$BACKUP_DIR/web-database.dump" "$WEB_DATABASE_DIRECT_URL"
-      else
-        # 备份必须读到每一张表，而迁移角色只对其中一部分有 SELECT。改用 bootstrap
-        # 凭据，它是这套角色里唯一具备全库读取权限的登录角色。
-        WEB_BACKUP_URL="${WEB_DATABASE_BOOTSTRAP_URL:-}"
-        if [[ -z "$WEB_BACKUP_URL" && "$WEB_SHARES_CANONICAL_DATABASE" == 1 ]]; then
-          WEB_BACKUP_URL="${DATABASE_BOOTSTRAP_URL:-}"
-        fi
-        [[ -n "$WEB_BACKUP_URL" ]] \
-          || fail 'Web database backup credentials are unavailable; set WEB_DATABASE_BOOTSTRAP_URL'
-        # 凭据可能指向另一个库，备份错库比不备份更危险，所以按指纹核对。
-        WEB_BACKUP_FINGERPRINT="$(target_fingerprint "$WEB_BACKUP_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs")" \
-          || fail 'invalid Web database backup URL'
-        [[ "$WEB_BACKUP_FINGERPRINT" == "$WEB_DIRECT_FINGERPRINT" ]] \
-          || fail 'Web database backup credentials target a different database'
-        sudo -u postgres -- pg_dump --format=custom --dbname="$WEB_BACKUP_URL" >"$BACKUP_DIR/web-database.dump"
-      fi
-      pg_restore --list "$BACKUP_DIR/web-database.dump" >/dev/null \
-        || fail 'Web database backup verification failed'
-      chmod 600 "$BACKUP_DIR/web-database.dump"
-    fi
-  fi
+  : "${DATABASE_DIRECT_URL:?DATABASE_DIRECT_URL is required}"
+  [[ -n "$DATABASE_NAME" ]] || fail 'invalid production database name'
 
   run_database_command() {
     local database_kind="$1" database_url="$2"
     shift 2
     if [[ "$database_kind" == web ]]; then
+      # apps/web 的 prisma 配置只读 DATABASE_URL，留着 DATABASE_DIRECT_URL 会让它连错目标。
       (cd "$BACKEND_RELEASE" && unset DATABASE_DIRECT_URL && DATABASE_URL="$database_url" run_as_application npm "$@")
     else
       (cd "$BACKEND_RELEASE" && DATABASE_URL="$database_url" run_as_application npm "$@")
     fi
   }
 
+  # 迁移前备份一次。Web 与 canonical 用的是同一个库，dump 一次就够。
+  # 只传库名让 pg_dump 走 peer 认证以 postgres 身份连接 —— 连接串里的迁移角色
+  # 没有全库 SELECT，用它备份会在第一张读不到的表上中止。
+  if [[ "$TEST_MODE" == 1 ]]; then
+    pg_dump --format=custom --file="$BACKUP_DIR/database.dump" "$DATABASE_DIRECT_URL"
+  else
+    sudo -u postgres -- pg_dump --format=custom --dbname="$DATABASE_NAME" >"$BACKUP_DIR/database.dump"
+  fi
+  pg_restore --list "$BACKUP_DIR/database.dump" >/dev/null \
+    || fail 'database backup verification failed'
+  chmod 600 "$BACKUP_DIR/database.dump"
+
   if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 ]]; then
     STAGE=migrate-canonical
-    printf 'deployment canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
-      "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "$SHA"
     run_database_command canonical "$DATABASE_DIRECT_URL" run db:deploy:canonical
-    STAGE=status-canonical
-    printf 'deployment canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
-      "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "$SHA"
-    run_database_command canonical "$DATABASE_DIRECT_URL" exec -- prisma migrate status --schema packages/database/prisma/schema.prisma
   fi
 
   if [[ "$WEB_MIGRATION_REQUIRED" == 1 ]]; then
     STAGE=migrate-web
-    printf 'deployment canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
-      "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "$SHA"
-    run_database_command web "$WEB_DATABASE_DIRECT_URL" run db:deploy:web
-    STAGE=status-web
-    printf 'deployment canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
-      "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "$SHA"
-    run_database_command web "$WEB_DATABASE_DIRECT_URL" exec -- prisma migrate status --config apps/web/prisma.config.ts
-    if [[ "$WEB_SHARES_CANONICAL_DATABASE" == 1 ]]; then
-      verify_web_migration_state "$WEB_DATABASE_DIRECT_URL" "$BACKEND_RELEASE/scripts/diagnose-web-runtime.mjs" \
-        "$BACKEND_RELEASE/$WEB_MIGRATIONS" \
-        || fail 'Web migration table state verification failed'
-      printf 'deployment webMigrationVerification=table pending=0 failed=0 stage=%s sha=%s\n' \
-        "$STAGE" "$SHA"
-    else
-      run_database_command web "$WEB_DATABASE_DIRECT_URL" exec -- prisma migrate diff --config apps/web/prisma.config.ts --from-config-datasource --to-schema apps/web/prisma/schema.prisma --exit-code
-    fi
+    run_database_command web "$DATABASE_DIRECT_URL" run db:deploy:web
   fi
+fi
+
+STAGE=grant-runtime
+printf 'deployment canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
+  "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "$SHA"
+
+database_role() {
+  node -e '
+    const url = new URL(process.argv[1])
+    const role = decodeURIComponent(url.username)
+    if (!/^[A-Za-z0-9_]+$/.test(role)) process.exit(1)
+    process.stdout.write(role)
+  ' "$1"
+}
+
+if [[ -n "$DATABASE_NAME" ]]; then
+  runtime_roles=()
+  for runtime_url in "${DATABASE_URL:-}" "${WEB_DATABASE_URL:-}" "${WORKER_DATABASE_URL:-}"; do
+    [[ -n "$runtime_url" ]] || continue
+    if runtime_role="$(database_role "$runtime_url")"; then
+      already_present=0
+      for existing_role in "${runtime_roles[@]:-}"; do
+        if [[ "$existing_role" == "$runtime_role" ]]; then
+          already_present=1
+          break
+        fi
+      done
+      (( already_present == 0 )) && runtime_roles+=("$runtime_role")
+    fi
+  done
+
+  migrator_role=
+  if [[ -n "${DATABASE_DIRECT_URL:-}" ]]; then
+    migrator_role="$(database_role "$DATABASE_DIRECT_URL" 2>/dev/null || true)"
+  fi
+
+  for runtime_role in "${runtime_roles[@]:-}"; do
+    [[ -n "$runtime_role" ]] || continue
+    grant_sql=$(cat <<'SQL'
+DO $grant_runtime$
+DECLARE
+  runtime_role text := '__RUNTIME_ROLE__';
+  migrator_role text := '__MIGRATOR_ROLE__';
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = runtime_role) THEN
+    EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', runtime_role);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I', runtime_role);
+    EXECUTE format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', runtime_role);
+    IF to_regclass('public._prisma_migrations') IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON TABLE public._prisma_migrations FROM %I', runtime_role);
+    END IF;
+    IF migrator_role <> '' AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = migrator_role) THEN
+      EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I', migrator_role, runtime_role);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO %I', migrator_role, runtime_role);
+    END IF;
+  END IF;
+END
+$grant_runtime$;
+SQL
+)
+    grant_sql=${grant_sql//__RUNTIME_ROLE__/$runtime_role}
+    grant_sql=${grant_sql//__MIGRATOR_ROLE__/$migrator_role}
+    if [[ "$TEST_MODE" == 1 ]]; then
+      psql "$DATABASE_DIRECT_URL" --command "$grant_sql"
+    else
+      sudo -u postgres -- psql --dbname="$DATABASE_NAME" --command "$grant_sql"
+    fi
+  done
 fi
 
 STAGE=switch
