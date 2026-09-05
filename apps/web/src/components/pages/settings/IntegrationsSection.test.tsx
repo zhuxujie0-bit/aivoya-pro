@@ -70,6 +70,26 @@ describe('IntegrationsSection', () => {
     expect(within(emailCard()).queryByText('认证失败，请重新配置')).toBeNull()
   })
 
+  it('still surfaces a failed mailbox when a working one is listed ahead of it', async () => {
+    // 这正是生产上的形态：两个账号，能用的排在前面，认证失败的排在后面。
+    // 上面两个用例各自只给一个账号，所以谁也碰不到「只读第一个」这条路径。
+    stubEmailFetch({ connections: [
+      emailConnection({ id: 'ok', email: 'ok@example.com', status: 'connected', lastError: null }),
+      emailConnection({ id: 'bad', email: 'bad@example.com', status: 'error', lastError: 'EMAIL_AUTHENTICATION_FAILED' }),
+    ] })
+
+    render(<IntegrationsSection />)
+
+    await screen.findByText('企业邮箱（SMTP / IMAP）')
+    const card = within(emailCard())
+    // 有能用的账号，所以整体仍是「已连接」——
+    await waitFor(() => expect(card.queryByText('已连接')).not.toBeNull())
+    // 但坏掉的那个必须看得见，否则界面上它等于不存在。
+    // 这里不用 emailCard()：它取的是徽章所在的那一行小 div，明细在它外面。
+    expect((await screen.findByText(/bad@example\.com/)).textContent).toContain('认证失败')
+    expect(screen.getByText(/ok@example\.com/).textContent).toContain('已连接')
+  })
+
   it('shows an unconnected mailbox when there is no account record', async () => {
     stubEmailFetch({ connections: [] })
 

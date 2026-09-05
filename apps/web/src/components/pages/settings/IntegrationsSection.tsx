@@ -15,17 +15,25 @@ import { listWhatsAppAccounts, type PublicWhatsAppAccount } from '@/lib/whatsapp
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
+function mailboxStatusLabel(status: PublicChannelAccount['status']): string {
+  if (status === 'connected') return '已连接'
+  if (status === 'error') return '认证失败'
+  return '未连接'
+}
+
 /** Section 2 — API 集成（8 个集成卡） */
 export function IntegrationsSection() {
   const [emailDialogOpen, setEmailDialogOpen] = useState(false)
-  const [smtpConnection, setSmtpConnection] = useState<PublicChannelAccount | null>(null)
+  const [smtpConnections, setSmtpConnections] = useState<PublicChannelAccount[] | null>(null)
   const [linkedInDialogOpen, setLinkedInDialogOpen] = useState(false)
   const [linkedInStatus, setLinkedInStatus] = useState<LinkedInStatusDto | null>(null)
   const [whatsAppDialogOpen, setWhatsAppDialogOpen] = useState(false)
   const [whatsAppAccounts, setWhatsAppAccounts] = useState<PublicWhatsAppAccount[] | null>(null)
   useEffect(() => {
     void listChannelAccounts().then((result) => {
-      if (result.ok) setSmtpConnection(result.connections[0] ?? null)
+      // 全部留下。只取 connections[0] 会让排在后面的账号在界面上消失，
+      // 而生产上恰好是能用的排前、认证失败的排后。
+      if (result.ok) setSmtpConnections(result.connections)
     })
     void getLinkedInStatus().then((result) => {
       if (result.ok) setLinkedInStatus(result.status)
@@ -37,6 +45,9 @@ export function IntegrationsSection() {
       if (result.ok) setWhatsAppAccounts(result.accounts)
     })
   }, [])
+
+  const smtpConnected = smtpConnections?.find((c) => c.status === 'connected') ?? null
+  const smtpPrimary = smtpConnected ?? smtpConnections?.[0] ?? null
 
   const testConnection = (item: Integration) => {
     if (item.id === 'smtp') {
@@ -76,16 +87,21 @@ export function IntegrationsSection() {
     >
       <div className="grid gap-3 md:grid-cols-2">
         {INTEGRATIONS.map((item, i) => {
-          const smtpError = smtpConnection?.status === 'error'
+          // 徽章只有一个位置，而账号可以有多个。有能用的就说「已连接」，
+          // 坏掉的那个由下面的明细逐条列出——把它折进徽章会把可用状态盖掉。
+          const smtpError = !smtpConnected && smtpConnections?.some((c) => c.status === 'error')
             ? '认证失败，请重新配置'
             : null
-          const isConnected = item.id === 'smtp' ? smtpConnection?.status === 'connected'
+          const isConnected = item.id === 'smtp' ? Boolean(smtpConnected)
             : item.id === 'linkedin' ? linkedInStatus?.health === 'connected'
             : item.id === 'whatsapp' ? Boolean(whatsAppAccounts?.some((account) => account.status === 'connected'))
               : false
           const hasLiveStatus = item.id === 'smtp' || item.id === 'linkedin' || item.id === 'whatsapp'
-          const details = item.id === 'smtp' && smtpConnection
-            ? [`${smtpConnection.email} · 今日 ${smtpConnection.sentToday}/${smtpConnection.dailyLimit}`, `SMTP ${smtpConnection.smtpHost}:${smtpConnection.smtpPort}`]
+          const details = item.id === 'smtp' && smtpConnections?.length
+            ? [
+                ...smtpConnections.map((c) => `${c.email} · ${mailboxStatusLabel(c.status)} · 今日 ${c.sentToday}/${c.dailyLimit}`),
+                `SMTP ${smtpPrimary?.smtpHost}:${smtpPrimary?.smtpPort}`,
+              ]
             : item.id === 'linkedin' && linkedInStatus?.configured
               ? [
                   `${linkedInStatus.email} · 今日 ${linkedInStatus.sentToday ?? 0}/${linkedInStatus.dailyLimit ?? 40}`,
@@ -137,7 +153,7 @@ export function IntegrationsSection() {
                     </span>
                   )}
                 </div>
-                <p className="mt-0.5 text-caption text-sand-600">{item.id === 'smtp' && smtpConnection?.status === 'connected' ? '真实邮件发送通道' : item.id === 'whatsapp' && whatsAppAccounts ? '真实 WhatsApp 商务账号' : item.purpose}</p>
+                <p className="mt-0.5 text-caption text-sand-600">{item.id === 'smtp' && smtpConnected ? '真实邮件发送通道' : item.id === 'whatsapp' && whatsAppAccounts ? '真实 WhatsApp 商务账号' : item.purpose}</p>
                 <div className="mt-1.5 space-y-0.5">
                   {details.map((d) => (
                     <p key={d} className="font-mono text-[11px] leading-4 text-sand-500">{d}</p>
@@ -189,8 +205,13 @@ export function IntegrationsSection() {
       <EmailConnectionDialog
         open={emailDialogOpen}
         onOpenChange={setEmailDialogOpen}
-        connection={smtpConnection}
-        onSaved={setSmtpConnection}
+        connection={smtpPrimary}
+        onSaved={(saved) => setSmtpConnections((prev) => {
+          const list = prev ?? []
+          return list.some((c) => c.id === saved.id)
+            ? list.map((c) => (c.id === saved.id ? saved : c))
+            : [...list, saved]
+        })}
       />
       <LinkedInConnectionDialog
         open={linkedInDialogOpen}
