@@ -1458,3 +1458,66 @@ scripts/use-node24 npm run lint
 - 双数据库发布链在生产验证通过，可承载后续托管邮箱 schema。
 - 自建邮件主机的域名、独立服务器/IP、DNS/PTR 控制权和试验费用边界由 Owner 明确。
 - 当前 stage 已用 `goal.py end` 记录满足/未满足项；不能并行把阶段二标成活动 stage。
+
+---
+
+## 9. 发布后点击式 E2E（2026-09-06）
+
+改用真实浏览器点击验收，替代夹具测试。以下每一条都是在生产
+`https://aivoya.szyqai.com/system/` 上点出来的结果。
+
+### 9.1 前端是 HashRouter —— 路径写法必须带 `#`
+
+产品 UI 的真实地址是 `https://aivoya.szyqai.com/system/#/<route>`，
+不是 `/system/<route>`。`apps/web/src/main.tsx` 用的是 `HashRouter`。
+
+写错成 `/system/settings` 时服务器按 SPA fallback 返回 index.html、hash 为空，
+于是渲染首页——**看起来像「设置页空白」，实际是地址写错**。
+探测任何页面前先确认 hash，否则会把自己的地址错误报成回归。
+
+### 9.2 已确认真实生效的改动
+
+| 验收点 | 实测结果 |
+|---|---|
+| 邮箱多账号显示（本次修复） | API 集成卡片同时列出 `2973896519@qq.com · 已连接 · 今日 2/40` 与 `lijianpeng@szyqai.com · 认证失败 · 今日 5/40`；徽章为「已连接」。修复前只显示第一个，认证失败那个在界面上等于不存在 |
+| 团队与权限 | 列出 9 个真实账号及各自授权范围，含 `t7-verify@szyqai.com` |
+| 设置页六个分区 | 团队与权限 / API 集成 / 买家情报源 / 合规与安全 / 品牌与签名 / 用量与账单 全部渲染 |
+| 分析页空数据来源标注 | 成交归因流、高转化价值点 Top 5、内容 A/B 测试榜均显示「尚无数据来源」并说明缺什么表，未编造数据 |
+
+### 9.3 阻塞项：`GET /api/v1/conversations` 在生产上永不返回
+
+**证据（两条互相独立）**
+
+1. CDP 抓包：同一次页面加载内，`provider-credits` / `agent-runs/summary` /
+   `campaigns` / `leads` / `me` 五个请求全部 200 完成，而
+   `/api/v1/conversations` 与 `/api/v1/conversations?category=all_valid`
+   连续轮询 3 分钟仍为 `completed:false`。
+2. 页内 `performance.getEntriesByType('resource')`：加载后 469 秒，
+   上述五个请求都有条目（campaigns 4115ms、leads 4599ms），
+   `/api/v1/conversations` **没有任何条目**——resource timing 只在请求完成后写入。
+
+**后果**
+
+- 「统一回复」页恒为「已显示 0 个会话 · 未读 — 条」「今日待回 — · 平均首响 —」。
+- 侧栏「统一回复」徽章恒为 `—`（`useNotifications` 的 `inboxUnreadCount` 为 null）。
+- 首页「最近询盘」用同一接口（`RecentInquiries` → `listLiveConversations`），同样受影响。
+
+**根因**（`apps/web/src/server/inbound-email-prisma-repository.ts`）
+
+- `listLiveConversations`（1245 行起）：`conversation.findMany` 无 `take` 上限，
+  随后 `for` 循环里对每个会话串行 await `message.findMany`、`attachment.findMany`、
+  `loadEvidence`、`lead.findFirst`、`loadLeadIdentity` 五类查询——无上限 N+1。
+- `countLiveConversations`（1424 行起，本次新加）：把全部可见会话的**所有消息行**
+  物化进内存，只为算 `unreadCount` 与 `averageFirstResponseMinutes`。
+- 两者在 `inbound-email-api.ts:240` 的 `Promise.all` 里并发，任一挂死则整个请求挂死。
+
+**为什么部署当时没发现**：部署后立即验证时该接口是能返回的（当时确认过
+`unreadCount` 与 `averageFirstResponseMinutes` 已出现）。它是随会话/消息量增长而
+退化的，不是一上线就坏——单次冒烟验证抓不到这类问题。
+
+**放大效应**：排查期间反复加载收件箱页，每次再压入三个挂死请求，
+认证后走数据库的接口整体变慢（campaigns 从 <1s 变成 4.1s）。
+未认证请求在鉴权处短路、不碰数据库，所以仍是秒回——不能用它判断服务是否健康。
+
+**处置**：已派 Codex 改为批量查询 + 会话数上限 + 聚合计数，保持
+`{ ok, conversations, counts }` 响应契约与 `counts` 各字段语义不变。
