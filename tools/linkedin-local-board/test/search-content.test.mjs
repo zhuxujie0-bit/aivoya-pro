@@ -10,6 +10,7 @@ import vm from 'node:vm';
 import { JSDOM } from 'jsdom';
 
 const SOURCE_URL = new URL('../edge-extension/search-content.js', import.meta.url);
+const COLLECTOR_SOURCE_URL = new URL('../edge-extension/collector-content.js', import.meta.url);
 const FIXTURE_DIR = new URL('./fixtures/linkedin-sim/', import.meta.url);
 
 async function loadSearchApi() {
@@ -17,6 +18,13 @@ async function loadSearchApi() {
   const context = vm.createContext({ globalThis: {}, URL, setTimeout, console });
   vm.runInContext(source, context);
   return context.globalThis.AivoyaSearch;
+}
+
+async function loadCollectorApi() {
+  const source = await readFile(COLLECTOR_SOURCE_URL, 'utf8');
+  const context = vm.createContext({ globalThis: {}, URL, setTimeout, clearTimeout, console });
+  vm.runInContext(source, context);
+  return context.globalThis.AivoyaCollector;
 }
 
 async function loadFixture(name, url) {
@@ -52,8 +60,62 @@ function assertOk(result, step) {
   assert.match(result.observedAt, /^2026-09-03T/u);
 }
 
+function assertEnvelope(result, step) {
+  assert.deepEqual(Object.keys(result).sort(), [
+    'blockedReason', 'currentUrl', 'data', 'observedAt', 'ok', 'pageType', 'status', 'step'
+  ]);
+  assert.equal(result.step, step);
+  assert.equal(typeof result.ok, 'boolean');
+  assert.ok(result.status === 'OK' || result.status === 'BLOCKED');
+  assert.equal(result.ok, result.status === 'OK');
+  if (result.status === 'BLOCKED') assert.ok(result.blockedReason);
+  else assert.equal(result.blockedReason, null);
+  assert.equal(typeof result.currentUrl, 'string');
+  assert.equal(typeof result.pageType, 'string');
+  assert.equal(typeof result.data, 'object');
+  assert.match(result.observedAt, /^2026-09-03T/u);
+}
+
+const SEARCH_CHAIN_INPUT = Object.freeze({
+  SEARCH_FOCUS_GLOBAL: {},
+  SEARCH_TYPE_QUERY: { query: 'industrial procurement' },
+  SEARCH_SUBMIT: { query: 'industrial procurement' },
+  SEARCH_SELECT_PEOPLE: {},
+  SEARCH_OPEN_LOCATIONS: {},
+  SEARCH_TYPE_LOCATION: { location: 'Hamburg' },
+  SEARCH_SELECT_LOCATION: { location: 'Hamburg' },
+  SEARCH_OPEN_ALL_FILTERS: {},
+  SEARCH_SET_INDUSTRY: { industry: 'Automotive' },
+  SEARCH_SET_CURRENT_COMPANY: { company: 'Nordwerk Industrie' },
+  SEARCH_APPLY_FILTERS: {
+    expect: { location: 'Hamburg, Germany', industry: 'Automotive', company: 'Nordwerk Industrie' }
+  },
+});
+
+async function runSearchChain(api, executor) {
+  const results = [];
+  for (const step of api.STEPS) {
+    const result = await executor.exec(step, SEARCH_CHAIN_INPUT[step]);
+    assertEnvelope(result, step);
+    results.push(result);
+    if (result.status === 'BLOCKED') {
+      return { status: 'BLOCKED', blockedReason: result.blockedReason, failedStep: step, results };
+    }
+  }
+  return { status: 'OK', blockedReason: null, failedStep: null, results };
+}
+
 async function resultsFixture() {
   return loadFixture('search.html', 'https://www.linkedin.com/search/results/people/?keywords=buyer');
+}
+
+async function chainFixture() {
+  const dom = await loadFixture('search.html', 'https://www.linkedin.com/feed/');
+  const searchInput = dom.window.document.querySelector('[role="search"] input');
+  searchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') dom.window.history.pushState({}, '', '/search/results/people/?keywords=industrial%20procurement');
+  });
+  return dom;
 }
 
 test('SEARCH_FOCUS_GLOBAL 与 SEARCH_TYPE_QUERY 使用全局语义锚点和真实键盘/输入事件', async () => {
@@ -612,4 +674,93 @@ test('SEARCH_SELECT_LOCATION 到 SEARCH_APPLY_FILTERS：真机形态夹具完整
   assertOk(result, 'SEARCH_APPLY_FILTERS');
   assert.equal(result.data.applied.location.urlParam.startsWith('urn:'), true);
   assert.equal(dom.window.document.querySelector('[role="dialog"][aria-label="All filters"]').hidden, true);
+});
+
+test('仿真端到端：11 步算子链从全局搜索框跑到筛选应用，并读出 SDUI 结果卡', async () => {
+  const api = await loadSearchApi();
+  const collector = await loadCollectorApi();
+  // 页面内容已是结果页形态，但初始 URL 是 feed；Enter 后用 SPA pushState
+  // 模拟搜索结果落点，避免在 jsdom 中伪造一次真实文档导航。
+  const dom = await loadFixture('search.html', 'https://www.linkedin.com/feed/');
+  const searchInput = dom.window.document.querySelector('[role="search"] input');
+  searchInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') dom.window.history.pushState({}, '', '/search/results/people/?keywords=industrial%20procurement');
+  });
+  const { env } = fakeEnv(dom, { location: dom.window.location });
+  const outcome = await runSearchChain(api, api.createExecutor(env));
+
+  assert.equal(outcome.status, 'OK');
+  assert.equal(outcome.blockedReason, null);
+  assert.equal(outcome.failedStep, null);
+  assert.deepEqual(outcome.results.map((result) => result.step), [...api.STEPS]);
+  assert.ok(outcome.results.every((result) => result.status === 'OK'));
+  assert.equal(outcome.results[10].data.applied.industry.urlParam, 'automotive');
+
+  const cards = await collector.createCollector({
+    ...env,
+    // 结果卡读路径是只读的，使用同一份真机形态 DOM 与即时节奏替身。
+    random: () => 0,
+  }).exec('READ_RESULT_CARDS', {});
+  assert.equal(cards.status, 'OK');
+  assert.equal(cards.blockedReason, null);
+  assert.equal(cards.data.cards.length, 3);
+  assert.deepEqual(structuredClone(cards.data.cards[0]), {
+    profileUrl: 'https://www.linkedin.com/in/anna-becker/',
+    fullName: 'Anna Becker',
+    headline: 'Procurement & Supply Chain Leader',
+    location: 'Hamburg, Germany',
+    connectionDegree: '2nd',
+    currentTitle: 'Head of Procurement',
+    currentCompany: 'Nordwerk Industrie',
+  });
+});
+
+test('仿真端到端：任一步 BLOCKED 即停止后续步骤，并保留首个失败原因；正常链路不恒阻断', async () => {
+  const api = await loadSearchApi();
+  const blockedDom = await chainFixture();
+  blockedDom.window.document.querySelector('[role="button"][aria-label="Locations"]')?.remove();
+  const blockedCalls = [];
+  const blockedExecutor = api.createExecutor(fakeEnv(blockedDom, { location: blockedDom.window.location }).env);
+  const blockedOutcome = await runSearchChain(api, {
+    exec: async (step, input) => {
+      blockedCalls.push(step);
+      return blockedExecutor.exec(step, input);
+    }
+  });
+
+  assert.equal(blockedOutcome.status, 'BLOCKED');
+  assert.equal(blockedOutcome.failedStep, 'SEARCH_OPEN_LOCATIONS');
+  assert.equal(blockedOutcome.blockedReason, 'LOCATIONS_FILTER_NOT_FOUND');
+  assert.deepEqual(blockedCalls, structuredClone(api.STEPS.slice(0, 5)));
+  assert.equal(blockedOutcome.results.length, 5);
+  assert.equal(blockedOutcome.results[4].blockedReason, 'LOCATIONS_FILTER_NOT_FOUND');
+
+  // 对应的正常断言：同一条链在完整夹具上必须走完 11 步。
+  const healthyDom = await chainFixture();
+  const healthyOutcome = await runSearchChain(api, api.createExecutor(fakeEnv(healthyDom, { location: healthyDom.window.location }).env));
+  assert.equal(healthyOutcome.status, 'OK');
+  assert.equal(healthyOutcome.results.length, api.STEPS.length);
+  assert.ok(healthyOutcome.results.every((result) => result.status === 'OK'));
+});
+
+test('仿真端到端：地区候选有歧义时阻断且不取第一条，唯一候选对应正常通过', async () => {
+  const api = await loadSearchApi();
+  const ambiguousDom = await resultsFixture();
+  const ambiguousExecutor = api.createExecutor(fakeEnv(ambiguousDom).env);
+  assertOk(await ambiguousExecutor.exec('SEARCH_OPEN_LOCATIONS'), 'SEARCH_OPEN_LOCATIONS');
+  assertOk(await ambiguousExecutor.exec('SEARCH_TYPE_LOCATION', { location: 'Chicago' }), 'SEARCH_TYPE_LOCATION');
+  const ambiguous = await ambiguousExecutor.exec('SEARCH_SELECT_LOCATION', { location: 'Chicago' });
+  assertEnvelope(ambiguous, 'SEARCH_SELECT_LOCATION');
+  assert.equal(ambiguous.status, 'BLOCKED');
+  assert.equal(ambiguous.blockedReason, 'TYPEAHEAD_AMBIGUOUS');
+  assert.deepEqual([...ambiguousDom.window.document.querySelectorAll('[role="option"]')]
+    .map((node) => node.getAttribute('aria-selected')), ['false', 'false']);
+
+  const uniqueDom = await resultsFixture();
+  const uniqueExecutor = api.createExecutor(fakeEnv(uniqueDom).env);
+  assertOk(await uniqueExecutor.exec('SEARCH_OPEN_LOCATIONS'), 'SEARCH_OPEN_LOCATIONS');
+  assertOk(await uniqueExecutor.exec('SEARCH_TYPE_LOCATION', { location: 'Hamburg' }), 'SEARCH_TYPE_LOCATION');
+  const unique = await uniqueExecutor.exec('SEARCH_SELECT_LOCATION', { location: 'Hamburg' });
+  assertOk(unique, 'SEARCH_SELECT_LOCATION');
+  assert.equal(unique.data.selectedLocation, 'Hamburg, Germany');
 });
