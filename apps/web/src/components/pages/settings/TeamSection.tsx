@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Loader2, Pause, Play, Plus, Settings2, ShieldCheck, X } from 'lucide-react'
+import { Loader2, Pause, Play, Plus, RefreshCw, Settings2, ShieldCheck, X } from 'lucide-react'
 import type { MemberView } from '@aivoya/contracts'
 
 import { SettingsSection } from './Section'
@@ -26,6 +26,8 @@ export function TeamSection() {
   const [busyId, setBusyId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [rowError, setRowError] = useState<string | null>(null)
+  const [pendingMirror, setPendingMirror] = useState<MirrorInput | null>(null)
+  const [retryingMirror, setRetryingMirror] = useState(false)
 
   const refresh = useCallback(async () => {
     const result = await listMembers()
@@ -52,6 +54,22 @@ export function TeamSection() {
     }
     setNotice(next === 'SUSPENDED' ? '已停用该账号' : '已启用该账号')
     await refresh()
+  }
+
+  async function retryMirror() {
+    if (!pendingMirror) return
+    setRetryingMirror(true)
+    const mirror = await createWorkspaceMember(pendingMirror)
+    setRetryingMirror(false)
+    if (!mirror.ok) {
+      // The CRM client hands back the response body verbatim, so `error` is only present
+      // when the service shaped it that way. Never dereference it blindly.
+      setRowError(`仍未同步成功：${mirror.error?.message ?? '线索分配服务未返回原因。'}`)
+      return
+    }
+    setPendingMirror(null)
+    setRowError(null)
+    setNotice(`${pendingMirror.displayName} 已进入线索分配名单`)
   }
 
   if (!canManage) {
@@ -85,6 +103,23 @@ export function TeamSection() {
         {rowError && (
           <p className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-caption text-red-700">{rowError}</p>
         )}
+        {pendingMirror && (
+          <div className="mb-3 flex items-start justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
+            <p className="text-caption text-amber-800">
+              <span className="font-medium">{pendingMirror.displayName}</span> 可以登录，但还没进入线索分配名单，
+              暂时无法被指派为线索负责人。这一步不会自动完成，需要手动重试。
+            </p>
+            <button
+              type="button"
+              disabled={retryingMirror}
+              onClick={() => void retryMirror()}
+              className="inline-flex flex-none items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-caption text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+            >
+              {retryingMirror ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+              重试同步
+            </button>
+          </div>
+        )}
         <div className="flex flex-col gap-2">
           {members.map((member) => (
             <MemberRow
@@ -111,9 +146,10 @@ export function TeamSection() {
         <MemberDialog
           state={dialog}
           onClose={() => setDialog(null)}
-          onSaved={async (message) => {
+          onSaved={async (message, mirrorToRetry) => {
             setDialog(null)
             setNotice(message)
+            setPendingMirror(mirrorToRetry ?? null)
             await refresh()
           }}
         />
@@ -123,6 +159,18 @@ export function TeamSection() {
 }
 
 type DialogState = { mode: 'create' } | { mode: 'edit'; member: MemberView }
+
+/** The workspace-pool mirror input, kept so a failed sync can be retried by hand. */
+type MirrorInput = { email: string; displayName: string; role: 'admin' | 'member'; userId: string }
+
+function mirrorInputFor(member: MemberView): MirrorInput {
+  return {
+    email: member.email,
+    displayName: member.displayName,
+    role: member.isAdmin ? 'admin' : 'member',
+    userId: member.userId,
+  }
+}
 
 function MemberRow({
   member,
@@ -197,7 +245,7 @@ function MemberDialog({
 }: {
   state: DialogState
   onClose: () => void
-  onSaved: (message: string) => Promise<void>
+  onSaved: (message: string, mirrorToRetry?: MirrorInput | null) => Promise<void>
 }) {
   const editing = state.mode === 'edit'
   const existing = editing ? state.member : null
@@ -262,15 +310,13 @@ function MemberDialog({
       return
     }
     // Mirror into the web pool so this account becomes an assignable + self-scoped owner.
-    // A mirror failure is non-fatal: the login already works; surface a soft warning.
-    const mirror = await createWorkspaceMember({
-      email: result.data.email,
-      displayName: result.data.displayName,
-      role: result.data.isAdmin ? 'admin' : 'member',
-      userId: result.data.userId,
-    })
+    // The login already works without it, so a mirror failure is not fatal — but nothing
+    // retries it in the background either. Hand the retry back to the admin instead of
+    // promising a completion that never happens.
+    const pending = mirrorInputFor(result.data)
+    const mirror = await createWorkspaceMember(pending)
     setSaving(false)
-    await onSaved(mirror.ok ? '账号已创建' : '账号已创建（线索分配同步稍后自动完成）')
+    await onSaved(mirror.ok ? '账号已创建' : '账号已创建，但未进入线索分配名单', mirror.ok ? null : pending)
   }
 
   return (
