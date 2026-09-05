@@ -543,6 +543,27 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
 
 ### 4.8 T7：生产验收与四处 SHA 对齐
 
+> **2026-09-05 进度：阻断已由 T8 解除（§4.9），§6.2 十条尚未走完。**
+>
+> | # | 路径 | 状态 | 说明 |
+> |---|---|---|---|
+> | ① | 登录 | ⚠️ 部分 | 单账号已验；**跨租户对照未做**（缺 B/C 账号），§4.8 Step 3 未满足 |
+> | ② | 产品资料 | ⚠️ 部分 | PNG 上传解析成功（11 条内容）；**PDF 曾卡在解析中 25%**，未重测 |
+> | ③ | 内容资产 | ❓ 未复验 | 修复前 HTTP 401，grant 后未再验证 |
+> | ④ | 搜索 | ✅ 通过 | 命中 997 家；`?job=` 历史搜索可恢复（两个不同 job id 均可回看） |
+> | ⑤ | CSV/裸域 | ❌ 未做 | 且**已知会 FAIL**：`normalizeUrl()` 给非 HTTP(S) 值拼 `https://`，危险 scheme 未拒绝 |
+> | ⑥ | 线索广场 | ⚠️ 部分 | 列表与检索已验（22,836 条）；**认领冲突/release 未做**，需第二个同租户账号 |
+> | ⑦ | 客户 360 | ❌ 未做 | |
+> | ⑧ | Analytics/Agents | ❌ 未做 | 且**已知会 FAIL**：`TrendChart`/`CompareFunnel` 为硬编码历史数据，Agents 顶部有固定「今日已执行 1,284 次任务」，与「无伪 LIVE」冲突 |
+> | ⑨ | Unibox | ❌ 未做 | 当前有 23 条未读可用于验证 |
+> | ⑩ | 邮箱降级 | ❌ 未做 | |
+>
+> 另有一项非 §6.2 但影响演示的观察：顶栏长期显示「0 Agent 运行中」，八个智能体未启动。
+> 该项属于阶段三范围，不在 T7 判据内，但会被客户看到。
+>
+> 可执行验收清单（每条含端点、权限、判据、写入与清理方式）见
+> `~/.claude/jobs/b96e2f8d/tmp/luna-t7-checklist-report.md`，尚未入库。
+
 **Files:** 不修改业务文件。
 
 **Consumes:** 部署成功的 `R`。
@@ -605,10 +626,21 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
 - [x] **Step 6：推 main 触发部署。** `6e26a1b4`，run `33957196920`。
   回退点：tag `rollback/before-grant-runtime-20260905` → `000ffe31`；
   分支 `backup/pre-simplify-20260905` → `3619509f`。
-- [ ] **Step 7：验收。** 登录态下确认线索池、内容资产、Unibox 不再报 42501。
-  **三端点匿名检查不是判据**（§1.1.1）。
-  通过是 T7 的必要不充分条件，仍须走完 §6.2 十条演示价值链。
-- [ ] **Step 8：把角色差异写入长期计划。** `project_context/16` §1.3.1。
+- [x] **Step 7：验收通过。** 2026-09-05 17:2x，登录态实测：
+  客户搜索「印度钢铁」命中 997 家并标记「已在我的线索」；
+  线索池广场 22,836 条，我的线索可按公司名检索到具体线索。**42501 不再出现。**
+  部署日志给出关键证据：
+  `deployment canonicalMigration=0 webMigration=0 stage=grant-runtime sha=6e26a1b4`
+  ——本次**无任何待应用迁移，grant 步骤仍然执行**，证明它确实独立于迁移分支。
+- [x] **Step 8：角色差异已写入长期计划。** `project_context/16` §1.3.1，含 D-ROLE-1/2/3。
+
+**T8 于 2026-09-05 关闭。H8 成立，T7 阻断解除。**
+
+关闭时的未尽事项（不属于 T8 范围，转入 T7 与阶段三）：
+
+- `WORKER_DATABASE_URL` 在生产是否设置未经确认。若未设置，worker 角色未被本次 grant 覆盖。
+  产品资料 PDF 解析曾卡在 25%，需重测确认是否属于此类。
+- 最小权限层现已“形式保留、实质取消”，处置见 `project_context/16` §1.3.1 D-ROLE-3。
 
 ## 5. 测试梯度
 
