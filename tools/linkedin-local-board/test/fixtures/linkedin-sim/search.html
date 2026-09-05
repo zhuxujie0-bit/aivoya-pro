@@ -86,10 +86,13 @@ li{list-style:none}.entity-result{display:grid;grid-template-columns:56px minmax
     for (const value of values) {
       const option = document.createElement('div'); option.className = 'suggestion'; option.id = 'option-' + value.toLocaleLowerCase().replace(/[^a-z0-9]+/gu, '-'); option.setAttribute('role', 'option'); option.setAttribute('aria-selected', 'false');
       option.innerHTML = '<div role="button" tabindex="-1"><div><p>' + value + '</p></div></div>';
+      const optionTarget = value === 'Chicago Metropolitan Area' ? (() => {
+        const link = document.createElement('a'); link.href = '/feed/update/urn:li:activity:1'; link.append(option); return link;
+      })() : option;
       option.addEventListener('click', () => {
         option.setAttribute('aria-selected', 'true'); input.value = '';
         selectedValues[input.placeholder === 'Add a location' ? 'location' : input.placeholder === 'Add an industry' ? 'industry' : 'company'] = value;
-      }); column.append(option);
+      }); column.append(optionTarget);
     }
     const live = input.closest('[role="dialog"]').querySelector('[aria-live]'); live.textContent = values.length ? values.length + ' suggestions available, use up and down arrow keys to navigate' : 'No results';
   });

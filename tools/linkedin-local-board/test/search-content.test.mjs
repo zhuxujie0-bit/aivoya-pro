@@ -318,6 +318,22 @@ test('SEARCH_SELECT_LOCATION：没有建议返回 TYPEAHEAD_EMPTY', async () => 
   assert.equal(result.blockedReason, 'TYPEAHEAD_EMPTY');
 });
 
+test('SEARCH_SELECT_LOCATION：option 的锚点祖先会被守卫拦截且不导航', async () => {
+  const api = await loadSearchApi();
+  const dom = await resultsFixture();
+  const { env, state } = fakeEnv(dom);
+  const executor = api.createExecutor(env);
+  assert.equal((await executor.exec('SEARCH_OPEN_LOCATIONS')).ok, true);
+  assert.equal((await executor.exec('SEARCH_TYPE_LOCATION', { location: 'Chicago' })).ok, true);
+
+  const result = await executor.exec('SEARCH_SELECT_LOCATION', { location: 'Chicago Metropolitan Area' });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.blockedReason, 'ANCHOR_NOT_FOUND');
+  assert.equal(state.href, 'https://www.linkedin.com/search/results/people/?keywords=buyer');
+  assert.equal(dom.window.document.querySelector('#option-chicago-metropolitan-area')?.getAttribute('aria-selected'), 'false');
+});
+
 test('SEARCH_OPEN_ALL_FILTERS：打开带 All filters 标题的筛选面板', async () => {
   const api = await loadSearchApi();
   const dom = new JSDOM(`
@@ -335,6 +351,25 @@ test('SEARCH_OPEN_ALL_FILTERS：打开带 All filters 标题的筛选面板', as
   assertOk(result, 'SEARCH_OPEN_ALL_FILTERS');
   assert.deepEqual(structuredClone(result.data), { opened: true });
   assert.equal(dom.window.document.querySelector('[role="dialog"]')?.hidden, false);
+});
+
+test('SEARCH_OPEN_LOCATIONS：点击后跳到站外返回 UNEXPECTED_NAVIGATION 并报告回退结果', async () => {
+  const api = await loadSearchApi();
+  const dom = await resultsFixture();
+  const { env, state } = fakeEnv(dom);
+  const before = state.href;
+  env.history = { back: () => { state.href = before; } };
+  dom.window.document.querySelector('[role="button"][aria-label="Locations"]').addEventListener('click', () => {
+    state.href = 'https://evil.example.test/away';
+  });
+
+  const result = await api.createExecutor(env).exec('SEARCH_OPEN_LOCATIONS');
+
+  assert.equal(result.ok, false);
+  assert.equal(result.blockedReason, 'UNEXPECTED_NAVIGATION');
+  assert.equal(result.data.navigatedTo, 'https://evil.example.test/away');
+  assert.equal(result.data.recovered, true);
+  assert.equal(state.href, before);
 });
 
 test('SEARCH_SET_INDUSTRY 与 SEARCH_SET_CURRENT_COMPANY 共用 aria-owns typeahead 并选择唯一候选', async () => {
@@ -418,6 +453,36 @@ test('SEARCH_SET_INDUSTRY：多个候选返回 TYPEAHEAD_AMBIGUOUS 且不点第�
   assert.deepEqual([...dom.window.document.querySelectorAll('[role="option"]')].map((node) => node.getAttribute('aria-selected')), ['false', 'false']);
 });
 
+test('SEARCH_SELECT_PEOPLE：允许 people 结果落点，落到 jobs 结果则阻断并回退', async () => {
+  const api = await loadSearchApi();
+
+  const peopleDom = await loadFixture('search.html', 'https://www.linkedin.com/search/results/all/?keywords=buyer');
+  const peopleRadio = peopleDom.window.document.querySelector('[role="radio"][aria-label="Filter by People"]');
+  peopleRadio.setAttribute('aria-checked', 'false');
+  const peopleEnv = fakeEnv(peopleDom);
+  peopleRadio.addEventListener('click', () => {
+    peopleEnv.state.href = 'https://www.linkedin.com/search/results/people/?keywords=buyer';
+  });
+  const peopleResult = await api.createExecutor(peopleEnv.env).exec('SEARCH_SELECT_PEOPLE');
+  assertOk(peopleResult, 'SEARCH_SELECT_PEOPLE');
+  assert.equal(peopleResult.pageType, 'SEARCH_RESULTS');
+
+  const jobsDom = await loadFixture('search.html', 'https://www.linkedin.com/search/results/all/?keywords=buyer');
+  const jobsRadio = jobsDom.window.document.querySelector('[role="radio"][aria-label="Filter by People"]');
+  jobsRadio.setAttribute('aria-checked', 'false');
+  const jobsEnv = fakeEnv(jobsDom);
+  const jobsBefore = jobsEnv.state.href;
+  jobsEnv.env.history = { back: () => { jobsEnv.state.href = jobsBefore; } };
+  jobsRadio.addEventListener('click', () => {
+    jobsEnv.state.href = 'https://www.linkedin.com/search/results/jobs/?keywords=buyer';
+  });
+  const jobsResult = await api.createExecutor(jobsEnv.env).exec('SEARCH_SELECT_PEOPLE');
+  assert.equal(jobsResult.ok, false);
+  assert.equal(jobsResult.blockedReason, 'UNEXPECTED_NAVIGATION');
+  assert.equal(jobsResult.data.recovered, true);
+  assert.equal(jobsEnv.state.href, jobsBefore);
+});
+
 test('SEARCH_SELECT_PEOPLE：URL 已在 people 结果页时不重复点击 People', async () => {
   const api = await loadSearchApi();
   const dom = await resultsFixture();
@@ -499,6 +564,32 @@ test('SEARCH_APPLY_FILTERS：URL 或结果刷新发生但 chip 与 expect 不一
 
   assert.equal(result.blockedReason, 'FILTER_NOT_APPLIED');
   assert.deepEqual(structuredClone(result.data.applied.location.chips), []);
+});
+
+test('SEARCH_APPLY_FILTERS：expect 为空且没有筛选参数时不得假成功', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM(`
+    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
+    <main><div role="radio" aria-label="Filter by People" aria-checked="true">People</div>
+      <div role="dialog" aria-label="All filters"><h2>All filters</h2><button>Show results</button></div>
+      <ul data-testid="result-list"><li>before</li></ul></main>`,
+  { url: 'https://www.linkedin.com/search/results/people/?keywords=buyer', runScripts: 'dangerously' });
+  const dialog = dom.window.document.querySelector('[role="dialog"]');
+  dom.window.document.querySelector('button').addEventListener('click', () => {
+    dom.window.document.querySelector('[data-testid="result-list"]').innerHTML = '<li>after</li>';
+    dialog.hidden = true;
+  });
+
+  const result = await api.createExecutor(fakeEnv(dom, { location: dom.window.location }).env)
+    .exec('SEARCH_APPLY_FILTERS', { expect: {} });
+
+  assert.equal(result.ok, false);
+  assert.equal(result.blockedReason, 'FILTER_NOT_APPLIED');
+  assert.deepEqual(structuredClone(result.data.applied), {
+    location: { chips: [], urlParam: null },
+    industry: { chips: [], urlParam: null },
+    company: { chips: [], urlParam: null },
+  });
 });
 
 test('SEARCH_SELECT_LOCATION 到 SEARCH_APPLY_FILTERS：真机形态夹具完整跑通 4–11', async () => {

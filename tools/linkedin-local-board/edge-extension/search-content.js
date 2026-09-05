@@ -5,6 +5,7 @@
  * LOGIN_REQUIRED | ANCHOR_NOT_FOUND | ANCHOR_NOT_UNIQUE |
  * INPUT_NOT_EDITABLE | VALUE_NOT_REFLECTED | SUBMIT_NOT_CONFIRMED |
  * NAVIGATION_TIMEOUT | RATE_LIMITED | SECURITY_CHECK |
+ * UNEXPECTED_NAVIGATION |
  * PEOPLE_FILTER_NOT_FOUND | PAGE_TYPE_MISMATCH |
  * LOCATIONS_FILTER_NOT_FOUND | LOCATION_INPUT_NOT_FOUND |
  * TYPEAHEAD_EMPTY | TYPEAHEAD_AMBIGUOUS | SELECTION_NOT_REFLECTED |
@@ -50,6 +51,7 @@
     'NAVIGATION_TIMEOUT',
     'RATE_LIMITED',
     'SECURITY_CHECK',
+    'UNEXPECTED_NAVIGATION',
     'PEOPLE_FILTER_NOT_FOUND',
     'PAGE_TYPE_MISMATCH',
     'LOCATIONS_FILTER_NOT_FOUND',
@@ -88,6 +90,40 @@
 
   function currentUrl(location, document) {
     try { return String(location?.href ?? document?.defaultView?.location?.href ?? ''); } catch { return ''; }
+  }
+
+  function urlPath(href) {
+    try { return new URL(href).pathname.toLowerCase(); } catch { return ''; }
+  }
+
+  function isSearchResultsUrl(href) {
+    return urlPath(href).startsWith('/search/results/');
+  }
+
+  function isPeopleResultsUrl(href) {
+    return urlPath(href).startsWith('/search/results/people/');
+  }
+
+  function navigationAnchor(node) {
+    let current = node;
+    for (let depth = 0; current && depth < 12; depth += 1, current = current.parentElement) {
+      if (current.tagName === 'A' && current.hasAttribute('href')) return current;
+    }
+    return null;
+  }
+
+  function sameOriginSearchResultsHref(href, baseHref) {
+    try {
+      const target = new URL(href, baseHref);
+      const base = new URL(baseHref);
+      return target.origin === base.origin && isSearchResultsUrl(target.href);
+    } catch { return false; }
+  }
+
+  function isFilterBarControl(node) {
+    if (node?.closest?.('[data-testid="filter-bar"], [aria-label="Search filters"]')) return true;
+    const section = node?.closest?.('section');
+    return Boolean(section?.querySelector?.('[role="radio"]'));
   }
 
   function nodeVisible(node) {
@@ -341,6 +377,7 @@
     const sleep = env.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     const navigationTimeoutMs = env.navigationTimeoutMs ?? NAVIGATION_TIMEOUT_MS;
     const sessionStorage = env.sessionStorage ?? root.sessionStorage ?? document?.defaultView?.sessionStorage;
+    const history = env.history ?? document?.defaultView?.history ?? root.history;
     let focusedInput = null;
 
     const href = () => currentUrl(location, document);
@@ -355,6 +392,46 @@
       observedAt: stamp()
     });
     const blocked = (step, reason, data = {}) => envelope(step, 'BLOCKED', reason, data);
+
+    async function recoverUnexpectedNavigation(beforeHref, navigatedTo) {
+      let recovered = false;
+      try {
+        if (typeof history?.back === 'function') {
+          history.back();
+          recovered = await waitFor(() => href() === beforeHref, 5000);
+        }
+      } catch { /* 页面切换期间仍需返回阻断结果 */ }
+      return { navigatedTo, recovered };
+    }
+
+    async function unexpectedNavigation(step, beforeHref, navigatedTo = href()) {
+      return blocked(step, 'UNEXPECTED_NAVIGATION', await recoverUnexpectedNavigation(beforeHref, navigatedTo));
+    }
+
+    function guardFailure(step, result) {
+      return blocked(step, result?.blockedReason ?? 'ANCHOR_NOT_FOUND', result?.data ?? {});
+    }
+
+    async function clickGuarded(node, isAllowed, { expectNavigation = false } = {}) {
+      const beforeHref = href();
+      const beforePath = urlPath(beforeHref);
+      if (!node || !isAllowed(node, beforeHref, beforePath)) {
+        return { blockedReason: 'ANCHOR_NOT_FOUND', data: {} };
+      }
+      const anchor = navigationAnchor(node);
+      if (anchor && (!expectNavigation || !sameOriginSearchResultsHref(anchor.getAttribute('href'), beforeHref))) {
+        return { blockedReason: 'ANCHOR_NOT_FOUND', data: {} };
+      }
+      node.click();
+      if (expectNavigation) return { ok: true };
+      await sleep(POLL_INTERVAL_MS);
+      const navigatedTo = href();
+      if (navigatedTo === beforeHref) return { ok: true };
+      return {
+        blockedReason: 'UNEXPECTED_NAVIGATION',
+        data: await recoverUnexpectedNavigation(beforeHref, navigatedTo),
+      };
+    }
 
     async function pace(min = PACE_MIN_MS, max = PACE_MAX_MS) {
       await sleep(Math.round(min + random() * (max - min)));
@@ -398,8 +475,10 @@
       if (input?.ok === false) return input;
       if (input.disabled || input.readOnly || input.getAttribute('aria-disabled') === 'true') return blocked('SEARCH_FOCUS_GLOBAL', 'ANCHOR_NOT_FOUND');
       await pace();
+      const beforeHref = href();
       input.focus();
       focusedInput = input;
+      if (href() !== beforeHref) return unexpectedNavigation('SEARCH_FOCUS_GLOBAL', beforeHref);
       return envelope('SEARCH_FOCUS_GLOBAL', 'OK', null, { focused: true });
     }
 
@@ -412,8 +491,10 @@
       if (!target || target.disabled || target.readOnly || target.getAttribute('aria-disabled') === 'true') return blocked('SEARCH_TYPE_QUERY', 'INPUT_NOT_EDITABLE');
       if (!query) return blocked('SEARCH_TYPE_QUERY', 'VALUE_NOT_REFLECTED', { query: query ?? '' });
       if (globalSearchInputs(document).length !== 1 && target === focusedInput) return blocked('SEARCH_TYPE_QUERY', 'VALUE_NOT_REFLECTED', { query });
+      const beforeHref = href();
       const typed = typeWithRealEvents(target, query, document);
       await pace(TYPEAHEAD_MIN_MS, TYPEAHEAD_MAX_MS);
+      if (href() !== beforeHref) return unexpectedNavigation('SEARCH_TYPE_QUERY', beforeHref);
       if (!typed) return blocked('SEARCH_TYPE_QUERY', 'INPUT_NOT_EDITABLE', { query });
       if (target.value !== query) return blocked('SEARCH_TYPE_QUERY', 'VALUE_NOT_REFLECTED', { query, inputValue: target.value });
       return envelope('SEARCH_TYPE_QUERY', 'OK', null, { query, inputValue: target.value });
@@ -436,22 +517,20 @@
       await pace();
       const before = href();
       if (!pressEnter(target, document)) return blocked('SEARCH_SUBMIT', 'SUBMIT_NOT_CONFIRMED', { submittedQuery: query });
+      if (href() !== before && !isSearchResultsUrl(href())) return unexpectedNavigation('SEARCH_SUBMIT', before);
       const arrived = await waitFor(() => {
         const next = href();
         const nextPage = detectPageType(document, next);
         if (nextPage === 'CHECKPOINT' || hasSecurityCheck(document, next)) return true;
         if (isRateLimited(document)) return true;
-        const path = (() => { try { return new URL(next).pathname; } catch { return ''; } })();
-        const syntheticSearch = path.endsWith('/search.html') && resultBodyLoaded(document);
-        return (path.startsWith('/search/results/') || syntheticSearch) && next !== before && resultBodyLoaded(document);
+        return isSearchResultsUrl(next) && next !== before && resultBodyLoaded(document);
       });
       const afterStop = safetyStop('SEARCH_SUBMIT');
       if (afterStop) return afterStop;
+      if (href() !== before && !isSearchResultsUrl(href())) return unexpectedNavigation('SEARCH_SUBMIT', before);
       if (!arrived) return blocked('SEARCH_SUBMIT', 'NAVIGATION_TIMEOUT', { submittedQuery: query });
       const nextPage = detectPageType(document, href());
-      const path = (() => { try { return new URL(href()).pathname; } catch { return ''; } })();
-      const syntheticSearch = path.endsWith('/search.html') && resultBodyLoaded(document);
-      if (nextPage !== 'SEARCH_RESULTS' || (!path.startsWith('/search/results/') && !syntheticSearch)) return blocked('SEARCH_SUBMIT', 'SUBMIT_NOT_CONFIRMED', { submittedQuery: query });
+      if (nextPage !== 'SEARCH_RESULTS' || !isSearchResultsUrl(href())) return blocked('SEARCH_SUBMIT', 'SUBMIT_NOT_CONFIRMED', { submittedQuery: query });
       return envelope('SEARCH_SUBMIT', 'OK', null, { submittedQuery: query });
     }
 
@@ -461,17 +540,24 @@
       const pageStop = ensureSearchResults('SEARCH_SELECT_PEOPLE');
       if (pageStop) return pageStop;
       const candidates = uniqueVisible([...(document?.querySelectorAll?.('[role="radio"]') ?? [])])
-        .filter((node) => isPeopleRadio(node, document));
+        .filter((node) => isPeopleRadio(node, document) && isFilterBarControl(node));
       if (!candidates.length) return blocked('SEARCH_SELECT_PEOPLE', 'PEOPLE_FILTER_NOT_FOUND');
       if (candidates.length !== 1) return blocked('SEARCH_SELECT_PEOPLE', 'ANCHOR_NOT_UNIQUE', { candidateCount: candidates.length });
-      const alreadySelected = candidates[0].getAttribute('aria-checked') === 'true'
-        || (() => { try { return new URL(href()).pathname.includes('/search/results/people/'); } catch { return false; } })();
+      const alreadySelected = isPeopleResultsUrl(href());
       if (alreadySelected) return envelope('SEARCH_SELECT_PEOPLE', 'OK', null, { selected: 'People' });
       await pace();
-      candidates[0].click();
-      const selected = await waitFor(() => candidates[0].getAttribute('aria-checked') === 'true'
-        || (() => { try { return new URL(href()).pathname.includes('/search/results/people/'); } catch { return false; } })(), 3000);
+      const beforeHref = href();
+      const clickResult = await clickGuarded(candidates[0], (node, before) => {
+        const anchor = navigationAnchor(node);
+        return isPeopleRadio(node, document)
+          && (!anchor || isPeopleResultsUrl(new URL(anchor.getAttribute('href'), before).href));
+      }, { expectNavigation: true });
+      if (clickResult?.blockedReason) return guardFailure('SEARCH_SELECT_PEOPLE', clickResult);
+      const selected = await waitFor(() => isPeopleResultsUrl(href()) || href() !== beforeHref, 3000);
       if (!selected) return blocked('SEARCH_SELECT_PEOPLE', 'PEOPLE_FILTER_NOT_FOUND');
+      if (!isPeopleResultsUrl(href())) return unexpectedNavigation('SEARCH_SELECT_PEOPLE', beforeHref);
+      const afterPageStop = ensureSearchResults('SEARCH_SELECT_PEOPLE');
+      if (afterPageStop) return afterPageStop;
       return envelope('SEARCH_SELECT_PEOPLE', 'OK', null, { selected: 'People' });
     }
 
@@ -484,13 +570,17 @@
         ...(document?.querySelectorAll?.('[role="button"], button') ?? [])
       ]).filter((node) => {
         const name = accessibleName(node, document);
-        return /^(?:locations|地点)$/iu.test(name);
+        return /^(?:locations|地点)$/iu.test(name)
+          && isFilterBarControl(node)
+          && !node.hasAttribute('href')
+          && !navigationAnchor(node);
       });
       if (!candidates.length) return blocked('SEARCH_OPEN_LOCATIONS', 'LOCATIONS_FILTER_NOT_FOUND');
       if (candidates.length !== 1) return blocked('SEARCH_OPEN_LOCATIONS', 'ANCHOR_NOT_UNIQUE', { candidateCount: candidates.length });
       if (candidates[0].getAttribute('aria-expanded') !== 'true') {
         await pace();
-        candidates[0].click();
+        const clickResult = await clickGuarded(candidates[0], (node) => !node.hasAttribute('href') && !navigationAnchor(node), { expectNavigation: false });
+        if (clickResult?.blockedReason) return guardFailure('SEARCH_OPEN_LOCATIONS', clickResult);
       }
       const opened = await waitFor(() => candidates[0].getAttribute('aria-expanded') === 'true', 3000);
       if (!opened) return blocked('SEARCH_OPEN_LOCATIONS', 'LOCATIONS_FILTER_NOT_FOUND');
@@ -531,7 +621,8 @@
         return { selected, selectionBasis };
       }
       await pace();
-      targets[0].click();
+      const clickResult = await clickGuarded(targets[0], (node) => !node.hasAttribute('href') && !navigationAnchor(node), { expectNavigation: false });
+      if (clickResult?.blockedReason) return guardFailure(step, clickResult);
       const reflected = await waitFor(() => selectionReflected(typeahead.input, document, selected), TYPEAHEAD_TIMEOUT_MS);
       if (!reflected) return blocked(step, 'SELECTION_NOT_REFLECTED', { suggestions: uniqueSuggestions });
       return { selected, selectionBasis };
@@ -587,12 +678,17 @@
       if (pageStop) return pageStop;
       const existing = allFiltersDialogs(document);
       if (existing.length === 1) return envelope(step, 'OK', null, { opened: true });
+      if (existing.length > 1) return blocked(step, 'ANCHOR_NOT_UNIQUE', { candidateCount: existing.length });
       const candidates = uniqueVisible([...(document?.querySelectorAll?.('[role="button"], button') ?? [])])
-        .filter((node) => /^(?:all\s+filters|所有筛选条件|所有篩選條件)$/iu.test(accessibleName(node, document)));
+        .filter((node) => /^(?:all\s+filters|所有筛选条件|所有篩選條件)$/iu.test(accessibleName(node, document))
+          && isFilterBarControl(node)
+          && !node.hasAttribute('href')
+          && !navigationAnchor(node));
       if (!candidates.length) return blocked(step, 'ALL_FILTERS_NOT_FOUND');
       if (candidates.length !== 1) return blocked(step, 'ANCHOR_NOT_UNIQUE', { candidateCount: candidates.length });
       await pace();
-      candidates[0].click();
+      const clickResult = await clickGuarded(candidates[0], (node) => !node.hasAttribute('href') && !navigationAnchor(node), { expectNavigation: false });
+      if (clickResult?.blockedReason) return guardFailure(step, clickResult);
       const opened = await waitFor(() => allFiltersDialogs(document).length === 1, 3000);
       if (!opened) return blocked(step, 'ALL_FILTERS_NOT_FOUND');
       return envelope(step, 'OK', null, { opened: true });
@@ -678,7 +774,10 @@
     }
 
     function appliedMatches(actual, expected) {
-      return Object.entries(expected ?? {}).every(([key, wanted]) => {
+      const entries = Object.entries(expected ?? {});
+      if (!entries.length) return isPeopleResultsUrl(href())
+        && Object.values(actual).some((value) => Boolean(value?.urlParam));
+      return entries.every(([key, wanted]) => {
         const value = actual[key];
         const normalizedWanted = normalize(wanted);
         return Boolean(value?.urlParam)
@@ -692,8 +791,10 @@
       if (stop) return stop;
       const pageStop = ensureSearchResults(step);
       if (pageStop) return pageStop;
-      const panel = allFiltersDialogs(document)[0];
-      if (!panel) return blocked(step, 'ALL_FILTERS_NOT_FOUND');
+      const panels = allFiltersDialogs(document);
+      if (!panels.length) return blocked(step, 'ALL_FILTERS_NOT_FOUND');
+      if (panels.length !== 1) return blocked(step, 'ANCHOR_NOT_UNIQUE', { candidateCount: panels.length });
+      const panel = panels[0];
       const buttons = uniqueVisible([...(panel.querySelectorAll?.('[role="button"], button') ?? [])])
         .filter((node) => /^show(?:\s+[\d,]+)?\s+results|^显示结果|^顯示結果/iu.test(accessibleName(node, document)));
       if (!buttons.length) return blocked(step, 'ALL_FILTERS_NOT_FOUND');
@@ -701,11 +802,13 @@
       const beforeUrl = href();
       const beforeResults = resultSnapshot();
       await pace();
-      buttons[0].click();
+      const clickResult = await clickGuarded(buttons[0], (node) => !node.hasAttribute('href') && !navigationAnchor(node), { expectNavigation: true });
+      if (clickResult?.blockedReason) return guardFailure(step, clickResult);
       const changed = await waitFor(() => href() !== beforeUrl || resultSnapshot() !== beforeResults, navigationTimeoutMs);
       const afterStop = safetyStop(step);
       if (afterStop) return afterStop;
       if (!changed) return blocked(step, 'NAVIGATION_TIMEOUT', { applied: appliedState() });
+      if (href() !== beforeUrl && !isPeopleResultsUrl(href())) return unexpectedNavigation(step, beforeUrl);
       if (allFiltersDialogs(document).length) return blocked(step, 'FILTER_NOT_APPLIED', { applied: appliedState() });
       const applied = appliedState();
       if (!appliedMatches(applied, input?.expect)) return blocked(step, 'FILTER_NOT_APPLIED', { applied });
