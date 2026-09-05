@@ -117,6 +117,38 @@ describe('Unibox nested scrolling', () => {
   })
 })
 
+describe('Unibox polling', () => {
+  it('skips a poll tick while the previous fetch is still in flight', async () => {
+    vi.useFakeTimers()
+    try {
+      // 生产实测：这一趟要 4 秒，而轮询间隔是 15 秒。取数一旦慢过间隔，
+      // 没有守卫的定时器会不停叠加请求，把「慢」放大成「不可用」。
+      let settle: (() => void) | null = null
+      emailApi.listLiveConversations.mockImplementation(
+        () => new Promise((resolve) => {
+          settle = () => resolve({ ok: true, conversations: [] })
+        }),
+      )
+
+      renderInbox()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(emailApi.listLiveConversations).toHaveBeenCalledTimes(1)
+
+      // 首趟还没返回，连跳三拍——一个新请求都不该发出。
+      await vi.advanceTimersByTimeAsync(45_000)
+      expect(emailApi.listLiveConversations).toHaveBeenCalledTimes(1)
+
+      settle?.()
+      await vi.advanceTimersByTimeAsync(0)
+      // 首趟落地后，下一拍照常发。
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(emailApi.listLiveConversations).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('Unibox UI preservation', () => {
   it('preserves the existing visible header controls and their order', () => {
     const { container } = renderInbox()

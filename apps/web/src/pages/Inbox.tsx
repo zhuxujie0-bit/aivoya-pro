@@ -78,28 +78,42 @@ export default function Inbox() {
   const [confirmText, setConfirmText] = useState<string | null>(null)
   const [sendingReply, setSendingReply] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
+  // 取数是否还在路上。只用来让定时轮询跳过这一拍，不拦手动刷新——
+  // 发完回复那次刷新必须立刻发生，晚 15 秒等于消息没出现。
+  const refreshInFlightRef = useRef(false)
 
   const refreshConversations = useCallback(async () => {
-    const result = await listLiveConversations()
-    if (!result.ok || !result.conversations) {
-      setConversationCounts(null)
-      setConversationCountsError(true)
-      return
+    refreshInFlightRef.current = true
+    try {
+      const result = await listLiveConversations()
+      if (!result.ok || !result.conversations) {
+        setConversationCounts(null)
+        setConversationCountsError(true)
+        return
+      }
+      const live = result.conversations.map(mapLiveConversation)
+      setConversationCounts(result.counts ?? null)
+      setConversationCountsError(!result.counts)
+      setConversations(live)
+      setThreads(Object.fromEntries(live.map((conversation) => [conversation.conversationId, [...conversation.messages]])))
+      setSelectedId((current) => preserveSelectedConversation(
+        current,
+        live.filter((conversation) => !conversation.archived),
+      ))
+    } finally {
+      refreshInFlightRef.current = false
     }
-    const live = result.conversations.map(mapLiveConversation)
-    setConversationCounts(result.counts ?? null)
-    setConversationCountsError(!result.counts)
-    setConversations(live)
-    setThreads(Object.fromEntries(live.map((conversation) => [conversation.conversationId, [...conversation.messages]])))
-    setSelectedId((current) => preserveSelectedConversation(
-      current,
-      live.filter((conversation) => !conversation.archived),
-    ))
   }, [])
 
   useEffect(() => {
     void Promise.resolve().then(refreshConversations)
-    const interval = window.setInterval(() => void refreshConversations(), 15_000)
+    // 会话列表这一趟在生产上要 4 秒，而轮询间隔只有 15 秒。取数一旦慢过间隔，
+    // 定时器会不停叠加新请求，把「慢」放大成「不可用」——实测过一次：
+    // 后端连接池被自己排的队占满，连 campaigns 都从 0.9 秒涨到 4 秒。
+    const interval = window.setInterval(() => {
+      if (refreshInFlightRef.current) return
+      void refreshConversations()
+    }, 15_000)
     return () => {
       window.clearInterval(interval)
     }
