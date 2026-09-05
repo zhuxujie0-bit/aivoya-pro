@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -146,6 +146,40 @@ describe('Dashboard identity', () => {
     expect(screen.queryByText('12,847')).toBeNull()
     expect(screen.queryByText('3,296')).toBeNull()
     expect(screen.queryByText('$486K')).toBeNull()
+  })
+
+  it('shows the real figures, not a count-up frozen at its 0 starting value', async () => {
+    // 上面那条「空数据显示 0」会因为错误的原因通过：beforeEach 的 IntersectionObserver
+    // 空桩永远不回调，useInView 恒为 false，count-up 从不启动，于是任何数值都渲染成 0。
+    // 这里换一个会立刻报告「已进入视口」的桩，卡片才真正走一遍取数到渲染。
+    vi.stubGlobal('IntersectionObserver', class {
+      readonly root = null
+      readonly rootMargin = '0px'
+      readonly thresholds = [0]
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        this.callback([{ target, isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+      }
+      unobserve() {}
+      disconnect() {}
+      takeRecords(): IntersectionObserverEntry[] { return [] }
+    })
+    vi.mocked(useDashboardKpis).mockReturnValue(mockKpis({
+      kpis: { leadCount: 1500, activeCampaigns: 9, totalSent: 14, totalReplied: 10, replyRate: (10 / 14) * 100 },
+    }))
+    vi.mocked(useDashboardAnalytics).mockReturnValue({
+      loading: false,
+      error: null,
+      analytics: analyticsWith([22838, 19275, 10, 0, 2, 12, 0]),
+    })
+
+    render(<MemoryRouter><Dashboard /></MemoryRouter>)
+
+    await waitFor(() => expect(cardText('已验证线索')).toContain('19,275'))
+    expect(cardText('线索池客户')).toContain('1,500')
+    expect(cardText('触达发送总量')).toContain('14')
+    expect(cardText('活跃询盘')).toContain('12')
+    expect(cardText('综合回复率')).toContain('71.4%')
   })
 
   it('shows zero for an empty but successful data response', () => {
