@@ -828,7 +828,10 @@ test('READ_PROFILE 懒加载滚动超过 30 秒预算就提前退出并标记 bu
   const { env, state } = fakeEnv(dom, {
     random: () => 0,
     sleep: (ms) => { state.now += 6000; state.sleeps.push(ms); return Promise.resolve(); },
-    scrollStep: () => { scrollCalls += 1; },
+    scrollStep: () => {
+      scrollCalls += 1;
+      workspace.scrollTop = Math.min(workspace.scrollTop + 1, workspace.scrollHeight - workspace.clientHeight);
+    },
   });
 
   const result = await api.createCollector(env).exec('READ_PROFILE', {});
@@ -1378,6 +1381,152 @@ test('READ_RESULT_CARDS 滚动预加载期间弹出安全验证就立即停止�
   assert.equal(result.ok, false);
   assert.equal(result.status, 'BLOCKED');
   assert.equal(result.blockedReason, 'SECURITY_CHECK');
+});
+
+test('滚动容器在动作后被替换时重新定位，并在新容器上继续采集', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Relocated Container | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Relocated Container</h1></section>
+    <section id="about"><h2>About</h2><p>Top viewport only</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/relocated-container/' });
+  const document = dom.window.document;
+  let workspace = document.getElementById('workspace');
+  let scrollTop = 0;
+  let scrollHeight = 1200;
+  const installMetrics = (node) => Object.defineProperties(node, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, get: () => scrollHeight },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  installMetrics(workspace);
+  let scrollCalls = 0;
+  const { env } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => {
+      scrollCalls += 1;
+      if (scrollCalls === 1) {
+        scrollTop = 240;
+        return;
+      }
+      if (scrollCalls === 2) {
+        workspace.remove();
+        scrollTop = 0;
+        workspace = document.createElement('main');
+        workspace.id = 'workspace';
+        workspace.style.overflowY = 'auto';
+        workspace.innerHTML = '<section><h1>Relocated Container</h1></section><section id="experience"><h2>Experience</h2><ul><li><div><span>Recovered Role</span><span>Recovered Company · Full-time</span><span>2024 - Present</span></div></li></ul></section>';
+        installMetrics(workspace);
+        document.body.append(workspace);
+        return;
+      }
+      scrollTop = Math.min(scrollTop + 240, scrollHeight - workspace.clientHeight);
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const diagnostics = result.data.collectionDiagnostics;
+
+  assert.equal(result.status, 'OK');
+  assert.deepEqual(structuredClone(result.data.experience).map((item) => item.title), ['Recovered Role']);
+  assert.ok(diagnostics.container.detachedDetected > 0);
+  assert.ok(diagnostics.container.relocations > 0);
+  assert.ok(diagnostics.scrollSteps.some((item) => item.effective === false));
+  assert.ok(diagnostics.scrollSteps.some((item) => item.effective === true));
+  assert.equal(diagnostics.container.finalTag, 'MAIN#workspace');
+});
+
+test('孤儿容器即使接受 scrollTop 赋值并原样回读，也不能被判定为有效滚动', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Detached Readback | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Detached Readback</h1></section>
+  </main>`, { url: 'https://www.linkedin.com/in/detached-readback/' });
+  const document = dom.window.document;
+  const workspace = document.getElementById('workspace');
+  let scrollTop = 0;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1200 },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  let scrollCalls = 0;
+  const { env } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => {
+      scrollCalls += 1;
+      if (scrollCalls === 1) workspace.remove();
+      scrollTop += 240;
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const diagnostics = result.data.collectionDiagnostics;
+
+  assert.equal(result.status, 'BLOCKED');
+  assert.ok(['SCROLL_INEFFECTIVE', 'SCROLL_CONTAINER_DETACHED'].includes(result.blockedReason));
+  assert.ok(diagnostics.container.ineffectiveScrolls > 0);
+  assert.ok(diagnostics.scrollSteps.some((item) => item.effective === false));
+  const ineffective = diagnostics.scrollSteps.find((item) => item.effective === false);
+  assert.equal(typeof ineffective.attemptedScrollTop, 'number');
+  assert.equal(typeof ineffective.readbackScrollTop, 'number');
+  assert.equal(ineffective.containerTag, 'MAIN');
+  assert.equal(ineffective.containerId, 'workspace');
+  assert.equal(ineffective.containerConnected, false);
+});
+
+test('正常滚动的 ineffectiveScrolls 为 0，证明计数器不是恒零', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Effective Counter | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Effective Counter</h1></section>
+  </main>`, { url: 'https://www.linkedin.com/in/effective-counter/' });
+  const workspace = dom.window.document.getElementById('workspace');
+  let scrollTop = 0;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1000 },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const { env } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => { scrollTop = Math.min(scrollTop + 240, 700); }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.collectionDiagnostics.container.ineffectiveScrolls, 0);
+  assert.ok(result.data.collectionDiagnostics.container.mainScrollTopAtEnd > 0);
+});
+
+test('重新定位后仍无法回读滚动时返回 BLOCKED / SCROLL_INEFFECTIVE 并保留容器诊断', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Still Ineffective | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Still Ineffective</h1></section>
+  </main>`, { url: 'https://www.linkedin.com/in/still-ineffective/' });
+  const document = dom.window.document;
+  const workspace = document.getElementById('workspace');
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1200 },
+    scrollTop: { configurable: true, value: 0, writable: true }
+  });
+  const { env } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => { /* 夹具模拟赋值被吞掉：回读永远不变 */ }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const diagnostics = result.data.collectionDiagnostics;
+  const ineffective = diagnostics.scrollSteps.find((item) => item.effective === false);
+
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'SCROLL_INEFFECTIVE');
+  assert.ok(diagnostics.container.relocations > 0);
+  assert.ok(diagnostics.container.ineffectiveScrolls >= 2);
+  assert.equal(typeof ineffective.attemptedScrollTop, 'number');
+  assert.equal(typeof ineffective.readbackScrollTop, 'number');
+  assert.equal(ineffective.containerTag, 'MAIN');
+  assert.equal(ineffective.containerId, 'workspace');
+  assert.equal(ineffective.containerConnected, true);
 });
 
 test('READ_RESULT_CARDS 姓名锚点内嵌连接度时不污染 fullName', async () => {

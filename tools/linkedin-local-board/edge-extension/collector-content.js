@@ -2,7 +2,8 @@
 /**
  * blockedReason 联合类型：null | SECURITY_CHECK | LOGIN_REQUIRED | RATE_LIMITED |
  * PAGE_TYPE_MISMATCH | ANCHOR_NOT_FOUND | ANCHOR_NOT_UNIQUE | NAVIGATION_TIMEOUT |
- * UNEXPECTED_NAVIGATION | CONTENT_NOT_READY
+ * UNEXPECTED_NAVIGATION | CONTENT_NOT_READY | SCROLL_CONTAINER_DETACHED |
+ * SCROLL_INEFFECTIVE
  */
 (function installCollector(root) {
   if (root.__aivoyaCollectorInstalled) return;
@@ -1402,9 +1403,9 @@
 
     const href = () => { try { return location.href; } catch { return ''; } };
 
-    function defaultScrollStep() {
+    function defaultScrollStep(_document, suppliedTarget = null) {
       const view = document.defaultView ?? root;
-      const scrollTarget = findScrollContainer(document);
+      const scrollTarget = suppliedTarget ?? findScrollContainer(document);
       if (scrollTarget) {
         const amount = Math.max(1, Number(scrollTarget.clientHeight) * 0.8 || 1);
         try { scrollTarget.scrollTop += amount; } catch { /* 部分环境不支持，忽略 */ }
@@ -1416,7 +1417,7 @@
     /** 读完结果卡滚回顶部：后续 OPEN_PROFILE 靠「在结果卡上真实点击」，卡片要在可见区域内才点得到。 */
     function defaultScrollToTop() {
       const scrollTarget = findScrollContainer(document);
-      try { if (scrollTarget) scrollTarget.scrollTop = 0; } catch { /* 部分环境不支持，忽略 */ }
+      try { if (scrollTarget?.isConnected === true) scrollTarget.scrollTop = 0; } catch { /* 部分环境不支持，忽略 */ }
     }
 
     function envelope(step, status, blockedReason, data) {
@@ -1468,20 +1469,24 @@
       }
     }
 
-    async function waitForScrollHeightStable(container) {
-      if (!container) return;
-      let previous = Number(container.scrollHeight) || 0;
+    async function waitForScrollHeightStable() {
+      const initial = findScrollContainer(document);
+      if (!initial || initial.isConnected !== true) return false;
+      let previous = Number(initial.scrollHeight) || 0;
       await waitFor(() => {
-        const current = Number(container.scrollHeight) || 0;
+        const currentContainer = findScrollContainer(document);
+        if (!currentContainer || currentContainer.isConnected !== true) return false;
+        const current = Number(currentContainer.scrollHeight) || 0;
         if (current !== previous) { previous = current; return false; }
         return true;
       }, Math.min(navigationTimeoutMs, 1000));
+      return true;
     }
 
     function scrollWithinContainer() {
       const view = document.defaultView ?? root;
       const scrollTarget = findScrollContainer(document);
-      if (!scrollTarget) return;
+      if (!scrollTarget || scrollTarget.isConnected !== true) return;
       const amount = Math.max(1, Number(scrollTarget.clientHeight) * 0.8 || 1);
       try { scrollTarget.scrollTop += amount; } catch { /* 部分环境不支持，忽略 */ }
       try { scrollTarget.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
@@ -1489,7 +1494,7 @@
 
     function scrollMetrics() {
       const container = findScrollContainer(document);
-      if (!container) return { scrollTop: 0, scrollHeight: 0, clientHeight: 0, measurable: false };
+      if (!container || container.isConnected !== true) return { scrollTop: 0, scrollHeight: 0, clientHeight: 0, measurable: false };
       const scrollTop = Number(container.scrollTop) || 0;
       const scrollHeight = Number(container.scrollHeight) || 0;
       const clientHeight = Number(container.clientHeight) || 0;
@@ -1504,7 +1509,7 @@
     function pinToBottom() {
       const view = document.defaultView ?? root;
       const scrollTarget = findScrollContainer(document);
-      if (!scrollTarget) return;
+      if (!scrollTarget || scrollTarget.isConnected !== true) return;
       const scrollHeight = Number(scrollTarget.scrollHeight) || 0;
       const clientHeight = Number(scrollTarget.clientHeight) || 0;
       try { scrollTarget.scrollTop = Math.max(0, scrollHeight - clientHeight); } catch { /* 部分环境不支持，忽略 */ }
@@ -1651,6 +1656,19 @@
     async function scrollToLoadLazyContent(snapshot = null) {
       const snapshots = [];
       const scrollSteps = [];
+      const containerDiagnostics = {
+        relocations: 0,
+        detachedDetected: 0,
+        ineffectiveScrolls: 0,
+        finalTag: null,
+        mainScrollTopAtEnd: 0,
+      };
+      let lastContainer = null;
+      let validateScrollEffect = null;
+      let consecutiveIneffective = 0;
+      let lastObservedMainScrollTop = 0;
+      let blockedReason = null;
+      let blockedData = null;
       const take = () => { if (snapshot) { try { snapshots.push(snapshot()); } catch { /* 单次快照失败不影响滚动 */ } } };
       const started = now();
       let budgetExhausted = false;
@@ -1662,21 +1680,126 @@
         grewDuringDwell: false,
         exitReason: null,
       };
-      const result = () => ({ snapshots, budgetExhausted, reachedBottom, scrollSteps, dwell });
+      const labelContainer = (container) => container?.tagName
+        ? `${container.tagName}${container.id ? `#${container.id}` : ''}`
+        : null;
+      const readMainScrollTop = () => Number(document.querySelector('main')?.scrollTop) || 0;
+      const locateLiveContainer = () => {
+        let container = findScrollContainer(document);
+        if (!container || container.isConnected !== true) {
+          if (container) containerDiagnostics.detachedDetected += 1;
+          container = findScrollContainer(document);
+        }
+        if (!container || container.isConnected !== true) {
+          if (container) containerDiagnostics.detachedDetected += 1;
+          return null;
+        }
+        if (validateScrollEffect === null) {
+          validateScrollEffect = Number(container.clientHeight) > 0
+            && Number(container.scrollHeight) > Number(container.clientHeight);
+        }
+        if (lastContainer && lastContainer !== container) containerDiagnostics.relocations += 1;
+        lastContainer = container;
+        containerDiagnostics.finalTag = labelContainer(container);
+        return container;
+      };
+      const forceRelocate = () => {
+        const container = findScrollContainer(document);
+        if (!container || container.isConnected !== true) {
+          containerDiagnostics.detachedDetected += 1;
+          return null;
+        }
+        containerDiagnostics.relocations += 1;
+        lastContainer = container;
+        containerDiagnostics.finalTag = labelContainer(container);
+        return container;
+      };
+      const failureData = () => ({
+        scrollSteps: scrollSteps.slice(),
+        container: { ...containerDiagnostics, mainScrollTopAtEnd: readMainScrollTop() },
+      });
+      const result = () => {
+        containerDiagnostics.mainScrollTopAtEnd = lastObservedMainScrollTop || readMainScrollTop();
+        if (!containerDiagnostics.finalTag) containerDiagnostics.finalTag = labelContainer(lastContainer);
+        return { snapshots, budgetExhausted, reachedBottom, scrollSteps, dwell, container: containerDiagnostics, blockedReason, blockedData };
+      };
+      const performScroll = () => {
+        const container = locateLiveContainer();
+        if (!container) {
+          blockedReason = 'SCROLL_CONTAINER_DETACHED';
+          blockedData = failureData();
+          return { effective: false, attemptedScrollTop: null, readbackScrollTop: null, mainTop: readMainScrollTop(), containerTag: null, containerId: null, containerConnected: false };
+        }
+        const before = Number(container.scrollTop) || 0;
+        const scrollHeight = Number(container.scrollHeight) || 0;
+        const clientHeight = Number(container.clientHeight) || 0;
+        const measurable = clientHeight > 0 && scrollHeight > clientHeight;
+        const amount = Math.max(1, clientHeight * 0.8 || 1);
+        const attemptedScrollTop = before + amount;
+        const mainBefore = readMainScrollTop();
+        try { scrollStep(document, container); } catch { /* 回读仍会把无效滚动暴露出来 */ }
+        const readbackScrollTop = Number(container.scrollTop) || 0;
+        const containerConnected = container.isConnected === true;
+        const mainTop = readMainScrollTop();
+        const alreadyAtBottom = clientHeight > 0 && scrollHeight > clientHeight
+          && before + clientHeight >= scrollHeight - 24;
+        const mainCrossCheckFailed = validateScrollEffect && measurable && readbackScrollTop !== before
+          && mainBefore === 0
+          && mainTop === 0
+          && container !== document.querySelector('main');
+        const effective = !validateScrollEffect || (containerConnected && measurable
+          && (readbackScrollTop !== before || alreadyAtBottom)
+          && !mainCrossCheckFailed);
+        if (!effective) {
+          containerDiagnostics.ineffectiveScrolls += 1;
+          consecutiveIneffective += 1;
+          if (!containerConnected) {
+            containerDiagnostics.detachedDetected += 1;
+            forceRelocate();
+          } else if (consecutiveIneffective >= 2) {
+            const relocated = forceRelocate();
+            if (!relocated || relocated === container) {
+              blockedReason = 'SCROLL_INEFFECTIVE';
+              blockedData = {
+                ...failureData(), attemptedScrollTop, readbackScrollTop,
+                containerTag: container.tagName ?? null,
+                containerId: container.id ?? null,
+                containerConnected,
+              };
+            } else {
+              consecutiveIneffective = 0;
+            }
+          }
+        } else {
+          consecutiveIneffective = 0;
+        }
+        return {
+          effective, attemptedScrollTop, readbackScrollTop, mainTop,
+          containerTag: container.tagName ?? null,
+          containerId: container.id ?? null,
+          containerConnected,
+        };
+      };
       const overBudget = () => now() - started >= LAZY_LOAD_BUDGET_MS;
       take();
-      recordPartial({ snapshots: snapshots.slice(), dwell });
+      recordPartial({ snapshots: snapshots.slice(), dwell, container: containerDiagnostics });
       if (overBudget()) return result();
       for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
         if (isCheckpointNow()) return result();
         if (overBudget()) { budgetExhausted = true; break; }
-        scrollStep(document);
-        await waitForScrollHeightStable(findScrollContainer(document));
+        const scrollObservation = performScroll();
+        if (blockedReason) {
+          scrollSteps.push({ step: step + 1, phase: 'SCROLL', scrollTop: 0, scrollHeight: 0, clientHeight: 0, atBottom: false, ...scrollObservation, sectionsSeen: sectionsSeen(document.querySelector('main') ?? document.body) });
+          blockedData = { ...failureData(), ...(blockedData ?? {}) };
+          recordPartial({ snapshots: snapshots.slice(), scrollSteps: scrollSteps.slice(), container: containerDiagnostics });
+          return result();
+        }
+        await waitForScrollHeightStable();
         throwIfStepTimedOut();
         await scrollPace();
         throwIfStepTimedOut();
         take();
-        recordPartial({ snapshots: snapshots.slice() });
+        recordPartial({ snapshots: snapshots.slice(), container: containerDiagnostics });
         const metrics = scrollMetrics();
         const atBottom = metrics.measurable
           && metrics.scrollTop + metrics.clientHeight >= metrics.scrollHeight - 24;
@@ -1688,8 +1811,10 @@
           scrollHeight: metrics.scrollHeight,
           clientHeight: metrics.clientHeight,
           atBottom,
+          ...scrollObservation,
           sectionsSeen: sectionsSeen(main),
         });
+        lastObservedMainScrollTop = scrollObservation.mainTop;
         if (atBottom) {
           dwell.heightAtFirstBottom = metrics.scrollHeight;
           let previousHeight = metrics.scrollHeight;
@@ -1706,7 +1831,7 @@
             const dwellMetrics = scrollMetrics();
             dwell.heightAtEnd = dwellMetrics.scrollHeight;
             take();
-            recordPartial({ snapshots: snapshots.slice(), dwell });
+            recordPartial({ snapshots: snapshots.slice(), dwell, container: containerDiagnostics });
             const dwellMain = document.querySelector('main') ?? document.body;
             scrollSteps.push({
               step: step + 1,
@@ -1717,8 +1842,11 @@
               clientHeight: dwellMetrics.clientHeight,
               atBottom: dwellMetrics.measurable
                 && dwellMetrics.scrollTop + dwellMetrics.clientHeight >= dwellMetrics.scrollHeight - 24,
+              effective: dwellMetrics.measurable && lastContainer?.isConnected === true,
+              mainTop: readMainScrollTop(),
               sectionsSeen: sectionsSeen(dwellMain),
             });
+            lastObservedMainScrollTop = readMainScrollTop();
             if (overBudget()) {
               budgetExhausted = true;
               dwell.exitReason = 'BUDGET';
@@ -1739,15 +1867,9 @@
             if (dwellRound + 1 >= MAX_DWELL_ROUNDS) dwell.exitReason = 'MAX_ROUNDS';
           }
           dwell.grewDuringDwell = Number(dwell.heightAtEnd) > Number(dwell.heightAtFirstBottom);
-          if (dwell.exitReason === 'MAX_ROUNDS') {
-            reachedBottom = false;
-          }
-          if (dwell.exitReason === 'BUDGET') {
-            reachedBottom = false;
-          }
-          if (dwell.exitReason) {
-            break;
-          }
+          if (dwell.exitReason === 'MAX_ROUNDS') reachedBottom = false;
+          if (dwell.exitReason === 'BUDGET') reachedBottom = false;
+          if (dwell.exitReason) break;
         }
         if (overBudget()) { budgetExhausted = true; break; }
       }
@@ -1756,8 +1878,9 @@
         scrollToTop();
         await nextTick(POLL_INTERVAL_MS);
         take();
-        recordPartial({ snapshots: snapshots.slice(), dwell });
+        recordPartial({ snapshots: snapshots.slice(), dwell, container: containerDiagnostics });
       }
+      if (blockedReason) blockedData = blockedData ?? failureData();
       return result();
     }
 
@@ -1916,23 +2039,37 @@
       setPhase('LAZY_LOAD');
       const lazyLoad = await scrollToLoadLazyContent(() => readSectionsSnapshot(document));
       throwIfStepTimedOut();
-      const { snapshots, budgetExhausted, reachedBottom, scrollSteps, dwell } = lazyLoad;
-      recordPartial({ snapshots: snapshots.slice(), budgetExhausted, reachedBottom, scrollSteps, dwell });
-      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted, dwell };
+      const { snapshots, budgetExhausted, reachedBottom, scrollSteps, dwell, container } = lazyLoad;
+      recordPartial({ snapshots: snapshots.slice(), budgetExhausted, reachedBottom, scrollSteps, dwell, container });
+      if (lazyLoad.blockedReason) {
+        return {
+          navigationBlock: {
+            blockedReason: lazyLoad.blockedReason,
+            data: {
+              ...(lazyLoad.blockedData ?? {}),
+              scrollSteps,
+              container,
+              collectionDiagnostics: { scrollSteps, container },
+            },
+          },
+          snapshots, budgetExhausted, reachedBottom, scrollSteps, dwell, container,
+        };
+      }
+      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted, dwell, container };
       const main = document.querySelector('main') ?? document.body;
       setPhase('EXPAND_ABOUT');
       const aboutExpansion = await expandSeeMoreIn(findSectionByHeading(main, ABOUT_HEADING_RE), 1);
       if (aboutExpansion?.blockedReason) return { navigationBlock: aboutExpansion, snapshots, budgetExhausted };
       throwIfStepTimedOut();
-      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted, dwell };
+      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted, dwell, container };
       setPhase('EXPAND_ACTIVITY');
       const activityExpansion = await expandActivitySeeMore();
       if (activityExpansion?.blockedReason) return { navigationBlock: activityExpansion, snapshots, budgetExhausted };
       throwIfStepTimedOut();
-      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted, dwell };
+      if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted, dwell, container };
       setPhase('CONTACT');
       return {
-        ...(await readContactInfo(targetProfileUrl)), snapshots, budgetExhausted, reachedBottom, scrollSteps, dwell,
+        ...(await readContactInfo(targetProfileUrl)), snapshots, budgetExhausted, reachedBottom, scrollSteps, dwell, container,
       };
     }
 
@@ -2132,9 +2269,16 @@
         phone: contact.phone,
         contact: contact.contact ?? emptyContact(targetProfileUrl),
         budgetExhausted: contact.budgetExhausted === true,
-        collectionDiagnostics: {
-          scrollSteps: contact.scrollSteps ?? [],
-          budgetExhausted: contact.budgetExhausted === true,
+          collectionDiagnostics: {
+            scrollSteps: contact.scrollSteps ?? [],
+            container: contact.container ?? {
+              relocations: 0,
+              detachedDetected: 0,
+              ineffectiveScrolls: 0,
+              finalTag: null,
+              mainScrollTopAtEnd: Number(document.querySelector('main')?.scrollTop) || 0,
+            },
+            budgetExhausted: contact.budgetExhausted === true,
           reachedBottom: contact.reachedBottom === true,
           dwell: contact.dwell ?? {
             rounds: 0,
