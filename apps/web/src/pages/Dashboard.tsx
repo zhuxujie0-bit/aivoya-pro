@@ -26,6 +26,7 @@ import { AiSuggestions } from '@/components/pages/dashboard/AiSuggestions'
 import { RecentInquiries } from '@/components/pages/dashboard/RecentInquiries'
 import { InfoTip } from '@/components/pages/dashboard/InfoTip'
 import { useDashboardKpis } from '@/components/pages/dashboard/useDashboardKpis'
+import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -52,6 +53,7 @@ export default function Dashboard() {
   const [exporting, setExporting] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const { loading: kpiLoading, leadsError, campaignsError, kpis } = useDashboardKpis()
+  const agentRuns = useAgentRunsPolling({ includeRecent: true, recentLimit: 12 })
 
   /** 时间范围切换：全页 250ms opacity 0.4→1 过渡刷新（数据不变仅演示状态） */
   const onRangeChange = (v: string) => {
@@ -84,10 +86,10 @@ export default function Dashboard() {
 </table>
 <h2>AI Agent 执行</h2>
 <table>
-<tr><td>今日执行任务</td><td>${KPI.agent.tasksToday.toLocaleString()} 次</td></tr>
-<tr><td>任务成功率</td><td>${KPI.agent.successRate}%</td></tr>
-<tr><td>平均耗时</td><td>${KPI.agent.avgDuration}s</td></tr>
-<tr><td>待人工审核</td><td>${KPI.agent.pendingReview} 条</td></tr>
+<tr><td>今日执行任务</td><td>—</td></tr>
+<tr><td>任务成功率</td><td>—</td></tr>
+<tr><td>平均耗时</td><td>—</td></tr>
+<tr><td>待人工审核</td><td>—</td></tr>
 </table>
 <h2>内容资产</h2>
 <table>
@@ -122,7 +124,7 @@ export default function Dashboard() {
       >
         <PageHeader
           title="增长工作台"
-          description={`早安，${currentUserName} · 今天 AI Agent 已执行 ${fmtNum(KPI.agent.tasksToday)} 次任务，${KPI.agent.pendingReview} 条内容等待你的授权`}
+          description={`早安，${currentUserName}`}
           actions={
             <>
               <Select value={range} onValueChange={onRangeChange}>
@@ -331,18 +333,20 @@ export default function Dashboard() {
             title={
               <span className="inline-flex items-center gap-2">
                 AI Agent 实时动态
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-pine-50 px-2 py-0.5">
-                  <span className="relative flex h-1.5 w-1.5">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
-                    <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-danger" />
+                {!agentRuns.loading && !agentRuns.error && agentRuns.summary !== null && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-pine-50 px-2 py-0.5">
+                    <span className="relative flex h-1.5 w-1.5">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
+                      <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-danger" />
+                    </span>
+                    <span className="text-micro text-danger">LIVE</span>
                   </span>
-                  <span className="text-micro text-danger">LIVE</span>
-                </span>
+                )}
               </span>
             }
             actions={<InfoTip text="8 类 Agent 的任务动态实时流，点击头像查看 Agent 中心" />}
           >
-            <AgentLiveFeed />
+            <AgentLiveFeed items={agentRuns.recent} loading={agentRuns.loading} error={agentRuns.error} />
           </SectionCard>
 
           <SectionCard

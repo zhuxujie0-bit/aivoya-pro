@@ -126,7 +126,7 @@ export default function Agents() {
     <div>
       <PageHeader
         title="AI Agent 中心"
-        description="8 类专业 Agent 协同 · 今日已执行 1,284 次任务"
+        description="8 类专业 Agent 协同"
         actions={
           <>
             <Button
@@ -210,6 +210,9 @@ export default function Agents() {
         onClose={() => setDrawerAgent(null)}
         takeover={takeover}
         onTakeover={setAgentTakeover}
+        byKind={agentRuns.summary?.byKind ?? []}
+        recent={agentRuns.recent}
+        hasSummary={agentRuns.summary !== null}
       />
       <Toaster position="top-right" duration={4000} />
     </div>

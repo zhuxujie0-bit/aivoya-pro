@@ -25,6 +25,17 @@ afterEach(() => {
 })
 
 describe('IntegrationsSection', () => {
+  it('does not claim unsupported provider connections or show mock usage metrics', async () => {
+    stubEmailFetch({ connections: [] })
+
+    render(<IntegrationsSection />)
+
+    expect((await screen.findAllByText('连接状态接口暂未接入')).length).toBe(3)
+    expect(screen.queryByText('4,218')).toBeNull()
+    expect(screen.queryByText('12,040')).toBeNull()
+    expect(screen.queryByText('38 国')).toBeNull()
+  })
+
   it('loads persisted WhatsApp account state on mount before its dialog is opened', async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input)

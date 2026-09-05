@@ -4,7 +4,6 @@ import { motion } from 'framer-motion'
 import { RotateCcw } from 'lucide-react'
 import { AGENT_MAP, type AgentKey } from '@/data/mock'
 import { DemoBadge } from '@/components/shared'
-import { AGENT_RUNTIME_MAP } from './data'
 import { cn } from '@/lib/utils'
 
 /* ============================== 画布几何（stage 1040×360，snake 三行流向） ============================== */
@@ -212,7 +211,6 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
           {/* 节点层 */}
           {NODES.map((n, i) => {
             const def = AGENT_MAP[n.key]
-            const rt = AGENT_RUNTIME_MAP[n.key]
             const taken = takeover[n.key]
             if (n.diamond) {
               /* 守衡：菱形人工授权点 */
@@ -255,7 +253,6 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
                     )}
                   </button>
                   <span className="mt-2.5 text-caption font-medium text-amber-600">人工授权点</span>
-                  <span className="font-mono text-[10px] text-sand-500">今日 {rt.today} 次</span>
                 </motion.div>
               )
             }
@@ -292,7 +289,6 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
                     </span>
                   )}
                 </button>
-                <p className="mt-1 text-right font-mono text-[10px] text-sand-500">今日 {rt.today} 次</p>
               </motion.div>
             )
           })}
@@ -306,7 +302,6 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
           >
             {(() => {
               const def = AGENT_MAP[tooltip.key]
-              const rt = AGENT_RUNTIME_MAP[tooltip.key]
               return (
                 <>
                   <div className="flex items-center gap-2">
@@ -320,11 +315,6 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
                       <p className="text-body-sm font-semibold leading-tight">{def.codename} · {def.name}</p>
                       <p className="truncate text-caption text-pine-200">{def.duty}</p>
                     </div>
-                  </div>
-                  <div className="mt-2 grid grid-cols-3 gap-1 border-t border-white/10 pt-2 text-center">
-                    <div><p className="font-mono text-[13px] font-medium">{rt.today}</p><p className="text-[10px] text-pine-200">今日任务</p></div>
-                    <div><p className="font-mono text-[13px] font-medium">{rt.successRate}%</p><p className="text-[10px] text-pine-200">成功率</p></div>
-                    <div><p className="font-mono text-[13px] font-medium">{rt.avgDuration}s</p><p className="text-[10px] text-pine-200">平均耗时</p></div>
                   </div>
                   <p className="mt-1.5 text-[11px] text-amber-300">点击查看详情与提示词配置</p>
                 </>

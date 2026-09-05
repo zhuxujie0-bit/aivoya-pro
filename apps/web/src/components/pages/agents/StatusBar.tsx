@@ -1,22 +1,12 @@
 import { motion } from 'framer-motion'
 import { ArrowRight, Bot, CircleCheck, ShieldCheck, Timer } from 'lucide-react'
-import { AGENTS, fmtNum, KPI } from '@/data/mock'
-import { DemoBadge, useCountUp } from '@/components/shared'
+import { AGENTS } from '@/data/mock'
 import { cn } from '@/lib/utils'
 
 /** 8 类预设 Agent 的总数（design.md §2.4，固定值，不随后端数据变化）。 */
 const TOTAL_AGENT_KINDS = AGENTS.length
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
-
-function CountCell({ value, decimals = 0, suffix = '' }: { value: number; decimals?: number; suffix?: string }) {
-  const { ref, value: v } = useCountUp<HTMLSpanElement>(value, { duration: 800, decimals })
-  return (
-    <span ref={ref} className="font-display text-data-md text-sand-900">
-      {fmtNum(Math.round(v * 10 ** decimals) / 10 ** decimals)}{suffix}
-    </span>
-  )
-}
 
 interface StatusBarProps {
   /** 运行中 Agent 数（来自 /agent-runs/summary.statusCounts.RUNNING，30s 轮询；无数据时为 0）。 */
@@ -50,27 +40,17 @@ export function StatusBar({ runningCount, pendingCount, onGoReview }: StatusBarP
     {
       key: 'tasks',
       icon: Timer,
-      label: (
-        <span className="inline-flex items-center gap-1.5">
-          今日任务
-          <DemoBadge />
-        </span>
-      ),
-      value: <CountCell value={KPI.agent.tasksToday} />,
-      note: '↑ 18% 较昨日',
-      noteClass: 'text-success',
+      label: '今日任务',
+      value: <span className="font-display text-data-md text-sand-900">—</span>,
+      note: '接口未提供今日口径',
+      noteClass: 'text-sand-500',
     },
     {
       key: 'rate',
       icon: CircleCheck,
-      label: (
-        <span className="inline-flex items-center gap-1.5">
-          任务成功率
-          <DemoBadge />
-        </span>
-      ),
-      value: <CountCell value={KPI.agent.successRate} decimals={1} suffix="%" />,
-      note: `平均耗时 ${KPI.agent.avgDuration}s`,
+      label: '任务成功率',
+      value: <span className="font-display text-data-md text-sand-900">—</span>,
+      note: '接口未提供成功率与平均耗时',
       noteClass: 'text-sand-500',
     },
     {
