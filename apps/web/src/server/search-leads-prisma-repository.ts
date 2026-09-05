@@ -14,6 +14,7 @@ import {
 } from "./search-leads-api"
 import type {
   CompanyRecord,
+  CompanyTradeDetail,
   CompanySocialLinks,
   ContactRecord,
   LeadEvidence,
@@ -32,6 +33,7 @@ import type {
   SearchLeadsRepository,
   SearchLeadsRepositoryFactory,
   SearchSource,
+  TradeSupplier,
   VerificationResult,
   VerificationStatus,
   UserLeadRelationType,
@@ -172,6 +174,54 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
         })
       }
       return rows.length
+    },
+
+    async getCompanyTradeDetail(importYetiSlug, now, maxAgeMs) {
+      const nowMs = Date.parse(now)
+      if (!Number.isFinite(nowMs)) return null
+      const row = await client.companyTradeDetailSnapshot.findFirst({
+        where: {
+          tenantId,
+          importYetiSlug: importYetiSlug.toLowerCase(),
+          capturedAt: { gte: new Date(nowMs - maxAgeMs), lte: new Date(nowMs) },
+        },
+        orderBy: { capturedAt: "desc" },
+      })
+      return row ? toCompanyTradeDetail(row) : null
+    },
+
+    async saveCompanyTradeDetail(detail, usageEntry) {
+      await client.$transaction(async (tx) => {
+        const company = await tx.company.findFirst({
+          where: { tenantId, importYetiSlug: detail.slug },
+          select: { id: true, tradeStats: true },
+        })
+        if (!company) throw new Error("Cannot persist trade detail without a tenant company")
+
+        const snapshotData = companyTradeDetailData(tenantId, company.id, detail)
+        await tx.companyTradeDetailSnapshot.upsert({
+          where: { tenantId_importYetiSlug: { tenantId, importYetiSlug: detail.slug } },
+          create: snapshotData,
+          update: snapshotData,
+        })
+        await tx.company.updateMany({
+          where: { tenantId, id: company.id },
+          data: {
+            tradeStats: detail.totalShipments === undefined
+              ? company.tradeStats ?? Prisma.JsonNull
+              : json({ ...tradeStatsFromRow(company.tradeStats), shipments: detail.totalShipments }),
+            tradeCapturedAt: new Date(detail.capturedAt),
+          },
+        })
+        if (usageEntry) {
+          const data = usageData(tenantId, usageEntry)
+          await tx.providerUsage.upsert({
+            where: { id: data.id },
+            update: data,
+            create: data,
+          })
+        }
+      })
     },
 
     async upsertContact(input) {
@@ -1116,6 +1166,27 @@ function companyData(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt"
   }
 }
 
+function companyTradeDetailData(tenantId: string, companyId: string, detail: CompanyTradeDetail) {
+  return {
+    id: storageId(tenantId, `trade-detail:${detail.slug}`),
+    tenantId,
+    companyId,
+    importYetiSlug: detail.slug,
+    capturedAt: new Date(detail.capturedAt),
+    firstShipmentDate: detail.firstShipmentDate ?? null,
+    lastShipmentDate: detail.lastShipmentDate ?? null,
+    activeYears: detail.activeYears ?? null,
+    monthsSinceLastShipment: detail.monthsSinceLastShipment ?? null,
+    trend: detail.trend ?? null,
+    monthlyTeuRecent: detail.monthlyTeuRecent ?? null,
+    monthlyTeuPrior: detail.monthlyTeuPrior ?? null,
+    totalShipments: detail.totalShipments ?? null,
+    chinaShipmentSharePct: detail.chinaShipmentSharePct ?? null,
+    suppliers: detail.suppliers ? json(detail.suppliers) : Prisma.JsonNull,
+    newSupplierSignal: detail.newSupplierSignal ?? false,
+  }
+}
+
 // A later re-discovery of the same company can carry fewer fields than what is
 // already stored; keep existing values instead of overwriting them with null.
 function mergedCompanyData(
@@ -1299,6 +1370,48 @@ function toCompanyRecord(row: Awaited<ReturnType<PrismaClient["company"]["findFi
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
+}
+
+function toCompanyTradeDetail(
+  row: Awaited<ReturnType<PrismaClient["companyTradeDetailSnapshot"]["findFirst"]>>,
+): CompanyTradeDetail {
+  if (!row) throw new Error("Company trade detail row is required")
+  const trend = row.trend === "increasing" || row.trend === "declining" || row.trend === "steady"
+    ? row.trend
+    : undefined
+  return {
+    slug: row.importYetiSlug,
+    capturedAt: row.capturedAt.toISOString(),
+    firstShipmentDate: row.firstShipmentDate ?? undefined,
+    lastShipmentDate: row.lastShipmentDate ?? undefined,
+    activeYears: row.activeYears ?? undefined,
+    monthsSinceLastShipment: row.monthsSinceLastShipment ?? undefined,
+    trend,
+    monthlyTeuRecent: row.monthlyTeuRecent ?? undefined,
+    monthlyTeuPrior: row.monthlyTeuPrior ?? undefined,
+    totalShipments: row.totalShipments ?? undefined,
+    chinaShipmentSharePct: row.chinaShipmentSharePct ?? undefined,
+    suppliers: tradeSuppliersFromRow(row.suppliers),
+    newSupplierSignal: row.newSupplierSignal,
+  }
+}
+
+function tradeSuppliersFromRow(value: unknown): TradeSupplier[] | undefined {
+  const parsed = typeof value === "string" ? safeJsonParse(value) : value
+  if (!Array.isArray(parsed)) return undefined
+  const suppliers = parsed.flatMap((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return []
+    const row = item as Record<string, unknown>
+    if (typeof row.name !== "string" || !row.name.trim()) return []
+    return [{
+      name: row.name.trim(),
+      ...(typeof row.country === "string" && row.country.trim() ? { country: row.country.trim() } : {}),
+      ...(typeof row.shipments12m === "number" ? { shipments12m: row.shipments12m } : {}),
+      ...(typeof row.businessLength === "string" && row.businessLength.trim() ? { businessLength: row.businessLength.trim() } : {}),
+      ...(typeof row.isNew === "boolean" ? { isNew: row.isNew } : {}),
+    } satisfies TradeSupplier]
+  })
+  return suppliers.length > 0 ? suppliers : undefined
 }
 
 function socialLinksFromRow(value: unknown): CompanySocialLinks {

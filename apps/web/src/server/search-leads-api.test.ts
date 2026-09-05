@@ -1326,9 +1326,14 @@ describe("Task 3 search and leads API", () => {
       tradeStats: { shipments: 727 },
       tradeCapturedAt: "2026-09-15T00:00:00.000Z",
     })
+    expect(await repository.getCompanyTradeDetail("enercon-technologies", "2026-09-16T00:00:00.000Z", 30 * 24 * 60 * 60 * 1000)).toEqual(expect.objectContaining({
+      firstShipmentDate: "2015-01-04",
+      monthlyTeuPrior: 39,
+      suppliers: expect.arrayContaining([expect.objectContaining({ name: "Shenzhen New Vendor Co", isNew: true })]),
+    }))
   })
 
-  it("isolates the 24-hour company-detail cache by tenant and expires stale entries", async () => {
+  it("uses the persistent detail after the 24-hour memory cache expires and re-purchases after 30 days", async () => {
     let now = "2026-09-15T00:00:00.000Z"
     const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
       data: { title: "Tenant Trade Co", total_shipments: 10 },
@@ -1352,7 +1357,100 @@ describe("Task 3 search and leads API", () => {
 
     now = "2026-09-16T00:00:01.000Z"
     await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/tenant-cache-company/trade-detail"), tenantA)
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+
+    now = "2026-10-16T00:00:01.000Z"
+    await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/tenant-cache-company/trade-detail"), tenantA)
     expect(fetchSpy).toHaveBeenCalledTimes(3)
+  })
+
+  it("returns a persisted detail without calling ImportYeti or recording usage", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    await repository.saveCompanyTradeDetail({
+      slug: "persisted-trade-db-hit",
+      capturedAt: "2026-09-15T00:00:00.000Z",
+      firstShipmentDate: "2020-01-01",
+      lastShipmentDate: "2026-08-15",
+      trend: "steady",
+      monthlyTeuRecent: 12,
+      totalShipments: 88,
+      suppliers: [{ name: "Stored Supplier", country: "China", shipments12m: 4, isNew: true }],
+      newSupplierSignal: true,
+    })
+    const fetchSpy = vi.fn(async () => new Response("provider must not be called", { status: 500 }))
+    const context = createSearchLeadsServerContext({
+      actor: { tenantId: "tenant-persisted", userId: "sales-persisted", role: "admin" },
+      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "configured" },
+      fetch: fetchSpy,
+      now: () => "2026-09-16T00:00:00.000Z",
+      repository,
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/persisted-trade-db-hit/trade-detail"), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body.detail).toEqual(expect.objectContaining({
+      firstShipmentDate: "2020-01-01",
+      totalShipments: 88,
+      suppliers: [{ name: "Stored Supplier", country: "China", shipments12m: 4, isNew: true }],
+    }))
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(await repository.listUsage()).toEqual([])
+  })
+
+  it("does not read another tenant's persisted trade detail", async () => {
+    const factory = createInMemorySearchLeadsRepositoryFactory()
+    const tenantARepository = factory.forTenant("tenant-trade-a")
+    await tenantARepository.saveCompanyTradeDetail({
+      slug: "same-trade-slug",
+      capturedAt: "2026-09-15T00:00:00.000Z",
+      totalShipments: 111,
+    })
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      data: { total_shipments: 222 },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const tenantB = createSearchLeadsServerContext({
+      actor: { tenantId: "tenant-trade-b", userId: "sales-trade-b", role: "admin" },
+      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "configured" },
+      fetch: fetchSpy,
+      now: () => "2026-09-16T00:00:00.000Z",
+      repository: factory.forTenant("tenant-trade-b"),
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/same-trade-slug/trade-detail"), tenantB)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body.detail.totalShipments).toBe(222)
+    expect(fetchSpy).toHaveBeenCalledOnce()
+  })
+
+  it("forces a provider refresh and records the newly purchased result", async () => {
+    let now = "2026-09-15T00:00:00.000Z"
+    let shipments = 10
+    const repository = createInMemorySearchLeadsRepository()
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      data: { total_shipments: shipments },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createSearchLeadsServerContext({
+      actor: { tenantId: "tenant-trade-force", userId: "sales-trade-force", role: "admin" },
+      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "configured" },
+      fetch: fetchSpy,
+      now: () => now,
+      repository,
+    })
+
+    await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/force-trade-slug/trade-detail"), context)
+    shipments = 20
+    now = "2026-09-15T00:01:00.000Z"
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/force-trade-slug/trade-detail?force=true"), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body.detail.totalShipments).toBe(20)
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    expect((await repository.listUsage()).filter((entry) => entry.operation === "trade_company_detail")).toHaveLength(2)
   })
 
   it("reports the ImportYeti credit balance, refreshing from a minimal poll on demand", async () => {

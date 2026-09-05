@@ -300,10 +300,10 @@ export default function Leads() {
   const drawerProfiles = useMemo(() => (drawerDisplay ? task3DisplayResultsToProfiles([drawerDisplay]) : undefined), [drawerDisplay])
   const drawerDossiers = useMemo(() => (drawerDisplay ? task3DisplayResultsToDossiers([drawerDisplay]) : undefined), [drawerDisplay])
 
-  const loadTradeDetail = useCallback(async (slug: string): Promise<CompanyTradeDetailDto | null> => {
+  const loadTradeDetail = useCallback(async (slug: string, options?: { force?: boolean }): Promise<CompanyTradeDetailDto | null> => {
     if (!slug) return null
     try {
-      const result = await fetchTask3CompanyTradeDetail(slug, leadApiConfig)
+      const result = await fetchTask3CompanyTradeDetail(slug, leadApiConfig, options)
       return result.ok && result.detail ? result.detail : null
     } catch {
       return null

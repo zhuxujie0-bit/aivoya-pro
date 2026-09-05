@@ -140,7 +140,7 @@ export interface TradeSupplier {
 
 /**
  * Deep buyer intelligence from ImportYeti's per-company detail endpoint
- * (1 credit/company). Fetched lazily when a buyer card is opened.
+ * (1 credit/company on a cache miss or forced refresh). Loaded when a buyer card is opened.
  */
 export interface CompanyTradeDetail {
   slug: string
@@ -537,6 +537,8 @@ export interface SearchLeadsRepository {
   getCompanyByDomain(domain: string): Promise<CompanyRecord | null>
   findLeadByImportIdentity(input: { domain?: string; email?: string }): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }) | null>
   updateCompanyTradeSnapshot(importYetiSlug: string, tradeStats: CompanyTradeStats, capturedAt: string): Promise<number>
+  getCompanyTradeDetail(importYetiSlug: string, now: string, maxAgeMs: number): Promise<CompanyTradeDetail | null>
+  saveCompanyTradeDetail(detail: CompanyTradeDetail, usage?: ProviderUsageEntry): Promise<void>
   upsertContact(input: Omit<ContactRecord, "id" | "createdAt" | "updatedAt">): Promise<{ contact: ContactRecord; duplicate: boolean }>
   upsertLead(input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">): Promise<{ lead: LeadRecord; duplicate: boolean }>
   upsertLeadWithRelation(input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">, relation: { userId: string; relationType: UserLeadRelationType; now: string }): Promise<{ lead: LeadRecord; duplicate: boolean }>
@@ -572,6 +574,7 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
   let sources = new Map<string, SearchSource>()
   let companies = new Map<string, CompanyRecord>()
   let companyKeys = new Map<string, string>()
+  const tradeDetails = new Map<string, CompanyTradeDetail>()
   let contacts = new Map<string, ContactRecord>()
   let contactKeys = new Map<string, string>()
   let leads = new Map<string, LeadRecord>()
@@ -668,6 +671,25 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
         updated += 1
       }
       return updated
+    },
+    async getCompanyTradeDetail(importYetiSlug, now, maxAgeMs) {
+      const detail = tradeDetails.get(importYetiSlug.toLowerCase())
+      return detail && isFreshCompanyTradeDetail(detail, now, maxAgeMs) ? cloneCompanyTradeDetail(detail) : null
+    },
+    async saveCompanyTradeDetail(detail, usageEntry) {
+      tradeDetails.set(detail.slug.toLowerCase(), cloneCompanyTradeDetail(detail))
+      for (const [id, company] of companies) {
+        if (company.importYetiSlug?.toLowerCase() !== detail.slug.toLowerCase()) continue
+        companies.set(id, {
+          ...company,
+          tradeStats: detail.totalShipments === undefined
+            ? company.tradeStats
+            : { ...company.tradeStats, shipments: detail.totalShipments },
+          tradeCapturedAt: detail.capturedAt,
+          updatedAt: detail.capturedAt,
+        })
+      }
+      if (usageEntry) usage.push(usageEntry)
     },
     async upsertContact(input) {
       const key = contactDedupKey(input)
@@ -1138,7 +1160,11 @@ export async function handleSearchLeadsApiRequest(
 
   const tradeDetailMatch = path.match(/^\/api\/v1\/companies\/([^/]+)\/trade-detail$/)
   if (tradeDetailMatch) {
-    return requireMethod(request, "GET") ?? handleCompanyTradeDetail(decodeURIComponent(tradeDetailMatch[1]), context)
+    return requireMethod(request, "GET") ?? handleCompanyTradeDetail(
+      decodeURIComponent(tradeDetailMatch[1]),
+      context,
+      url.searchParams.get("force") === "true",
+    )
   }
 
   if (path === "/api/v1/companies/social-enrich") {
@@ -1587,20 +1613,46 @@ async function handleProviderCredits(url: URL, context: SearchLeadsServerContext
   })
 }
 
-async function handleCompanyTradeDetail(slug: string, context: SearchLeadsServerContext): Promise<Response> {
-  const result = await fetchImportYetiCompanyDetail(slug, context)
-  if (result.usage) await context.repository.appendUsage(result.usage)
+async function handleCompanyTradeDetail(slug: string, context: SearchLeadsServerContext, force = false): Promise<Response> {
+  const cleanSlug = cleanString(slug).toLowerCase()
+  const cacheKey = `${context.actor.tenantId}:${cleanSlug}`
+  const now = context.now()
+  const nowMs = Date.parse(now)
+
+  if (!force) {
+    const cached = tradeDetailCache.get(cacheKey)
+    if (cached && cached.expiresAt > nowMs) return jsonResponse({ ok: true, detail: cached.detail })
+    if (cached) tradeDetailCache.delete(cacheKey)
+
+    const persisted = await context.repository.getCompanyTradeDetail(
+      cleanSlug,
+      now,
+      TRADE_DETAIL_PERSISTENCE_TTL_MS,
+    )
+    if (persisted) {
+      tradeDetailCache.set(cacheKey, { detail: persisted, expiresAt: nowMs + TRADE_DETAIL_CACHE_TTL_MS })
+      return jsonResponse({ ok: true, detail: persisted })
+    }
+  }
+
+  const result = await fetchImportYetiCompanyDetail(cleanSlug, context)
   if (result.error) {
     return jsonResponse({ ok: false, error: result.error }, statusCodeForCategory(result.error.category, result.error.statusCode))
   }
   if (!result.detail) {
     return jsonResponse({ ok: false, error: providerError("importyeti", "record_not_found", `No trade detail found for ${slug}.`, false) }, 404)
   }
-  await context.repository.updateCompanyTradeSnapshot(
-    result.detail.slug,
-    result.detail.totalShipments === undefined ? {} : { shipments: result.detail.totalShipments },
-    result.detail.capturedAt,
-  )
+  try {
+    // The repository persists the complete snapshot and usage row together. If either write
+    // fails, no usage row is recorded and this request fails closed instead of charging twice.
+    await context.repository.saveCompanyTradeDetail(result.detail, result.usage)
+  } catch {
+    return jsonResponse({
+      ok: false,
+      error: providerError("importyeti", "provider_unavailable", "海关明细已获取，但持久化失败；本次不会记入用量。", true),
+    }, 503)
+  }
+  tradeDetailCache.set(cacheKey, { detail: result.detail, expiresAt: nowMs + TRADE_DETAIL_CACHE_TTL_MS })
   return jsonResponse({ ok: true, detail: result.detail })
 }
 
@@ -2832,9 +2884,26 @@ function normalizeImportYetiTradeStats(row: Record<string, unknown>): CompanyTra
   }
 }
 
-// Public ImportYeti company data is process-global; cache to avoid re-charging credits.
+// In-process acceleration layer; the durable tenant-scoped snapshot is the source of truth.
 const TRADE_DETAIL_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+/** Customs data changes slowly; retain the paid detail for 30 days across restarts. */
+export const TRADE_DETAIL_PERSISTENCE_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const tradeDetailCache = new Map<string, { detail: CompanyTradeDetail; expiresAt: number }>()
+
+function isFreshCompanyTradeDetail(detail: CompanyTradeDetail, now: string, maxAgeMs: number): boolean {
+  const capturedAtMs = Date.parse(detail.capturedAt)
+  const nowMs = Date.parse(now)
+  return Number.isFinite(capturedAtMs) && Number.isFinite(nowMs)
+    && capturedAtMs <= nowMs
+    && nowMs - capturedAtMs <= maxAgeMs
+}
+
+function cloneCompanyTradeDetail(detail: CompanyTradeDetail): CompanyTradeDetail {
+  return {
+    ...detail,
+    ...(detail.suppliers ? { suppliers: detail.suppliers.map((supplier) => ({ ...supplier })) } : {}),
+  }
+}
 
 // Provider balances/usage, captured for free from responses we already make.
 let importYetiCreditsRemaining: { remaining: number; updatedAt: string } | null = null
@@ -2899,12 +2968,7 @@ async function fetchImportYetiCompanyDetail(
 ): Promise<{ detail?: CompanyTradeDetail; usage?: ProviderUsageEntry; error?: ProviderErrorBody }> {
   const clean = cleanString(slug).toLowerCase()
   if (!clean) return { error: providerError("importyeti", "validation_failed", "Company slug is required.", false) }
-  const cacheKey = `${context.actor.tenantId}:${clean}`
   const now = context.now()
-  const nowMs = Date.parse(now)
-  const cached = tradeDetailCache.get(cacheKey)
-  if (cached && cached.expiresAt > nowMs) return { detail: cached.detail }
-  if (cached) tradeDetailCache.delete(cacheKey)
 
   const apiKey = cleanString(context.env.IMPORTYETI_API_KEY)
   if (!apiKey) return { error: providerError("importyeti", "missing_config", "ImportYeti API key is required for trade detail.", false) }
@@ -2920,7 +2984,6 @@ async function fetchImportYetiCompanyDetail(
   }
   captureImportYetiCredits(payload, context.now())
   const detail = normalizeImportYetiCompanyDetail(clean, payload, now)
-  if (detail) tradeDetailCache.set(cacheKey, { detail, expiresAt: nowMs + TRADE_DETAIL_CACHE_TTL_MS })
   const usage = usageEntry({
     providerId: "importyeti",
     operation: "trade_company_detail",

@@ -70,11 +70,19 @@ describe("CompanyDrawer", () => {
     expect(onRefreshContacts).toHaveBeenCalledWith("lead-real-1")
   })
 
-  it("renders the tenant snapshot without an automatic deep-detail request and refreshes only on click", async () => {
-    const loadTradeDetail = vi.fn().mockResolvedValue({
+  it("loads persisted deep detail when opened and forces a paid refresh only on click", async () => {
+    const loadTradeDetail = vi.fn()
+      .mockResolvedValueOnce({
+        slug: "acme-hvac",
+        capturedAt: "2026-09-03T09:00:00.000Z",
+        lastShipmentDate: "2026-08-15",
+        trend: "steady",
+        totalShipments: 44,
+      })
+      .mockResolvedValueOnce({
       slug: "acme-hvac",
-      capturedAt: "2026-09-03T09:00:00.000Z",
-      totalShipments: 44,
+      capturedAt: "2026-09-04T09:00:00.000Z",
+      totalShipments: 45,
     })
     render(
       <MemoryRouter>
@@ -98,14 +106,13 @@ describe("CompanyDrawer", () => {
       </MemoryRouter>,
     )
 
-    expect(loadTradeDetail).not.toHaveBeenCalled()
-    expect(screen.getByText(/42 票/)).toBeTruthy()
-    expect(screen.getByText("数据更新于 2026年9月2日")).toBeTruthy()
+    expect(await screen.findByText(/44 票/)).toBeTruthy()
+    expect(loadTradeDetail).toHaveBeenCalledWith("acme-hvac")
     expect(document.body.textContent).not.toMatch(/ImportYeti|Apollo|Outscraper|Hunter|Serper|Clearbit|RocketReach|Snov/i)
 
-    fireEvent.click(screen.getByRole("button", { name: "刷新海关贸易数据" }))
-    await waitFor(() => expect(loadTradeDetail).toHaveBeenCalledOnce())
-    expect(await screen.findByText(/44 票/)).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: /强制刷新海关贸易数据/ }))
+    await waitFor(() => expect(loadTradeDetail).toHaveBeenCalledWith("acme-hvac", { force: true }))
+    expect(await screen.findByText(/45 票/)).toBeTruthy()
   })
 
   it("shows no-match separately and requires an explicit paid retry", async () => {

@@ -92,7 +92,7 @@ interface CompanyDrawerProps {
   dossiers?: Record<string, BuyerDossierViewModel>
   onAddLead?: (id: string) => void | Promise<void>
   onCreateCampaignDraft?: (id: string) => void | Promise<void>
-  loadTradeDetail?: (slug: string) => Promise<CompanyTradeDetailDto | null>
+  loadTradeDetail?: (slug: string, options?: { force?: boolean }) => Promise<CompanyTradeDetailDto | null>
   onEnrichSocials?: (input: { domain: string; name?: string; force?: boolean }) => Promise<CompanySocialLinksDto | null>
   onRefreshContacts?: (leadId: string) => Promise<{ contacts: PersistedContactDto[]; totalContacts: number }>
   loadContacts?: (leadId: string) => Promise<{ contacts: PersistedContactDto[]; totalContacts: number }>
@@ -258,7 +258,7 @@ export function CompanyDrawer({
     }
   }
 
-  // A tenant snapshot is the default fact source. Deep detail is fetched only after an explicit refresh.
+  // Read the persisted deep detail when the drawer opens; only the refresh button forces a paid call.
   useEffect(() => {
     if (!open || !tradeSlug) {
       setTradeDetail(null)
@@ -276,13 +276,31 @@ export function CompanyDrawer({
       setTradeDetail(null)
       setTradeDetailState('idle')
     }
-  }, [open, tradeSlug, tradeSnapshot])
+
+    if (!loadTradeDetail) return
+    let cancelled = false
+    setTradeDetailState('loading')
+    void loadTradeDetail(tradeSlug)
+      .then((detail) => {
+        if (cancelled) return
+        if (detail) {
+          setTradeDetail(detail)
+          setTradeDetailState('done')
+        } else {
+          setTradeDetailState(tradeSnapshot ? 'done' : 'error')
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTradeDetailState(tradeSnapshot ? 'done' : 'error')
+      })
+    return () => { cancelled = true }
+  }, [open, tradeSlug, tradeSnapshot, loadTradeDetail])
 
   const refreshTradeDetail = async () => {
     if (!tradeSlug || !loadTradeDetail || tradeDetailState === 'loading') return
     setTradeDetailState('loading')
     try {
-      const detail = await loadTradeDetail(tradeSlug)
+      const detail = await loadTradeDetail(tradeSlug, { force: true })
       setTradeDetail(detail)
       setTradeDetailState(detail ? 'done' : 'error')
     } catch {
@@ -650,7 +668,7 @@ export function CompanyDrawer({
               </SectionCard>
             </motion.div>
 
-            {/* 2b. 供应链与采购时效（租户快照优先，用户显式刷新） */}
+            {/* 2b. 供应链与采购时效（持久化明细自动加载，用户可强制刷新） */}
             {tradeSlug && (
               <motion.div custom={2} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
                 <SectionCard
@@ -659,13 +677,13 @@ export function CompanyDrawer({
                   actions={loadTradeDetail ? (
                     <button
                       type="button"
-                      aria-label="刷新海关贸易数据"
+                      aria-label="强制刷新海关贸易数据（消耗 1 个 ImportYeti 配额）"
                       disabled={tradeDetailState === 'loading'}
                       onClick={() => void refreshTradeDetail()}
                       className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 hover:border-pine-600 hover:text-pine-700 disabled:cursor-not-allowed disabled:text-sand-400"
                     >
                       <RefreshCw size={12} className={cn(tradeDetailState === 'loading' && 'animate-spin')} />
-                      刷新
+                      强制刷新（消耗 1 配额）
                     </button>
                   ) : undefined}
                   contentClassName="p-4"

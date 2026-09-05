@@ -118,10 +118,10 @@ export default function Search() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, task3ApiConfig])
 
-  const loadTradeDetail = useCallback(async (slug: string): Promise<CompanyTradeDetailDto | null> => {
+  const loadTradeDetail = useCallback(async (slug: string, options?: { force?: boolean }): Promise<CompanyTradeDetailDto | null> => {
     if (!slug) return null
     try {
-      const result = await fetchTask3CompanyTradeDetail(slug, task3ApiConfig)
+      const result = await fetchTask3CompanyTradeDetail(slug, task3ApiConfig, options)
       return result.ok && result.detail ? result.detail : null
     } catch {
       return null

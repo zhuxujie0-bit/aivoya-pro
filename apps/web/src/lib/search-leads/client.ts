@@ -307,12 +307,14 @@ export interface CompanyTradeSnapshotDto {
   entryPorts?: string[]
 }
 
-/** Lazily fetch ImportYeti deep trade detail for one company (costs 1 credit server-side). */
+/** Read persisted ImportYeti detail; the force option explicitly purchases a fresh copy. */
 export async function fetchTask3CompanyTradeDetail(
   slug: string,
   config: Task3ClientConfig = {},
+  options: { force?: boolean } = {},
 ): Promise<Task3ApiResponse<{ detail?: CompanyTradeDetailDto }>> {
-  return requestTask3Api(`/api/v1/companies/${encodeURIComponent(slug)}/trade-detail`, { method: "GET" }, config)
+  const query = options.force ? "?force=true" : ""
+  return requestTask3Api(`/api/v1/companies/${encodeURIComponent(slug)}/trade-detail${query}`, { method: "GET" }, config)
 }
 
 export interface ProviderBalanceDto {

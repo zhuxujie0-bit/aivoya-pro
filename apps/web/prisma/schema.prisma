@@ -174,9 +174,34 @@ model Company {
   updatedAt      DateTime @updatedAt
 
   domains CompanyDomain[]
+  tradeDetailSnapshots CompanyTradeDetailSnapshot[]
 
   @@unique([tenantId, dedupKey])
   @@index([tenantId])
+}
+
+model CompanyTradeDetailSnapshot {
+  id                    String   @id
+  tenantId              String   @default("default")
+  companyId             String
+  importYetiSlug        String
+  capturedAt            DateTime
+  firstShipmentDate     String?
+  lastShipmentDate      String?
+  activeYears           Float?
+  monthsSinceLastShipment Float?
+  trend                 String?
+  monthlyTeuRecent      Float?
+  monthlyTeuPrior       Float?
+  totalShipments        Float?
+  chinaShipmentSharePct Float?
+  suppliers             Json?
+  newSupplierSignal     Boolean  @default(false)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, importYetiSlug])
+  @@index([tenantId, companyId, capturedAt])
 }
 
 model Contact {
