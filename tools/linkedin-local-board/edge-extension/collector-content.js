@@ -1757,6 +1757,10 @@
       let reachedBottom = false;
       const dwell = {
         rounds: 0,
+        scrollsIssued: 0,
+        topAtDwellStart: null,
+        topAtDwellEnd: null,
+        topAdvanced: false,
         heightAtFirstBottom: null,
         heightAtEnd: null,
         grewDuringDwell: false,
@@ -1803,6 +1807,7 @@
       const result = () => {
         containerDiagnostics.mainScrollTopAtEnd = lastObservedMainScrollTop || readMainScrollTop();
         if (!containerDiagnostics.finalTag) containerDiagnostics.finalTag = labelContainer(lastContainer);
+        dwell.topAdvanced = Number(dwell.topAtDwellEnd) > Number(dwell.topAtDwellStart);
         return { snapshots, budgetExhausted, reachedBottom, scrollSteps, dwell, container: containerDiagnostics, blockedReason, blockedData };
       };
       const performScroll = () => {
@@ -1810,7 +1815,7 @@
         if (!container) {
           blockedReason = 'SCROLL_CONTAINER_DETACHED';
           blockedData = failureData();
-          return { effective: false, attemptedScrollTop: null, readbackScrollTop: null, mainTop: readMainScrollTop(), containerTag: null, containerId: null, containerConnected: false };
+          return { issued: false, effective: false, attemptedScrollTop: null, readbackScrollTop: null, mainTop: readMainScrollTop(), containerTag: null, containerId: null, containerConnected: false };
         }
         const before = Number(container.scrollTop) || 0;
         const scrollHeight = Number(container.scrollHeight) || 0;
@@ -1856,6 +1861,7 @@
           consecutiveIneffective = 0;
         }
         return {
+          issued: true,
           effective, attemptedScrollTop, readbackScrollTop, mainTop,
           containerTag: container.tagName ?? null,
           containerId: container.id ?? null,
@@ -1899,13 +1905,39 @@
         lastObservedMainScrollTop = scrollObservation.mainTop;
         if (atBottom) {
           dwell.heightAtFirstBottom = metrics.scrollHeight;
+          dwell.heightAtEnd = metrics.scrollHeight;
+          dwell.topAtDwellStart = metrics.scrollTop;
+          dwell.topAtDwellEnd = metrics.scrollTop;
           let previousHeight = metrics.scrollHeight;
+          let previousTop = metrics.scrollTop;
           let stableRounds = 0;
           for (let dwellRound = 0; dwellRound < MAX_DWELL_ROUNDS; dwellRound += 1) {
             if (overBudget()) {
               budgetExhausted = true;
               dwell.exitReason = 'BUDGET';
               break;
+            }
+            const dwellObservation = performScroll();
+            if (dwellObservation.issued) dwell.scrollsIssued += 1;
+            if (blockedReason) {
+              dwell.exitReason = 'SCROLL_BLOCKED';
+              const blockedMetrics = scrollMetrics();
+              dwell.topAtDwellEnd = blockedMetrics.scrollTop;
+              scrollSteps.push({
+                step: step + 1,
+                phase: 'DWELL',
+                dwellRound: dwell.rounds + 1,
+                scrollTop: blockedMetrics.scrollTop,
+                scrollHeight: blockedMetrics.scrollHeight,
+                clientHeight: blockedMetrics.clientHeight,
+                atBottom: blockedMetrics.measurable
+                  && blockedMetrics.scrollTop + blockedMetrics.clientHeight >= blockedMetrics.scrollHeight - 24,
+                ...dwellObservation,
+                sectionsSeen: sectionsSeen(document.querySelector('main') ?? document.body),
+              });
+              blockedData = { ...failureData(), ...(blockedData ?? {}) };
+              recordPartial({ snapshots: snapshots.slice(), scrollSteps: scrollSteps.slice(), dwell, container: containerDiagnostics });
+              return result();
             }
             await nextTick(BOTTOM_DWELL_INTERVAL_MS);
             throwIfStepTimedOut();
@@ -1924,20 +1956,20 @@
               clientHeight: dwellMetrics.clientHeight,
               atBottom: dwellMetrics.measurable
                 && dwellMetrics.scrollTop + dwellMetrics.clientHeight >= dwellMetrics.scrollHeight - 24,
-              effective: dwellMetrics.measurable && lastContainer?.isConnected === true,
-              mainTop: readMainScrollTop(),
+              ...dwellObservation,
               sectionsSeen: sectionsSeen(dwellMain),
             });
             lastObservedMainScrollTop = readMainScrollTop();
+            dwell.topAtDwellEnd = dwellMetrics.scrollTop;
             if (overBudget()) {
               budgetExhausted = true;
               dwell.exitReason = 'BUDGET';
               break;
             }
-            if (dwellMetrics.scrollHeight > previousHeight) {
+            if (dwellMetrics.scrollHeight !== previousHeight || dwellMetrics.scrollTop !== previousTop) {
               stableRounds = 0;
               previousHeight = dwellMetrics.scrollHeight;
-              pinToBottom();
+              previousTop = dwellMetrics.scrollTop;
             } else {
               stableRounds += 1;
               if (stableRounds >= BOTTOM_DWELL_STABLE_ROUNDS) {
@@ -1956,6 +1988,7 @@
         if (overBudget()) { budgetExhausted = true; break; }
       }
       dwell.grewDuringDwell = Number(dwell.heightAtEnd) > Number(dwell.heightAtFirstBottom);
+      dwell.topAdvanced = Number(dwell.topAtDwellEnd) > Number(dwell.topAtDwellStart);
       if (reachedBottom) {
         scrollToTop();
         await waitForProfileContentStable();
@@ -2381,6 +2414,10 @@
           reachedBottom: contact.reachedBottom === true,
           dwell: contact.dwell ?? {
             rounds: 0,
+            scrollsIssued: 0,
+            topAtDwellStart: null,
+            topAtDwellEnd: null,
+            topAdvanced: false,
             heightAtFirstBottom: null,
             heightAtEnd: null,
             grewDuringDwell: false,

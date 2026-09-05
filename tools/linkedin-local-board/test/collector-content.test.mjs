@@ -968,7 +968,7 @@ test('READ_PROFILE 懒加载滚动：内容不再增长就提前停止，不做�
   });
   const result = await api.createCollector(env).exec('READ_PROFILE', {});
 
-  assert.equal(scrollCalls, 3, '首次到底后进入驻留，稳定三轮后停止，不是继续多滚一整步');
+  assert.equal(scrollCalls, 6, '首次到底后仍执行三轮驻留贴底滚动，再在高度和位置稳定后停止');
   assert.equal(state.sleeps.filter((ms) => ms === 350).length, 3, '滚动步间停顿必须使用 scrollPace 的 350ms 下限');
   assert.equal(result.data.experience.length, 3);
 });
@@ -1438,9 +1438,160 @@ test('懒加载首次到底后进入驻留，signal 不增长不能提前结束'
   });
   const result = await api.createCollector(env).exec('READ_PROFILE', {});
 
-  assert.equal(scrollCalls, 3);
+  assert.equal(scrollCalls, 6);
+  assert.equal(result.data.collectionDiagnostics.dwell.scrollsIssued, 3);
   assert.deepEqual(structuredClone(result.data.collectionDiagnostics.scrollSteps).filter((item) => item.phase === 'SCROLL').map((item) => item.atBottom), [false, false, true]);
   assert.equal(result.data.collectionDiagnostics.reachedBottom, true);
+});
+
+test('驻留每轮贴底滚动才能触发后续 Experience 与 Skills 懒加载', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Dwell Self Lock | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Dwell Self Lock</h1></section>
+    <section id="about"><h2>About</h2><p>About remains visible.</p></section>
+    <section id="activity"><h2>Activity</h2><p>Activity remains visible.</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/dwell-self-lock/' });
+  const document = dom.window.document;
+  let workspace = document.getElementById('workspace');
+  let scrollTop = 0;
+  let scrollHeight = 2925;
+  let loaded = false;
+  let scrollCalls = 0;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 900 },
+    scrollHeight: { configurable: true, get: () => scrollHeight },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const { env } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => {
+      scrollCalls += 1;
+      const atBottomBeforeScroll = scrollTop + workspace.clientHeight >= scrollHeight - 24;
+      if (atBottomBeforeScroll && !loaded) {
+        loaded = true;
+        scrollHeight = 3888;
+        workspace.insertAdjacentHTML('beforeend', `
+          <section id="experience"><h2>Experience</h2><ul><li><div><span>Senior Buyer</span><span>Example Corp · Full-time</span><span>2020 - Present</span></div></li></ul></section>
+          <section id="skills"><h2>Skills (1)</h2><ul><li><div><span>Supplier Negotiation</span></div></li></ul></section>`);
+      }
+      scrollTop = Math.min(scrollTop + workspace.clientHeight * 0.8, scrollHeight - workspace.clientHeight);
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const diagnostics = result.data.collectionDiagnostics;
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.experience.length, 1);
+  assert.equal(result.data.skills.length, 1);
+  assert.ok(diagnostics.dwell.scrollsIssued > 0);
+  assert.equal(diagnostics.dwell.topAdvanced, true);
+  assert.ok(scrollCalls >= 5);
+});
+
+test('静态底部驻留在高度和位置都稳定后退出，topAdvanced 为 false', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Static Bottom | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Static Bottom</h1></section><section id="about"><h2>About</h2><p>Static content.</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/static-bottom/' });
+  const workspace = dom.window.document.getElementById('workspace');
+  let scrollTop = 0;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1000 },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const { env } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => { scrollTop = Math.min(scrollTop + 240, 700); }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const dwell = result.data.collectionDiagnostics.dwell;
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.collectionDiagnostics.reachedBottom, true);
+  assert.equal(dwell.exitReason, 'STABLE');
+  assert.equal(dwell.topAdvanced, false);
+  assert.equal(dwell.topAtDwellStart, 700);
+  assert.equal(dwell.topAtDwellEnd, 700);
+  assert.ok(dwell.scrollsIssued > 0);
+});
+
+test('驻留期间位置推进但高度不变时不会提前判定稳定', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Virtual Bottom | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Virtual Bottom</h1></section><section id="about"><h2>About</h2><p>Virtual content.</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/virtual-bottom/' });
+  const workspace = dom.window.document.getElementById('workspace');
+  let scrollTop = 0;
+  let scrollCalls = 0;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1000 },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  const { env } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => {
+      scrollCalls += 1;
+      if (scrollCalls < 4) scrollTop = Math.min(scrollTop + 240, 700);
+      else scrollTop = 720;
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const dwell = result.data.collectionDiagnostics.dwell;
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.collectionDiagnostics.reachedBottom, true);
+  assert.equal(dwell.topAdvanced, true);
+  assert.ok(dwell.rounds > 3);
+  assert.equal(dwell.topAtDwellStart, 700);
+  assert.equal(dwell.topAtDwellEnd, 720);
+});
+
+test('驻留贴底滚动复用容器失联检测路径', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Dwell Detached | LinkedIn</title>${NAV}<main id="workspace" style="overflow-y:auto">
+    <section><h1>Dwell Detached</h1></section><section id="about"><h2>About</h2><p>Detached content.</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/dwell-detached/' });
+  const document = dom.window.document;
+  let workspace = document.getElementById('workspace');
+  let scrollTop = 0;
+  let scrollCalls = 0;
+  const attachMetrics = (container) => Object.defineProperties(container, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 1000 },
+    scrollTop: { configurable: true, get: () => scrollTop, set: (value) => { scrollTop = value; } }
+  });
+  attachMetrics(workspace);
+  const { env } = fakeEnv(dom, {
+    random: () => 0,
+    scrollStep: () => {
+      scrollCalls += 1;
+      if (scrollCalls === 4) {
+        const replacement = document.createElement('main');
+        replacement.id = 'workspace';
+        replacement.style.overflowY = 'auto';
+        replacement.innerHTML = workspace.innerHTML;
+        workspace.replaceWith(replacement);
+        workspace = replacement;
+        attachMetrics(workspace);
+        scrollTop = 700;
+        return;
+      }
+      scrollTop = Math.min(scrollTop + 240, 700);
+    }
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+  const diagnostics = result.data.collectionDiagnostics;
+
+  assert.equal(result.status, 'OK');
+  assert.ok(diagnostics.dwell.scrollsIssued > 0);
+  assert.ok(diagnostics.container.detachedDetected > 0);
+  assert.equal(diagnostics.dwell.exitReason, 'STABLE');
 });
 
 test('Contact 触发器在滚到底后不可见时先滚回顶部再点击', async () => {
