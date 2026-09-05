@@ -48,6 +48,206 @@ describe("Prisma inbound mailbox account state", () => {
   })
 })
 
+describe("Prisma live conversation batch loading", () => {
+  function fakeBatchClient(size: number) {
+    const rows = Array.from({ length: size }, (_, index) => ({
+      id: `conversation-batch-${index}`,
+      tenantId: "tenant-batch",
+      leadId: null,
+      campaignId: null,
+      channel: "email",
+      channelAccountId: null,
+      ownerUserId: null,
+      externalThreadId: `thread-batch-${index}`,
+      customerName: "Buyer",
+      customerCompany: "Acme",
+      customerHandle: `buyer-${index}@example.com`,
+      subject: "RFQ",
+      intent: "询盘",
+      language: "English",
+      preview: "Need quote",
+      aiDraft: null,
+      aiNote: "",
+      classificationConfidence: 0.8,
+      salesCategory: "qualified_prospect",
+      salesCategoryConfidence: 0.9,
+      leadLinkStatus: "unlinked",
+      status: "open",
+      lastMessageAt: new Date(`2026-08-01T00:${String(index).padStart(2, "0")}:00.000Z`),
+      createdAt: new Date("2026-08-01T00:00:00.000Z"),
+      updatedAt: new Date("2026-08-01T00:00:00.000Z"),
+    }))
+    const messages = rows.flatMap((row, index) => {
+      const incomingAt = new Date(`2026-08-01T00:${String(index).padStart(2, "0")}:00.000Z`)
+      const outgoingAt = new Date(incomingAt.getTime() + 12 * 60_000)
+      return [
+        {
+          id: `message-batch-${index}-incoming`,
+          conversationId: row.id,
+          direction: "incoming",
+          originalText: "Please quote.",
+          status: "received",
+          readAt: null,
+          createdAt: incomingAt,
+          receivedAt: incomingAt,
+          sentAt: null,
+          translatedText: null,
+          translatedLanguage: null,
+          translatedAt: null,
+        },
+        {
+          id: `message-batch-${index}-outgoing`,
+          conversationId: row.id,
+          direction: "outgoing",
+          originalText: "We can quote.",
+          status: "sent",
+          readAt: null,
+          createdAt: outgoingAt,
+          receivedAt: null,
+          sentAt: outgoingAt,
+          translatedText: null,
+          translatedLanguage: null,
+          translatedAt: null,
+        },
+      ]
+    })
+    const responseMessages = messages.map(({ conversationId, direction, createdAt, receivedAt, sentAt }) => ({
+      conversationId,
+      direction,
+      createdAt,
+      receivedAt,
+      sentAt,
+    }))
+    const calls = { conversationFindMany: 0, messageFindMany: 0, attachmentFindMany: 0 }
+    const client = {
+      conversation: {
+        findMany: vi.fn(async (args: { where: { channel?: unknown; OR?: unknown } }) => {
+          calls.conversationFindMany += 1
+          return args.where.channel === "email" || Array.isArray(args.where.OR) ? rows : []
+        }),
+        groupBy: vi.fn(async () => [{ salesCategory: "qualified_prospect", _count: { _all: size } }]),
+      },
+      message: {
+        findMany: vi.fn(async (args: { select?: { id?: boolean } }) => {
+          calls.messageFindMany += 1
+          return args.select?.id ? messages : responseMessages
+        }),
+        count: vi.fn(async () => size),
+      },
+      attachment: {
+        findMany: vi.fn(async () => {
+          calls.attachmentFindMany += 1
+          return []
+        }),
+      },
+      contact: { findMany: vi.fn(async () => []) },
+      lead: { findMany: vi.fn(async () => []) },
+      company: { findMany: vi.fn(async () => []) },
+    } as unknown as PrismaClient
+    return { client, rows, calls }
+  }
+
+  function expectedConversation(row: ReturnType<typeof fakeBatchClient>["rows"][number], index: number) {
+    return {
+      id: row.id,
+      externalThreadId: row.externalThreadId,
+      channel: "email",
+      status: "open",
+      channelAccountId: null,
+      ownerUserId: null,
+      canReply: true,
+      subject: "RFQ",
+      customerName: "Buyer",
+      customerHandle: row.customerHandle,
+      intent: "询盘",
+      language: "English",
+      preview: "Need quote",
+      unread: 1,
+      confidence: 0.8,
+      salesCategory: "qualified_prospect",
+      salesClassificationConfidence: 0.9,
+      lastMessageAt: row.lastMessageAt.toISOString(),
+      messages: [
+        {
+          id: `message-batch-${index}-incoming`,
+          direction: "incoming",
+          text: "Please quote.",
+          status: "received",
+          createdAt: row.lastMessageAt.toISOString(),
+          translatedText: null,
+          translatedLanguage: null,
+          translatedAt: null,
+          attachments: [],
+        },
+        {
+          id: `message-batch-${index}-outgoing`,
+          direction: "outgoing",
+          text: "We can quote.",
+          status: "sent",
+          createdAt: new Date(row.lastMessageAt.getTime() + 12 * 60_000).toISOString(),
+          translatedText: null,
+          translatedLanguage: null,
+          translatedAt: null,
+          attachments: [],
+        },
+      ],
+      customerCompany: "Acme",
+      aiNote: "",
+      leadId: null,
+      credibilityScore: null,
+      maturityScore: null,
+      priorityScore: null,
+      conversionProbability: null,
+      conversionState: "uncalibrated",
+      conversionEstimate: undefined,
+      scoreUpdatedAt: null,
+      draft: null,
+      starred: false,
+      read: false,
+      archived: false,
+    }
+  }
+
+  it("matches the legacy field result and keeps relation query count batch-bounded", async () => {
+    const small = fakeBatchClient(1)
+    const large = fakeBatchClient(4)
+    const smallRepository = createPrismaInboundEmailRepository(small.client)
+    const largeRepository = createPrismaInboundEmailRepository(large.client)
+
+    const [smallList, smallCounts, largeList, largeCounts] = await Promise.all([
+      smallRepository.listLiveConversations("tenant-batch"),
+      smallRepository.countLiveConversations("tenant-batch"),
+      largeRepository.listLiveConversations("tenant-batch"),
+      largeRepository.countLiveConversations("tenant-batch"),
+    ])
+
+    expect(smallList).toEqual([expectedConversation(small.rows[0]!, 0)])
+    expect(largeList).toEqual([...large.rows].reverse().map((row) => {
+      const index = Number(row.id.split("-").at(-1))
+      return expectedConversation(row, index)
+    }))
+    expect(smallCounts).toEqual({
+      all_valid: 1,
+      customer_buyer: 0,
+      qualified_prospect: 1,
+      uncertain: 0,
+      unreadCount: 1,
+      averageFirstResponseMinutes: 12,
+    })
+    expect(largeCounts).toEqual({
+      all_valid: 4,
+      customer_buyer: 0,
+      qualified_prospect: 4,
+      uncertain: 0,
+      unreadCount: 4,
+      averageFirstResponseMinutes: 12,
+    })
+    expect(large.calls.messageFindMany).toBe(small.calls.messageFindMany)
+    expect(large.calls.attachmentFindMany).toBe(small.calls.attachmentFindMany)
+    expect(large.calls.conversationFindMany).toBe(small.calls.conversationFindMany)
+  })
+})
+
 // The historical SQLite migration chain was removed when the Web store moved to PostgreSQL.
 // Keep these cases as documentation until they are ported to the current PostgreSQL fixture.
 describe.skip("Prisma inbound email repository (retired SQLite fixture)", () => {

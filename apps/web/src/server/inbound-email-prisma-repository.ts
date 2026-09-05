@@ -313,6 +313,59 @@ export interface LiveConversationRecord {
 
 const AI_DRAFT_CLAIM_PREFIX = "draft-generating/v1/"
 const AI_DRAFT_CLAIM_LEASE_MS = 60_000
+// Keep the inbox response bounded: the UI loads complete message histories and
+// enrichment for every returned conversation, so an unbounded tenant query can
+// otherwise make the endpoint grow linearly without a response-time ceiling.
+const LIVE_CONVERSATION_LIST_LIMIT = 200
+
+interface LiveConversationMessageRow {
+  id: string
+  conversationId: string
+  direction: string
+  originalText: string
+  status: string
+  readAt: Date | null
+  createdAt: Date
+  receivedAt: Date | null
+  sentAt: Date | null
+  translatedText: string | null
+  translatedLanguage: string | null
+  translatedAt: Date | null
+}
+
+interface LiveConversationAttachmentRow {
+  id: string
+  messageId: string
+  fileName: string
+  mimeType: string
+  size: number
+  createdAt: Date
+}
+
+interface LiveConversationLeadRow {
+  id: string
+  companyId: string
+  contactId: string | null
+  currentCredibilityScore: number | null
+  currentMaturityScore: number | null
+  currentPriorityScore: number | null
+  stage: string
+  verificationStatus: string
+  conversionProbability: number | null
+  conversionState: string
+  scoreUpdatedAt: Date | null
+  scores: Prisma.JsonValue
+}
+
+interface LiveConversationIdentity {
+  company: { name: string; country: string | null; city: string | null } | null
+  contact: { fullName: string; title: string | null } | null
+}
+
+interface BatchedConversationRelations {
+  messagesByConversation: Map<string, LiveConversationMessageRow[]>
+  attachmentsByMessage: Map<string, LiveConversationAttachmentRow[]>
+}
 
 export function createPrismaInboundEmailRepository(
   client: PrismaClient = defaultPrisma,
@@ -1261,49 +1314,28 @@ export function createPrismaInboundEmailRepository(
           AND: [categoryWhere, scopeWhere],
         },
         orderBy: { lastMessageAt: "desc" },
+        take: LIVE_CONVERSATION_LIST_LIMIT,
       })
+      const relations = await loadConversationRelations(client, tenantId, rows)
+      const visibleRows = rows.filter((row) => {
+        const visibleCategory = visibleSalesCategory(row.salesCategory)
+        return visibleCategory !== null && visibleCategory !== "uncertain"
+      })
+      const [evidenceBySender, linkedLeads] = await Promise.all([
+        loadEvidenceBatch(client, tenantId, visibleRows),
+        loadConversationLeads(client, tenantId, visibleRows),
+      ])
+      const linkedIdentities = await loadLeadIdentitiesBatch(client, tenantId, linkedLeads)
       const result: LiveConversationRecord[] = []
       for (const row of rows) {
-        const messages = await client.message.findMany({
-          where: { tenantId, conversationId: row.id },
-          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        })
-        const attachments = messages.length
-          ? await client.attachment.findMany({
-              where: { messageId: { in: messages.map((message) => message.id) } },
-              orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-            })
-          : []
-        const attachmentsByMessage = new Map<string, typeof attachments>()
-        for (const attachment of attachments) {
-          const items = attachmentsByMessage.get(attachment.messageId) ?? []
-          items.push(attachment)
-          attachmentsByMessage.set(attachment.messageId, items)
-        }
+        const messages = relations.messagesByConversation.get(row.id) ?? []
         const visibleCategory = visibleSalesCategory(row.salesCategory)
         if (!visibleCategory) continue
         const uncertain = visibleCategory === "uncertain"
-        const context = uncertain ? null : await loadEvidence(client, tenantId, row.customerHandle)
-        const linkedLead = !uncertain && row.leadId
-          ? await client.lead.findFirst({
-              where: { tenantId, id: row.leadId },
-              select: {
-                id: true,
-                companyId: true,
-                contactId: true,
-                currentCredibilityScore: true,
-                currentMaturityScore: true,
-                currentPriorityScore: true,
-                stage: true,
-                verificationStatus: true,
-                conversionProbability: true,
-                conversionState: true,
-                scoreUpdatedAt: true,
-              },
-            })
-          : null
+        const context = uncertain ? null : evidenceBySender.get(normalizeIdentityEmail(row.customerHandle)) ?? { evidence: [] }
+        const linkedLead = !uncertain && row.leadId ? linkedLeads.get(row.leadId) ?? null : null
         const linkedIdentity = linkedLead
-          ? await loadLeadIdentity(client, tenantId, linkedLead.companyId, linkedLead.contactId)
+          ? linkedIdentities.get(leadIdentityKey(linkedLead.companyId, linkedLead.contactId)) ?? null
           : null
         const customerName = normalizedIdentityText(linkedIdentity?.contact?.fullName)
           ?? normalizedIdentityText(context?.contact?.fullName)
@@ -1356,7 +1388,7 @@ export function createPrismaInboundEmailRepository(
             translatedText: message.translatedText,
             translatedLanguage: message.translatedLanguage,
             translatedAt: message.translatedAt?.toISOString() ?? null,
-            attachments: (attachmentsByMessage.get(message.id) ?? []).map((attachment) => ({
+            attachments: (relations.attachmentsByMessage.get(message.id) ?? []).map((attachment) => ({
               name: attachment.fileName,
               mimeType: attachment.mimeType,
               size: attachment.size,
@@ -1479,50 +1511,35 @@ export function createPrismaInboundEmailRepository(
       const conversationIds = visibleConversations.map((conversation) => conversation.id)
       if (conversationIds.length === 0) return counts
 
-      const messages = await client.message.findMany({
-        where: {
-          tenantId,
-          conversationId: { in: conversationIds },
-          direction: { in: ["incoming", "outgoing"] },
-        },
-        orderBy: [{ conversationId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
-        select: {
-          conversationId: true,
-          direction: true,
-          readAt: true,
-          createdAt: true,
-          receivedAt: true,
-          sentAt: true,
-        },
-      })
-      counts.unreadCount = messages.filter(
-        (message) => message.direction === "incoming" && message.readAt === null,
-      ).length
-
-      const responseMinutes: number[] = []
-      let currentConversationId: string | null = null
-      let firstIncomingAt: number | null = null
-      let hasResponseForConversation = false
-      for (const message of messages) {
-        if (message.conversationId !== currentConversationId) {
-          currentConversationId = message.conversationId
-          firstIncomingAt = null
-          hasResponseForConversation = false
-        }
-        const timestamp = (message.direction === "incoming" ? message.receivedAt : message.sentAt)?.getTime()
-          ?? message.createdAt.getTime()
-        if (message.direction === "incoming" && firstIncomingAt === null && !hasResponseForConversation) {
-          firstIncomingAt = timestamp
-        } else if (message.direction === "outgoing" && firstIncomingAt !== null && timestamp >= firstIncomingAt) {
-          responseMinutes.push((timestamp - firstIncomingAt) / 60_000)
-          firstIncomingAt = null
-          hasResponseForConversation = true
-        }
-      }
-      if (responseMinutes.length > 0) {
-        const average = responseMinutes.reduce((sum, value) => sum + value, 0) / responseMinutes.length
-        counts.averageFirstResponseMinutes = Math.round(average * 10) / 10
-      }
+      const [unreadCount, responseMessages] = await Promise.all([
+        client.message.count({
+          where: {
+            tenantId,
+            conversationId: { in: conversationIds },
+            direction: "incoming",
+            readAt: null,
+          },
+        }),
+        // Only the columns used by the historical pairing scan are selected;
+        // the direction predicate prevents unrelated message rows entering it.
+        client.message.findMany({
+          where: {
+            tenantId,
+            conversationId: { in: conversationIds },
+            direction: { in: ["incoming", "outgoing"] },
+          },
+          orderBy: [{ conversationId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+          select: {
+            conversationId: true,
+            direction: true,
+            createdAt: true,
+            receivedAt: true,
+            sentAt: true,
+          },
+        }),
+      ])
+      counts.unreadCount = unreadCount
+      counts.averageFirstResponseMinutes = averageFirstResponseMinutes(responseMessages)
       return counts
     },
 
@@ -1876,39 +1893,19 @@ async function listNonEmailConversations(
     where: { tenantId, channel: { in: ["linkedin", "whatsapp"] }, ...actorFilter },
     orderBy: { lastMessageAt: "desc" },
   })
+  const relations = await loadConversationRelations(client, tenantId, rows)
+  const [evidenceBySender, linkedLeads] = await Promise.all([
+    loadEvidenceBatch(client, tenantId, rows),
+    loadConversationLeads(client, tenantId, rows),
+  ])
+  const linkedIdentities = await loadLeadIdentitiesBatch(client, tenantId, linkedLeads)
   const result: LiveConversationRecord[] = []
   for (const row of rows) {
-    const messages = await client.message.findMany({
-      where: { tenantId, conversationId: row.id },
-      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    })
-    const attachments = messages.length
-      ? await client.attachment.findMany({
-          where: { messageId: { in: messages.map((message) => message.id) } },
-          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        })
-      : []
-    const attachmentsByMessage = new Map<string, typeof attachments>()
-    for (const attachment of attachments) {
-      const items = attachmentsByMessage.get(attachment.messageId) ?? []
-      items.push(attachment)
-      attachmentsByMessage.set(attachment.messageId, items)
-    }
-    const context = await loadEvidence(client, tenantId, row.customerHandle)
-    const linkedLead = row.leadId
-      ? await client.lead.findFirst({
-          where: { tenantId, id: row.leadId },
-          select: {
-            id: true,
-            companyId: true,
-            contactId: true,
-            stage: true,
-            scores: true,
-          },
-        })
-      : null
+    const messages = relations.messagesByConversation.get(row.id) ?? []
+    const context = evidenceBySender.get(normalizeIdentityEmail(row.customerHandle)) ?? { evidence: [] }
+    const linkedLead = row.leadId ? linkedLeads.get(row.leadId) ?? null : null
     const linkedIdentity = linkedLead
-      ? await loadLeadIdentity(client, tenantId, linkedLead.companyId, linkedLead.contactId)
+      ? linkedIdentities.get(leadIdentityKey(linkedLead.companyId, linkedLead.contactId)) ?? null
       : null
     const customerName = normalizedIdentityText(linkedIdentity?.contact?.fullName)
       ?? normalizedIdentityText(context.contact?.fullName)
@@ -1948,15 +1945,15 @@ async function listNonEmailConversations(
         translatedText: message.translatedText,
         translatedLanguage: message.translatedLanguage,
         translatedAt: message.translatedAt?.toISOString() ?? null,
-        ...((attachmentsByMessage.get(message.id) ?? [])[0] ? {
+        ...((relations.attachmentsByMessage.get(message.id) ?? [])[0] ? {
           attachment: {
-            name: (attachmentsByMessage.get(message.id) ?? [])[0]!.fileName,
-            mimeType: (attachmentsByMessage.get(message.id) ?? [])[0]!.mimeType,
-            size: (attachmentsByMessage.get(message.id) ?? [])[0]!.size,
-            url: `/api/v1/attachments/${encodeURIComponent((attachmentsByMessage.get(message.id) ?? [])[0]!.id)}/content`,
+            name: (relations.attachmentsByMessage.get(message.id) ?? [])[0]!.fileName,
+            mimeType: (relations.attachmentsByMessage.get(message.id) ?? [])[0]!.mimeType,
+            size: (relations.attachmentsByMessage.get(message.id) ?? [])[0]!.size,
+            url: `/api/v1/attachments/${encodeURIComponent((relations.attachmentsByMessage.get(message.id) ?? [])[0]!.id)}/content`,
           },
         } : {}),
-        attachments: (attachmentsByMessage.get(message.id) ?? []).map((attachment) => ({
+        attachments: (relations.attachmentsByMessage.get(message.id) ?? []).map((attachment) => ({
           name: attachment.fileName,
           mimeType: attachment.mimeType,
           size: attachment.size,
@@ -1992,6 +1989,274 @@ function nonEmailConversationWhere(
         : []),
     ],
   }
+}
+
+async function loadConversationRelations(
+  client: PrismaClient,
+  tenantId: string,
+  rows: ReadonlyArray<{ id: string }>,
+): Promise<BatchedConversationRelations> {
+  const conversationIds = rows.map((row) => row.id)
+  if (!conversationIds.length) {
+    return {
+      messagesByConversation: new Map(),
+      attachmentsByMessage: new Map(),
+    }
+  }
+
+  const messages = await client.message.findMany({
+    where: { tenantId, conversationId: { in: conversationIds } },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: {
+      id: true,
+      conversationId: true,
+      direction: true,
+      originalText: true,
+      status: true,
+      readAt: true,
+      createdAt: true,
+      receivedAt: true,
+      sentAt: true,
+      translatedText: true,
+      translatedLanguage: true,
+      translatedAt: true,
+    },
+  })
+  const messagesByConversation = new Map<string, LiveConversationMessageRow[]>()
+  for (const message of messages) {
+    const items = messagesByConversation.get(message.conversationId) ?? []
+    items.push(message)
+    messagesByConversation.set(message.conversationId, items)
+  }
+
+  const messageIds = messages.map((message) => message.id)
+  if (!messageIds.length) {
+    return { messagesByConversation, attachmentsByMessage: new Map() }
+  }
+  const attachments = await client.attachment.findMany({
+    where: { messageId: { in: messageIds } },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: {
+      id: true,
+      messageId: true,
+      fileName: true,
+      mimeType: true,
+      size: true,
+      createdAt: true,
+    },
+  })
+  const attachmentsByMessage = new Map<string, LiveConversationAttachmentRow[]>()
+  for (const attachment of attachments) {
+    const items = attachmentsByMessage.get(attachment.messageId) ?? []
+    items.push(attachment)
+    attachmentsByMessage.set(attachment.messageId, items)
+  }
+  return { messagesByConversation, attachmentsByMessage }
+}
+
+async function loadConversationLeads(
+  client: PrismaClient,
+  tenantId: string,
+  rows: ReadonlyArray<{ leadId: string | null }>,
+): Promise<Map<string, LiveConversationLeadRow>> {
+  const leadIds = [...new Set(rows.flatMap((row) => row.leadId ? [row.leadId] : []))]
+  if (!leadIds.length) return new Map()
+  const leads = await client.lead.findMany({
+    where: { tenantId, id: { in: leadIds } },
+    select: {
+      id: true,
+      companyId: true,
+      contactId: true,
+      currentCredibilityScore: true,
+      currentMaturityScore: true,
+      currentPriorityScore: true,
+      stage: true,
+      verificationStatus: true,
+      conversionProbability: true,
+      conversionState: true,
+      scoreUpdatedAt: true,
+      scores: true,
+    },
+  })
+  return new Map(leads.map((lead) => [lead.id, lead]))
+}
+
+function leadIdentityKey(companyId: string, contactId: string | null): string {
+  return JSON.stringify([companyId, contactId])
+}
+
+async function loadLeadIdentitiesBatch(
+  client: PrismaClient,
+  tenantId: string,
+  leads: ReadonlyMap<string, LiveConversationLeadRow>,
+): Promise<Map<string, LiveConversationIdentity>> {
+  const uniqueLeads = [...new Map(
+    [...leads.values()].map((lead) => [leadIdentityKey(lead.companyId, lead.contactId), lead]),
+  ).values()]
+  if (!uniqueLeads.length) return new Map()
+  const companyIds = [...new Set(uniqueLeads.map((lead) => lead.companyId))]
+  const contactIds = [...new Set(uniqueLeads.flatMap((lead) => lead.contactId ? [lead.contactId] : []))]
+  const [companies, contacts] = await Promise.all([
+    client.company.findMany({
+      where: { tenantId, id: { in: companyIds } },
+      select: { id: true, name: true, country: true, city: true },
+    }),
+    contactIds.length
+      ? client.contact.findMany({
+          where: { tenantId, id: { in: contactIds } },
+          select: { id: true, companyId: true, fullName: true, title: true },
+        })
+      : Promise.resolve([]),
+  ])
+  const companyById = new Map(companies.map((company) => [company.id, company]))
+  const contactById = new Map(contacts.map((contact) => [contact.id, contact]))
+  return new Map(uniqueLeads.map((lead) => {
+    const contact = contactById.get(lead.contactId ?? "")
+    return [leadIdentityKey(lead.companyId, lead.contactId), {
+      company: companyById.get(lead.companyId) ?? null,
+      contact: contact?.companyId === lead.companyId ? contact : null,
+    }]
+  }))
+}
+
+async function loadEvidenceBatch(
+  client: PrismaClient,
+  tenantId: string,
+  rows: ReadonlyArray<{ customerHandle: string }>,
+): Promise<Map<string, ConversationEvidenceContext>> {
+  const senders = [...new Set(rows.map((row) => normalizeIdentityEmail(row.customerHandle)).filter(Boolean))]
+  if (!senders.length) return new Map()
+
+  const contacts = (await client.contact.findMany({
+    where: { tenantId, email: { not: null } },
+    orderBy: { id: "asc" },
+    select: { id: true, companyId: true, fullName: true, title: true, email: true },
+  }))
+  const contactsBySender = new Map<string, typeof contacts>()
+  for (const sender of senders) {
+    contactsBySender.set(
+      sender,
+      contacts.filter((contact) => normalizeIdentityEmail(contact.email ?? "") === sender),
+    )
+  }
+  const matchedContacts = senders
+    .map((sender) => contactsBySender.get(sender) ?? [])
+    .filter((matches) => matches.length === 1)
+    .map((matches) => matches[0]!)
+  if (!matchedContacts.length) return new Map(senders.map((sender) => [sender, { evidence: [] }]))
+
+  const companyIds = [...new Set(matchedContacts.map((contact) => contact.companyId))]
+  const contactIds = matchedContacts.map((contact) => contact.id)
+  const [companies, leads] = await Promise.all([
+    client.company.findMany({
+      where: { tenantId, id: { in: companyIds } },
+      select: { id: true, name: true, country: true, city: true },
+    }),
+    client.lead.findMany({
+      where: { tenantId, contactId: { in: contactIds } },
+      orderBy: { id: "asc" },
+      select: { id: true, companyId: true, contactId: true, stage: true, scores: true },
+    }),
+  ])
+  const companyById = new Map(companies.map((company) => [company.id, company]))
+  const leadsByContact = new Map<string, typeof leads>()
+  for (const lead of leads) {
+    if (!lead.contactId) continue
+    const items = leadsByContact.get(lead.contactId) ?? []
+    items.push(lead)
+    leadsByContact.set(lead.contactId, items)
+  }
+  const validContacts = matchedContacts.flatMap((contact) => {
+    const company = companyById.get(contact.companyId)
+    const contactLeads = leadsByContact.get(contact.id) ?? []
+    const lead = contactLeads.length === 1 ? contactLeads[0]! : undefined
+    return company && contactLeads.length <= 1 && (!lead || lead.companyId === contact.companyId)
+      ? [{ contact, company, lead }]
+      : []
+  })
+  if (!validContacts.length) return new Map(senders.map((sender) => [sender, { evidence: [] }]))
+
+  const evidence = await client.leadEvidence.findMany({
+    where: {
+      tenantId,
+      OR: [
+        { contactId: { in: validContacts.map(({ contact }) => contact.id) } },
+        { companyId: { in: [...new Set(validContacts.map(({ company }) => company.id))] } },
+        ...validContacts.flatMap(({ lead }) => lead ? [{ leadId: lead.id }] : []),
+      ],
+    },
+    orderBy: [{ confidence: "desc" }, { capturedAt: "desc" }],
+    select: { contactId: true, companyId: true, leadId: true, claim: true, confidence: true, providerId: true },
+  })
+  const result = new Map<string, ConversationEvidenceContext>()
+  for (const sender of senders) {
+    const contact = contactsBySender.get(sender)?.[0]
+    const valid = validContacts.find((candidate) => candidate.contact.id === contact?.id)
+    if (!valid) {
+      result.set(sender, { evidence: [] })
+      continue
+    }
+    const matchingEvidence = evidence
+      .filter((item) => item.contactId === valid.contact.id
+        || item.companyId === valid.company.id
+        || (valid.lead ? item.leadId === valid.lead.id : false))
+      .slice(0, 12)
+    result.set(sender, {
+      contact: {
+        id: valid.contact.id,
+        fullName: valid.contact.fullName,
+        title: valid.contact.title ?? "",
+        email: valid.contact.email ?? sender,
+      },
+      company: {
+        id: valid.company.id,
+        name: valid.company.name,
+        country: valid.company.country ?? "",
+        city: valid.company.city ?? "",
+      },
+      ...(valid.lead ? { lead: { id: valid.lead.id, stage: valid.lead.stage, scores: valid.lead.scores } } : {}),
+      evidence: matchingEvidence.map((item) => ({
+        claim: item.claim,
+        confidence: item.confidence,
+        providerId: item.providerId,
+      })),
+    })
+  }
+  return result
+}
+
+function averageFirstResponseMinutes(
+  messages: ReadonlyArray<{
+    conversationId: string
+    direction: string
+    createdAt: Date
+    receivedAt: Date | null
+    sentAt: Date | null
+  }>,
+): number | null {
+  const responseMinutes: number[] = []
+  let currentConversationId: string | null = null
+  let firstIncomingAt: number | null = null
+  let hasResponseForConversation = false
+  for (const message of messages) {
+    if (message.conversationId !== currentConversationId) {
+      currentConversationId = message.conversationId
+      firstIncomingAt = null
+      hasResponseForConversation = false
+    }
+    const timestamp = (message.direction === "incoming" ? message.receivedAt : message.sentAt)?.getTime()
+      ?? message.createdAt.getTime()
+    if (message.direction === "incoming" && firstIncomingAt === null && !hasResponseForConversation) {
+      firstIncomingAt = timestamp
+    } else if (message.direction === "outgoing" && firstIncomingAt !== null && timestamp >= firstIncomingAt) {
+      responseMinutes.push((timestamp - firstIncomingAt) / 60_000)
+      firstIncomingAt = null
+      hasResponseForConversation = true
+    }
+  }
+  if (!responseMinutes.length) return null
+  const average = responseMinutes.reduce((sum, value) => sum + value, 0) / responseMinutes.length
+  return Math.round(average * 10) / 10
 }
 
 async function findInboundConversation(
@@ -2295,27 +2560,6 @@ async function loadEvidence(
       providerId: item.providerId,
     })),
   }
-}
-
-async function loadLeadIdentity(
-  client: PrismaClient,
-  tenantId: string,
-  companyId: string,
-  contactId: string | null,
-) {
-  const [company, contact] = await Promise.all([
-    client.company.findFirst({
-      where: { tenantId, id: companyId },
-      select: { name: true, country: true, city: true },
-    }),
-    contactId
-      ? client.contact.findFirst({
-          where: { tenantId, id: contactId, companyId },
-          select: { fullName: true, title: true },
-        })
-      : null,
-  ])
-  return { company, contact }
 }
 
 function normalizedIdentityText(value: string | null | undefined): string | null {
