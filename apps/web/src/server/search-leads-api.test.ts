@@ -2714,7 +2714,7 @@ describe("Task 3 search and leads API", () => {
     ["javascript", "javascript:alert(1)"],
     ["ftp", "ftp://danger.example/private"],
     ["data", "data:text/html,<script>alert(1)</script>"],
-  ])("rejects a CSV row whose website uses the %s scheme instead of prefixing it with https", async (_scheme, website) => {
+  ])("drops a CSV website that uses the %s scheme instead of prefixing it with https", async (_scheme, website) => {
     const repository = createInMemorySearchLeadsRepository()
     const context = createSearchLeadsServerContext({ repository })
     const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/leads/imports", {
@@ -2722,13 +2722,13 @@ describe("Task 3 search and leads API", () => {
       headers: { "Content-Type": "text/csv" },
       body: `company,website,contact,email\nDanger Co,${website},Morgan Chen,morgan@danger.example`,
     }), context)
-    const body = await readJson(response)
 
-    expect(body).toMatchObject({ imported: 0 })
-    expect(JSON.stringify(body.errors)).toContain("http or https")
-    // The row must not land in the pool at all — a rejected website may not be silently
-    // dropped while the rest of the row is kept.
-    expect(await repository.listLeads()).toEqual([])
+    // The row still imports — only the unusable value is left out. What must never happen
+    // is storing it prefixed, which is what the old helper did.
+    expect(await readJson(response)).toMatchObject({ imported: 1 })
+    const leads = await repository.listLeads()
+    expect(leads).toHaveLength(1)
+    expect(leads[0]?.company.website).toBeUndefined()
   })
 
   it("still accepts a bare domain in a CSV row and stores it as https", async () => {

@@ -2052,15 +2052,12 @@ async function persistImportedRow(
   context: SearchLeadsServerContext,
 ): Promise<{ lead?: LeadRecord; duplicate: boolean; error?: string }> {
   if (!row.company) return { duplicate: false, error: `Row ${rowNumber} is missing company.` }
-  // Manual entry rejects any scheme other than http(s); CSV import must not be the softer
-  // door into the same column. normalizeUrl() would prefix `javascript:alert(1)` with
-  // `https://`, producing a string that merely looks like a URL and then survives into
-  // storage and into every surface that renders a company website.
+  // Manual entry already refuses any scheme other than http(s); use the same helper here
+  // rather than normalizeUrl(), which prefixes `javascript:alert(1)` with `https://` and
+  // stores a string that merely looks like a URL. The row still imports — only the
+  // unusable value is left out, so a bad website never blocks the rest of the file.
   const rawWebsite = cleanString(row.website)
   const website = rawWebsite ? normalizeWebsiteUrl(rawWebsite) ?? undefined : undefined
-  if (rawWebsite && !website) {
-    return { duplicate: false, error: `Row ${rowNumber} has a website that is not an http or https URL.` }
-  }
   const domain = normalizeDomain(website)
   const email = cleanString(row.email).toLowerCase() || undefined
   const existingLead = await context.repository.findLeadByImportIdentity({ domain: domain || undefined, email })
