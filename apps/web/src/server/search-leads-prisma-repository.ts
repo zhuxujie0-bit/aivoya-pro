@@ -136,6 +136,11 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return { company: toCompanyRecord(row), duplicate: false }
     },
 
+    async getCompanyByDomain(domain) {
+      const row = await client.company.findFirst({ where: { tenantId, domain: normalizeDomain(domain) } })
+      return row ? toCompanyRecord(row) : null
+    },
+
     async findLeadByImportIdentity(input) {
       let row: LeadRow | null = null
       if (input.email) {
@@ -1103,6 +1108,9 @@ function companyData(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt"
     rating: input.rating ?? null,
     reviewCount: input.reviewCount ?? null,
     socialLinks: input.socialLinks ? json(input.socialLinks) : Prisma.JsonNull,
+    socialEnrichmentStatus: input.socialEnrichmentStatus ?? null,
+    socialEnrichmentCheckedAt: input.socialEnrichmentCheckedAt ? new Date(input.socialEnrichmentCheckedAt) : null,
+    socialEnrichmentRetryAt: input.socialEnrichmentRetryAt ? new Date(input.socialEnrichmentRetryAt) : null,
     description: input.description ?? null,
     sourceIds: json(input.sourceIds),
   }
@@ -1138,6 +1146,9 @@ function mergedCompanyData(
     socialLinks: input.socialLinks
       ? json({ ...socialLinksFromRow(existing.socialLinks), ...input.socialLinks })
       : existing.socialLinks != null ? json(existing.socialLinks) : Prisma.JsonNull,
+    socialEnrichmentStatus: next.socialEnrichmentStatus ?? existing.socialEnrichmentStatus,
+    socialEnrichmentCheckedAt: next.socialEnrichmentCheckedAt ?? existing.socialEnrichmentCheckedAt,
+    socialEnrichmentRetryAt: next.socialEnrichmentRetryAt ?? existing.socialEnrichmentRetryAt,
   }
 }
 
@@ -1278,6 +1289,11 @@ function toCompanyRecord(row: Awaited<ReturnType<PrismaClient["company"]["findFi
     rating: row.rating ?? undefined,
     reviewCount: row.reviewCount ?? undefined,
     socialLinks: row.socialLinks ? socialLinksFromRow(row.socialLinks) : undefined,
+    socialEnrichmentStatus: row.socialEnrichmentStatus === "found" || row.socialEnrichmentStatus === "no_match"
+      ? row.socialEnrichmentStatus
+      : undefined,
+    socialEnrichmentCheckedAt: row.socialEnrichmentCheckedAt?.toISOString(),
+    socialEnrichmentRetryAt: row.socialEnrichmentRetryAt?.toISOString(),
     description: row.description ?? undefined,
     sourceIds: stringArray(row.sourceIds),
     createdAt: row.createdAt.toISOString(),

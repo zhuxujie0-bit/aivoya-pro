@@ -44,6 +44,7 @@ export type SearchLeadsFetch = (input: RequestInfo | URL, init?: RequestInit) =>
 
 const SEARCH_CACHE_VERSION = "task3-provider-chain-v4-enriched"
 const MANUAL_CUSTOMER_LICENSE = "User provided business contact; tenant is responsible for source permission."
+export const SOCIAL_ENRICHMENT_RETRY_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000
 
 export interface SearchLeadsServerContext {
   actor: RequestActor
@@ -116,6 +117,8 @@ export interface CompanySocialLinks {
   tiktok?: string
 }
 
+export type CompanySocialEnrichmentStatus = "found" | "no_match"
+
 /** Real US import records from ImportYeti (customs bill-of-lading data). */
 export interface CompanyTradeStats {
   shipments?: number
@@ -171,6 +174,9 @@ export interface CompanyRecord {
   rating?: number
   reviewCount?: number
   socialLinks?: CompanySocialLinks
+  socialEnrichmentStatus?: CompanySocialEnrichmentStatus
+  socialEnrichmentCheckedAt?: string
+  socialEnrichmentRetryAt?: string
   employees?: number
   revenue?: string
   industry?: string
@@ -528,6 +534,7 @@ export interface SearchLeadsRepository {
   appendSource(source: SearchSource): Promise<void>
   getSource(id: string): Promise<SearchSource | null>
   upsertCompany(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt">): Promise<{ company: CompanyRecord; duplicate: boolean }>
+  getCompanyByDomain(domain: string): Promise<CompanyRecord | null>
   findLeadByImportIdentity(input: { domain?: string; email?: string }): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }) | null>
   updateCompanyTradeSnapshot(importYetiSlug: string, tradeStats: CompanyTradeStats, capturedAt: string): Promise<number>
   upsertContact(input: Omit<ContactRecord, "id" | "createdAt" | "updatedAt">): Promise<{ contact: ContactRecord; duplicate: boolean }>
@@ -629,6 +636,10 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
       companyKeys.set(key, company.id)
       companies.set(company.id, company)
       return { company, duplicate: false }
+    },
+    async getCompanyByDomain(domain) {
+      const normalizedDomain = normalizeDomain(domain)
+      return Array.from(companies.values()).find((company) => normalizeDomain(company.domain ?? "") === normalizedDomain) ?? null
     },
     async findLeadByImportIdentity(input) {
       const email = input.email?.toLowerCase()
@@ -1602,8 +1613,27 @@ async function handleCompanySocialEnrich(request: Request, context: SearchLeadsS
   const body = recordValue(await readJsonBody(request))
   const domain = normalizeDomain(cleanString(body.domain) || cleanString(body.website))
   const name = cleanString(body.name)
+  const force = body.force === true
   if (!domain) {
     return jsonResponse({ ok: false, error: providerError("outscraper", "validation_failed", "A company domain is required to enrich social links.", false) }, 422)
+  }
+
+  const existing = await context.repository.getCompanyByDomain(domain)
+  const now = context.now()
+  const retryAtMs = existing?.socialEnrichmentRetryAt ? Date.parse(existing.socialEnrichmentRetryAt) : Number.NaN
+  const nowMs = Date.parse(now)
+  if (!force && Number.isFinite(retryAtMs) && Number.isFinite(nowMs) && retryAtMs > nowMs) {
+    const existingSocials = existing?.socialLinks ?? {}
+    return jsonResponse({
+      ok: true,
+      socials: existingSocials,
+      saved: Object.keys(existingSocials).length > 0,
+      status: existing?.socialEnrichmentStatus ?? (Object.keys(existingSocials).length > 0 ? "found" : "no_match"),
+      checkedAt: existing?.socialEnrichmentCheckedAt,
+      retryAt: existing?.socialEnrichmentRetryAt,
+      skipped: true,
+      charged: false,
+    })
   }
 
   const apiKey = cleanString(context.env.OUTSCRAPER_API_KEY)
@@ -1665,20 +1695,27 @@ async function handleCompanySocialEnrich(request: Request, context: SearchLeadsS
   }))
 
   // Persist onto the company (merges into the existing row when the domain matches).
-  let saved = false
-  if (socials) {
-    await context.repository.upsertCompany({
-      name: name || domain,
-      normalizedName: normalizeName(name || domain),
-      domain,
-      website: normalizeUrl(domain),
-      socialLinks: socials,
-      sourceIds: [source.id],
-    })
-    saved = true
-  }
+  // An empty result is deliberately persisted as no_match so automatic drawer opens do not
+  // purchase the same negative lookup again until the retry window expires.
+  const checkedAt = context.now()
+  const checkedAtMs = Date.parse(checkedAt)
+  const retryAt = Number.isFinite(checkedAtMs)
+    ? new Date(checkedAtMs + SOCIAL_ENRICHMENT_RETRY_INTERVAL_MS).toISOString()
+    : undefined
+  const status: CompanySocialEnrichmentStatus = socials ? "found" : "no_match"
+  await context.repository.upsertCompany({
+    name: name || domain,
+    normalizedName: normalizeName(name || domain),
+    domain,
+    website: normalizeUrl(domain),
+    ...(socials ? { socialLinks: socials } : {}),
+    socialEnrichmentStatus: status,
+    socialEnrichmentCheckedAt: checkedAt,
+    ...(retryAt ? { socialEnrichmentRetryAt: retryAt } : {}),
+    sourceIds: [source.id],
+  })
 
-  return jsonResponse({ ok: true, socials: socials ?? {}, saved })
+  return jsonResponse({ ok: true, socials: socials ?? {}, saved: Boolean(socials), status, checkedAt, retryAt, skipped: false, charged: true })
 }
 
 export function parseLeadPageQuery(url: URL): { ok: true; value: LeadPageQuery } | { ok: false; error: ProviderErrorBody } {

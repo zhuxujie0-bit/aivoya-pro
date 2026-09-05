@@ -128,8 +128,8 @@ export default function Search() {
     }
   }, [task3ApiConfig])
 
-  const enrichSocials = useCallback(async (input: { domain: string; name?: string }): Promise<CompanySocialLinksDto | null> => {
-    const result = await enrichTask3CompanySocials(input, task3ApiConfig)
+  const enrichSocials = useCallback(async (input: { domain: string; name?: string; force?: boolean }): Promise<CompanySocialLinksDto | null> => {
+    const result = await enrichTask3CompanySocials(input, task3ApiConfig, { force: input.force })
     if (!result.ok) throw new Error(result.error?.message || '社媒补全失败')
     return result.socials ?? null
   }, [task3ApiConfig])

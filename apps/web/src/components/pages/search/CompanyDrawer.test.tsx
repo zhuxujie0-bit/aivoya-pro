@@ -20,7 +20,10 @@ vi.mock("framer-motion", async () => {
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
 
 describe("CompanyDrawer", () => {
   it("exposes the discovered company website as a named external link", () => {
@@ -103,6 +106,40 @@ describe("CompanyDrawer", () => {
     fireEvent.click(screen.getByRole("button", { name: "刷新海关贸易数据" }))
     await waitFor(() => expect(loadTradeDetail).toHaveBeenCalledOnce())
     expect(await screen.findByText(/44 票/)).toBeTruthy()
+  })
+
+  it("shows no-match separately and requires an explicit paid retry", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      socialLinks: {},
+      status: "no_match",
+      checkedAt: "2026-09-05T00:00:00.000Z",
+      retryAt: "2099-09-05T00:00:00.000Z",
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    vi.stubGlobal("fetch", fetchSpy)
+    const onEnrichSocials = vi.fn().mockResolvedValue(null)
+
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{ [customer.id]: profile }}
+          onEnrichSocials={onEnrichSocials}
+        />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText(/已检查，暂未找到社媒/)).toBeTruthy()
+    expect(onEnrichSocials).not.toHaveBeenCalled()
+    const retryButton = screen.getByRole("button", { name: /重新检查（消耗 1 配额）/ })
+    fireEvent.click(retryButton)
+    await waitFor(() => expect(onEnrichSocials).toHaveBeenCalledWith({
+      domain: "acmehvacsupply.example",
+      name: "Acme HVAC Supply",
+      force: true,
+    }))
   })
 })
 

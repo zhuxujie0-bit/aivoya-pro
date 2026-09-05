@@ -356,11 +356,12 @@ export interface CompanySocialLinksDto {
 export async function enrichTask3CompanySocials(
   input: { domain: string; name?: string },
   config: Task3ClientConfig = {},
-): Promise<Task3ApiResponse<{ socials?: CompanySocialLinksDto; saved?: boolean }>> {
+  opts: { force?: boolean } = {},
+): Promise<Task3ApiResponse<{ socials?: CompanySocialLinksDto; saved?: boolean; status?: 'found' | 'no_match'; skipped?: boolean; charged?: boolean }>> {
   return requestTask3Api("/api/v1/companies/social-enrich", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ domain: input.domain, name: input.name }),
+    body: JSON.stringify({ domain: input.domain, name: input.name, ...(opts.force ? { force: true } : {}) }),
   }, config)
 }
 

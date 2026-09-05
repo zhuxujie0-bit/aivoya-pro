@@ -295,7 +295,8 @@ function buyerIntelligenceApiPlugin(
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
-  const crmRuntime = createCrmRuntime({ actorResolver: createRuntimeActorResolver(env, mode) })
+  const actorResolver = createRuntimeActorResolver(env, mode)
+  const crmRuntime = createCrmRuntime({ actorResolver })
   // Give the campaign approve flow the SAME SMTP send path the email runtime uses
   // (shared prisma email repository + nodemailer transport + idempotency/logging).
   // No SMTP is re-implemented here — sendCampaignEmail wraps email-api's executeSend.
@@ -327,7 +328,7 @@ function buyerIntelligenceApiPlugin(
   const campaignRuntime = createCampaignRuntime({
     env,
     prisma: webPrismaClient,
-    actorResolver: createRuntimeActorResolver(env, mode),
+    actorResolver,
     emailSender: async (input) => {
       const result = await sendCampaignEmail(getCampaignEmailContext(), {
         tenantId: input.tenantId,
@@ -349,6 +350,7 @@ function buyerIntelligenceApiPlugin(
   })
   const websiteBackfillRuntime = createWebsiteBackfillRuntime({
     prisma: webPrismaClient,
+    actorResolver,
     env: {
       OPENAI_API_KEY: env.OPENAI_API_KEY,
       OPENAI_MODEL: env.OPENAI_MODEL,
@@ -366,7 +368,6 @@ function buyerIntelligenceApiPlugin(
     DESKTOP_LEAD_SYNC_TENANTS: env.DESKTOP_LEAD_SYNC_TENANTS,
   }
   const desktopLeadSyncRuntime = createDesktopLeadSyncRuntime({ env: desktopSyncEnv })
-  const actorResolver = createRuntimeActorResolver(env, mode)
   const settingsRuntime = createSettingsRuntime({ prisma: webPrismaClient, actorResolver })
   // 工作台「AI 增长建议」：复盘 Agent 基于近 30 天真实经营快照（活动/会话/线索）产出建议，按租户内存缓存。
   const growthSuggestionsRuntime = createGrowthSuggestionsRuntime({

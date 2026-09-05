@@ -93,7 +93,7 @@ interface CompanyDrawerProps {
   onAddLead?: (id: string) => void | Promise<void>
   onCreateCampaignDraft?: (id: string) => void | Promise<void>
   loadTradeDetail?: (slug: string) => Promise<CompanyTradeDetailDto | null>
-  onEnrichSocials?: (input: { domain: string; name?: string }) => Promise<CompanySocialLinksDto | null>
+  onEnrichSocials?: (input: { domain: string; name?: string; force?: boolean }) => Promise<CompanySocialLinksDto | null>
   onRefreshContacts?: (leadId: string) => Promise<{ contacts: PersistedContactDto[]; totalContacts: number }>
   loadContacts?: (leadId: string) => Promise<{ contacts: PersistedContactDto[]; totalContacts: number }>
   /** Optional footer override (receives the customer id); used by the Lead Pool. */
@@ -129,6 +129,10 @@ export function CompanyDrawer({
   const [tradeDetailState, setTradeDetailState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
   const [enrichedSocials, setEnrichedSocials] = useState<CompanySocialLinksDto | null>(null)
   const [dbSocials, setDbSocials] = useState<CompanySocialLinksDto | null>(null)
+  const [socialEnrichmentStatus, setSocialEnrichmentStatus] = useState<'never_checked' | 'found' | 'no_match'>('never_checked')
+  const [socialCheckedAt, setSocialCheckedAt] = useState<string | undefined>(undefined)
+  const [socialRetryAt, setSocialRetryAt] = useState<string | undefined>(undefined)
+  const [socialRefreshing, setSocialRefreshing] = useState(false)
   const [refreshedContacts, setRefreshedContacts] = useState<ContactInfo[] | null>(null)
   const [totalContacts, setTotalContacts] = useState(0)
   const [refreshingContacts, setRefreshingContacts] = useState(false)
@@ -148,6 +152,9 @@ export function CompanyDrawer({
   // Reset per-open enrichment state when switching companies.
   useEffect(() => {
     setEnrichedSocials(null)
+    setSocialEnrichmentStatus('never_checked')
+    setSocialCheckedAt(undefined)
+    setSocialRetryAt(undefined)
     setRefreshedContacts(null)
     setTotalContacts(0)
   }, [customer?.id])
@@ -196,6 +203,9 @@ export function CompanyDrawer({
   // and persist the result, so the icons light up without a manual step.
   useEffect(() => {
     setDbSocials(null)
+    setSocialEnrichmentStatus('never_checked')
+    setSocialCheckedAt(undefined)
+    setSocialRetryAt(undefined)
     if (!open || !socialDomain) return
     let cancelled = false
     fetch(`/api/v1/companies/social-links?domain=${encodeURIComponent(socialDomain)}`)
@@ -204,17 +214,49 @@ export function CompanyDrawer({
         if (cancelled) return
         const stored = d?.socialLinks as CompanySocialLinksDto | undefined
         if (stored) setDbSocials(stored)
-        // Only spend an Outscraper credit when neither the DB nor the profile already has links.
-        if (!onEnrichSocials || hasSocialLink(stored) || hasSocialLink(profile?.socials)) return
+        const status = d?.status === 'found' || d?.status === 'no_match' ? d.status : 'never_checked'
+        const checkedAt = typeof d?.checkedAt === 'string' ? d.checkedAt : undefined
+        const retryAt = typeof d?.retryAt === 'string' ? d.retryAt : undefined
+        setSocialEnrichmentStatus(status)
+        setSocialCheckedAt(checkedAt)
+        setSocialRetryAt(retryAt)
+        const retryNotDue = retryAt !== undefined && Date.parse(retryAt) > Date.now()
+        // Only spend an Outscraper credit when neither the DB nor the profile already has links,
+        // and the persisted retry window has elapsed. The server repeats this gate authoritatively.
+        if (!onEnrichSocials || hasSocialLink(stored) || hasSocialLink(profile?.socials) || retryNotDue) return
+        setSocialRefreshing(true)
         onEnrichSocials({ domain: socialDomain, name: customer?.company })
           .then((socials) => {
-            if (!cancelled && hasSocialLink(socials)) setEnrichedSocials(socials)
+            if (cancelled) return
+            const found = hasSocialLink(socials)
+            setSocialEnrichmentStatus(found ? 'found' : 'no_match')
+            setEnrichedSocials(found ? socials : null)
           })
           .catch(() => undefined)
+          .finally(() => { if (!cancelled) setSocialRefreshing(false) })
       })
       .catch(() => undefined)
     return () => { cancelled = true }
   }, [open, socialDomain, customer?.id, customer?.company, profile?.socials, onEnrichSocials])
+
+  const retrySocials = async () => {
+    if (!onEnrichSocials || !socialDomain || socialRefreshing) return
+    setSocialRefreshing(true)
+    try {
+      const socials = await onEnrichSocials({ domain: socialDomain, name: customer?.company, force: true })
+      const found = hasSocialLink(socials)
+      setDbSocials(found ? socials : {})
+      setEnrichedSocials(found ? socials : null)
+      setSocialEnrichmentStatus(found ? 'found' : 'no_match')
+      setSocialCheckedAt(new Date().toISOString())
+      setSocialRetryAt(undefined)
+      toast.info(found ? '社媒数据已更新' : '已重新检查，仍未找到社媒', { description: '本次检查消耗 1 个 Outscraper 配额。' })
+    } catch (error) {
+      toast.error('社媒检查失败', { description: error instanceof Error ? error.message : '请稍后重试' })
+    } finally {
+      setSocialRefreshing(false)
+    }
+  }
 
   // A tenant snapshot is the default fact source. Deep detail is fetched only after an explicit refresh.
   useEffect(() => {
@@ -548,7 +590,7 @@ export function CompanyDrawer({
                     年营收 <span className="font-mono text-sand-800">{profile.revenue}</span>
                   </span>
                 </div>
-                {/* 第二行：社媒图标 — 数据库有则高亮可点，无则暗置不可点（不需要手动补全） */}
+                {/* 第二行：社媒图标 — 数据库有则高亮可点，无则暗置不可点 */}
                 <div className="mt-2.5 flex flex-wrap items-center gap-2">
                   {SOCIAL_CHANNELS.map(({ key, label, Icon }) => {
                     const link = mergedSocials[key as keyof CompanySocialLinksDto]
@@ -576,6 +618,28 @@ export function CompanyDrawer({
                       </span>
                     )
                   })}
+                </div>
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-caption text-sand-500">
+                  <span>
+                    {socialEnrichmentStatus === 'never_checked' && '社媒尚未检查'}
+                    {socialEnrichmentStatus === 'found' && '已找到社媒链接'}
+                    {socialEnrichmentStatus === 'no_match' && '已检查，暂未找到社媒'}
+                    {socialCheckedAt && ` · ${formatCapturedDate(socialCheckedAt)} 检查`}
+                    {socialEnrichmentStatus === 'no_match' && socialRetryAt && Date.parse(socialRetryAt) > Date.now() && ' · 到期后自动重试'}
+                  </span>
+                  {onEnrichSocials && socialDomain && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={socialRefreshing}
+                      onClick={() => void retrySocials()}
+                      title="重新检查会消耗 1 个 Outscraper 配额"
+                    >
+                      <RefreshCw size={12} className={socialRefreshing ? 'animate-spin' : undefined} />
+                      {socialRefreshing ? '检查中…' : '重新检查（消耗 1 配额）'}
+                    </Button>
+                  )}
                 </div>
                 <p className="mt-2.5 text-body text-sand-700">{profile.intro}</p>
                 <div className="mt-2.5 flex flex-wrap gap-1.5">

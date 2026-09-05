@@ -162,6 +162,9 @@ model Company {
   rating         Float?
   reviewCount    Int?
   socialLinks    Json?
+  socialEnrichmentStatus    String? // found | no_match; null means never checked
+  socialEnrichmentCheckedAt DateTime?
+  socialEnrichmentRetryAt   DateTime?
   description    String?
   verificationStatus String @default("unknown") // verified | risky | unverified | unknown
   verificationSource    String?

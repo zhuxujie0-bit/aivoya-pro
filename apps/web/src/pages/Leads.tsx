@@ -310,8 +310,8 @@ export default function Leads() {
     }
   }, [leadApiConfig])
 
-  const enrichSocials = useCallback(async (input: { domain: string; name?: string }): Promise<CompanySocialLinksDto | null> => {
-    const result = await enrichTask3CompanySocials(input, leadApiConfig)
+  const enrichSocials = useCallback(async (input: { domain: string; name?: string; force?: boolean }): Promise<CompanySocialLinksDto | null> => {
+    const result = await enrichTask3CompanySocials(input, leadApiConfig, { force: input.force })
     if (!result.ok) throw new Error(result.error?.message || '社媒补全失败')
     return result.socials ?? null
   }, [leadApiConfig])

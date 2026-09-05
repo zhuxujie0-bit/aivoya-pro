@@ -1441,6 +1441,69 @@ describe("Task 3 search and leads API", () => {
     expect(usage.some((u) => u.providerId === "outscraper" && u.operation === "social_enrichment")).toBe(true)
   })
 
+  it("persists an empty social result and does not purchase it again before the retry time", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ data: [{ socials: {} }] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }))
+    const repository = createInMemorySearchLeadsRepository()
+    const now = "2026-09-15T00:00:00.000Z"
+    const context = createSearchLeadsServerContext({
+      env: { OUTSCRAPER_API_KEY: "outscraper_secret" },
+      repository,
+      fetch: fetchSpy,
+      now: () => now,
+    })
+    const enrich = (body: Record<string, unknown> = {}) => handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/social-enrich", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ domain: "no-social.example", name: "No Social Co", ...body }),
+    }), context)
+
+    const first = await readJson(await enrich())
+    expect(first).toMatchObject({ ok: true, saved: false, status: "no_match", charged: true, skipped: false })
+    const stored = await repository.getCompanyByDomain("no-social.example")
+    expect(stored).toMatchObject({
+      socialEnrichmentStatus: "no_match",
+      socialEnrichmentCheckedAt: now,
+      socialEnrichmentRetryAt: "2026-10-15T00:00:00.000Z",
+    })
+
+    const second = await readJson(await enrich())
+    expect(second).toMatchObject({ ok: true, status: "no_match", charged: false, skipped: true })
+    expect(fetchSpy.mock.calls.filter((call) => String(call[0]).includes("emails-and-contacts"))).toHaveLength(1)
+  })
+
+  it("retries after the persisted retry time and lets an explicit retry bypass it", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ data: [{ socials: {} }] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }))
+    const repository = createInMemorySearchLeadsRepository()
+    let now = "2026-09-15T00:00:00.000Z"
+    const context = createSearchLeadsServerContext({
+      env: { OUTSCRAPER_API_KEY: "outscraper_secret" },
+      repository,
+      fetch: fetchSpy,
+      now: () => now,
+    })
+    const enrich = (body: Record<string, unknown> = {}) => handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/social-enrich", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ domain: "retry-social.example", ...body }),
+    }), context)
+
+    await enrich()
+    const forced = await readJson(await enrich({ force: true }))
+    expect(forced).toMatchObject({ status: "no_match", charged: true, skipped: false })
+    expect(fetchSpy.mock.calls.filter((call) => String(call[0]).includes("emails-and-contacts"))).toHaveLength(2)
+
+    now = "2026-10-16T00:00:00.000Z"
+    const due = await readJson(await enrich())
+    expect(due).toMatchObject({ status: "no_match", charged: true, skipped: false })
+    expect(fetchSpy.mock.calls.filter((call) => String(call[0]).includes("emails-and-contacts"))).toHaveLength(3)
+  })
+
   it("returns a validation error for company-detail when ImportYeti is not configured", async () => {
     const context = createSearchLeadsServerContext({
       env: { TRADE_DATA_PROVIDER: "importyeti" },
