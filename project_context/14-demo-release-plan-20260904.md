@@ -955,6 +955,55 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
 
 **这是收窄不是扩张**：删掉一条回退分支，代码更少，不新增门禁。
 
+#### 2026-09-06 发布前测试基线
+
+**仓库有一条既有的红线，不是今晚产生的。** 直接看失败总数会得出错误结论，所以用同一套
+条件在今晚起点 `2d12c3cf` 和当前 `HEAD` 各跑一次，比对**失败文件名单**而不是数量：
+
+| | 基线 `2d12c3cf` | 当前 | |
+|---|---|---|---|
+| Web 失败文件 | 29 | 26 | 新增 **0**，修好 3 |
+| Web 失败用例 | 176 | 174 | 通过数 1420 → 1452 |
+
+修好的三个：`ContentAssetWorkflowDialog.test.tsx`、`lib/agent-runs/client.test.ts`、
+`server/request-actor.test.ts`。
+
+**只比数量会漏掉「修好三个、又弄坏三个」。** 净值 −2 和「零新增」是两个不同的结论，
+只有后者能支持发布。
+
+其余各处：
+
+| 范围 | 结果 |
+|---|---|
+| 全仓 `typecheck` | 通过（exit 0） |
+| `apps/api` 非容器 | 37 文件 / 192 用例全过 |
+| `apps/api` 容器集成 | 迁移修复后可应用；剩余失败是既有的登录用例，见下 |
+| `apps/desktop` | 23 文件全过 |
+| `apps/worker` | 既有失败，今晚未改动该目录（`git diff` 为空） |
+| `scripts` | 2 个既有失败，今晚未改动 `scripts/` |
+
+三处需要写明原因，否则下次会被重新调查：
+
+1. **登录集成用例**（`password-login` 等 10 条）。做了单变量实验：把本轮新增的
+   `BrandProfilesModule` 从 `app.module.ts` 的 imports 里摘掉再跑，**失败一条不少**，
+   排除是本轮引入。它们依赖比本机更完整的运行环境，且 CI 从不跑这一套
+   （`pull-request-smoke.yml` 里没有 `test:integration`），所以没有绿基线可比。
+2. **`apps/worker/src/discovery/` 的 5 个文件**：`buyer-discovery-shadow-orchestrator.ts`
+   import 了 `./active-buyer-ranking-adapter.js`，而**这个文件在整个仓库里不存在**。
+   构建和 typecheck 却是绿的——因为 `apps/worker/tsconfig.json` 的 exclude 里有
+   `src/discovery/**/*.ts`。**编译不看它，vitest 看它**，于是缺失的模块只在测试里暴露，
+   而测试早就红了没人管。这段代码不进产物，不影响部署。
+3. **`content-assets/runtime/providers.test.ts` 的 live 用例**：需要真实付费 provider key，
+   按约束不得调用，本机必然失败。
+
+**这次 `npm test` 本身也有个坑**：根脚本是 `test:scripts && test --workspaces`，
+`test:scripts` 一红，后面所有工作区测试根本不会执行——而输出看起来像是跑完了。
+要看工作区结果必须单独跑 `npm run test --workspaces --if-present`。
+
+另外，工作区测试顺序是 api → worker → desktop → web，而重建 `@aivoya/contracts` 发生在
+desktop 的 `pretest`。**worker 排在它前面**，用的是上一轮的 dist，于是会报一堆 contracts
+导出找不到。先跑一次 `node scripts/build-shared-workspaces.mjs` 再测，这类假失败就没了。
+
 #### 2026-09-06：一条根本跑不起来的迁移，在部署前被拦下
 
 `20260906010000_agent_run_today_metrics` 已经进了提交 `b2dc65f3`，等着随本轮一起发。
