@@ -965,23 +965,27 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
   **不要靠调长 TTL** —— 内存缓存重启就没，调 TTL 只会掩盖问题。
   审计已给出建议字段，见调查报告。
 
-- [ ] **Step 4：联系人——加新鲜度判断，并修「去重搬家」。**
-  两件事：
-  1. 服务端无任何 freshness 判断，**点一次买一次**，多标签页各买各的。
-     处置：按 `leadId + provider + 时间窗` 判断，普通刷新先返回近期结果，
-     强制刷新显式带参数。
-  2. **联系人按 email 在整租户范围去重**（`search-leads-prisma-repository.ts:1534-1539`）。
-     两家公司返回同一 email 时，第二次 upsert 会把该 Contact 的 `companyId`
-     **改成第二家**，第一家的 lead 从此读不到它——UI 上表现为「存过又没了」。
-     **这是代码中确认存在的路径，但尚未确认是线上根因**，需对生产数据核验
-     `Lead.companyId` / `Lead.contactId` / `Contact.companyId` 后再动。
+- [x] **Step 4：联系人——加新鲜度判断；去重搬家继续延期。**
+  普通刷新按 `tenantId + leadId + provider` 做同进程竞态合并，并以 `Contact.enrichedAt`
+  或带 lead marker 的 `ProviderUsage` 记录做持久化新鲜度闸门；窗口为 **7 天**。
+  窗口内直接返回库中联系人，不调 provider、不记 usage；窗口外重新采购。
+  `force: true` 绕过窗口并在 UI 标明消耗配额。联系人 email 全租户去重导致的
+  `companyId` 搬家路径本次**未改动**，待生产数据核验后另行处理。
 
-- [ ] **Step 5：额度条改为读真实用量账，或先不显示。**
-  左下角「海关贸易数据」余额来自模块级变量 `importYetiCreditsRemaining`
-  （`search-leads-api.ts:2807-2810`）——**不写库、不分租户、重启即失**。
-  且该框的「刷新」会发起一次约 0.1 credit 的 poll，**却不记 `appendUsage`**，
-  导致账面用量与真实消耗不一致。
-  按 H9，一个既不反映库、也不反映真实余额的数字**不应显示**。
+- [x] **Step 5：额度条改为读真实用量账。**
+  采用路线 A：`/api/v1/provider-credits` 只聚合当前租户 `ProviderUsage` 的 credits，
+  UI 改称「额度用量」。原先读取模块级 `creditsRemaining` 的 provider 余额和刷新 poll
+  已移除；`refresh=true` 保留为兼容参数但只做数据库读取，不产生约 0.1 credit 消耗。
+
+  **选路线 A 的决定性理由（查证后才确定，不是偏好）：**
+  ImportYeti 的 `creditsRemaining` 是 **API key / 账户级余额**，不是租户级——
+  本项目所有租户共用一个服务端 key，请求里也没有租户参数。
+  所以那个数字**从来就不该出现在某个租户的界面上**，
+  **持久化它也解决不了口径错误**：把账户余额按租户显示，存下来还是错的。
+  路线 B 因此被排除，不要重开。
+
+  顺带修掉一个更明确的缺陷：该框的「刷新」原本会发起一次约 0.1 credit 的 poll，
+  **却不记 `appendUsage`**——**花了钱不记账**，比它刷新的那个过期数字更糟。
 
 #### 已确认不是缺陷，不要「修」
 
