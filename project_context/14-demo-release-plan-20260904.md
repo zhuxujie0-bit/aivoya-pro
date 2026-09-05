@@ -575,9 +575,38 @@ git commit -m "fix(email): surface mailbox authentication failure safely"
 
 **Produces:** production acceptance receipt；四处 `R` 一致证明；阶段二入口判断。
 
-- [ ] **Step 1：先验收 production exact SHA、服务和两库 migration。** 未通过前不得移动 integration 或 localhost。
+> **2026-09-06 进度更新。** 当前 `R = 715d34c9`（deploy run `33965612285` 成功）。
+> §6.2 十条已验 3 条、部分验 2 条、未验 5 条。逐条状态见 Step 2 下方表格。
+
+- [x] **Step 1：先验收 production exact SHA、服务和两库 migration。**
+  2026-09-06 完成：部署 run `33965612285` 成功，日志给出
+  `canonicalMigration=0 webMigration=1 stage=complete sha=715d34c9`；
+  两个 Web 迁移（`20260905190000_social_enrichment_state`、
+  `20260905193000_company_trade_detail_snapshots`）均已 applied；
+  首页 200、API live/ready 均 200。
+  **关键一项：`stage=grant-runtime` 在迁移之后执行**——新建的
+  `CompanyTradeDetailSnapshot` 由 migrator 创建，运行时角色需要授权才能读写。
+  这是 T8 那个修复第一次真正派上用场的场景，铭哥实测抽屉正常显示，未再现 `42501`。
 
 - [ ] **Step 2：在指定体验租户执行第 6 节核心流程。** 所有写入带唯一验收标记，完成后只清理由本次创建且可安全删除的数据。
+
+  **§6.2 十条的真实状态（2026-09-06）：**
+
+  | 路径 | 状态 | 依据 |
+  |---|---|---|
+  | 登录 | **部分** | trial A 可登录；**B/C 对照未做**（生产仅一个租户，见 Step 3） |
+  | 产品资料 | **已验** | 2026-09-06 PDF 实测解析成功：486 条内容 / 60 图 / 图片文字 58，标「已读取完整」。此前卡 25% 的问题未再现 |
+  | 内容资产 | **未验** | 预览、下载、手册无空白页均未走 |
+  | 搜索 | **已验** | 2026-09-05 「印度钢铁」命中 997 家并标「已在我的线索」；「德国汽车轮毂」自动入池 |
+  | CSV/裸域 | **未验** | **且已知会 FAIL**：危险 scheme 未被拒绝，`normalizeUrl()` 会给非 HTTP(S) 值补 `https://` |
+  | 线索广场 | **部分** | 列表视图与认领按钮状态已验；**A claim → B 冲突 409 → A release → B claim 的完整冲突链未走**（缺第二个账号） |
+  | 客户 360 | **部分** | 抽屉可打开、海关持久化已验（关闭再开数据仍在，无需再点刷新）；**不存在/跨租户的安全返回未验** |
+  | Analytics/Agents | **未验** | T9 甲类已改为读库，但未在生产按 H9 逐项核对；**空租户对照也未做** |
+  | Unibox | **未验** | 两用户星标/翻译/刷新/重登均未走（缺第二个账号） |
+  | 邮箱降级 | **未验** | 见 Step 4 |
+
+  **卡在同一个原因上的有三条**（登录对照、线索广场冲突链、Unibox 双用户）：
+  **都需要第二个账号**。这是当前阶段一收尾的**主要阻塞**，不是技术难题。
 
 - [ ] **Step 3：执行跨租户对照。** 任一越权读取/写入立即停止，不得以“演示数据”豁免。
 
