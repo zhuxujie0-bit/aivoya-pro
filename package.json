@@ -40,7 +40,7 @@
     "verify:memory-boundary": "node scripts/verify-memory-boundary.mjs",
     "preinstall": "npm run verify:runtime",
     "test:runtime": "node --test scripts/verify-runtime.test.mjs",
-    "test:deploy": "node --test scripts/deploy-workflow.test.mjs scripts/deploy-production.test.mjs scripts/deploy-prebuilt.test.mjs scripts/worker-runtime-contract.test.mjs scripts/diagnose-worker-runtime.test.mjs scripts/diagnose-web-runtime.test.mjs scripts/integration-source-deploy.test.mjs",
+    "test:deploy": "node --test scripts/deploy-workflow.test.mjs scripts/deploy-production.test.mjs scripts/deploy-prebuilt.test.mjs scripts/worker-runtime-contract.test.mjs scripts/diagnose-worker-runtime.test.mjs scripts/integration-source-deploy.test.mjs",
     "test:scripts": "node --test scripts/*.test.mjs",
     "dev": "npm run dev:web",
     "dev:web": "npm run dev --workspace @aivoya/web",

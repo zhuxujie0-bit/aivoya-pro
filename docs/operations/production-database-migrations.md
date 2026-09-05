@@ -32,17 +32,10 @@ not add a second config file or make the Web migration command infer a target.
 
 ## Target identity and preflight
 
-Before any production migration, obtain the Web target from the running Web
-service using T1's read-only diagnostic:
-
-```bash
-scripts/use-node24 node scripts/diagnose-web-runtime.mjs
-```
-
-Record the returned `targetFingerprint`, `databaseName`, `runtimeRole`, and
-release identity in the release receipt. The diagnostic reads the running
-Web process environment, resolves its release, and checks the Web baseline and
-migration state. Its output is redacted and must not contain a DSN.
+The deployment scripts load the production environment only for the migration
+and runtime-permission stages. They derive the target database name and runtime
+roles from the configured URLs without printing credentials or connection
+strings.
 
 Compare the target fingerprint with the database reached by the configured
 Web runtime/direct pair before proceeding. The canonical and Web fingerprints
