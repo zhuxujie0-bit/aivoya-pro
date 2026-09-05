@@ -7,6 +7,38 @@ function request(path: string, init: RequestInit = {}) {
 }
 
 describe("growth-run buyer discovery", () => {
+  it("keeps manifest-only agents out of the runnable growth chain", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({}) } }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createGrowthRunContext({ env: { OPENAI_API_KEY: "openai_test" }, fetch: fetchSpy })
+
+    const createResponse = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        product: {
+          productName: "Industrial component",
+          confidence: 80,
+          summary: "Precision industrial component",
+          knowledge: { facts: [], advantages: [], benefits: [], roles: [], scenarios: [], limits: [], credibility: [] },
+        },
+      }),
+    }), context)
+    const created = await createResponse.json() as { runId: string }
+    const poll = await handleGrowthRunRequest(request(`/api/v1/growth-run/jobs/${created.runId}`), context)
+    const state = await poll.json() as { agents: Array<{ key: string; status: string }> }
+
+    expect(state.agents.filter(({ key }) => ["zhibi", "shouheng", "feishu", "fupan"].includes(key))
+      .map(({ key, status }) => ({ key, status })))
+      .toEqual([
+        { key: "zhibi", status: "unavailable" },
+        { key: "shouheng", status: "unavailable" },
+        { key: "feishu", status: "unavailable" },
+        { key: "fupan", status: "unavailable" },
+      ])
+  })
+
   it("forwards the originating session to the internal buyer search", async () => {
     const sessionCookie = "aivoya_session=production-session"
     const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

@@ -1,22 +1,30 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent, MutableRefObject } from 'react'
 import { motion } from 'framer-motion'
-import { Check, CloudUpload, FileSearch, FileText, Gem, Loader2, X } from 'lucide-react'
+import { AlertCircle, Check, CheckCircle2, CloudUpload, FileSearch, FileText, Gem, Loader2, Play, X } from 'lucide-react'
 import { toast } from 'sonner'
+import type { KnowledgeEntryView } from '@aivoya/contracts/products'
 
 import { AgentAvatar, SectionCard } from '@/components/shared'
 import { cn } from '@/lib/utils'
 import {
   attachProductFile,
   createProduct,
+  getGrowthRun,
+  getProduct,
   getProductJob,
+  listProductKnowledge,
   parseProductFile,
   ProductsApiError,
   ProductUploadError,
+  startGrowthRun,
+  type GrowthRunProductInput,
+  type GrowthRunView,
   type ProductParseFailureReason,
   type ProductsClientOptions,
   uploadProductMaterial,
 } from '@/lib/products/client'
+import { setGrowthRunRef } from '@/lib/products/growth-run-store'
 import { ProductEvidencePanel } from './ProductEvidencePanel'
 import { productEvidenceFromJob, type ProductEvidenceViewModel } from './product-evidence'
 
@@ -38,6 +46,13 @@ class ParseJobIntegrityError extends Error {
 
 type QueueStage = 'uploading' | 'creating' | 'attaching' | 'parsing' | 'done' | 'failed'
 type ParseJobStatus = 'ACCEPTED' | 'QUEUED' | 'RUNNING'
+type GrowthRunQueueStatus = 'idle' | 'starting' | 'running' | 'done' | 'failed'
+
+interface GrowthRunQueueState {
+  readonly status: GrowthRunQueueStatus
+  readonly runId?: string
+  readonly error?: string
+}
 
 interface QueueItem {
   readonly id: string
@@ -51,6 +66,7 @@ interface QueueItem {
   readonly jobId?: string
   readonly evidence?: ProductEvidenceViewModel
   readonly error?: string
+  readonly growthRun?: GrowthRunQueueState
 }
 
 interface UploadPanelProps {
@@ -64,6 +80,7 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
   const [busy, setBusy] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const mounted = useRef(true)
+  const growthRunLocks = useRef(new Set<string>())
 
   useEffect(() => {
     mounted.current = true
@@ -102,6 +119,7 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
         patchItem(itemId, {
           stage: 'done', progress: 100,
           evidence: productEvidenceFromJob(job, fileName, { productId, jobId }),
+          growthRun: { status: 'idle' },
           error: undefined,
         })
         notifyProductChanged()
@@ -132,6 +150,53 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
       return
     }
     window.setTimeout(() => void poll(itemId, productId, productFileId, jobId, fileName), POLL_INTERVAL_MS)
+  }
+
+  const pollGrowthRun = async (itemId: string, runId: string): Promise<void> => {
+    if (!mounted.current) return
+    try {
+      const run = await getGrowthRun(runId, clientOptions)
+      if (run.status === 'failed') {
+        patchItem(itemId, {
+          growthRun: { status: 'failed', runId, error: growthRunFailureMessage(run) },
+        })
+        return
+      }
+      if (run.status === 'done') {
+        patchItem(itemId, { growthRun: { status: 'done', runId } })
+        return
+      }
+      patchItem(itemId, { growthRun: { status: 'running', runId } })
+    } catch {
+      // Keep the last known running state visible while transient status reads retry.
+    }
+    window.setTimeout(() => void pollGrowthRun(itemId, runId), POLL_INTERVAL_MS)
+  }
+
+  const launchGrowthRun = async (item: QueueItem) => {
+    const currentStatus = item.growthRun?.status
+    if (!item.productId || !item.growthRun || (currentStatus !== 'idle' && currentStatus !== 'failed')) return
+    if (growthRunLocks.current.has(item.id)) return
+    growthRunLocks.current.add(item.id)
+    patchItem(item.id, { growthRun: { status: 'starting' } })
+    try {
+      const product = await getProduct(item.productId, clientOptions)
+      const knowledge = await listProductKnowledge(item.productId, clientOptions)
+      const created = await startGrowthRun(
+        toGrowthRunProduct(product, knowledge.items),
+        clientOptions,
+        `${item.id}:growth-run`,
+      )
+      setGrowthRunRef({ productId: item.productId, runId: created.runId, startedAt: new Date().toISOString() })
+      patchItem(item.id, { growthRun: { status: 'running', runId: created.runId } })
+      void pollGrowthRun(item.id, created.runId)
+    } catch (error) {
+      const message = growthRunStartFailureMessage(error)
+      patchItem(item.id, { growthRun: { status: 'failed', error: message } })
+      toast.error('增长工作流启动失败', { description: message })
+    } finally {
+      growthRunLocks.current.delete(item.id)
+    }
   }
 
   const onFiles = async (files: readonly File[]) => {
@@ -227,7 +292,7 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
           {queue.length === 0 ? (
             <div className="flex h-[180px] items-center justify-center rounded-md border border-dashed border-sand-200 text-caption text-sand-400">上传产品资料后，将在此实时展示读取进度</div>
           ) : (
-            <ul className="flex max-h-[420px] flex-col gap-2 overflow-y-auto">{queue.map((item) => <QueueRow key={item.id} item={item} />)}</ul>
+            <ul className="flex max-h-[420px] flex-col gap-2 overflow-y-auto">{queue.map((item) => <QueueRow key={item.id} item={item} onLaunchGrowthRun={launchGrowthRun} />)}</ul>
           )}
         </div>
       </div>
@@ -246,7 +311,7 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
   )
 }
 
-function QueueRow({ item }: { item: QueueItem }) {
+function QueueRow({ item, onLaunchGrowthRun }: { item: QueueItem; onLaunchGrowthRun: (item: QueueItem) => void }) {
   const terminal = item.stage === 'done' || item.stage === 'failed'
   const Icon = item.stage === 'done' ? Check : item.stage === 'failed' ? X : item.stage === 'parsing' ? Gem : FileText
   return (
@@ -266,12 +331,98 @@ function QueueRow({ item }: { item: QueueItem }) {
           <span className="inline-flex items-center gap-1"><FileSearch size={11} />{item.stage === 'parsing' ? parseStatusLabel(item.parseStatus) : terminal ? (item.stage === 'done' ? '已读取完成' : '读取失败') : '等待读取'}</span>
         </div>
       )}
+      {item.growthRun && <GrowthRunStatus item={item} onLaunch={() => onLaunchGrowthRun(item)} />}
     </li>
+  )
+}
+
+function GrowthRunStatus({ item, onLaunch }: { item: QueueItem; onLaunch: () => void }) {
+  const growthRun = item.growthRun
+  if (!growthRun) return null
+  const canLaunch = growthRun.status === 'idle' || growthRun.status === 'failed'
+  const label = growthRun.status === 'starting'
+    ? '正在发起…'
+    : growthRun.status === 'running'
+      ? '进行中'
+      : growthRun.status === 'done'
+        ? '已完成'
+        : growthRun.status === 'failed'
+          ? '启动失败'
+          : '待用户启动'
+  return (
+    <div className="mt-3 border-t border-sand-200 pt-3" data-testid="growth-run-status">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-caption font-medium text-sand-700">
+          {growthRun.status === 'failed' ? <AlertCircle size={13} className="text-danger" /> : growthRun.status === 'done' ? <CheckCircle2 size={13} className="text-success" /> : growthRun.status === 'running' || growthRun.status === 'starting' ? <Loader2 size={13} className="animate-spin text-amber-600" /> : <Play size={13} className="text-pine-700" />}
+          增长工作流 · {label}
+        </span>
+        {canLaunch && (
+          <button
+            type="button"
+            onClick={onLaunch}
+            className="rounded-md border border-pine-200 bg-pine-50 px-2.5 py-1 text-caption font-medium text-pine-800 transition-colors hover:border-pine-300 hover:bg-pine-100"
+          >
+            {growthRun.status === 'failed' ? '再次启动' : '启动增长工作流'}
+          </button>
+        )}
+      </div>
+      {growthRun.status === 'idle' && <p className="mt-1 text-caption text-sand-500">资料已解析。该操作会调用增长工作流的外部服务，请确认后启动。</p>}
+      {growthRun.status === 'running' && <p className="mt-1 text-caption text-sand-500">工作流正在执行，重复启动已禁用。</p>}
+      {growthRun.error && <p className="mt-1 text-caption text-danger" role="alert">{growthRun.error}</p>}
+    </div>
   )
 }
 
 function productName(fileName: string): string {
   return fileName.replace(/\.[^.]+$/u, '').trim().slice(0, 160) || '未命名产品'
+}
+
+function toGrowthRunProduct(
+  product: { name: string; description: string | null },
+  entries: readonly KnowledgeEntryView[],
+): GrowthRunProductInput {
+  const knowledge = {
+    facts: [], advantages: [], benefits: [], roles: [], scenarios: [], limits: [], credibility: [],
+  }
+  const dimensionMap: Record<KnowledgeEntryView['dimension'], keyof GrowthRunProductInput['knowledge']> = {
+    FACTS: 'facts', ADVANTAGES: 'advantages', BENEFITS: 'benefits', ROLES: 'roles',
+    SCENARIOS: 'scenarios', LIMITS: 'limits', CREDIBILITY: 'credibility',
+  }
+  let confidenceTotal = 0
+  let confidenceCount = 0
+  for (const entry of entries) {
+    const body = entry.currentVersion.body.trim()
+    if (body) {
+      const dimension = dimensionMap[entry.dimension]
+      const values = knowledge[dimension] as string[]
+      values.push(body)
+    }
+    if (Number.isFinite(entry.currentVersion.confidence)) {
+      confidenceTotal += entry.currentVersion.confidence
+      confidenceCount += 1
+    }
+  }
+  return {
+    productName: product.name,
+    confidence: confidenceCount > 0 ? Math.round(confidenceTotal / confidenceCount) : 0,
+    summary: product.description ?? '',
+    knowledge,
+  }
+}
+
+function growthRunStartFailureMessage(value: unknown): string {
+  if (value instanceof ProductsApiError && isRecord(value.body)) {
+    const detail = isRecord(value.body.error) && typeof value.body.error.message === 'string'
+      ? value.body.error.message
+      : typeof value.body.message === 'string' ? value.body.message : undefined
+    if (detail) return detail
+  }
+  return '增长工作流未能启动，请稍后重试；本次没有报告为已启动。'
+}
+
+function growthRunFailureMessage(run: GrowthRunView): string {
+  const detail = run.error?.message ?? run.agents.find((agent) => agent.status === 'failed')?.error
+  return detail || '增长工作流执行失败，请检查失败步骤后重试。'
 }
 
 function isParseJobStatus(value: string): value is ParseJobStatus {

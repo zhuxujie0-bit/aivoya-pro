@@ -28,6 +28,39 @@ export type ProductParseFailureReason =
   | 'UNKNOWN'
 export type ProductParseJobView = z.output<typeof productParseJobListItemSchema>
 
+export type GrowthRunAgentStatus = 'pending' | 'running' | 'done' | 'failed' | 'unavailable'
+
+export interface GrowthRunProductInput {
+  readonly productName: string
+  readonly confidence: number
+  readonly summary: string
+  readonly knowledge: Readonly<{
+    facts: readonly string[]
+    advantages: readonly string[]
+    benefits: readonly string[]
+    roles: readonly string[]
+    scenarios: readonly string[]
+    limits: readonly string[]
+    credibility: readonly string[]
+  }>
+}
+
+export interface GrowthRunAgentView {
+  readonly key: string
+  readonly name: string
+  readonly cnName: string
+  readonly status: GrowthRunAgentStatus
+  readonly summary?: string
+  readonly error?: string
+}
+
+export interface GrowthRunView {
+  readonly status: 'running' | 'done' | 'failed'
+  readonly startedAt?: string
+  readonly agents: readonly GrowthRunAgentView[]
+  readonly error?: { readonly message?: string }
+}
+
 const productParseJobPageSchema = cursorPageSchema(productParseJobListItemSchema)
 // Evidence v2 侧的 job 视图（ProductDetail 轮询单个 job 时使用）。
 const productJobSchema = z.object({
@@ -41,6 +74,21 @@ const productJobSchema = z.object({
   errorCode: z.string().nullable(),
   createdAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }),
+}).strict()
+const growthRunViewSchema = z.object({
+  ok: z.literal(true).optional(),
+  status: z.enum(['running', 'done', 'failed']),
+  startedAt: z.string().optional(),
+  agents: z.array(z.object({
+    key: z.string().min(1),
+    name: z.string().min(1),
+    cnName: z.string().min(1),
+    status: z.enum(['pending', 'running', 'done', 'failed', 'unavailable']),
+    output: z.unknown().optional(),
+    summary: z.string().optional(),
+    error: z.string().optional(),
+  }).strict()),
+  error: z.object({ message: z.string().optional() }).strict().optional(),
 }).strict()
 export type ProductJob = z.output<typeof productJobSchema> & {
   readonly productFileId?: string
@@ -114,6 +162,40 @@ export async function getProduct(productId: string, options: ProductsClientOptio
     `/products/${encodeURIComponent(productId)}`,
     { method: 'GET' },
     productViewSchema.parse,
+    options,
+  )
+}
+
+/** Start the explicitly user-confirmed growth workflow for one parsed product. */
+export async function startGrowthRun(
+  product: GrowthRunProductInput,
+  options: ProductsClientOptions = {},
+  idempotencyKey: string = crypto.randomUUID(),
+): Promise<{ runId: string }> {
+  return request<{ runId: string }>(
+    '/growth-run/jobs',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify({ product }),
+    },
+    (value) => {
+      const body = z.object({ ok: z.literal(true), runId: z.string().min(1) }).strict().parse(value)
+      return { runId: body.runId }
+    },
+    options,
+  )
+}
+
+/** Read the live status of a growth workflow without collapsing failures into an empty state. */
+export async function getGrowthRun(runId: string, options: ProductsClientOptions = {}): Promise<GrowthRunView> {
+  return request<GrowthRunView>(
+    `/growth-run/jobs/${encodeURIComponent(runId)}`,
+    { method: 'GET', cache: 'no-store' },
+    (value) => growthRunViewSchema.parse(value),
     options,
   )
 }

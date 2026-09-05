@@ -1,9 +1,9 @@
 /**
  * 8-Agent 自主增长工作流编排器（growth-run）
  *
- * 上传产品 → 析微(xiwei) 分析完成后，剩余 7 个 Agent 自动链式运行，
- * 每个 Agent 都做真实工作：以 OpenAI 调用产出严格 JSON 结构化结果，
- * 每一步都喂入「产品七维知识 + 之前所有 Agent 的输出」，串行推进。
+ * 用户确认启动后，析微(xiwei) 已完成；生产调度目前继续运行观澜/猎影/知音，
+ * 其余四个 Agent 保留在状态链路中但明确标记为 unavailable，直到对应 processor 上线。
+ * 可运行步骤以 OpenAI 调用产出严格 JSON 结构化结果，每一步都喂入产品知识与上游输出。
  *
  * 路由（挂载于 /api/v1/growth-run）：
  *   POST /jobs        创建运行，body: { product: { productName, confidence, summary, knowledge{...7} } }
@@ -47,7 +47,7 @@ export interface GrowthProduct {
   knowledge: GrowthKnowledge
 }
 
-export type AgentRunStatus = "pending" | "running" | "done" | "failed"
+export type AgentRunStatus = "pending" | "running" | "done" | "failed" | "unavailable"
 
 export type GrowthAgentKey =
   | "xiwei"
@@ -151,6 +151,9 @@ interface AgentDef {
   schemaHint: string
 }
 
+/** These agents have contracts/manifests but no production worker processor yet. */
+const UNAVAILABLE_AGENT_KEYS = new Set<GrowthAgentKey>(["zhibi", "shouheng", "feishu", "fupan"])
+
 const AGENT_DEFS: readonly AgentDef[] = [
   {
     key: "guanlan",
@@ -248,7 +251,7 @@ async function handleRunCreate(request: Request, context: GrowthRunContext): Pro
 
   const runId = `gr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 
-  // 析微为已完成的第 0 步，展示产品知识；其余 7 步初始为 pending
+  // 析微为已完成的第 0 步；有生产 processor 的步骤初始为 pending，其余明确标记未上线。
   const xiweiState: AgentRunState = {
     key: "xiwei",
     name: "Product Analysis",
@@ -268,7 +271,7 @@ async function handleRunCreate(request: Request, context: GrowthRunContext): Pro
       key: def.key,
       name: def.name,
       cnName: def.cnName,
-      status: "pending",
+      status: UNAVAILABLE_AGENT_KEYS.has(def.key) ? "unavailable" : "pending",
     })),
   ]
 
@@ -331,7 +334,7 @@ async function processRun(
   // worker 模式：把 观澜/猎影/知音 委托给 canonical worker 链（入队 + 轮询）。
   // 成功后这三步的 state 已被桥接写为 done/failed；把其产出注入 priorOutputs，
   // 并在下面的 AGENT_DEFS 循环中跳过它们的 in-process LLM 调用。析微(第0步，已完成)
-  // 与尾部 执笔/守衡/拾节/复盘 仍在 web 内运行（本设计只把这三步路由到 worker）。
+  // 以及没有生产 processor 的四个 Agent 都不重复执行。
   const workerAgentKeys = new Set<GrowthAgentKey>()
   if (isWorkerFindCustomersEnabled(context.env) && context.fetch) {
     for (const key of ["guanlan", "lieying", "zhiyin"] as const) workerAgentKeys.add(key)
@@ -355,7 +358,7 @@ async function processRun(
   }
 
   for (const def of AGENT_DEFS) {
-    if (workerAgentKeys.has(def.key)) continue
+    if (workerAgentKeys.has(def.key) || UNAVAILABLE_AGENT_KEYS.has(def.key)) continue
     const state = run.agents.find((a) => a.key === def.key)!
     state.status = "running"
     try {

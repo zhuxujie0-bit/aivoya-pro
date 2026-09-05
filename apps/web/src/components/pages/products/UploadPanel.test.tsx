@@ -16,7 +16,8 @@ const mocks = vi.hoisted(() => {
   }
   return {
     uploadProductMaterial: vi.fn(), createProduct: vi.fn(), attachProductFile: vi.fn(),
-    parseProductFile: vi.fn(), getProductJob: vi.fn(),
+    parseProductFile: vi.fn(), getProductJob: vi.fn(), getProduct: vi.fn(),
+    listProductKnowledge: vi.fn(), startGrowthRun: vi.fn(), getGrowthRun: vi.fn(),
     ProductsApiError: TestProductsApiError,
     ProductUploadError: TestProductUploadError,
   }
@@ -43,6 +44,10 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.attachProductFile.mockResolvedValue({ id: '22222222-2222-4222-8222-222222222222', status: 'READY' })
     mocks.parseProductFile.mockResolvedValue({ jobId: '33333333-3333-4333-8333-333333333333', status: 'ACCEPTED' })
     mocks.getProductJob.mockResolvedValue({ status: 'RUNNING', progress: 17 })
+    mocks.getProduct.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', name: '真实产品', description: '产品描述' })
+    mocks.listProductKnowledge.mockResolvedValue({ items: [] })
+    mocks.startGrowthRun.mockResolvedValue({ runId: 'growth-run-1' })
+    mocks.getGrowthRun.mockResolvedValue({ status: 'done', agents: [] })
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 'LEGACY_PATH_USED' }), {
       status: 500, headers: { 'Content-Type': 'application/json' },
     })))
@@ -71,6 +76,69 @@ describe('UploadPanel canonical material ingestion', () => {
     expect(mocks.uploadProductMaterial.mock.invocationCallOrder[0])
       .toBeLessThan(mocks.createProduct.mock.invocationCallOrder[0]!)
     expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/product-analysis/jobs'), expect.anything())
+  })
+
+  it('offers an explicit growth-workflow start action only after parsing succeeds', async () => {
+    mocks.getProductJob.mockResolvedValueOnce({
+      id: '33333333-3333-4333-8333-333333333333', type: 'product.prepare-evidence.v2', status: 'SUCCEEDED', progress: 100,
+      result: {
+        productId: '11111111-1111-4111-8111-111111111111', productFileId: '22222222-2222-4222-8222-222222222222',
+        businessOutcome: 'COMPLETE', blocks: [],
+      },
+    })
+    mocks.getGrowthRun.mockResolvedValueOnce({ status: 'running', agents: [] })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+
+    const launch = await screen.findByRole('button', { name: '启动增长工作流' })
+    expect(mocks.startGrowthRun).not.toHaveBeenCalled()
+    fireEvent.click(launch)
+
+    await waitFor(() => expect(mocks.startGrowthRun).toHaveBeenCalledOnce())
+    expect(mocks.startGrowthRun).toHaveBeenCalledWith(expect.objectContaining({
+      productName: '真实产品', summary: '产品描述',
+    }), undefined, expect.stringContaining(':growth-run'))
+    expect(await screen.findByText('增长工作流 · 进行中')).toBeTruthy()
+  })
+
+  it('shows the start failure reason inline and never reports a success', async () => {
+    mocks.getProductJob.mockResolvedValueOnce({
+      id: '33333333-3333-4333-8333-333333333333', type: 'product.prepare-evidence.v2', status: 'SUCCEEDED', progress: 100,
+      result: {
+        productId: '11111111-1111-4111-8111-111111111111', productFileId: '22222222-2222-4222-8222-222222222222',
+        businessOutcome: 'COMPLETE', blocks: [],
+      },
+    })
+    mocks.startGrowthRun.mockRejectedValueOnce(new mocks.ProductsApiError(503, {
+      error: { message: '未配置 OpenAI，无法运行增长工作流。' },
+    }))
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    fireEvent.click(await screen.findByRole('button', { name: '启动增长工作流' }))
+
+    expect((await screen.findByRole('alert')).textContent).toContain('未配置 OpenAI，无法运行增长工作流。')
+    expect(screen.queryByText('增长工作流 · 已完成')).toBeNull()
+  })
+
+  it('does not issue a duplicate start while the first request is in flight', async () => {
+    mocks.getProductJob.mockResolvedValueOnce({
+      id: '33333333-3333-4333-8333-333333333333', type: 'product.prepare-evidence.v2', status: 'SUCCEEDED', progress: 100,
+      result: {
+        productId: '11111111-1111-4111-8111-111111111111', productFileId: '22222222-2222-4222-8222-222222222222',
+        businessOutcome: 'COMPLETE', blocks: [],
+      },
+    })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    const launch = await screen.findByRole('button', { name: '启动增长工作流' })
+
+    fireEvent.click(launch)
+    fireEvent.click(launch)
+
+    await waitFor(() => expect(mocks.startGrowthRun).toHaveBeenCalledOnce())
   })
 
   it('shows the server file-verification code as a friendly actionable error', async () => {

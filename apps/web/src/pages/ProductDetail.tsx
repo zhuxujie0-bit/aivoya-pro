@@ -428,6 +428,7 @@ function CanonicalProductDetail({
   const [removeTarget, setRemoveTarget] = useState<ProductFileView | null>(null)
   const [removing, setRemoving] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const growthRun = useGrowthRunRef(product.id)
   const refreshSequence = useRef(0)
   const parsedCount = files.filter((file) => file.status === 'PARSED' || hasSucceededParseJob(file, parseJobs)).length
   const refreshKnowledge = useCallback(async () => {
@@ -646,6 +647,11 @@ function CanonicalProductDetail({
         const evidence = productEvidenceFromJob(evidenceJob, sourceName, { productId: product.id, jobId: evidenceJob.id })
         return <div className="mt-4"><ProductEvidencePanel evidence={evidence} /></div>
       })()}
+      {growthRun && (
+        <div className="mt-4">
+          <GrowthRunPanel runId={growthRun.runId} />
+        </div>
+      )}
       {(knowledge.length > 0 || knowledgeLoading || knowledgeError) && (
         <div className="mt-4">
           <CanonicalKnowledgePanel

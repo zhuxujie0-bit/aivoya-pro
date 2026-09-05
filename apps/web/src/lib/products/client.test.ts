@@ -15,6 +15,8 @@ import {
   listProducts,
   removeProductFile,
   startProductFileParse,
+  startGrowthRun,
+  getGrowthRun,
   updateProductName,
   uploadProductMaterial,
 } from './client'
@@ -65,6 +67,41 @@ const json = (value: unknown, status = 200, headers?: Record<string, string>) =>
   new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json', ...headers } })
 
 describe('canonical product client', () => {
+  it('starts and polls a growth workflow through the dedicated endpoints', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const url = String(input)
+      if (url === `${base}/growth-run/jobs`) {
+        expect(init.method).toBe('POST')
+        expect(JSON.parse(String(init.body))).toMatchObject({
+          product: { productName: product.name, knowledge: { facts: ['evidence-backed fact'] } },
+        })
+        return json({ ok: true, runId: 'growth-run-1' }, 202)
+      }
+      if (url === `${base}/growth-run/jobs/growth-run-1`) {
+        return json({
+          ok: true,
+          status: 'running',
+          agents: [{ key: 'xiwei', name: 'Product Analysis', cnName: '析微', status: 'done' }],
+        })
+      }
+      return json({ code: 'NOT_FOUND' }, 404)
+    })
+    const input = {
+      productName: product.name,
+      confidence: 94,
+      summary: 'Evidence-backed product',
+      knowledge: {
+        facts: ['evidence-backed fact'], advantages: [], benefits: [], roles: [],
+        scenarios: [], limits: [], credibility: [],
+      },
+    } as const
+
+    await expect(startGrowthRun(input, { apiBaseUrl: base, fetchImpl }, 'growth-key'))
+      .resolves.toEqual({ runId: 'growth-run-1' })
+    await expect(getGrowthRun('growth-run-1', { apiBaseUrl: base, fetchImpl }))
+      .resolves.toMatchObject({ status: 'running', agents: [{ key: 'xiwei', status: 'done' }] })
+  })
+
   it('uploads and attaches without starting a parse job automatically', async () => {
     const calls: Array<{ url: string; method: string; body?: unknown }> = []
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {

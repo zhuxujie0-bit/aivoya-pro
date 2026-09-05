@@ -1,8 +1,8 @@
 /**
  * 8-Agent 增长工作流「运行 ID」的客户端持久化仓库。
  *
- * 上传资料经析微分析完成后，前端会自动向 /api/v1/growth-run/jobs 发起编排运行，
- * 拿到 runId。此处把 { productId → runId } 映射写入 localStorage，
+ * 用户确认启动增长工作流后，前端向 /api/v1/growth-run/jobs 发起编排运行，拿到 runId。
+ * 此处把 { productId → runId } 映射写入 localStorage，
  * 让上传面板与产品详情页都能读取同一次运行、展示实时链路，且刷新后不丢失。
  *
  * 设计与 analyzed-store 对齐：单键存储 + useSyncExternalStore 订阅 + storage 跨标签页同步。
