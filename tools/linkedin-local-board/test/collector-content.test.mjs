@@ -495,6 +495,101 @@ test('READ_PROFILE 展开动态的 see more 后提取正文/时间/互动计数'
   ]);
 });
 
+test('READ_PROFILE 跳过带非当前资料锚点祖先的 Activity 展开按钮，仍点击安全的 About 展开按钮', async () => {
+  const api = await loadCollectorApi();
+  const html = `<!doctype html><title>Anchor Guard Target | LinkedIn</title>${NAV}<main>
+    <section><h1>Anchor Guard Target</h1></section>
+    <section id="about"><h2>About</h2><p id="about-body">Short about</p><button id="about-more" aria-label="see more">… more</button></section>
+    <section id="activity"><h2>Activity</h2><ul><li>
+      <a id="activity-link" href="/feed/update/urn:li:activity:123"><button id="activity-more" aria-label="see more">… more</button></a>
+      <p>Safe profile activity</p>
+    </li></ul></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: 'https://www.linkedin.com/in/anchor-guard-target/' });
+  const document = dom.window.document;
+  let aboutClicks = 0;
+  let activityClicks = 0;
+  document.getElementById('activity-link').addEventListener('click', (event) => event.preventDefault());
+  document.getElementById('about-more').addEventListener('click', () => { aboutClicks += 1; });
+  document.getElementById('activity-more').addEventListener('click', () => { activityClicks += 1; });
+  const { env } = fakeEnv(dom);
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.status, 'OK');
+  assert.equal(aboutClicks, 1);
+  assert.equal(activityClicks, 0);
+});
+
+test('READ_PROFILE 点击后导航到别的资料页时返回 UNEXPECTED_NAVIGATION 并保留部分快照', async () => {
+  const api = await loadCollectorApi();
+  const target = 'https://www.linkedin.com/in/navigation-guard-target/';
+  const other = 'https://www.linkedin.com/in/unexpected-destination/';
+  const html = `<!doctype html><title>Navigation Guard Target | LinkedIn</title>${NAV}<main>
+    <section><h1>Navigation Guard Target</h1></section>
+    <section id="activity"><h2>Activity</h2><ul><li>
+      <button id="activity-more" aria-label="see more">… more</button><p>Partial activity data</p>
+    </li></ul></section>
+  </main>`;
+  const dom = new JSDOM(html, { url: target });
+  const document = dom.window.document;
+  document.getElementById('activity-more').addEventListener('click', () => { state.href = other; });
+  const { env, state } = fakeEnv(dom, { backTo: target });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'UNEXPECTED_NAVIGATION');
+  assert.equal(result.data.navigatedTo, other);
+  assert.equal(result.data.recovered, true);
+  assert.ok(Array.isArray(result.data.snapshots));
+  assert.equal(result.data.fullName, undefined);
+  assert.equal(state.href, target);
+});
+
+test('纯 More 菜单按钮带 aria-haspopup=true 时不被当成正文展开按钮', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`${NAV}<main><button id="menu-more" aria-haspopup="true">More</button></main>`, { url: 'https://www.linkedin.com/in/menu-guard-target/' });
+  const button = dom.window.document.getElementById('menu-more');
+  let clicks = 0;
+  button.addEventListener('click', () => { clicks += 1; });
+  const collector = api.createCollector(fakeEnv(dom).env);
+
+  assert.throws(() => collector.clickExpandButton(button), /AIVOYA_UNSAFE_CLICK/u);
+  assert.equal(clicks, 0);
+});
+
+test('Contact info overlay URL 变化但仍属于同一资料页时不触发导航守卫', async () => {
+  const api = await loadCollectorApi();
+  const target = 'https://www.linkedin.com/in/contact-overlay-target/';
+  const overlayUrl = 'https://www.linkedin.com/in/contact-overlay-target/overlay/contact-info/';
+  const dom = new JSDOM(`<!doctype html><title>Contact Overlay Target | LinkedIn</title>${NAV}<main>
+    <section><h1>Contact Overlay Target</h1><a id="contact" href="/in/contact-overlay-target/overlay/contact-info/">Contact info</a></section>
+  </main>`, { url: target });
+  const document = dom.window.document;
+  const { env, state } = fakeEnv(dom);
+  document.getElementById('contact').addEventListener('click', (event) => {
+    event.preventDefault();
+    state.href = overlayUrl;
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.innerHTML = '<h2>Contact Info</h2><p>Website</p><p>https://example.invalid</p><button aria-label="Dismiss">Dismiss</button>';
+    dialog.querySelector('button').addEventListener('click', (closeEvent) => {
+      closeEvent.preventDefault();
+      state.href = target;
+      dialog.remove();
+    });
+    document.body.appendChild(dialog);
+  });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.blockedReason, null);
+  assert.equal(result.data.profileUrl, target);
+  assert.equal(state.href, target);
+});
+
 test('READ_PROFILE 拼接 Activity 混排兄弟节点并排除卡片头部/计数噪声', async () => {
   const api = await loadCollectorApi();
   const html = `<!doctype html><title>Mixed Activity | LinkedIn</title>${NAV}<main>

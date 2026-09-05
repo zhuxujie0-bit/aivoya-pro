@@ -1,4 +1,9 @@
 /* Aivoya LinkedIn 页面执行层：只读 DOM、只点资料链接/分页按钮/展开控件/Contact info 入口，只用后退导航。 */
+/**
+ * blockedReason 联合类型：null | SECURITY_CHECK | LOGIN_REQUIRED | RATE_LIMITED |
+ * PAGE_TYPE_MISMATCH | ANCHOR_NOT_FOUND | ANCHOR_NOT_UNIQUE | NAVIGATION_TIMEOUT |
+ * UNEXPECTED_NAVIGATION
+ */
 (function installCollector(root) {
   if (root.__aivoyaCollectorInstalled) return;
   root.__aivoyaCollectorInstalled = true;
@@ -48,7 +53,7 @@
   const IM_LABEL_RE = /^(?:instant\s+messenger|im|即时通讯|即時通訊|即时通讯工具|即時通訊工具)$/iu;
   const SOCIAL_LABEL_RE = /^(?:twitter|x|facebook|instagram|github|youtube|tiktok)$/iu;
   const CONTACT_ROW_LABEL_RE = new RegExp(`^(?:${WEBSITE_LABEL_RE.source.slice(1, -1)}|${EMAIL_LABEL_RE.source.slice(1, -1)}|${PHONE_LABEL_RE.source.slice(1, -1)}|${PROFILE_LABEL_RE.source.slice(1, -1)}|${BIRTHDAY_LABEL_RE.source.slice(1, -1)}|${CONNECTED_LABEL_RE.source.slice(1, -1)}|${IM_LABEL_RE.source.slice(1, -1)}|${SOCIAL_LABEL_RE.source.slice(1, -1)})$`, 'iu');
-  const SEE_MORE_RE = /^(?:…\s*)?(?:more|see more|show more|查看更多|展开|更多|もっと見る|더\s*보기)$/iu;
+  const SEE_MORE_RE = /^(?:…\s*more|see more|show more|查看更多|显示更多|展开|更多|もっと見る|더\s*보기)$/iu;
   const CLOSE_LABEL_RE = /^(?:dismiss|close|关闭|關閉)/iu;
   const PRESENT_RE = /(?:\bpresent\b|至今|现在|現在|目前|재직\s*중)/iu;
   const DEGREE_RE = /(?:^|[^\p{L}\p{N}])(1st|2nd|3rd\+|3rd)(?![\p{L}\p{N}])/iu;
@@ -97,6 +102,17 @@
       const match = /^\/in\/([^/%\\]+)\/?$/u.exec(url.pathname);
       if (url.protocol !== 'https:' || !/(^|\.)linkedin\.(?:com|cn)$/u.test(url.hostname) || !match || /%2f|%5c/iu.test(url.pathname)) return null;
       return `https://www.linkedin.com/in/${match[1]}/`;
+    } catch { return null; }
+  }
+
+  function canonicalNavigationProfile(value) {
+    const profile = canonicalProfile(value);
+    if (profile) return profile;
+    try {
+      const url = new URL(value, 'https://www.linkedin.com/');
+      const match = /^\/in\/([^/%\\]+)\/overlay\/contact-info\/?$/u.exec(url.pathname);
+      if (!match) return null;
+      return canonicalProfile(`https://www.linkedin.com/in/${match[1]}/`);
     } catch { return null; }
   }
 
@@ -1435,40 +1451,109 @@
       try { scrollTarget.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
     }
 
-    /* 唯一的真实点击入口：所有写 DOM 状态的点击都经过这里，调用方各自提供只读展开动作的白名单判定。 */
-    function safeClick(node, isAllowed) {
+    function isMenuButton(node) {
+      const hasPopup = clean(node?.getAttribute?.('aria-haspopup'))?.toLowerCase();
+      if (hasPopup === 'true' || hasPopup === 'menu') return true;
+      if (!node?.hasAttribute?.('aria-expanded')) return false;
+      const role = clean(node.getAttribute('role'))?.toLowerCase();
+      const controls = clean(node.getAttribute('aria-controls'));
+      const controlledMenu = controls ? document.getElementById(controls)?.matches?.('[role="menu"], [role="menubar"]') : false;
+      return ['menuitem', 'combobox', 'listbox', 'treeitem'].includes(role)
+        || Boolean(node.closest?.('[role="menu"], [role="menubar"]'))
+        || Boolean(controlledMenu);
+    }
+
+    function isExpandButton(node) {
+      if (node?.tagName !== 'BUTTON' || isDisabled(node) || isMenuButton(node)) return false;
+      const label = clean(node.getAttribute('aria-label')) ?? clean(node.textContent);
+      return Boolean(label) && SEE_MORE_RE.test(label);
+    }
+
+    function hasUnsafeNavigationAncestor(node) {
+      const targetProfileUrl = canonicalNavigationProfile(href());
+      let current = node;
+      for (let depth = 0; current && depth < 12; depth += 1, current = current.parentElement) {
+        if (current.tagName !== 'A' || !current.hasAttribute('href')) continue;
+        const ancestorProfileUrl = canonicalNavigationProfile(current.getAttribute('href'));
+        if (ancestorProfileUrl !== targetProfileUrl) return true;
+      }
+      return false;
+    }
+
+    function sameGuardedAddress(beforeHref, beforeProfile, beforeIdentity, afterHref) {
+      const afterProfile = canonicalProfile(afterHref);
+      const afterIdentity = canonicalNavigationProfile(afterHref);
+      if (beforeProfile || afterProfile || beforeIdentity || afterIdentity) return afterIdentity === beforeIdentity;
+      return afterHref === beforeHref;
+    }
+
+    function unexpectedNavigationResult(navigatedTo, recovered) {
+      return {
+        blockedReason: 'UNEXPECTED_NAVIGATION',
+        data: {
+          ...(activeStepState?.data ?? {}),
+          navigatedTo,
+          recovered,
+        },
+      };
+    }
+
+    /**
+     * 所有 safeClick 都经过统一地址守卫。预期导航只保留原有落点校验，
+     * 页内点击则在最短稳定间隔后确认仍是同一地址/同一资料身份。
+     */
+    function clickGuarded(node, isAllowed, { expectNavigation = false } = {}) {
       if (!node || !isAllowed(node)) throw new Error('AIVOYA_UNSAFE_CLICK');
+      const beforeHref = href();
+      const beforeProfile = canonicalProfile(beforeHref);
+      const beforeIdentity = canonicalNavigationProfile(beforeHref);
       node.click();
+      if (expectNavigation) return Promise.resolve({ ok: true });
+      return nextTick(POLL_INTERVAL_MS).then(async () => {
+        const navigatedTo = href();
+        if (sameGuardedAddress(beforeHref, beforeProfile, beforeIdentity, navigatedTo)) return { ok: true };
+
+        let recovered = false;
+        try {
+          if (typeof history?.back === 'function') {
+            history.back();
+            recovered = await waitFor(() => href() === beforeHref, 5000);
+          }
+        } catch { /* 页面切换或步骤超时，仍需返回阻断结果 */ }
+        return unexpectedNavigationResult(navigatedTo, recovered);
+      });
+    }
+
+    /* 唯一的真实点击入口：所有动作都由 clickGuarded 执行。 */
+    function safeClick(node, isAllowed, options) {
+      return clickGuarded(node, isAllowed, options);
     }
 
     function clickProfileAnchor(anchor) {
-      safeClick(anchor, (node) => node.tagName === 'A' && Boolean(canonicalProfile(node.href)));
+      return safeClick(anchor, (node) => node.tagName === 'A' && Boolean(canonicalProfile(node.href)), { expectNavigation: true });
     }
 
     function clickPagerButton(button) {
-      safeClick(button, (node) => {
+      return safeClick(button, (node) => {
         const label = clean(node.getAttribute('aria-label')) ?? clean(node.textContent);
         return Boolean(label) && NEXT_LABEL_RE.test(label) && !isDisabled(node);
-      });
+      }, { expectNavigation: true });
     }
 
     /* 内容展开：只接受「see more/展开」这类按钮，不接受任何导航或写操作按钮。 */
     function clickExpandButton(button) {
-      safeClick(button, (node) => {
-        if (node.tagName !== 'BUTTON' || isDisabled(node)) return false;
-        const label = clean(node.getAttribute('aria-label')) ?? clean(node.textContent);
-        return Boolean(label) && SEE_MORE_RE.test(label);
-      });
+      if (isExpandButton(button) && hasUnsafeNavigationAncestor(button)) return false;
+      return safeClick(button, isExpandButton);
     }
 
     /* Contact info 入口：只接受属于当前目标资料自己的 /overlay/contact-info/ 链接。 */
     function clickContactInfoLink(anchor, targetProfileUrl) {
-      safeClick(anchor, (node) => isOwnContactInfoLink(node, targetProfileUrl));
+      return safeClick(anchor, (node) => isOwnContactInfoLink(node, targetProfileUrl));
     }
 
     /* 关闭浮层：只接受明确标注 Dismiss/Close 的按钮。 */
     function clickOverlayClose(button) {
-      safeClick(button, (node) => node.tagName === 'BUTTON' && CLOSE_LABEL_RE.test(clean(node.getAttribute('aria-label')) ?? ''));
+      return safeClick(button, (node) => node.tagName === 'BUTTON' && CLOSE_LABEL_RE.test(clean(node.getAttribute('aria-label')) ?? ''));
     }
 
     function findSeeMoreButtons(container, limit) {
@@ -1476,23 +1561,24 @@
       const found = [];
       for (const node of container.querySelectorAll('button')) {
         if (isDisabled(node)) continue;
-        const label = clean(node.getAttribute('aria-label')) ?? clean(node.textContent);
-        if (label && SEE_MORE_RE.test(label)) found.push(node);
+        if (isExpandButton(node) && !hasUnsafeNavigationAncestor(node)) found.push(node);
         if (found.length >= limit) break;
       }
       return found;
     }
 
     async function expandSeeMoreIn(container, limit) {
-      if (!container) return;
+      if (!container) return null;
       for (const button of findSeeMoreButtons(container, limit)) {
-        if (isCheckpointNow()) return;
+        if (isCheckpointNow()) return null;
         await pace();
         throwIfStepTimedOut();
-        clickExpandButton(button);
+        const clickResult = await clickExpandButton(button);
+        if (clickResult?.blockedReason) return clickResult;
         await nextTick(POLL_INTERVAL_MS);
         throwIfStepTimedOut();
       }
+      return null;
     }
 
     /** Experience/Education/Skills 等区块在真实页面上懒加载：滚动触发渲染，内容不再增长或到达步数上限就停止。 */
@@ -1570,11 +1656,13 @@
     async function expandActivitySeeMore() {
       const main = document.querySelector('main') ?? document.body;
       const section = findSectionByHeading(main, ACTIVITY_HEADING_RE);
-      if (!section) return;
+      if (!section) return null;
       for (const card of activityCards(section).slice(0, MAX_ACTIVITY_POSTS)) {
-        if (isCheckpointNow()) return;
-        await expandSeeMoreIn(card, MAX_SEE_MORE_PER_ACTIVITY_POST);
+        if (isCheckpointNow()) return null;
+        const result = await expandSeeMoreIn(card, MAX_SEE_MORE_PER_ACTIVITY_POST);
+        if (result?.blockedReason) return result;
       }
+      return null;
     }
 
     function readContactInfoEmpty(targetProfileUrl) {
@@ -1591,7 +1679,9 @@
       if (!link || isCheckpointNow()) return empty;
       await pace();
       throwIfStepTimedOut();
-      try { clickContactInfoLink(link, targetProfileUrl); } catch { return empty; }
+      let clickResult;
+      try { clickResult = await clickContactInfoLink(link, targetProfileUrl); } catch { return empty; }
+      if (clickResult?.blockedReason) return { ...empty, navigationBlock: clickResult };
       const appeared = await waitFor(() => Boolean(findContactOverlay(document)), overlayTimeoutMs);
       throwIfStepTimedOut();
       if (isCheckpointNow()) return empty;
@@ -1609,7 +1699,8 @@
           recordPartial(result);
         }
       }
-      await closeContactOverlay(overlay, targetProfileUrl);
+      const closeResult = await closeContactOverlay(overlay, targetProfileUrl);
+      if (closeResult?.blockedReason) return { ...empty, navigationBlock: closeResult };
       return result;
     }
 
@@ -1624,7 +1715,10 @@
       const dismiss = [...(overlay?.querySelectorAll('button') ?? [])].find((btn) => CLOSE_LABEL_RE.test(clean(btn.getAttribute('aria-label')) ?? ''));
       if (dismiss) {
         await pace();
-        try { clickOverlayClose(dismiss); } catch { /* 继续走兜底 */ }
+        try {
+          const clickResult = await clickOverlayClose(dismiss);
+          if (clickResult?.blockedReason) return clickResult;
+        } catch { /* 继续走兜底 */ }
       } else if (overlay && typeof overlay.close === 'function') {
         await pace();
         try { overlay.close(); } catch { /* 继续走兜底 */ }
@@ -1635,6 +1729,7 @@
         try { history.back(); } catch { /* 已尽力，交给上层落点判定 */ }
         await waitFor(() => canonicalProfile(href()) === targetProfileUrl, 5000);
       }
+      return null;
     }
 
     async function enrichProfilePage(targetProfileUrl) {
@@ -1646,11 +1741,13 @@
       if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted };
       const main = document.querySelector('main') ?? document.body;
       setPhase('EXPAND_ABOUT');
-      await expandSeeMoreIn(findSectionByHeading(main, ABOUT_HEADING_RE), 1);
+      const aboutExpansion = await expandSeeMoreIn(findSectionByHeading(main, ABOUT_HEADING_RE), 1);
+      if (aboutExpansion?.blockedReason) return { navigationBlock: aboutExpansion, snapshots, budgetExhausted };
       throwIfStepTimedOut();
       if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted };
       setPhase('EXPAND_ACTIVITY');
-      await expandActivitySeeMore();
+      const activityExpansion = await expandActivitySeeMore();
+      if (activityExpansion?.blockedReason) return { navigationBlock: activityExpansion, snapshots, budgetExhausted };
       throwIfStepTimedOut();
       if (isCheckpointNow()) return { ...readContactInfoEmpty(targetProfileUrl), snapshots, budgetExhausted };
       setPhase('CONTACT');
@@ -1694,7 +1791,7 @@
       scrollWithinContainer();
       await pace();
       throwIfStepTimedOut();
-      clickProfileAnchor(anchor);
+      await clickProfileAnchor(anchor);
 
       const arrived = await waitFor(() => {
         const current = href();
@@ -1744,7 +1841,17 @@
       const targetProfileUrl = canonicalProfile(href());
       const contact = await enrichProfilePage(targetProfileUrl);
       throwIfStepTimedOut();
+      if (contact.navigationBlock?.blockedReason) {
+        return blocked('READ_PROFILE', contact.navigationBlock.blockedReason, contact.navigationBlock.data);
+      }
       if (detectPageType(document, href()) === 'CHECKPOINT') return blocked('READ_PROFILE', 'SECURITY_CHECK', {});
+      if (canonicalProfile(href()) !== targetProfileUrl) {
+        return blocked('READ_PROFILE', 'UNEXPECTED_NAVIGATION', {
+          ...(activeStepState?.data ?? {}),
+          navigatedTo: href(),
+          recovered: false,
+        });
+      }
       setPhase('FINAL_READ');
       const finalRead = readProfile(document, href());
       recordPartial(finalRead);
@@ -1782,7 +1889,7 @@
       const before = readResultCards(document).map((card) => card.profileUrl).join('|');
       const urlBefore = href();
       await pace();
-      clickPagerButton(usable[0]);
+      await clickPagerButton(usable[0]);
       const advanced = await waitFor(() => {
         if (href() !== urlBefore) return true;
         const after = readResultCards(document).map((card) => card.profileUrl).join('|');
