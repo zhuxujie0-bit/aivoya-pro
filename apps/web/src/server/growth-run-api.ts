@@ -15,6 +15,7 @@ import {
   isWorkerFindCustomersEnabled,
   runFindCustomersViaWorker,
 } from "./growth-run-worker-bridge"
+import type { ActorResolver } from "./request-actor"
 
 const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 const DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
@@ -77,6 +78,7 @@ export type RunStatus = "running" | "done" | "failed"
 
 interface GrowthRun {
   id: string
+  tenantId: string
   status: RunStatus
   agents: AgentRunState[]
   startedAt: string
@@ -97,6 +99,7 @@ export interface GrowthRunContext {
   env: GrowthRunEnv
   fetch?: typeof fetch
   now: () => string
+  actorResolver: ActorResolver
   runs: Map<string, GrowthRun>
 }
 
@@ -104,11 +107,13 @@ export function createGrowthRunContext(input: {
   env?: GrowthRunEnv
   fetch?: typeof fetch
   now?: () => string
-} = {}): GrowthRunContext {
+  actorResolver: ActorResolver
+}): GrowthRunContext {
   return {
     env: input.env ?? {},
     ...(input.fetch ? { fetch: input.fetch } : {}),
     now: input.now ?? (() => new Date().toISOString()),
+    actorResolver: input.actorResolver,
     runs: new Map<string, GrowthRun>(),
   }
 }
@@ -131,7 +136,7 @@ export async function handleGrowthRunRequest(
     }
     const match = pathname.match(/^\/api\/v1\/growth-run\/jobs\/([^/]+)$/)
     if (match && request.method === "GET") {
-      return handleRunPoll(decodeURIComponent(match[1]!), context)
+      return await handleRunPoll(request, decodeURIComponent(match[1]!), context)
     }
     return json({ ok: false, error: { message: "增长工作流接口不存在。" } }, 404)
   } catch (error) {
@@ -232,6 +237,14 @@ const AGENT_DEFS: readonly AgentDef[] = [
 /* ============================== 创建 & 轮询 ============================== */
 
 async function handleRunCreate(request: Request, context: GrowthRunContext): Promise<Response> {
+  const tenantId = await resolveTenantId(request, context)
+  if (!tenantId) {
+    return json({
+      ok: false,
+      error: { message: "未识别到有效登录租户，无法创建增长工作流。" },
+    }, 401)
+  }
+
   const body = parseJson(await request.text())
   const product = coerceProduct(body.product)
   if (!product) {
@@ -274,6 +287,7 @@ async function handleRunCreate(request: Request, context: GrowthRunContext): Pro
 
   const run: GrowthRun = {
     id: runId,
+    tenantId,
     status: "running",
     agents,
     startedAt: context.now(),
@@ -290,9 +304,18 @@ async function handleRunCreate(request: Request, context: GrowthRunContext): Pro
   return json({ ok: true, runId })
 }
 
-function handleRunPoll(runId: string, context: GrowthRunContext): Response {
+async function handleRunPoll(
+  request: Request,
+  runId: string,
+  context: GrowthRunContext,
+): Promise<Response> {
+  const tenantId = await resolveTenantId(request, context)
+  if (!tenantId) {
+    return json({ ok: false, error: { message: "未识别到有效登录租户。" } }, 401)
+  }
+
   const run = context.runs.get(runId)
-  if (!run) return json({ ok: false, error: { message: "未找到该增长工作流任务。" } }, 404)
+  if (!run || run.tenantId !== tenantId) return growthRunNotFoundResponse()
   return json({
     ok: true,
     status: run.status,
@@ -307,6 +330,22 @@ function handleRunPoll(runId: string, context: GrowthRunContext): Response {
       ...(a.error ? { error: a.error } : {}),
     })),
   })
+}
+
+async function resolveTenantId(
+  request: Request,
+  context: GrowthRunContext,
+): Promise<string | null> {
+  try {
+    const actor = await context.actorResolver.resolve(request)
+    return actor.tenantId?.trim() || null
+  } catch {
+    return null
+  }
+}
+
+function growthRunNotFoundResponse(): Response {
+  return json({ ok: false, error: { message: "未找到该增长工作流任务。" } }, 404)
 }
 
 /* ============================== 链式处理 ============================== */

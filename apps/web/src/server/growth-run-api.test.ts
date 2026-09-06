@@ -6,6 +6,16 @@ function request(path: string, init: RequestInit = {}) {
   return new Request(`https://aivoya.test${path}`, init)
 }
 
+function actorResolverForTenant(tenantId: string) {
+  return {
+    resolve: vi.fn(async () => ({
+      tenantId,
+      userId: `user-${tenantId}`,
+      role: "sales" as const,
+    })),
+  }
+}
+
 describe("growth-run buyer discovery", () => {
   it("initializes the tail agents as pending and executes the complete growth chain", async () => {
     let releaseFirstFetch!: () => void
@@ -21,7 +31,11 @@ describe("growth-run buyer discovery", () => {
         choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
       }), { status: 200, headers: { "Content-Type": "application/json" } })
     })
-    const context = createGrowthRunContext({ env: { OPENAI_API_KEY: "openai_test" }, fetch: fetchSpy })
+    const context = createGrowthRunContext({
+      env: { OPENAI_API_KEY: "openai_test" },
+      fetch: fetchSpy,
+      actorResolver: actorResolverForTenant("tenant-a"),
+    })
 
     const createResponse = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
       method: "POST",
@@ -113,6 +127,7 @@ describe("growth-run buyer discovery", () => {
       env: { OPENAI_API_KEY: "openai_test" },
       fetch: fetchSpy,
       now: () => "2026-08-19T02:00:00.000Z",
+      actorResolver: actorResolverForTenant("tenant-a"),
     })
 
     const createResponse = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
@@ -197,6 +212,7 @@ describe("growth-run buyer discovery", () => {
       env: { OPENAI_API_KEY: "openai_test" },
       fetch: fetchSpy,
       now: () => "2026-08-19T02:00:00.000Z",
+      actorResolver: actorResolverForTenant("tenant-a"),
     })
 
     const createResponse = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
@@ -230,5 +246,75 @@ describe("growth-run buyer discovery", () => {
 
     expect(searchBodies.length).toBeGreaterThan(0)
     expect(searchBodies.every((body) => body.detailLevel === "discovery")).toBe(true)
+  })
+
+  it("returns the same 404 for a different tenant as for a missing run", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const actorResolver = {
+      resolve: vi.fn(async (request: Request) => {
+        const tenantId = request.headers.get("x-test-tenant") ?? "tenant-a"
+        return { tenantId, userId: `user-${tenantId}`, role: "sales" as const }
+      }),
+    }
+    const context = createGrowthRunContext({
+      env: { OPENAI_API_KEY: "openai_test" },
+      fetch: fetchSpy,
+      actorResolver,
+    })
+
+    const createResponse = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-test-tenant": "tenant-a" },
+      body: JSON.stringify({
+        product: {
+          productName: "Industrial component",
+          confidence: 80,
+          summary: "Precision industrial component",
+          knowledge: { facts: [], advantages: [], benefits: [], roles: [], scenarios: [], limits: [], credibility: [] },
+        },
+      }),
+    }), context)
+    const created = await createResponse.json() as { runId: string }
+
+    const otherTenantResponse = await handleGrowthRunRequest(request(
+      `/api/v1/growth-run/jobs/${created.runId}`,
+      { headers: { "x-test-tenant": "tenant-b" } },
+    ), context)
+    const missingResponse = await handleGrowthRunRequest(request(
+      "/api/v1/growth-run/jobs/does-not-exist",
+      { headers: { "x-test-tenant": "tenant-a" } },
+    ), context)
+
+    expect(otherTenantResponse.status).toBe(404)
+    expect(await otherTenantResponse.json()).toEqual(await missingResponse.json())
+  })
+
+  it("rejects creation when the actor has no tenant id", async () => {
+    const context = createGrowthRunContext({
+      env: { OPENAI_API_KEY: "openai_test" },
+      fetch: vi.fn(),
+      actorResolver: actorResolverForTenant(""),
+    })
+
+    const response = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        product: {
+          productName: "Industrial component",
+          confidence: 80,
+          summary: "Precision industrial component",
+          knowledge: { facts: [], advantages: [], benefits: [], roles: [], scenarios: [], limits: [], credibility: [] },
+        },
+      }),
+    }), context)
+
+    expect(response.status).toBe(401)
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: { message: "未识别到有效登录租户，无法创建增长工作流。" },
+    })
   })
 })

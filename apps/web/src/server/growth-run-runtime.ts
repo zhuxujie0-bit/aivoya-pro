@@ -5,6 +5,7 @@ import {
   type GrowthRunContext,
   type GrowthRunEnv,
 } from "./growth-run-api"
+import type { ActorResolver } from "./request-actor"
 
 export type GrowthRunRuntimeEnv = GrowthRunEnv
 
@@ -12,6 +13,7 @@ export interface GrowthRunRuntimeOptions {
   env?: GrowthRunRuntimeEnv
   fetch?: typeof fetch
   now?: () => string
+  actorResolver: ActorResolver
 }
 
 export interface GrowthRunRuntime {
@@ -20,7 +22,7 @@ export interface GrowthRunRuntime {
 
 export { isGrowthRunApiPath }
 
-export function createGrowthRunRuntime(options: GrowthRunRuntimeOptions = {}): GrowthRunRuntime {
+export function createGrowthRunRuntime(options: GrowthRunRuntimeOptions): GrowthRunRuntime {
   const env = options.env ?? {}
   const context: GrowthRunContext = createGrowthRunContext({
     env: {
@@ -32,6 +34,7 @@ export function createGrowthRunRuntime(options: GrowthRunRuntimeOptions = {}): G
     },
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.now ? { now: options.now } : {}),
+    actorResolver: options.actorResolver,
   })
   return {
     handle(request) {

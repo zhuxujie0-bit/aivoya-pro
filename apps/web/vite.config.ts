@@ -285,6 +285,7 @@ function buyerIntelligenceApiPlugin(
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
+  const actorResolver = createRuntimeActorResolver(env, mode)
   const growthRunRuntime = createGrowthRunRuntime({
     env: {
       OPENAI_API_KEY: env.OPENAI_API_KEY,
@@ -298,8 +299,8 @@ function buyerIntelligenceApiPlugin(
       WORKER_FIND_CUSTOMERS: env.WORKER_FIND_CUSTOMERS,
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    actorResolver,
   })
-  const actorResolver = createRuntimeActorResolver(env, mode)
   const crmRuntime = createCrmRuntime({ actorResolver })
   // Give the campaign approve flow the SAME SMTP send path the email runtime uses
   // (shared prisma email repository + nodemailer transport + idempotency/logging).
