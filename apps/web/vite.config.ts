@@ -48,6 +48,7 @@ import { createSettingsRuntime, isSettingsApiPath } from "./src/server/settings-
 import { createComposerAssetsRuntime, isComposerAssetsApiPath } from "./src/server/composer-assets-runtime"
 import { createDashboardAnalyticsRuntime, isDashboardAnalyticsApiPath } from "./src/server/dashboard-analytics-runtime"
 import { createAnalyticsRuntime, isAnalyticsApiPath } from "./src/server/analytics-runtime"
+import { createAutonomousReplyRunsRuntime, isAutonomousReplyRunsApiPath } from "./src/server/autonomous-reply-runs-runtime"
 import { PRODUCTS } from "./src/data/mock"
 import {
   createAuthenticatedActorResolver,
@@ -112,6 +113,7 @@ export function requiresAuthenticatedSession(pathname: string): boolean {
     || isWebsiteBackfillApiPath(pathname)
     || isDesktopLeadSyncApiPath(pathname)
     || isDashboardAnalyticsApiPath(pathname)
+    || isAutonomousReplyRunsApiPath(pathname)
 }
 
 export class RequestBodyTooLargeError extends Error {
@@ -378,6 +380,7 @@ function buyerIntelligenceApiPlugin(
   const settingsRuntime = createSettingsRuntime({ prisma: webPrismaClient, actorResolver })
   const dashboardAnalyticsRuntime = createDashboardAnalyticsRuntime({ prisma: webPrismaClient, actorResolver })
   const analyticsRuntime = createAnalyticsRuntime({ prisma: webPrismaClient, actorResolver })
+  const autonomousReplyRunsRuntime = createAutonomousReplyRunsRuntime({ prisma: webPrismaClient, actorResolver })
   // 工作台「AI 增长建议」：复盘 Agent 基于近 30 天真实经营快照（活动/会话/线索）产出建议，按租户内存缓存。
   const growthSuggestionsRuntime = createGrowthSuggestionsRuntime({
     actorResolver,
@@ -457,6 +460,8 @@ function buyerIntelligenceApiPlugin(
           ? desktopLeadSyncRuntime
         : isDashboardAnalyticsApiPath(pathname)
           ? dashboardAnalyticsRuntime
+        : isAutonomousReplyRunsApiPath(pathname)
+          ? autonomousReplyRunsRuntime
         : isAnalyticsApiPath(pathname)
           ? analyticsRuntime
         : isSettingsApiPath(pathname)

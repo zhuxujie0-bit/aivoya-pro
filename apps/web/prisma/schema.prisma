@@ -700,6 +700,33 @@ model Message {
   @@index([tenantId, channelAccountId, rfcMessageId])
 }
 
+model AutonomousReplyRun {
+  id                    String   @id @default(cuid())
+  tenantId              String   @default("default")
+  conversationId        String
+  messageUid            String
+  leadId                String?
+  status                String // sent | held | skipped | error
+  reason                String?
+  inboundVerdict       String?
+  inboundReason        String?
+  sendPreflightOk      Boolean?
+  sendPreflightReason  String?
+  draftVerdict         String?
+  draftReason          String?
+  attachmentDecision   String?
+  attachmentReasons    Json?
+  draftBody            String?
+  draftLanguage        String?
+  draftChars           Int?
+  draftMs              Int?
+  totalMs              Int?
+  createdAt             DateTime @default(now())
+
+  @@index([tenantId, conversationId, createdAt])
+  @@index([tenantId, createdAt])
+}
+
 model EmailSyncState {
   id               String    @id @default(cuid())
   tenantId         String    @default("default")
