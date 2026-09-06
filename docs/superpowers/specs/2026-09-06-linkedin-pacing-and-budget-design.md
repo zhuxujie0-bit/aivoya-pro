@@ -183,44 +183,66 @@
 现有 `PACE_MIN/MAX = 1500/4000 ms` 均匀随机。
 把它改成「多数短、偶尔长」的混合分布没有功能理由，属于观感修饰，**不做**。
 
-### 4.5 取证顺带发现的六条选择器缺陷（优先级高于本节的节奏改动）
+### 4.5 取证顺带发现的七条页面结构事实
 
-去测节奏，回来带了六条真机结构缺陷。它们比节奏值钱：节奏是让已经能跑的更稳，
-这六条是**现在就跑不通或者会静默跑错**。都属于 §5.3c 那张七例表的同一个形状，
-现在是第八到第十三例。
+> **先读这一句：下面七条是关于 LinkedIn 页面的事实，不是关于本仓库代码的缺陷清单。**
+> 初稿把它们写成了「现在就跑不通」，逐条对完代码后不成立——取证测的是页面，
+> 不是代码。只有第（4）条对应当前代码的一个真实缺陷；(1)(3)(7) 当前代码不涉及
+> 但改动时会踩；(2)(5)(6) 当前代码没有对应写法。
+> 这个错误本身值得留在这里：验证对象错位，测了 A 就去断言 B。
+
+都属于 §5.3c 那张七例表的同一个形状——对 SDUI 页面做结构假设。
 
 **（1）勾选筛选必须点 `<label>` 或文本，不能点隐藏的 `<input>`。**
 一个视觉行 = 隐藏 `<input>`（0×0、`opacity:0`、`pointer-events:none`）
 + 空的 24×24 `<label for>` + 兄弟 `<p>` 文本。点 input 恒失败（裸与指针序列都失败），
-点 label / 方框 div / `<p>` 文本都是 5/5 成功。**这是 §4.3 认定的真实缺陷，必须修。**
+点 label / 方框 div / `<p>` 文本都是 5/5 成功。
+**当前代码不点这些复选框**（`search-content.js:419` 的 `[role="checkbox"]`
+是用来读 typeahead 候选的选中态，不是点击目标）。
+子项目 4 若要勾选面板内的筛选项，必须按这条选目标。
 
 **（2）`input[type=text]` 匹配不到任何一个 typeahead 输入框。**
 它们没有 `type` 属性：`.type === 'text'` 为真，但
 `getAttribute('type') === null`、`matches('input[type=text]') === false`。
 要用属性判断（`.type`）或 `[aria-autocomplete="list"]`，不能用属性选择器。
+**当前代码没有这种写法**（唯一的 `input[type=...]` 是登录页的 password 探测）。
 
 **（3）typeahead 不是 combobox。** `role`、`aria-expanded`、`aria-controls` 全为 null，
 只有 `aria-autocomplete="list"`。任何等 `aria-expanded === "true"` 的逻辑会永远等下去。
+**当前代码不涉及**：`search-content.js:663/668` 等的是地区筛选块（chip）的
+`aria-expanded`，取证确认 chip 上这个属性确实 false→true，那处是对的。
+不要因为这一条去改它。
 
-**（4）`search-content.js:426` 的作用域收窄实际没生效。**
-它写 `input.closest('[role="dialog"], [aria-modal="true"]') ?? document.body`，
+**（4）`search-content.js:368` 与 `:426` 的作用域收窄实际没生效 —— 唯一确认的代码缺陷。**
+两处都写 `input.closest('[role="dialog"], [aria-modal="true"]') ?? document.body`，
 但面板是 `<aside>`，两个选择器都不匹配，`closest()` 返回 null，
-静默退化成全文档作用域。现在能跑，但预期的收窄没有发生。
+静默退化成全文档作用域。
+
+后果具体在 `:426` 的 `selectionReflected`：它靠「作用域内能否找到该文本」
+判断筛选是否已选中，退化成全文档后，页面别处出现同名文本
+（结果卡里的公司名、地名都很容易撞）就会**误判为已选中**。
+这是假阳性，不是报错——最坏的失败模式，和 §5.5b(2) 里 href 静态兜底那条同型。
+`:300` 全文档找 `[role="dialog"]` 同样落空。
 
 **（5）筛选面板关闭后不卸载。** 关闭后仍留 13 个 `<h2>`、约 60 个 `<input>` 在 DOM 里，
 `isConnected` 为真，只是 `display:none` / 0×0。关闭按钮也是同一个节点在
 32×48 与 0×0 之间切换，不是两个节点。**「面板是否打开」只能用几何或计算样式判断，
 不能用节点是否存在或元素计数判断。**
+当前代码没有判断面板开关的逻辑，写的时候按这条来。
 
 **（6）翻页按钮不需要滚动，而且滚了也没用。**
 `Next` 在 952px 视口里位于 y=1355，但
 `document.scrollingElement.scrollHeight === innerHeight === 952`——LinkedIn 滚的是内层容器。
 `node.click()` 照样翻页成功。任何「滚到 Next 可见再点」的逻辑既不必要，
 又因为滚错了元素而无效。
+**当前代码没有 `scrollIntoView`**，没踩；但这解释了为什么滚动相关的改动
+（§4.2 第 3 条）必须作用于内层容器而不是 document。
 
 **（7）`componentkey` 不是契约。** 只有 `SearchResults_AllFiltersButton` 是稳定人名；
 其余筛选块与面板按钮都是 `auto-component-<uuid>`，复选框 id 是 React 自动 id
 （形如 `«r6o»`）。这些都活不过一次重渲染，不能作为定位依据。
+**当前代码用的是模糊匹配**（`[componentkey*="result" i]`、`[componentkey]` 存在性），
+不依赖具体 uuid，没踩；不要「优化」成精确 componentkey。
 
 ### 4.6 取证方法与原始结论（2026-09-06）
 
