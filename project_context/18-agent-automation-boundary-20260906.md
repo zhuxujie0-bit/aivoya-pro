@@ -94,26 +94,43 @@ db:seed」），period key 为 `development`。`/me` 显示该桶 limit 1000、u
 
 ## 6. 明确暂时不做
 
-### 6.1 growth-run 接额度 — 已确认前提，但暂缓
+### 6.1 「析微完成 → 自动继续」的租户级 flag — 未做
 
-**技术前提已查实**：生产 web 进程配了 `CANONICAL_DATABASE_URL` 且连接可用。
-探测方式为 `POST /api/v1/desktop-leads/sync` 传一个不存在的租户 UUID——该函数
-第一行即「未配置则直接返回」，在任何读写之前，两种情况都不写数据。实际返回
-`200 {"ok":true, scanned:0, created:0, merged:0}`，即真的连上 canonical 并扫到 0 条。
+这一步才真正改变产品意图（从人工确认改为自动外发链路）。本次未做，未新增任何开关。
+「资料已解析。该操作会调用增长工作流的外部服务，请确认后启动」那个人工确认按钮
+保持原样。
 
-**为何暂缓**：费用闸门目前由「资料已解析。该操作会调用增长工作流的外部服务，请确认后
-启动」这个人工按钮承担，按钮未动；生产只有一个真实租户。额度真正要挡的是**自动连跑**，
-而自动连跑（§6.2）没做。额度与自动连跑是一对，单独做没有实际收益。
+## 6bis. 额度已接入（`1837bab3`）
 
-若日后要做：复用 `phase0.test.jobs` 桶、period `development`，与 find-customers 完全一致；
-web 进程 `DATABASE_URL` 指向 legacy 库，须照 `desktop-lead-syncer.ts` 用
-`CANONICAL_DATABASE_URL` 显式开 canonical client（`withTenantTransaction` 绑进程单例，
-不能用）。语义取 fail-closed，与 canonical 一致。
+> 曾一度记为「暂缓」，理由是「闸门还在、单独做没收益」。铭哥指出授权的边界是
+> **查不到才不做**，而前提已经查到，所以应当接。已改正并落地。
 
-### 6.2 「析微完成 → 自动继续」的租户级 flag — 未做
+**技术前提查实方式**：`POST /api/v1/desktop-leads/sync` 传一个不存在的租户 UUID。
+该函数第一行即「未配置则直接返回」，在任何读写之前，两种情况都不写数据。
+实际返回 `200 {"ok":true, scanned:0, created:0, merged:0}`——真的连上 canonical
+并扫到 0 条，即生产 web 进程配了 `CANONICAL_DATABASE_URL` 且连接可用。
 
-这一步才真正改变产品意图（从人工确认改为自动外发链路），且必须以 §6.1 为前置。
-本次未做，未新增任何开关。
+**实现**：复用 `phase0.test.jobs` 桶、period `development`，与 find-customers 完全一致，
+未新建 entitlement key。web 进程 `DATABASE_URL` 指向 legacy 库、
+`withTenantTransaction` 绑进程单例不能用，故照 `desktop-lead-syncer.ts` 用
+`CANONICAL_DATABASE_URL` 显式开 client 并自发三个 `set_config`。
+创建 run 前 reserve 1，`done` → commit，`failed` → release。
+未配置时 reserve 抛错、拒绝创建——fail-closed。
+
+**拒绝分三档**（用户要做的动作不同，不能吞成一句「启动失败」）：
+额度用尽 429、租户未开通 403、服务不可用 503。响应体不含数据库错误原文或内部主机名。
+
+**过程中修正的两处判定**：
+
+1. 整体状态判据保持「一个都没跑成才算 failed」，不是「有人失败就 failed」。
+   单步失败不阻断链路——按后者判，八步里挂一步会整单退额度，而其余几步的模型调用
+   已经真实发生。
+2. 判定时必须排除析微：它是调用方传进来的、预置为 `done` 的第 0 步，不是这条链路
+   跑出来的产出。不排除则 `every(!== "done")` 恒为 false，`run.status` 永远不可能是
+   `failed`，**release 那条路原本就不可达**。该缺陷是补「全失败该 release」的测试时
+   暴露出来的。
+
+**记账失败不倒灌运行状态**：commit/release 自身出错只记日志，不把已经跑完的运行报成失败。
 
 ## 7. 记录在案的既有问题（未处理）
 
@@ -121,7 +138,10 @@ web 进程 `DATABASE_URL` 指向 legacy 库，须照 `desktop-lead-syncer.ts` �
    `webTenantId`**，任一登录用户可触发跨库同步。`vite.config.ts` 注释已承认此类洞
    （"Same class of hole, worse blast radius"）并已加登录门槛缓解。与 §5.2 是同一类问题。
 2. **`Agents.tsx:87` 的按活动 N+1**：20 个活动 = 20 次 `/reviews` 请求，实测合计 20.3s。
-3. **工作区 22 个未跟踪的 macOS 重复文件**（形如 `X.test 2.ts`）导致本机 `npm run typecheck`
+3. **创建增长运行没有服务端幂等**：前端传了 `Idempotency-Key` 头，`handleRunCreate`
+   不读它。网络超时导致的重试会创建第二个 run 并扣第二次额度。额度侧的 operationKey
+   按 runId 生成，同一 run 内重复调用是幂等的，跨重试则不是。
+4. **工作区 22 个未跟踪的 macOS 重复文件**（形如 `X.test 2.ts`）导致本机 `npm run typecheck`
    报错。`tsconfig.app.json` 的 `exclude: ["**/*.test.ts"]` 不匹配带空格的变体。
    跟踪源文件干净。未删除（批量删除需确认）。
 
