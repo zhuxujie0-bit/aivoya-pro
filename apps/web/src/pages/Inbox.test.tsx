@@ -8,10 +8,11 @@ import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import Inbox from './Inbox'
-import type { LiveConversationDto } from '@/lib/email/inbox-client'
+import type { AutonomousReplyRunDto, LiveConversationDto } from '@/lib/email/inbox-client'
 
 const emailApi = vi.hoisted(() => ({
   generateConversationDraft: vi.fn(),
+  listAutonomousReplyRuns: vi.fn(),
   listLiveConversations: vi.fn(),
   setConversationState: vi.fn(),
   translateConversationMessage: vi.fn(),
@@ -51,6 +52,7 @@ beforeEach(() => {
   }
   window.scrollTo = vi.fn()
   emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [] })
+  emailApi.listAutonomousReplyRuns.mockResolvedValue({ ok: true, runs: [] })
   emailApi.generateConversationDraft.mockResolvedValue({
     ok: true,
     draft: {
@@ -531,6 +533,78 @@ describe('Unibox accurate live data', () => {
   })
 })
 
+describe('Autonomous reply run disclosure', () => {
+  it('renders both records with the returned statuses and reasons', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    emailApi.listAutonomousReplyRuns.mockResolvedValue({
+      ok: true,
+      runs: [
+        autonomousReplyRun({
+          id: 'run-sent',
+          status: 'sent',
+          reason: 'reply-sent',
+          createdAt: '2026-09-06T02:00:00.000Z',
+        }),
+        autonomousReplyRun({
+          id: 'run-held',
+          status: 'held',
+          reason: 'key-node:pricing(报价/价格)',
+          createdAt: '2026-09-06T01:00:00.000Z',
+        }),
+      ],
+    })
+
+    renderInbox()
+
+    expect(await screen.findByText('reply-sent')).toBeTruthy()
+    expect(screen.getByText('key-node:pricing(报价/价格)')).toBeTruthy()
+    expect(screen.getByText(/已发送（sent）/)).toBeTruthy()
+    expect(screen.getByText(/已拦截（held）/)).toBeTruthy()
+    expect(emailApi.listAutonomousReplyRuns).toHaveBeenCalledWith('conversation-1')
+  })
+
+  it('keeps draftBody collapsed until expanded and then shows the returned body', async () => {
+    const draftBody = '这是一段来自数据库的被拦截草稿正文。'
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    emailApi.listAutonomousReplyRuns.mockResolvedValue({
+      ok: true,
+      runs: [autonomousReplyRun({ draftBody })],
+    })
+    const user = userEvent.setup()
+
+    renderInbox()
+
+    const summary = await screen.findByText('draftBody · 草稿正文')
+    expect(summary.closest('details')?.open).toBe(false)
+    await user.click(summary)
+    expect(screen.getByText(draftBody)).toBeTruthy()
+    expect(summary.closest('details')?.open).toBe(true)
+  })
+
+  it('shows a failure state instead of the empty state when the records request fails', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    emailApi.listAutonomousReplyRuns.mockResolvedValue({
+      ok: false,
+      error: { message: '自动回复记录服务不可用' },
+    })
+
+    renderInbox()
+
+    expect((await screen.findByRole('alert')).textContent).toBe('自动回复记录加载失败：自动回复记录服务不可用')
+    expect(screen.queryByText('该会话没有自动回复记录。')).toBeNull()
+  })
+
+  it('shows the empty state for a successful empty response', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    emailApi.listAutonomousReplyRuns.mockResolvedValue({ ok: true, runs: [] })
+
+    renderInbox()
+
+    expect(await screen.findByText('该会话没有自动回复记录。')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
 function LocationProbe() {
   const location = useLocation()
   return <span data-testid="location">{location.pathname}{location.search}</span>
@@ -594,6 +668,33 @@ function conversation(overrides: Partial<LiveConversationDto> = {}): LiveConvers
       stage: 'qualified',
       scores: { credibility: 80, maturity: 70, priority: 90 },
     },
+    ...overrides,
+  }
+}
+
+function autonomousReplyRun(overrides: Partial<AutonomousReplyRunDto> = {}): AutonomousReplyRunDto {
+  return {
+    id: 'run-1',
+    tenantId: 'tenant-1',
+    conversationId: 'conversation-1',
+    messageUid: 'message-1',
+    leadId: null,
+    status: 'held',
+    reason: 'reply-held',
+    inboundVerdict: 'hold',
+    inboundReason: 'reply-held',
+    sendPreflightOk: null,
+    sendPreflightReason: null,
+    draftVerdict: null,
+    draftReason: null,
+    attachmentDecision: null,
+    attachmentReasons: null,
+    draftBody: null,
+    draftLanguage: null,
+    draftChars: null,
+    draftMs: null,
+    totalMs: 12,
+    createdAt: '2026-09-06T00:00:00.000Z',
     ...overrides,
   }
 }

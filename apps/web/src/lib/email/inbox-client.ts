@@ -113,6 +113,30 @@ export interface GeneratedConversationDraftDto {
   evidence: Array<{ claim: string; confidence: number; providerId: string }>
 }
 
+export interface AutonomousReplyRunDto {
+  id: string
+  tenantId: string
+  conversationId: string
+  messageUid: string
+  leadId: string | null
+  status: "sent" | "held" | "skipped" | "error"
+  reason: string | null
+  inboundVerdict: string | null
+  inboundReason: string | null
+  sendPreflightOk: boolean | null
+  sendPreflightReason: string | null
+  draftVerdict: string | null
+  draftReason: string | null
+  attachmentDecision: string | null
+  attachmentReasons: string[] | null
+  draftBody: string | null
+  draftLanguage: string | null
+  draftChars: number | null
+  draftMs: number | null
+  totalMs: number | null
+  createdAt: string
+}
+
 export async function listLiveConversations(
   config: EmailClientConfig & { category?: LiveConversationCategoryFilter } = {},
 ): Promise<EmailApiResponse<{
@@ -137,6 +161,17 @@ export async function generateConversationDraft(
   config: EmailClientConfig = {},
 ): Promise<EmailApiResponse<{ draft: GeneratedConversationDraftDto }>> {
   return request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/draft`, { method: "POST" }, config)
+}
+
+export async function listAutonomousReplyRuns(
+  conversationId: string,
+  config: EmailClientConfig = {},
+): Promise<EmailApiResponse<{ runs: AutonomousReplyRunDto[] }>> {
+  return request(
+    `/api/v1/inbox/autonomous-reply-runs?conversationId=${encodeURIComponent(conversationId)}`,
+    { method: "GET" },
+    config,
+  )
 }
 
 export interface MessageTranslationDto {

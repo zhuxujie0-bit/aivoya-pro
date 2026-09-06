@@ -23,7 +23,9 @@ import { SendConfirmDialog } from '@/components/pages/inbox/SendConfirmDialog'
 import { sendConversationReply } from '@/lib/email/client'
 import {
   generateConversationDraft,
+  listAutonomousReplyRuns,
   listLiveConversations,
+  type AutonomousReplyRunDto,
   type LiveConversationCountsDto,
   setConversationState,
   translateConversationMessage,
@@ -39,6 +41,12 @@ const leaveCrmMutationUnwired = () => undefined
 
 type SugState = 'visible' | 'collapsed' | 'sent'
 type TranslationState = 'original' | 'loading' | 'translated' | 'error'
+type AutonomousReplyRunsState = {
+  conversationId: string | null
+  status: 'idle' | 'loading' | 'success' | 'error'
+  runs: AutonomousReplyRunDto[]
+  errorMessage?: string
+}
 
 function nowTime(): string {
   const d = new Date()
@@ -77,6 +85,11 @@ export default function Inbox() {
   const [pendingAttachments, setPendingAttachments] = useState<File[]>([])
   const [confirmText, setConfirmText] = useState<string | null>(null)
   const [sendingReply, setSendingReply] = useState(false)
+  const [autonomousReplyRunsState, setAutonomousReplyRunsState] = useState<AutonomousReplyRunsState>({
+    conversationId: null,
+    status: 'idle',
+    runs: [],
+  })
   const searchRef = useRef<HTMLInputElement>(null)
   // 取数是否还在路上。只用来让定时轮询跳过这一拍，不拦手动刷新——
   // 发完回复那次刷新必须立刻发生，晚 15 秒等于消息没出现。
@@ -123,6 +136,35 @@ export default function Inbox() {
     () => conversations.find((c) => c.conversationId === selectedId && !c.archived) ?? null,
     [conversations, selectedId],
   )
+
+  const selectedConversationId = selectedConv?.conversationId ?? null
+
+  useEffect(() => {
+    if (!selectedConversationId) {
+      setAutonomousReplyRunsState({ conversationId: null, status: 'idle', runs: [] })
+      return
+    }
+
+    let cancelled = false
+    setAutonomousReplyRunsState({ conversationId: selectedConversationId, status: 'loading', runs: [] })
+    void listAutonomousReplyRuns(selectedConversationId).then((result) => {
+      if (cancelled) return
+      if (!result.ok || !result.runs) {
+        setAutonomousReplyRunsState({
+          conversationId: selectedConversationId,
+          status: 'error',
+          runs: [],
+          errorMessage: result.error?.message,
+        })
+        return
+      }
+      setAutonomousReplyRunsState({ conversationId: selectedConversationId, status: 'success', runs: result.runs })
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [selectedConversationId])
 
   const readIds = useMemo(
     () => new Set(conversations.filter((conversation) => conversation.read).map((conversation) => conversation.conversationId)),
@@ -512,6 +554,15 @@ export default function Inbox() {
             <MessageThread
               conv={selectedConv}
               messages={threads[selectedConv.conversationId] ?? []}
+              autonomousReplyRuns={autonomousReplyRunsState.conversationId === selectedConv.conversationId
+                ? autonomousReplyRunsState.runs
+                : []}
+              autonomousReplyRunsStatus={autonomousReplyRunsState.conversationId === selectedConv.conversationId
+                ? autonomousReplyRunsState.status === 'idle' ? 'loading' : autonomousReplyRunsState.status
+                : 'loading'}
+              autonomousReplyRunsError={autonomousReplyRunsState.conversationId === selectedConv.conversationId
+                ? autonomousReplyRunsState.errorMessage
+                : undefined}
               showTranslated={translationState === 'translated'}
               translationStatus={translationState === 'loading' ? 'loading' : translationState === 'error' ? 'error' : 'idle'}
               onToggleTranslate={() => void toggleTranslation()}

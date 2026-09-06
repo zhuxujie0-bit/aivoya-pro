@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import {
   FileText, Image, Languages, MoreHorizontal, Paperclip, SendHorizontal, Star, UserPlus, X,
 } from 'lucide-react'
@@ -15,6 +16,7 @@ import { ComposerAssetPicker } from './ComposerAssetPicker'
 import { formatAttachmentSize } from './attachment-selection'
 import { bindConversationAssetWorkflow } from '@/lib/email/composer-assets-client'
 import type { AttachmentKind } from '@/lib/email/attachment-rules'
+import type { AutonomousReplyRunDto } from '@/lib/email/inbox-client'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 const DOCUMENT_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.rtf,.csv,.dwg,.dxf,.step,.stp,.iges,.igs,.stl,.obj,.3mf,.zip'
@@ -149,11 +151,118 @@ function MeBubble({ msg, index }: { msg: ChatMessage; index: number }) {
   )
 }
 
+const AUTONOMOUS_REPLY_STATUS_LABELS: Record<AutonomousReplyRunDto['status'], string> = {
+  sent: '已发送',
+  held: '已拦截',
+  skipped: '已跳过',
+  error: '错误',
+}
+
+function formatAutonomousReplyRunTime(value: string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime())
+    ? value
+    : date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' })
+}
+
+function RunField({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <div className="grid grid-cols-[minmax(0,170px)_minmax(0,1fr)] gap-3">
+      <dt className="text-sand-500">{label}</dt>
+      <dd className="min-w-0 break-words text-sand-800">{value}</dd>
+    </div>
+  )
+}
+
+function AutonomousReplyRunCard({ run }: { run: AutonomousReplyRunDto }) {
+  return (
+    <article className="rounded-lg border border-sand-200 bg-white p-3.5 shadow-sm">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <time className="font-mono text-caption text-sand-500" dateTime={run.createdAt}>
+          {formatAutonomousReplyRunTime(run.createdAt)}
+        </time>
+        <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-700">
+          结果：{AUTONOMOUS_REPLY_STATUS_LABELS[run.status]}（{run.status}）
+        </span>
+      </div>
+
+      <dl className="mt-3 space-y-1.5 text-caption">
+        {run.reason !== null && <RunField label="reason" value={run.reason} />}
+        {run.inboundVerdict !== null && <RunField label="守衡预审 / inboundVerdict" value={run.inboundVerdict} />}
+        {run.inboundReason !== null && <RunField label="守衡预审 / inboundReason" value={run.inboundReason} />}
+        {run.sendPreflightOk !== null && <RunField label="拾节前置 / sendPreflightOk" value={String(run.sendPreflightOk)} />}
+        {run.sendPreflightReason !== null && <RunField label="拾节前置 / sendPreflightReason" value={run.sendPreflightReason} />}
+        {run.draftVerdict !== null && <RunField label="守衡复审 / draftVerdict" value={run.draftVerdict} />}
+        {run.draftReason !== null && <RunField label="守衡复审 / draftReason" value={run.draftReason} />}
+        {run.attachmentDecision !== null && <RunField label="附件决策 / attachmentDecision" value={run.attachmentDecision} />}
+        {run.attachmentReasons !== null && (
+          <RunField label="附件决策 / attachmentReasons" value={JSON.stringify(run.attachmentReasons)} />
+        )}
+        {run.draftLanguage !== null && <RunField label="draftLanguage" value={run.draftLanguage} />}
+        {run.draftChars !== null && <RunField label="draftChars" value={String(run.draftChars)} />}
+        {run.draftMs !== null && <RunField label="draftMs" value={`${run.draftMs} ms`} />}
+        {run.totalMs !== null && <RunField label="totalMs" value={`${run.totalMs} ms`} />}
+      </dl>
+
+      {run.draftBody !== null && (
+        <details className="mt-3 rounded-md border border-sand-200 bg-sand-50 px-3 py-2">
+          <summary className="cursor-pointer text-caption font-medium text-pine-700">draftBody · 草稿正文</summary>
+          <p className="mt-2 whitespace-pre-wrap break-words border-t border-sand-200 pt-2 text-body-sm leading-6 text-sand-800">
+            {run.draftBody}
+          </p>
+        </details>
+      )}
+    </article>
+  )
+}
+
+function AutonomousReplyRunsPanel({
+  runs,
+  status,
+  errorMessage,
+}: {
+  runs: readonly AutonomousReplyRunDto[]
+  status: 'loading' | 'success' | 'error'
+  errorMessage?: string
+}) {
+  const orderedRuns = [...runs].sort((left, right) => (
+    new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime()
+  ))
+
+  return (
+    <section aria-label="自动回复记录" className="mt-6 border-t border-sand-200 pt-5">
+      <div>
+        <h4 className="text-body-sm font-semibold text-sand-900">自动回复记录</h4>
+      </div>
+
+      {status === 'loading' && (
+        <p role="status" className="mt-3 text-caption text-sand-500">正在加载自动回复记录…</p>
+      )}
+      {status === 'error' && (
+        <p role="alert" className="mt-3 text-caption text-danger">
+          自动回复记录加载失败{errorMessage ? `：${errorMessage}` : ''}
+        </p>
+      )}
+      {status === 'success' && orderedRuns.length === 0 && (
+        <p className="mt-3 text-caption text-sand-500">该会话没有自动回复记录。</p>
+      )}
+      {status === 'success' && orderedRuns.length > 0 && (
+        <div className="mt-3 space-y-3">
+          {orderedRuns.map((run) => <AutonomousReplyRunCard key={run.id} run={run} />)}
+        </div>
+      )}
+    </section>
+  )
+}
+
 /* ---------------- 会话流（中栏） ---------------- */
 
 interface MessageThreadProps {
   conv: Conversation
   messages: readonly ChatMessage[]
+  autonomousReplyRuns: readonly AutonomousReplyRunDto[]
+  autonomousReplyRunsStatus: 'loading' | 'success' | 'error'
+  autonomousReplyRunsError?: string
   showTranslated: boolean
   translationStatus: 'idle' | 'loading' | 'error'
   onToggleTranslate: () => void
@@ -185,7 +294,8 @@ interface MessageThreadProps {
 
 export function MessageThread(props: MessageThreadProps) {
   const {
-    conv, messages, showTranslated, translationStatus, onToggleTranslate,
+    conv, messages, autonomousReplyRuns, autonomousReplyRunsStatus, autonomousReplyRunsError,
+    showTranslated, translationStatus, onToggleTranslate,
     starred, onToggleStar, onAssign, onMarkUnread, onArchive, onView360,
     suggestionVisible, suggestionExpanded, onToggleSuggestionExpanded, tone, onToneChange, nonce, regenerating,
     onRegenerate, onAdopt, onEditDraft, onDismissSuggestion, onGenerateSuggestion,
@@ -308,6 +418,11 @@ export function MessageThread(props: MessageThreadProps) {
               <CustomerBubble key={m.id} msg={m} index={i} showTranslated={showTranslated} language={conv.language} />
             )
           })}
+          <AutonomousReplyRunsPanel
+            runs={autonomousReplyRuns}
+            status={autonomousReplyRunsStatus}
+            errorMessage={autonomousReplyRunsError}
+          />
         </div>
       </div>
 
