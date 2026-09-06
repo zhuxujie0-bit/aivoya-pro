@@ -25,6 +25,57 @@ function growthRunQuotaStub() {
   }
 }
 
+function growthRunPrismaStub() {
+  const runRecords: Array<Record<string, unknown>> = []
+  const stepRecords: Array<Record<string, unknown>> = []
+  const runUpdates: Array<Record<string, unknown>> = []
+  const stepUpdates: Array<Record<string, unknown>> = []
+  const prisma = {
+    growthRunRecord: {
+      create: vi.fn(async (input: { data: Record<string, unknown> }) => {
+        runRecords.push(input.data)
+        return input.data
+      }),
+      update: vi.fn(async (input: { data: Record<string, unknown> }) => {
+        runUpdates.push(input.data)
+        return input.data
+      }),
+      findMany: vi.fn(async () => runRecords),
+    },
+    growthRunStepRecord: {
+      createMany: vi.fn(async (input: { data: Array<Record<string, unknown>> }) => {
+        stepRecords.push(...input.data)
+        return { count: input.data.length }
+      }),
+      update: vi.fn(async (input: { data: Record<string, unknown> }) => {
+        stepUpdates.push(input.data)
+        return input.data
+      }),
+      findMany: vi.fn(async () => stepRecords),
+    },
+  }
+  return {
+    prisma: prisma as never,
+    runRecords,
+    stepRecords,
+    runUpdates,
+    stepUpdates,
+    calls: prisma,
+  }
+}
+
+function growthProductBody(productId = "product-a") {
+  return {
+    product: {
+      productId,
+      productName: "Industrial component",
+      confidence: 80,
+      summary: "Precision industrial component",
+      knowledge: { facts: [], advantages: [], benefits: [], roles: [], scenarios: [], limits: [], credibility: [] },
+    },
+  }
+}
+
 describe("growth-run buyer discovery", () => {
   it("initializes the tail agents as pending and executes the complete growth chain", async () => {
     let releaseFirstFetch!: () => void
@@ -486,5 +537,207 @@ describe("growth-run buyer discovery", () => {
     expect(state?.status).toBe("done")
     expect(quota.commit).toHaveBeenCalledOnce()
     expect(quota.release).not.toHaveBeenCalled()
+  })
+})
+
+describe("growth-run persistence and history", () => {
+  it("persists one run and eight steps at creation, with xiwei already done", async () => {
+    let releaseFirstFetch!: () => void
+    const firstFetchBlocked = new Promise<void>((resolve) => {
+      releaseFirstFetch = resolve
+    })
+    const fetchSpy = vi.fn(async () => {
+      await firstFetchBlocked
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
+      }), { status: 200, headers: { "Content-Type": "application/json" } })
+    })
+    const persisted = growthRunPrismaStub()
+    const context = createGrowthRunContext({
+      env: { OPENAI_API_KEY: "openai_test" },
+      fetch: fetchSpy,
+      actorResolver: actorResolverForTenant("tenant-a"),
+      quota: growthRunQuotaStub(),
+      prisma: persisted.prisma,
+    })
+
+    const response = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(growthProductBody()),
+    }), context)
+    const created = await response.json() as { runId: string }
+
+    expect(persisted.runRecords).toHaveLength(1)
+    expect(persisted.runRecords[0]).toMatchObject({
+      id: created.runId,
+      tenantId: "tenant-a",
+      actorId: "user-tenant-a",
+      productId: "product-a",
+      status: "running",
+    })
+    expect(persisted.stepRecords).toHaveLength(8)
+    expect(persisted.stepRecords.find((step) => step.agentKey === "xiwei")).toMatchObject({
+      runId: created.runId,
+      stepIndex: 0,
+      status: "done",
+    })
+    expect(persisted.stepRecords.filter((step) => step.status === "pending")).toHaveLength(7)
+
+    releaseFirstFetch()
+  })
+
+  it("records a failed step without stopping the remaining agents", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    fetchSpy.mockImplementationOnce(async () => new Response("upstream failed", { status: 500 }))
+    const persisted = growthRunPrismaStub()
+    const context = createGrowthRunContext({
+      env: { OPENAI_API_KEY: "openai_test" },
+      fetch: fetchSpy,
+      actorResolver: actorResolverForTenant("tenant-a"),
+      quota: growthRunQuotaStub(),
+      prisma: persisted.prisma,
+    })
+
+    const response = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(growthProductBody()),
+    }), context)
+    const created = await response.json() as { runId: string }
+    let state: { status: string } | undefined
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const poll = await handleGrowthRunRequest(request(`/api/v1/growth-run/jobs/${created.runId}`), context)
+      state = await poll.json() as { status: string }
+      if (state.status === "done" || state.status === "failed") break
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    const guanlanFinish = persisted.stepUpdates.findLast((update) => update.status === "failed")
+    expect(guanlanFinish).toMatchObject({ status: "failed", finishedAt: expect.any(Date) })
+    expect(guanlanFinish?.error).toEqual(expect.any(String))
+    expect(persisted.stepUpdates.filter((update) => update.status === "done")).toHaveLength(6)
+    expect(state?.status).toBe("done")
+    expect(persisted.runUpdates.findLast((update) => update.finishedAt)).toMatchObject({ status: state?.status })
+  })
+
+  it("persists the final run status and keeps it unchanged when persistence fails", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const persistenceError = new Error("database unavailable")
+    const prisma = {
+      growthRunRecord: {
+        create: vi.fn().mockRejectedValue(persistenceError),
+        update: vi.fn().mockRejectedValue(persistenceError),
+        findMany: vi.fn(),
+      },
+      growthRunStepRecord: {
+        createMany: vi.fn().mockRejectedValue(persistenceError),
+        update: vi.fn().mockRejectedValue(persistenceError),
+        findMany: vi.fn(),
+      },
+    } as never
+    const context = createGrowthRunContext({
+      env: { OPENAI_API_KEY: "openai_test" },
+      fetch: fetchSpy,
+      actorResolver: actorResolverForTenant("tenant-a"),
+      quota: growthRunQuotaStub(),
+      prisma,
+    })
+
+    const response = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(growthProductBody()),
+    }), context)
+    const created = await response.json() as { ok: boolean; runId: string }
+    expect(response.status).toBe(200)
+    expect(created.ok).toBe(true)
+    expect(context.runs.get(created.runId)?.status).toBe("running")
+
+    let state: { status: string } | undefined
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const poll = await handleGrowthRunRequest(request(`/api/v1/growth-run/jobs/${created.runId}`), context)
+      state = await poll.json() as { status: string }
+      if (state.status === "done" || state.status === "failed") break
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    expect(state?.status).toBe("done")
+    expect(context.runs.get(created.runId)?.status).toBe("done")
+    expect(context.runs.get(created.runId)?.agents.every((agent) => agent.status === "done")).toBe(true)
+  })
+
+  it("lists only the actor tenant's runs and clamps limit to fifty", async () => {
+    const tenantARuns = Array.from({ length: 60 }, (_, index) => ({
+      id: `run-${index}`,
+      productId: `product-${index}`,
+      productName: `Product ${index}`,
+      status: "done",
+      startedAt: new Date(`2026-09-06T00:${String(index % 60).padStart(2, "0")}:00.000Z`),
+      finishedAt: new Date(`2026-09-06T01:${String(index % 60).padStart(2, "0")}:00.000Z`),
+    }))
+    const actorResolver = {
+      resolve: vi.fn(async (request: Request) => {
+        const tenantId = request.headers.get("x-test-tenant") ?? "tenant-a"
+        return { tenantId, userId: `user-${tenantId}`, role: "sales" as const }
+      }),
+    }
+    const runFindMany = vi.fn(async (input: { where: { tenantId: string }; take: number }) =>
+      input.where.tenantId === "tenant-a" ? tenantARuns.slice(0, input.take) : [])
+    const stepFindMany = vi.fn(async (input: { where: { tenantId: string } }) =>
+      input.where.tenantId === "tenant-a"
+        ? [{
+            runId: "run-0",
+            agentKey: "xiwei",
+            status: "done",
+            summary: "已完成产品分析。",
+            startedAt: null,
+            finishedAt: new Date("2026-09-06T01:00:00.000Z"),
+            error: "provider secret should not be returned",
+          }]
+        : [])
+    const prisma = {
+      growthRunRecord: {
+        findMany: runFindMany,
+      },
+      growthRunStepRecord: {
+        findMany: stepFindMany,
+      },
+    } as never
+    const context = createGrowthRunContext({
+      actorResolver,
+      quota: growthRunQuotaStub(),
+      prisma,
+    })
+
+    const response = await handleGrowthRunRequest(request("/api/v1/growth-run/runs?limit=999", {
+      headers: { "x-test-tenant": "tenant-a" },
+    }), context)
+    const body = await response.json() as { runs: Array<{ steps: Array<Record<string, unknown>> }> }
+    expect(response.status).toBe(200)
+    expect(runFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tenantId: "tenant-a" },
+      take: 50,
+    }))
+    expect(body.runs).toHaveLength(50)
+    expect(body.runs[0]?.steps[0]).toEqual({
+      agentKey: "xiwei",
+      status: "done",
+      summary: "已完成产品分析。",
+      startedAt: null,
+      finishedAt: "2026-09-06T01:00:00.000Z",
+    })
+    expect(JSON.stringify(body)).not.toContain("provider secret")
+
+    const otherTenantResponse = await handleGrowthRunRequest(request("/api/v1/growth-run/runs", {
+      headers: { "x-test-tenant": "tenant-b" },
+    }), context)
+    expect(otherTenantResponse.status).toBe(200)
+    expect((await otherTenantResponse.json()).runs).toEqual([])
+    expect(runFindMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { tenantId: "tenant-b" }, take: 10 }))
+    expect(stepFindMany).toHaveBeenCalledTimes(1)
   })
 })

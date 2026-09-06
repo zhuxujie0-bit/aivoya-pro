@@ -183,7 +183,7 @@ export function UploadPanel({ openPickerRef, onCanonicalProductChanged, clientOp
       const product = await getProduct(item.productId, clientOptions)
       const knowledge = await listProductKnowledge(item.productId, clientOptions)
       const created = await startGrowthRun(
-        toGrowthRunProduct(product, knowledge.items),
+        toGrowthRunProduct(product, knowledge.items, item.productId),
         clientOptions,
         `${item.id}:growth-run`,
       )
@@ -380,6 +380,7 @@ function productName(fileName: string): string {
 function toGrowthRunProduct(
   product: { name: string; description: string | null },
   entries: readonly KnowledgeEntryView[],
+  productId?: string,
 ): GrowthRunProductInput {
   const knowledge = {
     facts: [], advantages: [], benefits: [], roles: [], scenarios: [], limits: [], credibility: [],
@@ -403,6 +404,7 @@ function toGrowthRunProduct(
     }
   }
   return {
+    ...(productId ? { productId } : {}),
     productName: product.name,
     confidence: confidenceCount > 0 ? Math.round(confidenceTotal / confidenceCount) : 0,
     summary: product.description ?? '',

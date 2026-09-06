@@ -31,6 +31,8 @@ export type ProductParseJobView = z.output<typeof productParseJobListItemSchema>
 export type GrowthRunAgentStatus = 'pending' | 'running' | 'done' | 'failed' | 'unavailable'
 
 export interface GrowthRunProductInput {
+  /** canonical 产品 id。服务端把它落进运行记录，用来回答「这次跑的是哪个产品」。 */
+  readonly productId?: string
   readonly productName: string
   readonly confidence: number
   readonly summary: string

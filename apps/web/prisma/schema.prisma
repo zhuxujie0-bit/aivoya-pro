@@ -727,6 +727,36 @@ model AutonomousReplyRun {
   @@index([tenantId, createdAt])
 }
 
+model GrowthRunRecord {
+  id          String    @id
+  tenantId    String
+  actorId     String
+  productId   String?
+  productName String?
+  status      String
+  startedAt   DateTime
+  finishedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([tenantId, startedAt(sort: Desc)])
+}
+
+model GrowthRunStepRecord {
+  id         String    @id @default(cuid())
+  runId      String
+  tenantId   String
+  agentKey   String
+  stepIndex  Int
+  status     String
+  summary    String?
+  error      String?
+  startedAt  DateTime?
+  finishedAt DateTime?
+
+  @@unique([runId, agentKey])
+  @@index([tenantId, runId])
+}
+
 model EmailSyncState {
   id               String    @id @default(cuid())
   tenantId         String    @default("default")
