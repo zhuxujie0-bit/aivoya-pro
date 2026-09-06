@@ -7,10 +7,20 @@ function request(path: string, init: RequestInit = {}) {
 }
 
 describe("growth-run buyer discovery", () => {
-  it("keeps manifest-only agents out of the runnable growth chain", async () => {
+  it("initializes the tail agents as pending and executes the complete growth chain", async () => {
+    let releaseFirstFetch!: () => void
+    const firstFetchBlocked = new Promise<void>((resolve) => {
+      releaseFirstFetch = resolve
+    })
     const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
-      choices: [{ message: { content: JSON.stringify({}) } }],
+      choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
     }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    fetchSpy.mockImplementationOnce(async () => {
+      await firstFetchBlocked
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
+      }), { status: 200, headers: { "Content-Type": "application/json" } })
+    })
     const context = createGrowthRunContext({ env: { OPENAI_API_KEY: "openai_test" }, fetch: fetchSpy })
 
     const createResponse = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
@@ -26,17 +36,32 @@ describe("growth-run buyer discovery", () => {
       }),
     }), context)
     const created = await createResponse.json() as { runId: string }
-    const poll = await handleGrowthRunRequest(request(`/api/v1/growth-run/jobs/${created.runId}`), context)
-    const state = await poll.json() as { agents: Array<{ key: string; status: string }> }
 
-    expect(state.agents.filter(({ key }) => ["zhibi", "shouheng", "feishu", "fupan"].includes(key))
-      .map(({ key, status }) => ({ key, status })))
-      .toEqual([
-        { key: "zhibi", status: "unavailable" },
-        { key: "shouheng", status: "unavailable" },
-        { key: "feishu", status: "unavailable" },
-        { key: "fupan", status: "unavailable" },
-      ])
+    const initialPoll = await handleGrowthRunRequest(request(`/api/v1/growth-run/jobs/${created.runId}`), context)
+    const initialState = await initialPoll.json() as { agents: Array<{ key: string; status: string }> }
+    expect(initialState.agents.some(({ status }) => status === "unavailable")).toBe(false)
+    expect(initialState.agents
+      .filter(({ key }) => ["zhibi", "shouheng", "feishu", "fupan"].includes(key))
+      .every(({ status }) => status === "pending"))
+      .toBe(true)
+
+    releaseFirstFetch()
+
+    let state: { status: string; agents: Array<{ key: string; status: string; output?: unknown }> } | undefined
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const poll = await handleGrowthRunRequest(request(`/api/v1/growth-run/jobs/${created.runId}`), context)
+      state = await poll.json() as { status: string; agents: Array<{ key: string; status: string; output?: unknown }> }
+      if (state.status === "done" || state.status === "failed") break
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    expect(state).toBeDefined()
+    expect(state!.agents).toHaveLength(8)
+    expect(state!.agents.some(({ status }) => status === "unavailable")).toBe(false)
+    expect(state!.agents
+      .filter(({ key }) => ["zhibi", "shouheng", "feishu", "fupan"].includes(key))
+      .every(({ status, output }) => status === "done" && output !== undefined))
+      .toBe(true)
   })
 
   it("forwards the originating session to the internal buyer search", async () => {
@@ -124,7 +149,7 @@ describe("growth-run buyer discovery", () => {
     }
 
     expect(lieying?.output).toMatchObject({
-      source: "outscraper-live",
+      source: "apollo-live",
       buyers: [expect.objectContaining({ company: "Real Industrial Buyer" })],
     })
   })

@@ -1,9 +1,9 @@
 /**
  * 8-Agent 自主增长工作流编排器（growth-run）
  *
- * 用户确认启动后，析微(xiwei) 已完成；生产调度目前继续运行观澜/猎影/知音，
- * 其余四个 Agent 保留在状态链路中但明确标记为 unavailable，直到对应 processor 上线。
- * 可运行步骤以 OpenAI 调用产出严格 JSON 结构化结果，每一步都喂入产品知识与上游输出。
+ * 用户确认启动后，析微(xiwei) 已完成；其余 Agent 依次执行，
+ * 观澜/猎影/知音可按配置交给 canonical worker 链，其余步骤由本编排器通过 OpenAI 调用完成。
+ * 每一步都产出严格 JSON 结构化结果，并喂入产品知识与上游输出。
  *
  * 路由（挂载于 /api/v1/growth-run）：
  *   POST /jobs        创建运行，body: { product: { productName, confidence, summary, knowledge{...7} } }
@@ -151,9 +151,6 @@ interface AgentDef {
   schemaHint: string
 }
 
-/** These agents have contracts/manifests but no production worker processor yet. */
-const UNAVAILABLE_AGENT_KEYS = new Set<GrowthAgentKey>(["zhibi", "shouheng", "feishu", "fupan"])
-
 const AGENT_DEFS: readonly AgentDef[] = [
   {
     key: "guanlan",
@@ -251,7 +248,7 @@ async function handleRunCreate(request: Request, context: GrowthRunContext): Pro
 
   const runId = `gr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 
-  // 析微为已完成的第 0 步；有生产 processor 的步骤初始为 pending，其余明确标记未上线。
+  // 析微为已完成的第 0 步；其余步骤初始为 pending。
   const xiweiState: AgentRunState = {
     key: "xiwei",
     name: "Product Analysis",
@@ -271,7 +268,7 @@ async function handleRunCreate(request: Request, context: GrowthRunContext): Pro
       key: def.key,
       name: def.name,
       cnName: def.cnName,
-      status: UNAVAILABLE_AGENT_KEYS.has(def.key) ? "unavailable" : "pending",
+      status: "pending",
     })),
   ]
 
@@ -334,7 +331,7 @@ async function processRun(
   // worker 模式：把 观澜/猎影/知音 委托给 canonical worker 链（入队 + 轮询）。
   // 成功后这三步的 state 已被桥接写为 done/failed；把其产出注入 priorOutputs，
   // 并在下面的 AGENT_DEFS 循环中跳过它们的 in-process LLM 调用。析微(第0步，已完成)
-  // 以及没有生产 processor 的四个 Agent 都不重复执行。
+  // 不重复执行，其余尾部 Agent 继续由本循环处理。
   const workerAgentKeys = new Set<GrowthAgentKey>()
   if (isWorkerFindCustomersEnabled(context.env) && context.fetch) {
     for (const key of ["guanlan", "lieying", "zhiyin"] as const) workerAgentKeys.add(key)
@@ -358,7 +355,7 @@ async function processRun(
   }
 
   for (const def of AGENT_DEFS) {
-    if (workerAgentKeys.has(def.key) || UNAVAILABLE_AGENT_KEYS.has(def.key)) continue
+    if (workerAgentKeys.has(def.key)) continue
     const state = run.agents.find((a) => a.key === def.key)!
     state.status = "running"
     try {

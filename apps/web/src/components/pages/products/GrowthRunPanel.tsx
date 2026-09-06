@@ -280,13 +280,14 @@ export function GrowthRunPanel({ runId, className }: { runId: string; className?
   const total = agents.length || 8
   const unavailableCount = agents.filter((a) => a.status === 'unavailable').length
   const availableCount = Math.max(total - unavailableCount, 0)
+  const unavailableSuffix = unavailableCount > 0 ? ` · 未上线 ${unavailableCount}` : ''
 
   return (
     <div className={cn('rounded-md border border-sand-200 bg-white p-4', className)}>
       <div className="mb-3 flex items-center justify-between">
         <div>
           <p className="text-body-sm font-semibold text-sand-800">增长工作流 · 8-Agent 自主链路</p>
-          <p className="text-caption text-sand-500">按用户确认启动；当前仅已接入生产调度的 Agent 执行</p>
+          <p className="text-caption text-sand-500">按用户确认启动；八个 Agent 依次执行</p>
         </div>
         <span
           className={cn(
@@ -297,16 +298,16 @@ export function GrowthRunPanel({ runId, className }: { runId: string; className?
           )}
         >
           {status === 'running'
-            ? `运行中 ${doneCount}/${availableCount} · 未上线 ${unavailableCount}`
+            ? `运行中 ${doneCount}/${availableCount}${unavailableSuffix}`
             : status === 'done'
-              ? `完成 ${doneCount}/${availableCount} · 未上线 ${unavailableCount}`
-              : `部分失败 · 未上线 ${unavailableCount}`}
+              ? `完成 ${doneCount}/${availableCount}${unavailableSuffix}`
+              : `部分失败${unavailableSuffix}`}
         </span>
       </div>
       {agents.length === 0 ? (
         <div className="flex h-24 items-center justify-center text-caption text-sand-400">
           <Loader2 size={14} className="mr-1.5 animate-spin" />
-          正在启动已接入调度的 Agent…
+          正在启动 8 个 Agent…
         </div>
       ) : (
         <ul className="flex flex-col">
