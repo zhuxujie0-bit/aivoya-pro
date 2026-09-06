@@ -1541,12 +1541,14 @@ test('连续失败：中间成功入库会归零，不会被旧失败累计误�
   assert.equal(state.visitedProfiles, 9);
 });
 
-test('连续零卡片：连续 2 页为空停止', async () => {
+test('连续不可访问结果：连续 2 页停止并报告 NO_ACCESSIBLE_PROFILES', async () => {
   let nextPageCalls = 0;
   const stub = createChromeStub({
     steps: {
       DETECT_PAGE: ok({ pageType: 'SEARCH_RESULTS', loggedIn: true }),
-      READ_RESULT_CARDS: ok({ cards: [] }),
+      READ_RESULT_CARDS: ok({ cards: [], resultState: 'NO_ACCESSIBLE_PROFILES', resultDiagnostics: {
+        anchorCount: 0, parsedCardCount: 0, mainTextLength: 2688, currentUrl: 'https://www.linkedin.com/search/results/people/?keywords=anonymous'
+      } }),
       NEXT_RESULTS_PAGE: () => ok({ hasNext: ++nextPageCalls <= 2 }),
     },
   });
@@ -1556,8 +1558,49 @@ test('连续零卡片：连续 2 页为空停止', async () => {
   const state = await waitForTaskState(scheduler, (current) => current.status === 'STOPPED');
 
   assert.equal(scheduler.EMPTY_PAGE_LIMIT, 2);
-  assert.equal(state.stopReason, 'EMPTY_PAGES');
+  assert.equal(state.stopReason, 'NO_ACCESSIBLE_PROFILES');
+  assert.equal(state.blockedReason, 'NO_ACCESSIBLE_PROFILES');
+  assert.match(state.blockedLabel, /账号不可访问/u);
   assert.equal(state.consecutiveEmptyPages, 2);
+  assert.equal(state.stopContext.diagnostics.anchorCount, 0);
+  assert.equal(state.stopContext.diagnostics.parsedCardCount, 0);
+  assert.equal(state.stopContext.diagnostics.mainTextLength, 2688);
+  assert.equal(state.stopContext.diagnostics.currentUrl, 'https://www.linkedin.com/search/results/people/?keywords=anonymous');
+  assert.equal(nextPageCalls, 1, '第一次不可访问页继续翻页，第二次达到 EMPTY_PAGE_LIMIT 后停止');
+});
+
+test('结果卡三态异常：PARSE_FAILED 与 NOT_READY 各自停止并保留完整诊断上下文', async () => {
+  const diagnostic = {
+    anchorCount: 1,
+    parsedCardCount: 0,
+    mainTextLength: 2048,
+    currentUrl: 'https://www.linkedin.com/search/results/people/?keywords=diagnostic',
+  };
+  for (const reason of ['PARSE_FAILED', 'NOT_READY']) {
+    const stub = createChromeStub({
+      steps: {
+        DETECT_PAGE: ok({ pageType: 'SEARCH_RESULTS', loggedIn: true }),
+        READ_RESULT_CARDS: { ok: false, status: 'BLOCKED', blockedReason: reason, data: { resultDiagnostics: diagnostic } },
+      },
+    });
+    const scheduler = await loadScheduler(stub);
+
+    await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 5 } }, { tab: { id: 7 } });
+    const state = await waitForTaskState(scheduler, (current) => current.status === 'BLOCKED');
+
+    assert.equal(state.stopReason, reason);
+    assert.equal(state.blockedReason, reason);
+    assert.equal(state.stopContext.diagnostics.anchorCount, diagnostic.anchorCount);
+    assert.equal(state.stopContext.diagnostics.parsedCardCount, diagnostic.parsedCardCount);
+    assert.equal(state.stopContext.diagnostics.mainTextLength, diagnostic.mainTextLength);
+    assert.equal(state.stopContext.diagnostics.currentUrl, diagnostic.currentUrl);
+    assert.equal(stub.sent.filter((item) => item.step === 'NEXT_RESULTS_PAGE').length, 0);
+    assert.ok(scheduler.STOP_REASONS.includes(reason));
+    assert.notEqual(reason, 'BLOCKED');
+  }
+  const scheduler = await loadScheduler(createChromeStub());
+  assert.ok(scheduler.STOP_REASONS.includes('NO_ACCESSIBLE_PROFILES'));
+  assert.equal(new Set(scheduler.STOP_REASONS).size, 10, '三个结果页原因必须与既有七种停止原因并列且互不重名');
 });
 
 test('连续零卡片：单页为空后下一页有卡片则继续', async () => {

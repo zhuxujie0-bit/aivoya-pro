@@ -1954,6 +1954,147 @@ test('READ_RESULT_CARDS 滚动预加载：卡片数连续两次不再增长就�
   assert.equal(scrolledToTop, true, '读完要滚回顶部，后面点第一个候选需要它在可见区域内');
 });
 
+test('READ_RESULT_CARDS 就绪门：骨架屏后内容延迟出现时继续等待并读到卡片', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>People | LinkedIn</title>${NAV}<main id="results-main">Loading results…</main>`, {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=delayed'
+  });
+  const main = dom.window.document.querySelector('main');
+  let samples = 0;
+  const { env, state } = fakeEnv(dom, {
+    sleep: (ms) => {
+      state.now += ms;
+      state.sleeps.push(ms);
+      samples += 1;
+      if (samples === 2) {
+        main.innerHTML = `<p>${'Loaded result details '.repeat(18)}</p><ul><li>
+          <a href="/in/delayed-result/"><span>Delayed Result</span></a>
+          <span>Quality Engineer</span><span>Shenzhen, China</span>
+        </li></ul>`;
+      }
+      return Promise.resolve();
+    },
+    scrollStep: () => {},
+  });
+
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.resultState, 'CARDS_FOUND');
+  assert.equal(result.data.cards.length, 1);
+  assert.ok(state.sleeps.includes(600), '内容门应在采样间隔内等待，而不是直接把骨架屏当空页');
+  assert.ok(state.now < api.READY_GATE_TIMEOUT_MS, '内容出现后不应等满 15 秒');
+});
+
+test('READ_RESULT_CARDS 就绪门：只有骨架屏文本时超时为 NOT_READY，不静默返回零卡', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>People | LinkedIn</title>${NAV}<main>
+    <div>${'Loading '.repeat(2)}</div>
+  </main>`, { url: 'https://www.linkedin.com/search/results/people/?keywords=skeleton' });
+  let scrollCalls = 0;
+  const { env, state } = fakeEnv(dom, {
+    scrollStep: () => { scrollCalls += 1; },
+  });
+
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'NOT_READY');
+  assert.equal(result.data.cards, undefined);
+  assert.equal(result.data.resultDiagnostics.anchorCount, 0);
+  assert.equal(result.data.resultDiagnostics.parsedCardCount, 0);
+  assert.equal(result.data.resultDiagnostics.currentUrl, dom.window.location.href);
+  assert.ok(state.now >= api.READY_GATE_TIMEOUT_MS, '一直是骨架屏时必须走到就绪门超时');
+  assert.equal(scrollCalls, 0, '未就绪时不得先滚动再把零卡当成功');
+});
+
+test('READ_RESULT_CARDS：已就绪但有可点 /in/ 锚点却解析出零卡时返回 PARSE_FAILED', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>People | LinkedIn</title>${NAV}<main>
+    <p>${'Visible people and result details '.repeat(16)}</p>
+    <aside><a href="/in/visible-but-unparsed/">Visible Person</a></aside>
+  </main>`, { url: 'https://www.linkedin.com/search/results/people/?keywords=parse-failed' });
+  const { env } = fakeEnv(dom, { scrollStep: () => {} });
+
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'PARSE_FAILED');
+  assert.equal(result.data.resultDiagnostics.anchorCount, 1);
+  assert.equal(result.data.resultDiagnostics.parsedCardCount, 0);
+  assert.equal(result.data.resultDiagnostics.currentUrl, dom.window.location.href);
+});
+
+test('READ_RESULT_CARDS：有实质内容、多条结果但零 /in/ 锚点时返回 NO_ACCESSIBLE_PROFILES，不白等超时', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>People | LinkedIn</title>${NAV}<main>
+    <ul>${Array.from({ length: 10 }, (_, index) => `<li><strong>LinkedIn Member</strong>
+      <span>Procurement Executive ${index}</span><span>Tianjin, China</span><span>View</span>
+    </li>`).join('')}</ul>
+    <p>${'Search result details loaded and visible. '.repeat(20)}</p>
+  </main>`, { url: 'https://www.linkedin.com/search/results/people/?keywords=anonymous' });
+  const { env, state } = fakeEnv(dom, { scrollStep: () => {} });
+
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+
+  assert.equal(result.status, 'OK');
+  assert.equal(result.data.resultState, 'NO_ACCESSIBLE_PROFILES');
+  assert.deepEqual(structuredClone(result.data.cards), []);
+  assert.equal(result.data.resultDiagnostics.anchorCount, 0);
+  assert.equal(result.data.resultDiagnostics.parsedCardCount, 0);
+  assert.ok(result.data.resultDiagnostics.mainTextLength > 160);
+  assert.ok(state.now < api.READY_GATE_TIMEOUT_MS, '有实质内容但零锚点时不得误判 NOT_READY');
+});
+
+test('READ_RESULT_CARDS：滚动停止信号起点为零时不能把连续零误判为已稳定', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>People | LinkedIn</title>${NAV}<main id="inner-scroll" style="overflow-y:auto">
+    <p>${'Loaded result page '.repeat(20)}</p>
+  </main>`, { url: 'https://www.linkedin.com/search/results/people/?keywords=scroll-zero' });
+  const main = dom.window.document.querySelector('main');
+  let scrollHeight = 0;
+  Object.defineProperties(main, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, get: () => scrollHeight },
+  });
+  let scrollCalls = 0;
+  const { env } = fakeEnv(dom, {
+    scrollStep: () => { scrollCalls += 1; },
+  });
+
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+
+  assert.equal(result.data.resultState, 'NO_ACCESSIBLE_PROFILES');
+  assert.ok(scrollCalls > 2, `滚动信号从 0 开始时不应两轮退出，实际 ${scrollCalls} 轮`);
+});
+
+test('READ_RESULT_CARDS：滚动停止信号独立于已解析卡片，容器继续增长时不能提前停', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>People | LinkedIn</title>${NAV}<main id="inner-scroll" style="overflow-y:auto">
+    <p>${'Loaded result page '.repeat(20)}</p><ul><li>
+      <a href="/in/stable-card/"><span>Stable Card</span></a><span>Engineer</span><span>Shenzhen, China</span>
+    </li></ul>
+  </main>`, { url: 'https://www.linkedin.com/search/results/people/?keywords=independent-signal' });
+  const main = dom.window.document.querySelector('main');
+  let scrollHeight = 900;
+  Object.defineProperties(main, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, get: () => scrollHeight },
+  });
+  let scrollCalls = 0;
+  const { env } = fakeEnv(dom, {
+    scrollStep: () => {
+      scrollCalls += 1;
+      scrollHeight = Math.min(900 + (scrollCalls * 100), 1200);
+    },
+  });
+
+  const result = await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+
+  assert.equal(result.data.cards.length, 1);
+  assert.equal(scrollCalls, 5, '容器高度增长三次后再稳定两次，不能因卡片数不变而两轮退出');
+});
+
 test('READ_RESULT_CARDS 滚动预加载：一直增长也要在 MAX_SEARCH_SCROLL_STEPS 处硬停', async () => {
   const api = await loadCollectorApi();
   const html = `<!doctype html><title>People | LinkedIn</title>${NAV}<main><ul id="results">

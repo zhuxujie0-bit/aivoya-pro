@@ -125,6 +125,7 @@ const EMPTY_PAGE_LIMIT = 2;
 const STOP_REASONS = Object.freeze([
   'TARGET_REACHED', 'NO_MORE_PAGES', 'DAILY_QUOTA', 'VISIT_BUDGET_EXHAUSTED',
   'CONSECUTIVE_FAILURES', 'EMPTY_PAGES', 'BLOCKED',
+  'PARSE_FAILED', 'NO_ACCESSIBLE_PROFILES', 'NOT_READY',
 ]);
 
 const MAX_LOG = 30;
@@ -165,6 +166,9 @@ const BLOCKED_LABELS = {
   RATE_LIMITED: 'LinkedIn 提示访问过于频繁，请稍后再试',
   RATE_LIMIT_SUSPECTED: THROTTLE_NOTICE,
   DAILY_QUOTA_EXHAUSTED: QUOTA_NOTICE,
+  PARSE_FAILED: '结果页有可访问的人，但没有成功解析，疑似 LinkedIn 页面结构变化',
+  NO_ACCESSIBLE_PROFILES: '这些结果对当前账号不可访问，建议换搜索范围或扩展人脉',
+  NOT_READY: '结果页没有加载出实质内容，请确认页面已完成加载后重试',
 };
 
 const TASK_MESSAGES = new Set([
@@ -195,6 +199,7 @@ function emptyTask() {
     consecutiveEmptyPages: 0,
     stopReason: null,
     stopContext: null,
+    lastResultDiagnostics: null,
     lastFailureReason: null,
     budgetDegraded: false,
     budgetDegradedReason: null,
@@ -227,7 +232,7 @@ function budgetSnapshot(task) {
   };
 }
 
-function stopContext(task, reason) {
+function stopContext(task, reason, diagnostics = null) {
   const budget = budgetSnapshot(task);
   return {
     stopReason: reason,
@@ -238,6 +243,7 @@ function stopContext(task, reason) {
     lastFailureReason: task?.lastFailureReason ?? null,
     consecutiveFailures: Number(task?.consecutiveFailures) || 0,
     consecutiveEmptyPages: Number(task?.consecutiveEmptyPages) || 0,
+    diagnostics: diagnostics ?? task?.lastResultDiagnostics ?? null,
     budgetDegraded: task?.budgetDegraded === true,
     budgetDegradedReason: task?.budgetDegradedReason ?? null,
   };
@@ -975,14 +981,16 @@ async function commit(mutate) {
  * SOFT_THROTTLE_STREAK 次时，判定为疑似限流并暂停，不自动恢复——
  * 是否继续由用户判断。
  */
-async function blockTask(step, reason) {
+async function blockTask(step, reason, diagnostics = null) {
   const fresh = await readTask();
   const soft = SOFT_THROTTLE_REASONS.has(reason);
   const streak = soft ? (fresh.softStreak ?? 0) + 1 : 0;
   const throttled = soft && streak >= SOFT_THROTTLE_STREAK;
   const finalReason = throttled ? 'RATE_LIMIT_SUSPECTED' : (reason ?? 'UNKNOWN');
   const label = BLOCKED_LABELS[finalReason] ?? '需要你人工处理后再继续';
-  const stopReason = finalReason === 'DAILY_QUOTA_EXHAUSTED' ? 'DAILY_QUOTA' : 'BLOCKED';
+  const stopReason = finalReason === 'DAILY_QUOTA_EXHAUSTED'
+    ? 'DAILY_QUOTA'
+    : (STOP_REASONS.includes(finalReason) ? finalReason : 'BLOCKED');
   const next = {
     ...fresh,
     status: throttled ? 'PAUSED' : 'BLOCKED',
@@ -994,7 +1002,7 @@ async function blockTask(step, reason) {
     counts: { ...fresh.counts, blocked: (fresh.counts?.blocked ?? 0) + 1 },
     stopReason,
   };
-  next.stopContext = stopContext(next, stopReason);
+  next.stopContext = stopContext(next, stopReason, diagnostics);
   await writeTask(withLog(next, step, throttled ? 'THROTTLE_SUSPECTED' : 'BLOCKED', label));
 }
 
@@ -1086,19 +1094,27 @@ async function runPhase(task) {
   if (task.phase === 'CARDS') {
     await markStep('READ_RESULT_CARDS', null);
     const result = await execStep(tabId, 'READ_RESULT_CARDS');
-    if (result.status === 'BLOCKED') { await blockTask('READ_RESULT_CARDS', result.blockedReason); return true; }
+    const resultDiagnostics = result.data?.resultDiagnostics ?? result.data?.collectionDiagnostics ?? null;
+    if (result.status === 'BLOCKED') { await blockTask('READ_RESULT_CARDS', result.blockedReason, resultDiagnostics); return true; }
     const cards = Array.isArray(result.data?.cards) ? result.data.cards : [];
+    const resultState = result.data?.resultState ?? (cards.length > 0 ? 'CARDS_FOUND' : 'NO_ACCESSIBLE_PROFILES');
+    if (resultState === 'PARSE_FAILED' || resultState === 'NOT_READY') {
+      await blockTask('READ_RESULT_CARDS', resultState, resultDiagnostics);
+      return true;
+    }
     const urls = cards.map((card) => canonicalProfile(card?.profileUrl) ?? text(card?.profileUrl)).filter(Boolean);
     const cardsState = await commit((fresh) => {
       const seen = new Set([...(fresh.seen ?? []), ...(fresh.queue ?? [])]);
       const added = urls.filter((url) => !seen.has(url));
       const nextQueue = [...(fresh.queue ?? []), ...added];
-      const consecutiveEmptyPages = added.length === 0 ? (fresh.consecutiveEmptyPages ?? 0) + 1 : 0;
+      const noAccessibleProfiles = resultState === 'NO_ACCESSIBLE_PROFILES';
+      const consecutiveEmptyPages = noAccessibleProfiles ? (fresh.consecutiveEmptyPages ?? 0) + 1 : 0;
       const next = {
         ...fresh,
         phase: nextQueue.length > 0 ? 'ITEM' : 'NEXT_PAGE',
         queue: nextQueue,
         consecutiveEmptyPages,
+        lastResultDiagnostics: resultDiagnostics,
         softStreak: 0,
       };
       if (consecutiveEmptyPages >= EMPTY_PAGE_LIMIT) {
@@ -1106,9 +1122,13 @@ async function runPhase(task) {
         next.status = 'STOPPED';
         next.currentStep = null;
         next.currentStepLabel = null;
-        next.stopReason = 'EMPTY_PAGES';
-        next.stopContext = stopContext(next, 'EMPTY_PAGES');
-        return withLog(next, 'READ_RESULT_CARDS', 'STOPPED', `连续 ${consecutiveEmptyPages} 页没有可用卡片`);
+        const reason = noAccessibleProfiles ? 'NO_ACCESSIBLE_PROFILES' : 'EMPTY_PAGES';
+        next.stopReason = reason;
+        if (noAccessibleProfiles) next.blockedReason = reason;
+        next.stopContext = stopContext(next, reason, resultDiagnostics);
+        return withLog(next, 'READ_RESULT_CARDS', 'STOPPED', noAccessibleProfiles
+          ? `连续 ${consecutiveEmptyPages} 页结果对当前账号不可访问`
+          : `连续 ${consecutiveEmptyPages} 页没有可用卡片`);
       }
       return withLog(next, 'READ_RESULT_CARDS', result.status, `读到 ${cards.length} 张卡片，新增 ${added.length} 位候选`);
     });
@@ -1220,7 +1240,7 @@ async function runPhase(task) {
   return true;
 }
 
-async function stopWithReason(reason, note) {
+async function stopWithReason(reason, note, diagnostics = null) {
   const fresh = await readTask();
   const next = {
     ...fresh,
@@ -1230,8 +1250,9 @@ async function stopWithReason(reason, note) {
     currentStepLabel: null,
     currentProfileUrl: fresh.currentProfileUrl ?? null,
     stopReason: reason,
+    blockedReason: reason === 'NO_ACCESSIBLE_PROFILES' ? reason : (fresh.blockedReason ?? null),
   };
-  next.stopContext = stopContext(next, reason);
+  next.stopContext = stopContext(next, reason, diagnostics);
   await writeTask(withLog(next, null, 'STOPPED', note));
 }
 

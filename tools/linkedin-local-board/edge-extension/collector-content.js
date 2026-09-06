@@ -3,7 +3,7 @@
  * blockedReason 联合类型：null | SECURITY_CHECK | LOGIN_REQUIRED | RATE_LIMITED |
  * PAGE_TYPE_MISMATCH | ANCHOR_NOT_FOUND | ANCHOR_NOT_UNIQUE | NAVIGATION_TIMEOUT |
  * UNEXPECTED_NAVIGATION | CONTENT_NOT_READY | SCROLL_CONTAINER_DETACHED |
- * SCROLL_INEFFECTIVE
+ * SCROLL_INEFFECTIVE | PARSE_FAILED | NO_ACCESSIBLE_PROFILES | NOT_READY
  */
 (function installCollector(root) {
   if (root.__aivoyaCollectorInstalled) return;
@@ -21,6 +21,8 @@
   const PAGE_LANDING_WAIT_MAX_MS = 3500;
   const READY_GATE_TIMEOUT_MS = 15000;
   const READY_GATE_SAMPLE_INTERVAL_MS = 600;
+  /** 结果页就绪的保守阈值；骨架屏未有真机测量，取明显低于已取证页 2688 字符的 20。 */
+  const RESULTS_READY_TEXT_THRESHOLD = 20;
   const NAVIGATION_TIMEOUT_MS = 15000;
   const OVERLAY_TIMEOUT_MS = 8000;
   const POLL_INTERVAL_MS = 120;
@@ -2128,14 +2130,76 @@
       return result();
     }
 
+    function mainTextLength() {
+      const main = document.querySelector('main') ?? document.body;
+      const value = typeof main?.innerText === 'string' ? main.innerText : main?.textContent;
+      return typeof value === 'string' ? value.trim().length : 0;
+    }
+
+    function resultScrollSignal() {
+      const main = document.querySelector('main');
+      const view = document.defaultView;
+      const mainOverflow = view?.getComputedStyle?.(main)?.overflowY ?? main?.style?.overflowY ?? '';
+      const found = findScrollContainer(document);
+      const rootScroller = document.scrollingElement ?? document.documentElement;
+      const candidate = /^(?:auto|scroll)$/iu.test(mainOverflow) && main
+        ? main
+        : found;
+      // 只读取实际的 LinkedIn 内层滚动容器；document.scrollingElement 在真机上恒定，
+      // 落回它会重新制造一个不会增长的停止信号，因此这里改用内容长度兜底。
+      const isInnerContainer = candidate
+        && candidate !== rootScroller
+        && candidate !== document.documentElement
+        && candidate !== document.body;
+      if (isInnerContainer) {
+        const height = Number(candidate.scrollHeight);
+        if (Number.isFinite(height)) return Math.max(0, height);
+      }
+      return mainTextLength();
+    }
+
     /**
-     * 搜索结果页同样懒加载：首屏外的候选卡片没滚到就不会渲染，READ_RESULT_CARDS
-     * 执行前先滚到底把当前页卡片全部触发出来。信号用「读出的候选卡数量」而不是
-     * li 计数——推荐卡/侧栏会被 readResultCards 自己的排除逻辑滤掉，用它的输出
-     * 当信号才不会被无关元素的增长误导，继续白滚。
+     * 结果页的内容门与资料页 waitForProfileReady() 对齐：只观察页面内容，
+     * 不等待 /in/ 锚点。锚点为零可能是正常的 LinkedIn Member 匿名结果。
+     */
+    async function waitForResultReady() {
+      const started = now();
+      const textSamples = [];
+      let previousLength = null;
+      let stableSamples = 0;
+      let currentLength = mainTextLength();
+
+      for (;;) {
+        textSamples.push(currentLength);
+        if (previousLength !== null) {
+          if (currentLength === previousLength && currentLength > RESULTS_READY_TEXT_THRESHOLD) stableSamples += 1;
+          else stableSamples = 0;
+        }
+        const satisfied = currentLength > RESULTS_READY_TEXT_THRESHOLD && stableSamples >= 2;
+        const waitedMs = Math.max(0, Number(now()) - Number(started));
+        if (satisfied || waitedMs >= READY_GATE_TIMEOUT_MS) {
+          return {
+            waitedMs,
+            satisfied,
+            mainTextLength: currentLength,
+            stableSamples,
+            textSamples,
+          };
+        }
+        previousLength = currentLength;
+        await nextTick(READY_GATE_SAMPLE_INTERVAL_MS);
+        throwIfStepTimedOut();
+        currentLength = mainTextLength();
+      }
+    }
+
+    /**
+     * 搜索结果页同样懒加载：首屏外的内容没滚到就不会渲染，READ_RESULT_CARDS
+     * 执行前先滚到底把当前页内容全部触发出来。停止信号只读内层滚动容器的高度，
+     * 找不到内层容器时读 main 文本长度；两者都与 readResultCards 的解析结果无关。
      */
     async function scrollToLoadResultCards() {
-      const signal = () => readResultCards(document).length;
+      const signal = resultScrollSignal;
       let previous = signal();
       let stable = 0;
       for (let step = 0; step < MAX_SEARCH_SCROLL_STEPS; step += 1) {
@@ -2145,7 +2209,8 @@
         await scrollPace();
         throwIfStepTimedOut();
         const current = signal();
-        if (current <= previous) {
+        // 起点为 0 只表示尚未观察到可比较的内容，不能把「一直是 0」当成稳定。
+        if (previous > 0 && current <= previous) {
           stable += 1;
           if (stable >= SCROLL_STABLE_LIMIT) break;
         } else {
@@ -2329,11 +2394,57 @@
     async function readCards() {
       const stop = guard('READ_RESULT_CARDS', ['SEARCH_RESULTS']);
       if (stop) return stop;
+      const readyGate = await waitForResultReady();
+      const notReadyDiagnostics = {
+        anchorCount: (document.querySelector('main') ?? document.body)?.querySelectorAll('a[href*="/in/"]').length ?? 0,
+        parsedCardCount: 0,
+        mainTextLength: readyGate.mainTextLength,
+        currentUrl: href(),
+        readyGate,
+      };
+      if (!readyGate.satisfied) {
+        recordPartial({ resultDiagnostics: notReadyDiagnostics });
+        return blocked('READ_RESULT_CARDS', 'NOT_READY', {
+          resultState: 'NOT_READY',
+          resultDiagnostics: notReadyDiagnostics,
+          collectionDiagnostics: notReadyDiagnostics,
+        });
+      }
       await scrollToLoadResultCards();
       if (isCheckpointNow()) return blocked('READ_RESULT_CARDS', 'SECURITY_CHECK', {});
       const skipOverreach = [];
       const cards = readResultCards(document, skipOverreach);
-      return envelope('READ_RESULT_CARDS', 'OK', null, { cards, collectionDiagnostics: { skipOverreach } });
+      const main = document.querySelector('main') ?? document.body;
+      const anchorCount = main?.querySelectorAll('a[href*="/in/"]').length ?? 0;
+      const resultDiagnostics = {
+        anchorCount,
+        parsedCardCount: cards.length,
+        mainTextLength: mainTextLength(),
+        currentUrl: href(),
+        readyGate,
+      };
+      const collectionDiagnostics = { ...resultDiagnostics, skipOverreach };
+      if (cards.length > 0) {
+        return envelope('READ_RESULT_CARDS', 'OK', null, {
+          cards,
+          resultState: 'CARDS_FOUND',
+          resultDiagnostics,
+          collectionDiagnostics,
+        });
+      }
+      if (anchorCount > 0) {
+        return blocked('READ_RESULT_CARDS', 'PARSE_FAILED', {
+          resultState: 'PARSE_FAILED',
+          resultDiagnostics,
+          collectionDiagnostics,
+        });
+      }
+      return envelope('READ_RESULT_CARDS', 'OK', null, {
+        cards: [],
+        resultState: 'NO_ACCESSIBLE_PROFILES',
+        resultDiagnostics,
+        collectionDiagnostics,
+      });
     }
 
     async function openProfile(input) {
