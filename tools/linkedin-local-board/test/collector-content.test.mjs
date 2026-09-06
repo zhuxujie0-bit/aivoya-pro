@@ -1178,6 +1178,101 @@ test('READ_RESULT_CARDS 解析新版 SDUI 卡片的 headline/location/current �
   }]);
 });
 
+test('翻页后停顿发生在落地确认之后、首次滚动之前', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(SEARCH_HTML.replace(' disabled', ''), {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=quality'
+  });
+  const events = [];
+  const firstCard = dom.window.document.querySelector('#results li a');
+  dom.window.document.querySelector('#pager button').addEventListener('click', () => {
+    events.push('landing-confirmed');
+    firstCard.href = '/in/new-page-card/';
+    firstCard.textContent = 'New Page Card';
+  });
+  const { env, state } = fakeEnv(dom, {
+    random: () => 0,
+    sleep: (ms) => {
+      state.now += ms;
+      state.sleeps.push(ms);
+      if (events.includes('landing-confirmed') && !events.includes('landing-wait')) events.push('landing-wait');
+      return Promise.resolve();
+    },
+    scrollStep: () => events.push('first-scroll')
+  });
+  const collector = api.createCollector(env);
+
+  const next = await collector.exec('NEXT_RESULTS_PAGE', {});
+  assert.equal(next.status, 'OK');
+  assert.equal(state.sleeps.includes(1200), true, '落地确认后必须等待 1200ms 下限');
+  assert.ok(events.indexOf('landing-wait') > events.indexOf('landing-confirmed'));
+  assert.equal(events.includes('first-scroll'), false, 'NEXT_RESULTS_PAGE 自身确认完成前不应滚动');
+
+  await collector.exec('READ_RESULT_CARDS', {});
+  assert.ok(events.indexOf('first-scroll') > events.indexOf('landing-wait'));
+});
+
+test('默认结果页滚动使用内层容器分帧推进，而不是 document/window 一步瞬移', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(SEARCH_HTML.replace(' disabled', '').replace('<main>', '<main id="workspace" style="overflow-y:auto">'), {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=quality'
+  });
+  const documentScroll = { scrollTop: 0 };
+  Object.defineProperty(dom.window.document, 'scrollingElement', { configurable: true, value: documentScroll });
+  const workspace = dom.window.document.getElementById('workspace');
+  const innerWrites = [];
+  let innerScrollTop = 0;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 900 },
+    scrollTop: {
+      configurable: true,
+      get: () => innerScrollTop,
+      set: (value) => {
+        innerScrollTop = Math.min(Number(value), 600);
+        innerWrites.push(innerScrollTop);
+      }
+    }
+  });
+  const { env } = fakeEnv(dom, { random: () => 0 });
+
+  await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+
+  const forward = innerWrites.filter((value, index) => index === 0 || value > innerWrites[index - 1]);
+  assert.ok(forward.length >= 2, `应有多个内层容器中间值，实际 ${innerWrites}`);
+  assert.ok(forward.every((value, index) => index === 0 || value - forward[index - 1] >= 80 && value - forward[index - 1] <= 140), `每帧应推进 80–140px，实际 ${forward}`);
+  assert.ok(innerWrites.includes(0), '结果页读取结束后应在同一内层容器回顶');
+  assert.equal(documentScroll.scrollTop, 0, 'document.scrollingElement 不应被滚动');
+});
+
+test('默认回顶同样使用内层容器的多帧小步推进', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(SEARCH_HTML.replace(' disabled', '').replace('<main>', '<main id="workspace" style="overflow-y:auto">'), {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=quality'
+  });
+  const workspace = dom.window.document.getElementById('workspace');
+  const writes = [];
+  let scrollTop = 0;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 900 },
+    scrollTop: {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value) => { scrollTop = Math.max(0, Math.min(Number(value), 600)); writes.push(scrollTop); }
+    }
+  });
+  const { env } = fakeEnv(dom, { random: () => 0 });
+
+  await api.createCollector(env).exec('READ_RESULT_CARDS', {});
+
+  const peakIndex = writes.reduce((best, value, index) => value >= (writes[best] ?? -1) ? index : best, 0);
+  const returnWrites = writes.slice(peakIndex + 1);
+  assert.ok(returnWrites.length >= 2, `回顶必须有多个中间值，实际 ${writes}`);
+  assert.equal(returnWrites.at(-1), 0);
+  assert.ok(returnWrites.slice(1).every((value, index) => returnWrites[index] - value >= 80 && returnWrites[index] - value <= 140), `回顶每帧应推进 80–140px，实际 ${returnWrites}`);
+});
+
 test('新版 SDUI 整卡姓名锚点包裹正文时仍解析 headline/location，并记录 skipOverreach', async () => {
   const api = await loadCollectorApi();
   const html = await readFile(new URL('./fixtures/linkedin-sim/search-sdui-overreach.html', import.meta.url), 'utf8');
@@ -2230,6 +2325,49 @@ test('OPEN_PROFILE 点击结果卡链接、先节流再等待资料页渲染', a
   assert.equal(result.pageType, 'PROFILE');
   assert.equal(state.sleeps.length, 1);
   assert.ok(state.sleeps[0] >= 1500 && state.sleeps[0] <= 4000, `pace ${state.sleeps[0]}`);
+});
+
+test('OPEN_PROFILE 点击前的滚动同样分帧，不是一次瞬移', async () => {
+  // 这条路径比结果页滚动更敏感：它紧接着就是点进别人的资料页，
+  // 也就是产生不可撤销社交成本的那一步。分帧在这里同样必须成立。
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(SEARCH_HTML.replace('<main>', '<main id="workspace" style="overflow-y:auto">'), {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=quality'
+  });
+  const documentScroll = { scrollTop: 0 };
+  Object.defineProperty(dom.window.document, 'scrollingElement', { configurable: true, value: documentScroll });
+  const workspace = dom.window.document.getElementById('workspace');
+  const writes = [];
+  let innerScrollTop = 0;
+  Object.defineProperties(workspace, {
+    clientHeight: { configurable: true, value: 300 },
+    scrollHeight: { configurable: true, value: 900 },
+    scrollTop: {
+      configurable: true,
+      get: () => innerScrollTop,
+      set: (value) => { innerScrollTop = Math.min(Number(value), 600); writes.push(innerScrollTop); }
+    }
+  });
+  const { env, state } = fakeEnv(dom, { random: () => 0 });
+  const target = 'https://www.linkedin.com/in/alice-chen-1/';
+  for (const anchor of dom.window.document.querySelectorAll('a[href*="/in/"]')) {
+    anchor.addEventListener('click', (event) => {
+      event.preventDefault();
+      state.href = target;
+      workspace.innerHTML = '<h1>Alice Chen</h1>';
+    });
+  }
+
+  const result = await api.createCollector(env).exec('OPEN_PROFILE', { profileUrl: target });
+
+  assert.equal(result.status, 'OK');
+  const forward = writes.filter((value, index) => index === 0 || value > writes[index - 1]);
+  assert.ok(forward.length >= 2, `点击前应有多帧推进，实际 ${writes}`);
+  assert.ok(
+    forward.every((value, index) => index === 0 || (value - forward[index - 1] >= 80 && value - forward[index - 1] <= 140)),
+    `每帧应推进 80–140px，实际 ${forward}`
+  );
+  assert.equal(documentScroll.scrollTop, 0, 'document.scrollingElement 不应被滚动');
 });
 
 test('OPEN_PROFILE 在页面始终不变时返回 NAVIGATION_TIMEOUT', async () => {

@@ -13,6 +13,12 @@
   const PACE_MAX_MS = 4000;
   const SCROLL_PACE_MIN_MS = 350;
   const SCROLL_PACE_MAX_MS = 900;
+  const SCROLL_FRAME_MIN_PX = 80;
+  const SCROLL_FRAME_MAX_PX = 140;
+  const SCROLL_FRAME_MIN_MS = 16;
+  const SCROLL_FRAME_MAX_MS = 40;
+  const PAGE_LANDING_WAIT_MIN_MS = 1200;
+  const PAGE_LANDING_WAIT_MAX_MS = 3500;
   const READY_GATE_TIMEOUT_MS = 15000;
   const READY_GATE_SAMPLE_INTERVAL_MS = 600;
   const NAVIGATION_TIMEOUT_MS = 15000;
@@ -1493,21 +1499,53 @@
 
     const href = () => { try { return location.href; } catch { return ''; } };
 
-    function defaultScrollStep(_document, suppliedTarget = null) {
+    function frameRandom(min, max) {
+      const unit = Math.min(1, Math.max(0, Number(random()) || 0));
+      return Math.round(min + unit * (max - min));
+    }
+
+    function dispatchScroll(scrollTarget, view) {
+      try { scrollTarget?.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
+      try { view.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
+    }
+
+    async function scrollByFrames(scrollTarget, distance, view) {
+      let moved = 0;
+      const total = Math.max(1, Number(distance) || 1);
+      while (moved < total) {
+        const frameDistance = frameRandom(SCROLL_FRAME_MIN_PX, SCROLL_FRAME_MAX_PX);
+        try { scrollTarget.scrollTop += frameDistance; } catch { /* 部分环境不支持，忽略 */ }
+        dispatchScroll(scrollTarget, view);
+        moved += frameDistance;
+        if (moved < total) await nextTick(frameRandom(SCROLL_FRAME_MIN_MS, SCROLL_FRAME_MAX_MS));
+      }
+    }
+
+    async function scrollToTopByFrames(scrollTarget, view) {
+      let current = Math.max(0, Number(scrollTarget?.scrollTop) || 0);
+      while (current > 0) {
+        const frameDistance = Math.min(current, frameRandom(SCROLL_FRAME_MIN_PX, SCROLL_FRAME_MAX_PX));
+        try { scrollTarget.scrollTop = Math.max(0, current - frameDistance); } catch { /* 部分环境不支持，忽略 */ }
+        dispatchScroll(scrollTarget, view);
+        current = Math.max(0, Number(scrollTarget?.scrollTop) || 0);
+        if (current > 0) await nextTick(frameRandom(SCROLL_FRAME_MIN_MS, SCROLL_FRAME_MAX_MS));
+      }
+    }
+
+    async function defaultScrollStep(_document, suppliedTarget = null) {
       const view = document.defaultView ?? root;
       const scrollTarget = suppliedTarget ?? findScrollContainer(document);
       if (scrollTarget) {
         const amount = Math.max(1, Number(scrollTarget.clientHeight) * 0.8 || 1);
-        try { scrollTarget.scrollTop += amount; } catch { /* 部分环境不支持，忽略 */ }
-        try { scrollTarget.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
+        await scrollByFrames(scrollTarget, amount, view);
       }
-      try { view.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
     }
 
     /** 读完结果卡滚回顶部：后续 OPEN_PROFILE 靠「在结果卡上真实点击」，卡片要在可见区域内才点得到。 */
-    function defaultScrollToTop() {
+    async function defaultScrollToTop() {
+      const view = document.defaultView ?? root;
       const scrollTarget = findScrollContainer(document);
-      try { if (scrollTarget?.isConnected === true) scrollTarget.scrollTop = 0; } catch { /* 部分环境不支持，忽略 */ }
+      if (scrollTarget?.isConnected === true) await scrollToTopByFrames(scrollTarget, view);
     }
 
     function envelope(step, status, blockedReason, data) {
@@ -1653,13 +1691,12 @@
       }
     }
 
-    function scrollWithinContainer() {
+    async function scrollWithinContainer() {
       const view = document.defaultView ?? root;
       const scrollTarget = findScrollContainer(document);
       if (!scrollTarget || scrollTarget.isConnected !== true) return;
       const amount = Math.max(1, Number(scrollTarget.clientHeight) * 0.8 || 1);
-      try { scrollTarget.scrollTop += amount; } catch { /* 部分环境不支持，忽略 */ }
-      try { scrollTarget.dispatchEvent?.(new (view.Event ?? Event)('scroll')); } catch { /* 忽略 */ }
+      await scrollByFrames(scrollTarget, amount, view);
     }
 
     function scrollMetrics() {
@@ -1902,7 +1939,7 @@
         dwell.topAdvanced = Number(dwell.topAtDwellEnd) > Number(dwell.topAtDwellStart);
         return { snapshots, budgetExhausted, reachedBottom, scrollSteps, dwell, container: containerDiagnostics, blockedReason, blockedData };
       };
-      const performScroll = () => {
+      const performScroll = async () => {
         const container = locateLiveContainer();
         if (!container) {
           blockedReason = 'SCROLL_CONTAINER_DETACHED';
@@ -1916,7 +1953,7 @@
         const amount = Math.max(1, clientHeight * 0.8 || 1);
         const attemptedScrollTop = before + amount;
         const mainBefore = readMainScrollTop();
-        try { scrollStep(document, container); } catch { /* 回读仍会把无效滚动暴露出来 */ }
+        try { await scrollStep(document, container); } catch { /* 回读仍会把无效滚动暴露出来 */ }
         const readbackScrollTop = Number(container.scrollTop) || 0;
         const containerConnected = container.isConnected === true;
         const mainTop = readMainScrollTop();
@@ -1967,7 +2004,7 @@
       for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
         if (isCheckpointNow()) return result();
         if (overBudget()) { budgetExhausted = true; break; }
-        const scrollObservation = performScroll();
+        const scrollObservation = await performScroll();
         if (blockedReason) {
           scrollSteps.push({ step: step + 1, phase: 'SCROLL', scrollTop: 0, scrollHeight: 0, clientHeight: 0, atBottom: false, ...scrollObservation, sectionsSeen: sectionsSeen(document.querySelector('main') ?? document.body) });
           blockedData = { ...failureData(), ...(blockedData ?? {}) };
@@ -2009,7 +2046,7 @@
               dwell.exitReason = 'BUDGET';
               break;
             }
-            const dwellObservation = performScroll();
+            const dwellObservation = await performScroll();
             if (dwellObservation.issued) dwell.scrollsIssued += 1;
             if (blockedReason) {
               dwell.exitReason = 'SCROLL_BLOCKED';
@@ -2082,7 +2119,7 @@
       dwell.grewDuringDwell = Number(dwell.heightAtEnd) > Number(dwell.heightAtFirstBottom);
       dwell.topAdvanced = Number(dwell.topAtDwellEnd) > Number(dwell.topAtDwellStart);
       if (reachedBottom) {
-        scrollToTop();
+        await scrollToTop();
         await waitForProfileContentStable();
         await take();
         recordPartial({ snapshots: snapshots.slice(), dwell, container: containerDiagnostics });
@@ -2103,7 +2140,7 @@
       let stable = 0;
       for (let step = 0; step < MAX_SEARCH_SCROLL_STEPS; step += 1) {
         if (isCheckpointNow()) break;
-        scrollStep(document);
+        await scrollStep(document);
         await waitForScrollHeightStable(findScrollContainer(document));
         await scrollPace();
         throwIfStepTimedOut();
@@ -2116,7 +2153,7 @@
         }
         previous = current;
       }
-      scrollToTop();
+      await scrollToTop();
     }
 
     async function expandActivitySeeMore() {
@@ -2156,7 +2193,7 @@
         contact: emptyContact(targetProfileUrl), website: null, email: null, phone: null,
         contactEvidence: [], contactSkippedReason: null,
       };
-      scrollToTop();
+      await scrollToTop();
       const main = document.querySelector('main') ?? document.body;
       // 只在点击前找一次真正的触发器：精确文本 + 自己资料的 overlay href。
       // 浮层打开后不再用 overlay href 选择器扫描页面，避免 LinkedIn 的 href 污染。
@@ -2316,7 +2353,7 @@
       const anchor = matches.find((node) => clean(node.textContent)) ?? matches[0];
       recordPartial({ profileUrl: target });
 
-      scrollWithinContainer();
+      await scrollWithinContainer();
       await pace();
       throwIfStepTimedOut();
       await clickProfileAnchor(anchor);
@@ -2554,6 +2591,8 @@
       });
       if (!advanced) return blocked('NEXT_RESULTS_PAGE', 'NAVIGATION_TIMEOUT', { hasNext: true });
       if (detectPageType(document, href()) === 'CHECKPOINT') return blocked('NEXT_RESULTS_PAGE', 'SECURITY_CHECK', { hasNext: true });
+      const landingSpan = PAGE_LANDING_WAIT_MAX_MS - PAGE_LANDING_WAIT_MIN_MS;
+      await nextTick(Math.round(PAGE_LANDING_WAIT_MIN_MS + (random() * landingSpan)));
       return envelope('NEXT_RESULTS_PAGE', 'OK', null, { hasNext: true });
     }
 

@@ -12,7 +12,7 @@
  * TYPEAHEAD_EMPTY | TYPEAHEAD_AMBIGUOUS | SELECTION_NOT_REFLECTED |
  * ALL_FILTERS_NOT_FOUND | INDUSTRY_FILTER_NOT_FOUND |
  * COMPANY_FILTER_NOT_FOUND | FILTER_NOT_APPLIED
- * FILTER_PARAMS_NOT_APPLIED | TYPEAHEAD_RESULTS_TIMEOUT | TAB_NOT_VISIBLE
+ * FILTER_PARAMS_NOT_APPLIED | TYPEAHEAD_RESULTS_TIMEOUT | FILTER_SCOPE_NOT_FOUND | TAB_NOT_VISIBLE
  *
  * This file intentionally does not import collector-content.js.  It owns only
  * the ten search steps and answers only AIVOYA_SEARCH_STEP messages and
@@ -69,6 +69,7 @@
     'FILTER_NOT_APPLIED',
     'FILTER_PARAMS_NOT_APPLIED',
     'TYPEAHEAD_RESULTS_TIMEOUT',
+    'FILTER_SCOPE_NOT_FOUND',
     'TAB_NOT_VISIBLE'
   ]);
 
@@ -78,6 +79,7 @@
   const LOCATION_INPUT_RE = /^(?:add\s+(?:a\s+)?location|add\s+a\s+country\/?region|filter\s+by\s+location|添加地点|新增地點)/iu;
   const INDUSTRY_INPUT_RE = /^(?:add\s+an\s+industry|添加行业|新增行業)/iu;
   const COMPANY_INPUT_RE = /^(?:add\s+(?:a\s+)?company|search\s+for\s+current\s+company|添加公司|新增公司)/iu;
+  const FILTER_SCOPE_SELECTOR = '#SearchResults_AllFilters, [data-testid="all-filters-panel"], [data-testid="all-filters"], [role="dialog"], [aria-modal="true"], aside';
   const SEE_ALL_RE = /^(?:see\s+all|view\s+all|查看全部|查看全部结果|顯示全部)$/iu;
   const NO_RESULTS_RE = /no\s+results?|没有结果|沒有結果|无结果/iu;
   const SHOW_RESULTS_RE = /^(?:show(?:\s+[\d,]+)?\s+results|显示结果|顯示結果)$/iu;
@@ -297,8 +299,15 @@
 
   function locationDialogs(document) {
     return uniqueVisible([
-      ...(document?.querySelectorAll?.('[role="dialog"], [aria-modal="true"]') ?? [])
+      ...(document?.querySelectorAll?.('[role="dialog"], [aria-modal="true"], #SearchResults_AllFilters, [data-testid="all-filters-panel"], [data-testid="all-filters"], aside') ?? [])
     ]);
+  }
+
+  function resolveFilterScope(input, document) {
+    const scope = input?.closest?.(FILTER_SCOPE_SELECTOR) ?? null;
+    return scope
+      ? { status: 'RESOLVED', reason: null, scope }
+      : { status: 'UNRESOLVED', reason: 'FILTER_SCOPE_NOT_FOUND', scope: null };
   }
 
   function allFiltersDialogs(document) {
@@ -365,16 +374,22 @@
   }
 
   function typeaheadStatus(input, document) {
-    const scope = input?.closest?.('[role="dialog"], [aria-modal="true"]') ?? document?.body;
-    return [...(scope?.querySelectorAll?.('[aria-live]') ?? []), ...(document?.querySelectorAll?.('[aria-live]') ?? [])]
-      .filter(nodeVisible)
-      .map((node) => clean(node.textContent))
-      .filter(Boolean)
-      .join(' ');
+    const scopeState = resolveFilterScope(input, document);
+    const nodes = scopeState.scope?.querySelectorAll?.('[aria-live]') ?? [];
+    return {
+      text: [...nodes]
+        .filter(nodeVisible)
+        .map((node) => clean(node.textContent))
+        .filter(Boolean)
+        .join(' '),
+      scopeState
+    };
   }
 
   function typeaheadReady(input, document) {
-    return typeaheadOptions(input, document).length > 0 || NO_RESULTS_RE.test(typeaheadStatus(input, document));
+    const optionsReady = typeaheadOptions(input, document).length > 0;
+    const status = typeaheadStatus(input, document);
+    return optionsReady || (status.scopeState.status === 'RESOLVED' && NO_RESULTS_RE.test(status.text));
   }
 
   function sectionHeadingFor(node, panel) {
@@ -413,7 +428,7 @@
       .map((option) => option.querySelector('[role="button"][tabindex="-1"]') ?? option);
   }
 
-  function selectionReflected(input, document, selected) {
+  function inspectSelectionReflection(input, document, selected) {
     const wanted = normalize(selected);
     const listbox = typeaheadListbox(input, document);
     for (const node of uniqueVisible([...(listbox?.querySelectorAll?.('[role="option"], [role="checkbox"]') ?? [])])) {
@@ -421,15 +436,20 @@
       const selectedState = node.getAttribute?.('aria-selected') === 'true'
         || node.getAttribute?.('aria-checked') === 'true'
         || node.checked === true;
-      if (selectedState && name.includes(wanted)) return true;
+      if (selectedState && name.includes(wanted)) return { reflected: true, scope: resolveFilterScope(input, document) };
     }
-    const scope = input?.closest?.('[role="dialog"], [aria-modal="true"]') ?? document?.body;
+    const scope = resolveFilterScope(input, document);
+    if (!scope.scope) return { reflected: false, scope };
     const reflectedNodes = uniqueVisible([
-      ...(scope?.querySelectorAll?.('[data-testid="selected-filter"], [data-testid="filter-chip"], [role="checkbox"], [role="status"], [aria-label]') ?? [])
+      ...(scope.scope.querySelectorAll?.('[data-testid="selected-filter"], [data-testid="filter-chip"], [role="checkbox"], [role="status"], [aria-label]') ?? [])
     ]);
-    if (reflectedNodes.some((node) => normalize(node.textContent ?? accessibleName(node, document)).includes(wanted))) return true;
-    if (!clean(input?.value) && normalize(scope?.textContent).includes(wanted)) return true;
-    return false;
+    if (reflectedNodes.some((node) => normalize(node.textContent ?? accessibleName(node, document)).includes(wanted))) return { reflected: true, scope };
+    if (!clean(input?.value) && normalize(scope.scope.textContent).includes(wanted)) return { reflected: true, scope };
+    return { reflected: false, scope };
+  }
+
+  function selectionReflected(input, document, selected) {
+    return inspectSelectionReflection(input, document, selected).reflected;
   }
 
   function makeEvents(document) {
@@ -682,6 +702,8 @@
       if (input.value !== query) {
         return blocked(step, 'TYPEAHEAD_EMPTY', { suggestions });
       }
+      const scopeState = resolveFilterScope(input, document);
+      if (!ready && scopeState.status === 'UNRESOLVED') return blocked(step, 'FILTER_SCOPE_NOT_FOUND', { suggestions, scopeStatus: scopeState.status });
       if (!ready) return blocked(step, 'TYPEAHEAD_RESULTS_TIMEOUT', { suggestions, timedOut: true });
       if (!suggestions.length) return blocked(step, 'TYPEAHEAD_EMPTY', { suggestions });
       return { input, query, suggestions, missingReason };
@@ -704,13 +726,17 @@
       }
       const targets = suggestionTargets(typeahead.input, document, selected);
       if (targets.length !== 1) return blocked(step, 'SELECTION_NOT_REFLECTED', { suggestions: uniqueSuggestions });
-      if (selectionReflected(typeahead.input, document, selected)) {
+      const initialReflection = inspectSelectionReflection(typeahead.input, document, selected);
+      if (initialReflection.reflected) {
         return { selected, selectionBasis };
+      }
+      if (initialReflection.scope.status === 'UNRESOLVED') {
+        return blocked(step, 'FILTER_SCOPE_NOT_FOUND', { suggestions: uniqueSuggestions, scopeStatus: initialReflection.scope.status });
       }
       await pace();
       const clickResult = await clickGuarded(targets[0], (node) => !node.hasAttribute('href') && !navigationAnchor(node), { expectNavigation: false });
       if (clickResult?.blockedReason) return guardFailure(step, clickResult);
-      const reflected = await waitFor(() => selectionReflected(typeahead.input, document, selected), TYPEAHEAD_TIMEOUT_MS);
+      const reflected = await waitFor(() => inspectSelectionReflection(typeahead.input, document, selected).reflected, TYPEAHEAD_TIMEOUT_MS);
       if (!reflected) return blocked(step, 'SELECTION_NOT_REFLECTED', { suggestions: uniqueSuggestions });
       return { selected, selectionBasis };
     }
@@ -976,7 +1002,9 @@
     authGate,
     detectPageType,
     suggestionsFrom,
-    showResultsNavigationException
+    showResultsNavigationException,
+    resolveFilterScope,
+    selectionReflected
   });
   root.AivoyaSearch = api;
   root.AivoyaSearchOperator = api;

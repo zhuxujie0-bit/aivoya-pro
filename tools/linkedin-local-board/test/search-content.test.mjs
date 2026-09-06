@@ -1256,6 +1256,42 @@ test('typeahead option 查询使用 document 作用域，portal 到面板外仍�
   assert.equal(result.data.company, 'Nordwerk Industrie');
 });
 
+test('筛选面板是 aside 时作用域能收窄到面板，作用域外同名文本不构成已选中', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM(`
+    <nav role="navigation"><div role="search"><input aria-label="Search"></div></nav>
+    <main><aside aria-label="All filters"><h2>All filters</h2><input data-testid="typeahead-input" placeholder="Add a company" aria-owns="company-options"></aside>
+      <div id="company-options" role="listbox"><div role="option" aria-selected="false"><p>Nordwerk Industrie</p></div></div>
+      <div class="result-card">Nordwerk Industrie</div>
+    </main>`, {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=buyer'
+  });
+  const input = dom.window.document.querySelector('aside input');
+  const scope = api.resolveFilterScope(input, dom.window.document);
+
+  assert.equal(scope.status, 'RESOLVED');
+  assert.equal(scope.scope, dom.window.document.querySelector('aside'));
+  assert.equal(api.selectionReflected(input, dom.window.document, 'Nordwerk Industrie'), false);
+});
+
+test('筛选作用域全部选择器落空时返回可区分信号，不退化为 document.body', async () => {
+  const api = await loadSearchApi();
+  const dom = new JSDOM(`
+    <main><div class="unknown-panel"><input data-testid="typeahead-input" placeholder="Add a company" aria-owns="company-options"></div>
+      <div id="company-options" role="listbox"><div role="option" aria-selected="false"><p>Nordwerk Industrie</p></div></div>
+      <div class="result-card">Nordwerk Industrie</div>
+    </main>`, {
+    url: 'https://www.linkedin.com/search/results/people/?keywords=buyer'
+  });
+  const input = dom.window.document.querySelector('.unknown-panel input');
+  const scope = api.resolveFilterScope(input, dom.window.document);
+
+  assert.equal(scope.status, 'UNRESOLVED');
+  assert.equal(scope.scope, null);
+  assert.equal(scope.reason, 'FILTER_SCOPE_NOT_FOUND');
+  assert.equal(api.selectionReflected(input, dom.window.document, 'Nordwerk Industrie'), false);
+});
+
 test('aria-owns 已存在但 option 为空时持续轮询，超时返回显式 TYPEAHEAD_RESULTS_TIMEOUT', async () => {
   const api = await loadSearchApi();
   const dom = new JSDOM(`
