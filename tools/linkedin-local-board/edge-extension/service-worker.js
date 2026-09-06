@@ -116,6 +116,16 @@ const MAX_TASK_TARGET = 20;
 const DAILY_PROFILE_QUOTA = 50;
 /** 连续多少个软节流信号就立即暂停。软节流是静默的，这是唯一的早期警告。 */
 const SOFT_THROTTLE_STREAK = 2;
+/** 单次任务最多发起多少次资料页导航；按最坏情况保护不可撤销的访问成本。 */
+const PROFILE_VISIT_MULTIPLIER = 1.5;
+/** 连续多少次 ITEM 失败后停止当前任务。 */
+const CONSECUTIVE_FAILURE_LIMIT = 5;
+/** 连续多少页没有可用候选卡片后停止，避免空转翻页。 */
+const EMPTY_PAGE_LIMIT = 2;
+const STOP_REASONS = Object.freeze([
+  'TARGET_REACHED', 'NO_MORE_PAGES', 'DAILY_QUOTA', 'VISIT_BUDGET_EXHAUSTED',
+  'CONSECUTIVE_FAILURES', 'EMPTY_PAGES', 'BLOCKED',
+]);
 
 const MAX_LOG = 30;
 const MAX_RECENT = 20;
@@ -179,11 +189,57 @@ function emptyTask() {
     currentStepLabel: null,
     currentProfileUrl: null,
     counts: { target: 0, completed: 0, failed: 0, blocked: 0 },
+    profileVisitBudget: 0,
+    visitedProfiles: 0,
+    consecutiveFailures: 0,
+    consecutiveEmptyPages: 0,
+    stopReason: null,
+    stopContext: null,
+    lastFailureReason: null,
+    budgetDegraded: false,
+    budgetDegradedReason: null,
     blockedReason: null,
     notice: null,
     softStreak: 0,
     log: [],
     updatedAt: null,
+  };
+}
+
+let lastKnownTask = emptyTask();
+
+function profileVisitBudgetForTarget(target) {
+  const normalizedTarget = Number.isFinite(Number(target)) ? Math.max(0, Number(target)) : 0;
+  return Math.ceil(normalizedTarget * PROFILE_VISIT_MULTIPLIER);
+}
+
+function budgetSnapshot(task) {
+  const target = Number(task?.counts?.target);
+  const calculatedBudget = profileVisitBudgetForTarget(target);
+  const storedBudget = Number(task?.profileVisitBudget);
+  const profileVisitBudget = Number.isSafeInteger(storedBudget) && storedBudget >= 0 ? storedBudget : calculatedBudget;
+  const storedVisited = Number(task?.visitedProfiles);
+  const visitedProfiles = Number.isSafeInteger(storedVisited) && storedVisited >= 0 ? storedVisited : 0;
+  // 存储读失败时绝不按零计数继续访问；以已到预算上限的保守值收口。
+  return {
+    profileVisitBudget,
+    visitedProfiles: task?.budgetDegraded === true ? profileVisitBudget : visitedProfiles,
+  };
+}
+
+function stopContext(task, reason) {
+  const budget = budgetSnapshot(task);
+  return {
+    stopReason: reason,
+    visitedProfiles: budget.visitedProfiles,
+    profileVisitBudget: budget.profileVisitBudget,
+    failed: Number(task?.counts?.failed) || 0,
+    currentProfileUrl: task?.currentProfileUrl ?? null,
+    lastFailureReason: task?.lastFailureReason ?? null,
+    consecutiveFailures: Number(task?.consecutiveFailures) || 0,
+    consecutiveEmptyPages: Number(task?.consecutiveEmptyPages) || 0,
+    budgetDegraded: task?.budgetDegraded === true,
+    budgetDegradedReason: task?.budgetDegradedReason ?? null,
   };
 }
 
@@ -207,15 +263,36 @@ async function bumpQuota() {
 }
 
 async function readTask() {
-  const stored = await chrome.storage.local.get(TASK_KEY).catch(() => ({}));
-  const task = stored?.[TASK_KEY];
-  return task && typeof task === 'object' ? { ...emptyTask(), ...task } : emptyTask();
+  try {
+    const stored = await chrome.storage.local.get(TASK_KEY);
+    const task = stored?.[TASK_KEY];
+    const next = task && typeof task === 'object' ? { ...emptyTask(), ...task } : emptyTask();
+    lastKnownTask = next;
+    return next;
+  } catch {
+    return {
+      ...lastKnownTask,
+      budgetDegraded: true,
+      budgetDegradedReason: 'TASK_STORAGE_READ_FAILED',
+    };
+  }
 }
 
 async function writeTask(task) {
   const next = { ...task, updatedAt: new Date().toISOString() };
-  await chrome.storage.local.set({ [TASK_KEY]: next }).catch(() => undefined);
-  return next;
+  lastKnownTask = next;
+  try {
+    await chrome.storage.local.set({ [TASK_KEY]: next });
+    return next;
+  } catch {
+    const degraded = {
+      ...next,
+      budgetDegraded: true,
+      budgetDegradedReason: 'TASK_STORAGE_WRITE_FAILED',
+    };
+    lastKnownTask = degraded;
+    return degraded;
+  }
 }
 
 function withLog(task, step, status, note) {
@@ -905,7 +982,8 @@ async function blockTask(step, reason) {
   const throttled = soft && streak >= SOFT_THROTTLE_STREAK;
   const finalReason = throttled ? 'RATE_LIMIT_SUSPECTED' : (reason ?? 'UNKNOWN');
   const label = BLOCKED_LABELS[finalReason] ?? '需要你人工处理后再继续';
-  await writeTask(withLog({
+  const stopReason = finalReason === 'DAILY_QUOTA_EXHAUSTED' ? 'DAILY_QUOTA' : 'BLOCKED';
+  const next = {
     ...fresh,
     status: throttled ? 'PAUSED' : 'BLOCKED',
     softStreak: streak,
@@ -914,7 +992,10 @@ async function blockTask(step, reason) {
     currentStep: step,
     currentStepLabel: label,
     counts: { ...fresh.counts, blocked: (fresh.counts?.blocked ?? 0) + 1 },
-  }, step, throttled ? 'THROTTLE_SUSPECTED' : 'BLOCKED', label));
+    stopReason,
+  };
+  next.stopContext = stopContext(next, stopReason);
+  await writeTask(withLog(next, step, throttled ? 'THROTTLE_SUSPECTED' : 'BLOCKED', label));
 }
 
 async function runLoop() {
@@ -964,21 +1045,41 @@ async function runPhase(task) {
     if (result.status === 'BLOCKED') { await blockTask('READ_PROFILE', result.blockedReason); return true; }
     if (result.ok) {
       const saved = await saveRecord({ profileUrl: result.data?.profileUrl ?? result.currentUrl, ...result.data });
-      await commit((fresh) => withLog({
+      await commit((fresh) => {
+        const completed = (fresh.counts?.completed ?? 0) + (saved ? 1 : 0);
+        const reason = saved && completed >= (fresh.counts?.target ?? 0) ? 'TARGET_REACHED' : 'NO_MORE_PAGES';
+        const next = {
         ...fresh,
         phase: 'DONE',
         status: 'COMPLETED',
         currentStep: null,
         currentStepLabel: null,
         softStreak: 0,
-        counts: { ...fresh.counts, completed: (fresh.counts?.completed ?? 0) + (saved ? 1 : 0), failed: (fresh.counts?.failed ?? 0) + (saved ? 0 : 1) },
-      }, 'READ_PROFILE', saved ? 'OK' : 'FAILED', saved ? `已保存：${saved.fullName ?? saved.profileUrl}` : '资料页缺少可用主页地址'));
+        consecutiveFailures: saved ? 0 : (fresh.consecutiveFailures ?? 0) + 1,
+        lastFailureReason: saved ? null : '资料页缺少可用主页地址',
+        stopReason: reason,
+        counts: { ...fresh.counts, completed, failed: (fresh.counts?.failed ?? 0) + (saved ? 0 : 1) },
+        };
+        next.stopContext = stopContext(next, reason);
+        return withLog(next, 'READ_PROFILE', saved ? 'OK' : 'FAILED', saved ? `已保存：${saved.fullName ?? saved.profileUrl}` : '资料页缺少可用主页地址');
+      });
       return true;
     }
-    await commit((fresh) => withLog({
-      ...fresh, phase: 'DONE', status: 'COMPLETED', currentStep: null, currentStepLabel: null,
-      counts: { ...fresh.counts, failed: (fresh.counts?.failed ?? 0) + 1 },
-    }, 'READ_PROFILE', 'FAILED', result.note ?? '资料页读取失败'));
+    await commit((fresh) => {
+      const next = {
+        ...fresh,
+        phase: 'DONE',
+        status: 'COMPLETED',
+        currentStep: null,
+        currentStepLabel: null,
+        consecutiveFailures: (fresh.consecutiveFailures ?? 0) + 1,
+        lastFailureReason: result.note ?? '资料页读取失败',
+        counts: { ...fresh.counts, failed: (fresh.counts?.failed ?? 0) + 1 },
+        stopReason: 'NO_MORE_PAGES',
+      };
+      next.stopContext = stopContext(next, 'NO_MORE_PAGES');
+      return withLog(next, 'READ_PROFILE', 'FAILED', result.note ?? '资料页读取失败');
+    });
     return true;
   }
 
@@ -988,23 +1089,40 @@ async function runPhase(task) {
     if (result.status === 'BLOCKED') { await blockTask('READ_RESULT_CARDS', result.blockedReason); return true; }
     const cards = Array.isArray(result.data?.cards) ? result.data.cards : [];
     const urls = cards.map((card) => canonicalProfile(card?.profileUrl) ?? text(card?.profileUrl)).filter(Boolean);
-    await commit((fresh) => {
+    const cardsState = await commit((fresh) => {
       const seen = new Set([...(fresh.seen ?? []), ...(fresh.queue ?? [])]);
       const added = urls.filter((url) => !seen.has(url));
       const nextQueue = [...(fresh.queue ?? []), ...added];
-      return withLog({
+      const consecutiveEmptyPages = added.length === 0 ? (fresh.consecutiveEmptyPages ?? 0) + 1 : 0;
+      const next = {
         ...fresh,
         phase: nextQueue.length > 0 ? 'ITEM' : 'NEXT_PAGE',
         queue: nextQueue,
+        consecutiveEmptyPages,
         softStreak: 0,
-      }, 'READ_RESULT_CARDS', result.status, `读到 ${cards.length} 张卡片，新增 ${added.length} 位候选`);
+      };
+      if (consecutiveEmptyPages >= EMPTY_PAGE_LIMIT) {
+        next.phase = 'DONE';
+        next.status = 'STOPPED';
+        next.currentStep = null;
+        next.currentStepLabel = null;
+        next.stopReason = 'EMPTY_PAGES';
+        next.stopContext = stopContext(next, 'EMPTY_PAGES');
+        return withLog(next, 'READ_RESULT_CARDS', 'STOPPED', `连续 ${consecutiveEmptyPages} 页没有可用卡片`);
+      }
+      return withLog(next, 'READ_RESULT_CARDS', result.status, `读到 ${cards.length} 张卡片，新增 ${added.length} 位候选`);
     });
-    return false;
+    return cardsState.status === 'STOPPED';
   }
 
   if (task.phase === 'ITEM') {
     const counts = task.counts ?? {};
-    if ((counts.completed ?? 0) >= (counts.target ?? 0)) { await finish('已达到目标数量'); return true; }
+    if ((counts.completed ?? 0) >= (counts.target ?? 0)) { await finish('已达到目标数量', 'TARGET_REACHED'); return true; }
+    const budget = budgetSnapshot(task);
+    if (task.budgetDegraded === true || budget.visitedProfiles >= budget.profileVisitBudget) {
+      await stopWithReason('VISIT_BUDGET_EXHAUSTED', '资料页访问预算已用尽');
+      return true;
+    }
     const quota = await readQuota();
     if (quota.used >= DAILY_PROFILE_QUOTA) { await blockTask(null, 'DAILY_QUOTA_EXHAUSTED'); return true; }
     const queue = Array.isArray(task.queue) ? task.queue : [];
@@ -1015,17 +1133,36 @@ async function runPhase(task) {
     const profileUrl = queue[0];
 
     await markStep('OPEN_PROFILE', profileUrl);
+    // 计数点必须在唯一的 OPEN_PROFILE 导航调用之前；无论落点、读取或保存结果如何，访问都已发生。
+    const visitState = await commit((fresh) => {
+      const currentBudget = budgetSnapshot(fresh);
+      return {
+        ...fresh,
+        profileVisitBudget: currentBudget.profileVisitBudget,
+        visitedProfiles: currentBudget.visitedProfiles + 1,
+      };
+    });
+    if (visitState.budgetDegraded === true) {
+      await stopWithReason('VISIT_BUDGET_EXHAUSTED', '访问预算状态无法持久化，已保守停止');
+      return true;
+    }
     const landed = await navigateStep(tabId, 'OPEN_PROFILE', { profileUrl });
     const landedBlock = landingBlock(landed);
     if (landedBlock) { await blockTask('OPEN_PROFILE', landedBlock); return true; }
     if (landingPageType(landed) !== 'PROFILE') {
       // 点击确实没生效（还停在列表页），记一次失败跳下一位；不重试同一张卡。
-      await commit((fresh) => withLog({
+      const failedState = await commit((fresh) => withLog({
         ...fresh,
         queue: (fresh.queue ?? []).filter((item) => item !== profileUrl),
         seen: [...(fresh.seen ?? []), profileUrl],
+        consecutiveFailures: (fresh.consecutiveFailures ?? 0) + 1,
+        lastFailureReason: '这一位没能打开，跳到下一位',
         counts: { ...fresh.counts, failed: (fresh.counts?.failed ?? 0) + 1 },
       }, 'OPEN_PROFILE', 'FAILED', '这一位没能打开，跳到下一位'));
+      if ((failedState.consecutiveFailures ?? 0) >= CONSECUTIVE_FAILURE_LIMIT) {
+        await stopWithReason('CONSECUTIVE_FAILURES', '连续资料页访问失败已达到上限');
+        return true;
+      }
       return false;
     }
 
@@ -1033,17 +1170,24 @@ async function runPhase(task) {
     const read = await execStep(tabId, 'READ_PROFILE');
     if (read.status === 'BLOCKED') { await blockTask('READ_PROFILE', read.blockedReason); return true; }
     const saved = read.ok ? await saveRecord({ profileUrl, ...read.data }) : null;
-    await commit((fresh) => withLog({
+    const resultNote = saved ? `已保存：${saved.fullName ?? saved.profileUrl}` : (read.note ?? '资料页读取失败');
+    const savedState = await commit((fresh) => withLog({
       ...fresh,
       queue: (fresh.queue ?? []).filter((item) => item !== profileUrl),
       seen: [...(fresh.seen ?? []), profileUrl],
       softStreak: saved ? 0 : (fresh.softStreak ?? 0),
+      consecutiveFailures: saved ? 0 : (fresh.consecutiveFailures ?? 0) + 1,
+      lastFailureReason: saved ? null : resultNote,
       counts: {
         ...fresh.counts,
         completed: (fresh.counts?.completed ?? 0) + (saved ? 1 : 0),
         failed: (fresh.counts?.failed ?? 0) + (saved ? 0 : 1),
       },
-    }, 'READ_PROFILE', saved ? 'OK' : 'FAILED', saved ? `已保存：${saved.fullName ?? saved.profileUrl}` : (read.note ?? '资料页读取失败')));
+    }, 'READ_PROFILE', saved ? 'OK' : 'FAILED', resultNote));
+    if (!saved && (savedState.consecutiveFailures ?? 0) >= CONSECUTIVE_FAILURE_LIMIT) {
+      await stopWithReason('CONSECUTIVE_FAILURES', '连续资料页读取失败已达到上限');
+      return true;
+    }
 
     // history.back() 同样可能销毁 content script，因此也走导航路径确认落点。
     const remaining = (await readTask()).queue ?? [];
@@ -1054,7 +1198,7 @@ async function runPhase(task) {
     if (backBlock) { await blockTask('GO_BACK', backBlock); return true; }
     if (landingPageType(back) !== 'SEARCH_RESULTS') {
       // OPEN_PROFILE 靠点击结果卡，离开列表页就没法继续；如实收尾，不乱跳 URL。
-      await finish('未能回到候选列表，已停止');
+      await finish('未能回到候选列表，已停止', 'NO_MORE_PAGES');
       return true;
     }
     return false;
@@ -1068,24 +1212,48 @@ async function runPhase(task) {
       await commit((fresh) => withLog({ ...fresh, phase: 'CARDS', softStreak: 0 }, 'NEXT_RESULTS_PAGE', 'OK', '已翻到下一页'));
       return false;
     }
-    await finish('没有更多候选');
+    await finish('没有更多候选', 'NO_MORE_PAGES');
     return true;
   }
 
-  await finish('任务结束');
+  await finish('任务结束', 'NO_MORE_PAGES');
   return true;
 }
 
-async function finish(note) {
+async function stopWithReason(reason, note) {
   const fresh = await readTask();
-  await writeTask(withLog({
-    ...fresh, phase: 'DONE', status: 'COMPLETED', currentStep: null, currentStepLabel: null, currentProfileUrl: null,
-  }, null, 'COMPLETED', note));
+  const next = {
+    ...fresh,
+    phase: 'DONE',
+    status: 'STOPPED',
+    currentStep: null,
+    currentStepLabel: null,
+    currentProfileUrl: fresh.currentProfileUrl ?? null,
+    stopReason: reason,
+  };
+  next.stopContext = stopContext(next, reason);
+  await writeTask(withLog(next, null, 'STOPPED', note));
+}
+
+async function finish(note, reason = 'NO_MORE_PAGES') {
+  const fresh = await readTask();
+  const next = {
+    ...fresh,
+    phase: 'DONE',
+    status: 'COMPLETED',
+    currentStep: null,
+    currentStepLabel: null,
+    currentProfileUrl: null,
+    stopReason: reason,
+  };
+  next.stopContext = stopContext(next, reason);
+  await writeTask(withLog(next, null, 'COMPLETED', note));
 }
 
 async function projectState() {
   const task = await readTask();
   const records = await readRecords();
+  const budget = budgetSnapshot(task);
   return {
     status: task.status,
     currentStep: task.currentStep ?? null,
@@ -1097,6 +1265,14 @@ async function projectState() {
       failed: task.counts?.failed ?? 0,
       blocked: task.counts?.blocked ?? 0,
     },
+    profileVisitBudget: budget.profileVisitBudget,
+    visitedProfiles: budget.visitedProfiles,
+    consecutiveFailures: task.consecutiveFailures ?? 0,
+    consecutiveEmptyPages: task.consecutiveEmptyPages ?? 0,
+    stopReason: task.stopReason ?? null,
+    stopContext: task.stopContext ?? null,
+    budgetDegraded: task.budgetDegraded === true,
+    budgetDegradedReason: task.budgetDegradedReason ?? null,
     blockedReason: task.blockedReason ?? null,
     blockedLabel: task.blockedReason ? (BLOCKED_LABELS[task.blockedReason] ?? '需要你人工处理后再继续') : null,
     notice: task.notice ?? null,
@@ -1148,10 +1324,13 @@ async function handleTaskMessage(message, sender) {
     const quota = await readQuota();
     if (quota.used >= DAILY_PROFILE_QUOTA) {
       const previous = await readTask();
-      await writeTask(withLog({
+      const next = {
         ...previous, status: 'BLOCKED', blockedReason: 'DAILY_QUOTA_EXHAUSTED', notice: QUOTA_NOTICE,
         currentStep: null, currentStepLabel: QUOTA_NOTICE,
-      }, null, 'BLOCKED', QUOTA_NOTICE));
+        stopReason: 'DAILY_QUOTA',
+      };
+      next.stopContext = stopContext(next, 'DAILY_QUOTA');
+      await writeTask(withLog(next, null, 'BLOCKED', QUOTA_NOTICE));
       return projectState();
     }
 
@@ -1177,6 +1356,15 @@ async function handleTaskMessage(message, sender) {
       tabId,
       notice,
       counts: { target, completed: 0, failed: 0, blocked: 0 },
+      profileVisitBudget: profileVisitBudgetForTarget(target),
+      visitedProfiles: 0,
+      consecutiveFailures: 0,
+      consecutiveEmptyPages: 0,
+      stopReason: null,
+      stopContext: null,
+      lastFailureReason: null,
+      budgetDegraded: false,
+      budgetDegradedReason: null,
     }, null, tabId === null ? 'STOPPED' : 'RUNNING', startNote),
     null, notice ? 'TRUNCATED' : null, notice));
     if (tabId !== null) {
@@ -1433,6 +1621,7 @@ globalThis.AivoyaScheduler = {
   getServiceWorkerGeneration,
   recoverPendingStepTimeout, expireStepTimeout, readStepTimeoutState,
   MAX_TASK_TARGET, DAILY_PROFILE_QUOTA, SOFT_THROTTLE_STREAK,
+  PROFILE_VISIT_MULTIPLIER, CONSECUTIVE_FAILURE_LIMIT, EMPTY_PAGE_LIMIT, STOP_REASONS,
   resolveLinkedInTabId, sanitizeKeyword, buildSearchUrl, navigateToSearchThenRun,
   SEARCH_STEPS, runSearchSteps,
   openOrFocusPopupWindow, handleActionClick, readPopupWindowSize, rememberPopupWindowSize,

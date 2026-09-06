@@ -1402,3 +1402,222 @@ test('弹出/收回可以来回多次，状态不会卡死在中间态', async (
   assert.equal(stub.windowsMap.size, 0);
   assert.equal(stub.local.get(scheduler.PANEL_VISIBLE_KEY), true);
 });
+
+async function waitForTaskState(scheduler, predicate, timeoutMs = 1_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const state = await scheduler.projectState();
+    if (predicate(state)) return state;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return scheduler.projectState();
+}
+
+function failingListSteps(cards, { failure = 'read', successAt = -1 } = {}) {
+  const steps = listPageSteps(cards);
+  if (failure === 'open') {
+    const openProfile = steps.steps.OPEN_PROFILE;
+    steps.steps.OPEN_PROFILE = (call, input) => (call === successAt ? openProfile(call, input) : ok({}));
+  }
+  if (failure === 'read') {
+    steps.steps.READ_PROFILE = (call, input) => call === successAt
+      ? ok({ profileUrl: input?.profileUrl ?? cards[call]?.profileUrl, fullName: '成功资料' })
+      : { ok: false, status: 'NO_MORE', blockedReason: null, data: {}, note: '读取失败' };
+  }
+  if (failure === 'save') {
+    steps.steps.READ_PROFILE = () => ok({ profileUrl: 'not-a-profile-url', fullName: '保存被拒绝' });
+  }
+  return steps;
+}
+
+test('访问预算：达到 ceil(target×1.5) 后停止，且未达到时不会误报访问预算', async () => {
+  const cards = Array.from({ length: 4 }, (_, index) => ({ profileUrl: `https://www.linkedin.com/in/visit-${index}/` }));
+  const stub = createChromeStub(failingListSteps(cards));
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 2 } }, { tab: { id: 7 } });
+  const exhausted = await waitForTaskState(scheduler, (state) => state.status === 'STOPPED');
+
+  assert.equal(scheduler.PROFILE_VISIT_MULTIPLIER, 1.5);
+  assert.equal(exhausted.visitedProfiles, 3);
+  assert.equal(exhausted.stopReason, 'VISIT_BUDGET_EXHAUSTED');
+  assert.equal(stub.sent.filter((item) => item.step === 'OPEN_PROFILE').length, 3);
+
+  const notYetStub = createChromeStub(failingListSteps([
+      { profileUrl: 'https://www.linkedin.com/in/visit-a/' },
+      { profileUrl: 'https://www.linkedin.com/in/visit-b/' },
+    ]));
+  const notYetScheduler = await loadScheduler(notYetStub);
+  await notYetScheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 5 } }, { tab: { id: 7 } });
+  const notYet = await waitForTaskState(notYetScheduler, (state) => state.status === 'COMPLETED');
+
+  assert.equal(notYet.visitedProfiles, 2);
+  assert.notEqual(notYet.stopReason, 'VISIT_BUDGET_EXHAUSTED');
+  assert.equal(notYet.stopReason, 'NO_MORE_PAGES');
+});
+
+test('访问计数口径：打开成功但读取失败也计入 visitedProfiles', async () => {
+  const cards = [{ profileUrl: 'https://www.linkedin.com/in/read-fail/' }, { profileUrl: 'https://www.linkedin.com/in/read-fail-2/' }];
+  const stub = createChromeStub(failingListSteps(cards, { failure: 'read' }));
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 5 } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED');
+
+  assert.equal(state.visitedProfiles, 2);
+  assert.equal(state.counts.failed, 2);
+});
+
+test('访问计数口径：打开后落点不是资料页也计入 visitedProfiles', async () => {
+  const cards = [{ profileUrl: 'https://www.linkedin.com/in/not-profile/' }];
+  const stub = createChromeStub(failingListSteps(cards, { failure: 'open' }));
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 5 } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED');
+
+  assert.equal(state.visitedProfiles, 1);
+  assert.equal(state.counts.failed, 1);
+});
+
+test('访问计数口径：保存被拒绝也计入 visitedProfiles', async () => {
+  const cards = [{ profileUrl: 'https://www.linkedin.com/in/save-rejected/' }];
+  const stub = createChromeStub(failingListSteps(cards, { failure: 'save' }));
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 5 } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED');
+
+  assert.equal(state.visitedProfiles, 1);
+  assert.equal(state.counts.failed, 1);
+});
+
+test('连续失败：第 5 次 ITEM 失败停止', async () => {
+  const cards = Array.from({ length: 6 }, (_, index) => ({ profileUrl: `https://www.linkedin.com/in/failure-${index}/` }));
+  const stub = createChromeStub(failingListSteps(cards));
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 10 } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'STOPPED');
+
+  assert.equal(scheduler.CONSECUTIVE_FAILURE_LIMIT, 5);
+  assert.equal(state.stopReason, 'CONSECUTIVE_FAILURES');
+  assert.equal(state.consecutiveFailures, 5);
+  assert.equal(state.visitedProfiles, 5);
+});
+
+test('连续失败：落点不是资料页这条路径也会累计并停止', async () => {
+  // 与上一条的区别在失败路径：这里是 OPEN_PROFILE 落点不对（真机上被拦截、跳登录墙、
+  // 跳 checkpoint 都是这个形态），不是 READ_PROFILE 读取失败。两条路径各有一处阈值判定，
+  // 只测读取那条时，落点这条的停止判定删掉也不会转红。
+  const cards = Array.from({ length: 6 }, (_, index) => ({ profileUrl: `https://www.linkedin.com/in/unlanded-${index}/` }));
+  const stub = createChromeStub(failingListSteps(cards, { failure: 'open' }));
+  const scheduler = await loadScheduler(stub);
+
+  // targetCount 10 → 访问预算 15，远未触顶；卡片非空，空页计数不前进。
+  // 五次连续失败是此处唯一可能生效的停止条件。
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 10 } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'STOPPED');
+
+  assert.equal(state.stopReason, 'CONSECUTIVE_FAILURES');
+  assert.equal(state.consecutiveFailures, 5);
+  assert.equal(state.visitedProfiles, 5);
+  assert.equal(state.counts.failed, 5);
+  assert.equal(state.counts.completed, 0);
+  assert.equal(state.stopContext.lastFailureReason, '这一位没能打开，跳到下一位');
+});
+
+test('连续失败：中间成功入库会归零，不会被旧失败累计误停', async () => {
+  const cards = Array.from({ length: 9 }, (_, index) => ({ profileUrl: `https://www.linkedin.com/in/reset-${index}/` }));
+  const stub = createChromeStub(failingListSteps(cards, { failure: 'read', successAt: 4 }));
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 20 } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED');
+
+  assert.equal(state.stopReason, 'NO_MORE_PAGES');
+  assert.equal(state.counts.completed, 1);
+  assert.equal(state.consecutiveFailures, 4);
+  assert.equal(state.visitedProfiles, 9);
+});
+
+test('连续零卡片：连续 2 页为空停止', async () => {
+  let nextPageCalls = 0;
+  const stub = createChromeStub({
+    steps: {
+      DETECT_PAGE: ok({ pageType: 'SEARCH_RESULTS', loggedIn: true }),
+      READ_RESULT_CARDS: ok({ cards: [] }),
+      NEXT_RESULTS_PAGE: () => ok({ hasNext: ++nextPageCalls <= 2 }),
+    },
+  });
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 5 } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'STOPPED');
+
+  assert.equal(scheduler.EMPTY_PAGE_LIMIT, 2);
+  assert.equal(state.stopReason, 'EMPTY_PAGES');
+  assert.equal(state.consecutiveEmptyPages, 2);
+});
+
+test('连续零卡片：单页为空后下一页有卡片则继续', async () => {
+  let cardReads = 0;
+  let nextPageCalls = 0;
+  let pageType = 'SEARCH_RESULTS';
+  const stub = createChromeStub({
+    steps: {
+      DETECT_PAGE: () => ok({ pageType, loggedIn: true }),
+      READ_RESULT_CARDS: () => cardReads++ === 0
+        ? ok({ cards: [] })
+        : ok({ cards: [{ profileUrl: 'https://www.linkedin.com/in/after-empty/' }] }),
+      NEXT_RESULTS_PAGE: () => ok({ hasNext: ++nextPageCalls === 1 }),
+      OPEN_PROFILE: () => { pageType = 'PROFILE'; return ok({}); },
+      READ_PROFILE: ok({ profileUrl: 'https://www.linkedin.com/in/after-empty/', fullName: '空页后成功' }),
+      GO_BACK: () => { pageType = 'SEARCH_RESULTS'; return ok({}); },
+    },
+  });
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED');
+
+  assert.equal(state.stopReason, 'TARGET_REACHED');
+  assert.equal(state.consecutiveEmptyPages, 0);
+  assert.equal(state.counts.completed, 1);
+});
+
+test('停止原因枚举：正常完成、无更多页、每日配额、阻断与三种预算异常分别透出', async () => {
+  const targetStub = createChromeStub({
+    steps: { DETECT_PAGE: ok({ pageType: 'PROFILE', loggedIn: true }), READ_PROFILE: ok({ profileUrl: 'https://www.linkedin.com/in/target/', fullName: '目标达成' }) },
+  });
+  const targetScheduler = await loadScheduler(targetStub);
+  await targetScheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, { tab: { id: 7 } });
+  assert.equal((await waitForTaskState(targetScheduler, (state) => state.status === 'COMPLETED')).stopReason, 'TARGET_REACHED');
+
+  const noMoreStub = createChromeStub(failingListSteps([{ profileUrl: 'https://www.linkedin.com/in/no-more/' }], { failure: 'read' }));
+  const noMoreScheduler = await loadScheduler(noMoreStub);
+  await noMoreScheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 5 } }, { tab: { id: 7 } });
+  assert.equal((await waitForTaskState(noMoreScheduler, (state) => state.status === 'COMPLETED')).stopReason, 'NO_MORE_PAGES');
+
+  const quotaStub = createChromeStub({ steps: { DETECT_PAGE: ok({ pageType: 'SEARCH_RESULTS', loggedIn: true }) } });
+  const quotaScheduler = await loadScheduler(quotaStub);
+  await quotaStub.chrome.storage.local.set({ aivoyaDailyQuota: { date: quotaScheduler.localDateKey(), used: quotaScheduler.DAILY_PROFILE_QUOTA } });
+  await quotaScheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, { tab: { id: 7 } });
+  assert.equal((await quotaScheduler.projectState()).stopReason, 'DAILY_QUOTA');
+
+  const blockedStub = createChromeStub({ steps: { DETECT_PAGE: { ok: false, status: 'BLOCKED', blockedReason: 'SECURITY_CHECK', data: {} } } });
+  const blockedScheduler = await loadScheduler(blockedStub);
+  await blockedScheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, { tab: { id: 7 } });
+  assert.equal((await waitForTaskState(blockedScheduler, (state) => state.status === 'BLOCKED')).stopReason, 'BLOCKED');
+});
+
+test('预算计数存储失败时保守降级、不抛异常，并保留诊断标记', async () => {
+  const stub = createChromeStub({ storageFailures: { local: { get: true, set: true } } });
+  const scheduler = await loadScheduler(stub);
+
+  await assert.doesNotReject(() => scheduler.projectState());
+  const task = await scheduler.readTask();
+  assert.equal(task.budgetDegraded, true);
+  assert.equal(task.budgetDegradedReason, 'TASK_STORAGE_READ_FAILED');
+  assert.equal(scheduler.sanitizeKeyword('仍可执行其它调度功能'), '仍可执行其它调度功能');
+});
