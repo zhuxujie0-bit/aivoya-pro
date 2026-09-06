@@ -29,6 +29,7 @@ export type ProductParseFailureReason =
 export type ProductParseJobView = z.output<typeof productParseJobListItemSchema>
 
 export type GrowthRunAgentStatus = 'pending' | 'running' | 'done' | 'failed' | 'unavailable'
+export type GrowthRunStepStatus = 'pending' | 'running' | 'done' | 'failed'
 
 export interface GrowthRunProductInput {
   /** canonical 产品 id。服务端把它落进运行记录，用来回答「这次跑的是哪个产品」。 */
@@ -63,6 +64,28 @@ export interface GrowthRunView {
   readonly error?: { readonly message?: string }
 }
 
+export interface GrowthRunStepRecord {
+  readonly agentKey: string
+  readonly status: GrowthRunStepStatus
+  readonly summary: string | null
+  readonly startedAt: string | null
+  readonly finishedAt: string | null
+}
+
+export interface GrowthRunRecord {
+  readonly id: string
+  readonly productId: string | null
+  readonly productName: string | null
+  readonly status: 'running' | 'done' | 'failed'
+  readonly startedAt: string
+  readonly finishedAt: string | null
+  readonly steps: readonly GrowthRunStepRecord[]
+}
+
+export interface GrowthRunHistoryOptions extends ProductsClientOptions {
+  readonly limit?: number
+}
+
 const productParseJobPageSchema = cursorPageSchema(productParseJobListItemSchema)
 // Evidence v2 侧的 job 视图（ProductDetail 轮询单个 job 时使用）。
 const productJobSchema = z.object({
@@ -91,6 +114,24 @@ const growthRunViewSchema = z.object({
     error: z.string().optional(),
   }).strict()),
   error: z.object({ message: z.string().optional() }).strict().optional(),
+}).strict()
+const growthRunHistorySchema = z.object({
+  ok: z.literal(true),
+  runs: z.array(z.object({
+    id: z.string().min(1),
+    productId: z.string().nullable(),
+    productName: z.string().nullable(),
+    status: z.enum(['running', 'done', 'failed']),
+    startedAt: z.string(),
+    finishedAt: z.string().nullable(),
+    steps: z.array(z.object({
+      agentKey: z.string().min(1),
+      status: z.enum(['pending', 'running', 'done', 'failed']),
+      summary: z.string().nullable(),
+      startedAt: z.string().nullable(),
+      finishedAt: z.string().nullable(),
+    }).strict()),
+  }).strict()),
 }).strict()
 export type ProductJob = z.output<typeof productJobSchema> & {
   readonly productFileId?: string
@@ -198,6 +239,23 @@ export async function getGrowthRun(runId: string, options: ProductsClientOptions
     `/growth-run/jobs/${encodeURIComponent(runId)}`,
     { method: 'GET', cache: 'no-store' },
     (value) => growthRunViewSchema.parse(value),
+    options,
+  )
+}
+
+/** Read tenant-scoped growth-run history; the first item is the most recent persisted run. */
+export async function listGrowthRuns(
+  options: GrowthRunHistoryOptions = {},
+): Promise<{ runs: readonly GrowthRunRecord[] }> {
+  const requestedLimit = Number.isFinite(options.limit) ? Math.trunc(options.limit as number) : 10
+  const limit = Math.min(50, Math.max(1, requestedLimit))
+  return request<{ runs: readonly GrowthRunRecord[] }>(
+    `/growth-run/runs?limit=${limit}`,
+    { method: 'GET', cache: 'no-store' },
+    (value) => {
+      const body = growthRunHistorySchema.parse(value)
+      return { runs: body.runs }
+    },
     options,
   )
 }

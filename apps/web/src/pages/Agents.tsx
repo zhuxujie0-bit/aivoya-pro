@@ -21,8 +21,10 @@ import {
   type ReviewItemDto,
 } from '@/lib/campaigns/client'
 import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
+import { listGrowthRuns, type GrowthRunRecord } from '@/lib/products/client'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
+const GROWTH_RUN_POLL_INTERVAL_MS = 30_000
 
 function scrollToReview() {
   document.getElementById('review')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -64,6 +66,46 @@ export default function Agents() {
   })
   // 真实 Agent 运行数据：/agent-runs/summary（状态卡/8 张运行卡）+ /agent-runs 近期列表（任务流），30s 轮询。
   const agentRuns = useAgentRunsPolling({ includeRecent: true, recentLimit: 20 })
+  const [growthRun, setGrowthRun] = useState<GrowthRunRecord | null>(null)
+  const [growthRunLoading, setGrowthRunLoading] = useState(true)
+  const [growthRunError, setGrowthRunError] = useState(false)
+
+  // 增长闭环使用 growth-run 历史接口，和 canonical agent_runs 保持独立；终态后停止轮询。
+  useEffect(() => {
+    let cancelled = false
+    let timer: number | undefined
+    let latestRun: GrowthRunRecord | null = null
+
+    const scheduleNextPoll = () => {
+      timer = window.setTimeout(() => {
+        timer = undefined
+        void loadLatestRun()
+      }, GROWTH_RUN_POLL_INTERVAL_MS)
+    }
+
+    const loadLatestRun = async () => {
+      try {
+        const result = await listGrowthRuns()
+        if (cancelled) return
+        latestRun = result.runs[0] ?? null
+        setGrowthRun(latestRun)
+        setGrowthRunLoading(false)
+        setGrowthRunError(false)
+        if (latestRun?.status === 'running') scheduleNextPoll()
+      } catch {
+        if (cancelled) return
+        setGrowthRunLoading(false)
+        setGrowthRunError(true)
+        if (latestRun?.status === 'running') scheduleNextPoll()
+      }
+    }
+
+    void loadLatestRun()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [])
   const [realItems, setRealItems] = useState<ReviewItem[]>([])
   const realItemIds = useMemo(() => new Set(realItems.map((i) => i.id)), [realItems])
   const [reviewStates, setReviewStates] = useState<Record<string, ReviewState>>(() => ({}))
@@ -165,7 +207,14 @@ export default function Agents() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.5, delay: 0.1, ease: EASE }}
         >
-          <OrchestrationCanvas onSelect={setDrawerAgent} takeover={takeover} pendingCount={pendingCount} />
+          <OrchestrationCanvas
+            onSelect={setDrawerAgent}
+            takeover={takeover}
+            pendingCount={pendingCount}
+            run={growthRun}
+            runLoading={growthRunLoading}
+            runError={growthRunError}
+          />
         </motion.div>
 
         <AgentGrid
