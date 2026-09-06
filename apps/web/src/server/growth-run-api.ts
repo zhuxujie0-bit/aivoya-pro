@@ -15,7 +15,9 @@ import {
   isWorkerFindCustomersEnabled,
   runFindCustomersViaWorker,
 } from "./growth-run-worker-bridge"
+import { QuotaError } from "@aivoya/database"
 import type { ActorResolver } from "./request-actor"
+import type { GrowthRunQuota } from "./growth-run-quota"
 
 const DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 const DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
@@ -79,6 +81,7 @@ export type RunStatus = "running" | "done" | "failed"
 interface GrowthRun {
   id: string
   tenantId: string
+  actorId: string
   status: RunStatus
   agents: AgentRunState[]
   startedAt: string
@@ -100,6 +103,7 @@ export interface GrowthRunContext {
   fetch?: typeof fetch
   now: () => string
   actorResolver: ActorResolver
+  quota: GrowthRunQuota
   runs: Map<string, GrowthRun>
 }
 
@@ -108,12 +112,14 @@ export function createGrowthRunContext(input: {
   fetch?: typeof fetch
   now?: () => string
   actorResolver: ActorResolver
+  quota: GrowthRunQuota
 }): GrowthRunContext {
   return {
     env: input.env ?? {},
     ...(input.fetch ? { fetch: input.fetch } : {}),
     now: input.now ?? (() => new Date().toISOString()),
     actorResolver: input.actorResolver,
+    quota: input.quota,
     runs: new Map<string, GrowthRun>(),
   }
 }
@@ -237,8 +243,8 @@ const AGENT_DEFS: readonly AgentDef[] = [
 /* ============================== 创建 & 轮询 ============================== */
 
 async function handleRunCreate(request: Request, context: GrowthRunContext): Promise<Response> {
-  const tenantId = await resolveTenantId(request, context)
-  if (!tenantId) {
+  const actor = await resolveActor(request, context)
+  if (!actor) {
     return json({
       ok: false,
       error: { message: "未识别到有效登录租户，无法创建增长工作流。" },
@@ -260,6 +266,11 @@ async function handleRunCreate(request: Request, context: GrowthRunContext): Pro
   }
 
   const runId = `gr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  try {
+    await context.quota.reserve({ tenantId: actor.tenantId, actorId: actor.userId, runId })
+  } catch (error) {
+    return growthRunQuotaFailureResponse(error)
+  }
 
   // 析微为已完成的第 0 步；其余步骤初始为 pending。
   const xiweiState: AgentRunState = {
@@ -287,7 +298,8 @@ async function handleRunCreate(request: Request, context: GrowthRunContext): Pro
 
   const run: GrowthRun = {
     id: runId,
-    tenantId,
+    tenantId: actor.tenantId,
+    actorId: actor.userId,
     status: "running",
     agents,
     startedAt: context.now(),
@@ -309,13 +321,13 @@ async function handleRunPoll(
   runId: string,
   context: GrowthRunContext,
 ): Promise<Response> {
-  const tenantId = await resolveTenantId(request, context)
-  if (!tenantId) {
+  const actor = await resolveActor(request, context)
+  if (!actor) {
     return json({ ok: false, error: { message: "未识别到有效登录租户。" } }, 401)
   }
 
   const run = context.runs.get(runId)
-  if (!run || run.tenantId !== tenantId) return growthRunNotFoundResponse()
+  if (!run || run.tenantId !== actor.tenantId) return growthRunNotFoundResponse()
   return json({
     ok: true,
     status: run.status,
@@ -332,16 +344,31 @@ async function handleRunPoll(
   })
 }
 
-async function resolveTenantId(
+async function resolveActor(
   request: Request,
   context: GrowthRunContext,
-): Promise<string | null> {
+): Promise<{ tenantId: string; userId: string } | null> {
   try {
     const actor = await context.actorResolver.resolve(request)
-    return actor.tenantId?.trim() || null
+    const tenantId = actor.tenantId?.trim()
+    const userId = actor.userId?.trim()
+    return tenantId && userId ? { tenantId, userId } : null
   } catch {
     return null
   }
+}
+
+function growthRunQuotaFailureResponse(error: unknown): Response {
+  const code = error instanceof QuotaError
+    ? error.code
+    : isRecord(error) && typeof error.code === "string" ? error.code : undefined
+  if (code === "QUOTA_EXCEEDED") {
+    return json({ ok: false, error: { message: "本期增长工作流额度已用尽，请联系管理员调整额度。" } }, 429)
+  }
+  if (code === "QUOTA_BUCKET_NOT_FOUND") {
+    return json({ ok: false, error: { message: "当前租户未开通增长工作流额度，请联系管理员开通。" } }, 403)
+  }
+  return json({ ok: false, error: { message: "额度服务暂不可用，请稍后重试。" } }, 503)
 }
 
 function growthRunNotFoundResponse(): Response {
@@ -356,81 +383,107 @@ async function processRun(
   context: GrowthRunContext,
   sessionCookie?: string,
 ): Promise<void> {
-  const model = stringValue(context.env.OPENAI_MODEL) ?? DEFAULT_OPENAI_MODEL
-  // 与其它模块保持一致：OPENAI_BASE_URL 是主机根（https://api.openai.com），
-  // /v1 由这里补；若用户已写到 /v1 则不重复拼接（两种写法都兼容）。
-  const rawBaseUrl = (stringValue(context.env.OPENAI_BASE_URL) ?? DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, "")
-  const baseUrl = rawBaseUrl.endsWith("/v1") ? rawBaseUrl : `${rawBaseUrl}/v1`
+  try {
+    const model = stringValue(context.env.OPENAI_MODEL) ?? DEFAULT_OPENAI_MODEL
+    // 与其它模块保持一致：OPENAI_BASE_URL 是主机根（https://api.openai.com），
+    // /v1 由这里补；若用户已写到 /v1 则不重复拼接（两种写法都兼容）。
+    const rawBaseUrl = (stringValue(context.env.OPENAI_BASE_URL) ?? DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, "")
+    const baseUrl = rawBaseUrl.endsWith("/v1") ? rawBaseUrl : `${rawBaseUrl}/v1`
 
-  // 已完成的上游输出集合（供后续 Agent 消费）；以析微为起点
-  const priorOutputs: Array<{ cnName: string; name: string; output: unknown }> = [
-    { cnName: "析微", name: "Product Analysis", output: run.agents[0]!.output },
-  ]
+    // 已完成的上游输出集合（供后续 Agent 消费）；以析微为起点
+    const priorOutputs: Array<{ cnName: string; name: string; output: unknown }> = [
+      { cnName: "析微", name: "Product Analysis", output: run.agents[0]!.output },
+    ]
 
-  // worker 模式：把 观澜/猎影/知音 委托给 canonical worker 链（入队 + 轮询）。
-  // 成功后这三步的 state 已被桥接写为 done/failed；把其产出注入 priorOutputs，
-  // 并在下面的 AGENT_DEFS 循环中跳过它们的 in-process LLM 调用。析微(第0步，已完成)
-  // 不重复执行，其余尾部 Agent 继续由本循环处理。
-  const workerAgentKeys = new Set<GrowthAgentKey>()
-  if (isWorkerFindCustomersEnabled(context.env) && context.fetch) {
-    for (const key of ["guanlan", "lieying", "zhiyin"] as const) workerAgentKeys.add(key)
-    const took = await runFindCustomersViaWorker(
-      run,
-      { env: context.env, fetch: context.fetch },
-      sessionCookie,
-    )
-    if (took) {
-      // 按链路顺序把三步产出注入 priorOutputs，供下游尾部 agent 消费。
-      for (const key of ["guanlan", "lieying", "zhiyin"] as const) {
-        const state = run.agents.find((a) => a.key === key)
-        const def = AGENT_DEFS.find((d) => d.key === key)
-        if (state && state.status === "done" && def) {
-          priorOutputs.push({ cnName: def.cnName, name: def.name, output: state.output })
+    // worker 模式：把 观澜/猎影/知音 委托给 canonical worker 链（入队 + 轮询）。
+    // 成功后这三步的 state 已被桥接写为 done/failed；把其产出注入 priorOutputs，
+    // 并在下面的 AGENT_DEFS 循环中跳过它们的 in-process LLM 调用。析微(第0步，已完成)
+    // 不重复执行，其余尾部 Agent 继续由本循环处理。
+    const workerAgentKeys = new Set<GrowthAgentKey>()
+    if (isWorkerFindCustomersEnabled(context.env) && context.fetch) {
+      for (const key of ["guanlan", "lieying", "zhiyin"] as const) workerAgentKeys.add(key)
+      const took = await runFindCustomersViaWorker(
+        run,
+        { env: context.env, fetch: context.fetch },
+        sessionCookie,
+      )
+      if (took) {
+        // 按链路顺序把三步产出注入 priorOutputs，供下游尾部 agent 消费。
+        for (const key of ["guanlan", "lieying", "zhiyin"] as const) {
+          const state = run.agents.find((a) => a.key === key)
+          const def = AGENT_DEFS.find((d) => d.key === key)
+          if (state && state.status === "done" && def) {
+            priorOutputs.push({ cnName: def.cnName, name: def.name, output: state.output })
+          }
         }
       }
+      // 无论成功与否都跳过这三步的 in-process 调用（失败时 state 已被标为 failed，
+      // 沿用 growth-run 语义：失败也继续链路，下游拿到已有上游输出）。
     }
-    // 无论成功与否都跳过这三步的 in-process 调用（失败时 state 已被标为 failed，
-    // 沿用 growth-run 语义：失败也继续链路，下游拿到已有上游输出）。
-  }
 
-  for (const def of AGENT_DEFS) {
-    if (workerAgentKeys.has(def.key)) continue
-    const state = run.agents.find((a) => a.key === def.key)!
-    state.status = "running"
-    try {
-      // 猎影(lieying)：优先调用真实买家情报（ImportYeti 海关数据），失败/超时/空结果再回退 OpenAI。
-      if (def.key === "lieying") {
-        const discovery = await runLieyingDiscovery({
-          def,
-          run,
-          priorOutputs,
-          baseUrl,
-          model,
-          apiKey,
-          context,
-          sessionCookie,
-        })
-        state.output = discovery.output
-        state.summary = discovery.summary
+    for (const def of AGENT_DEFS) {
+      if (workerAgentKeys.has(def.key)) continue
+      const state = run.agents.find((a) => a.key === def.key)!
+      state.status = "running"
+      try {
+        // 猎影(lieying)：优先调用真实买家情报（ImportYeti 海关数据），失败/超时/空结果再回退 OpenAI。
+        if (def.key === "lieying") {
+          const discovery = await runLieyingDiscovery({
+            def,
+            run,
+            priorOutputs,
+            baseUrl,
+            model,
+            apiKey,
+            context,
+            sessionCookie,
+          })
+          state.output = discovery.output
+          state.summary = discovery.summary
+          state.status = "done"
+          priorOutputs.push({ cnName: def.cnName, name: def.name, output: discovery.output })
+          continue
+        }
+        const userContent = buildAgentUserContent(def, run.product, priorOutputs)
+        const parsed = await runAgentJson({ def, baseUrl, model, apiKey, fetchImpl: context.fetch!, userContent })
+        state.output = parsed.output
+        state.summary = parsed.summary
         state.status = "done"
-        priorOutputs.push({ cnName: def.cnName, name: def.name, output: discovery.output })
-        continue
+        priorOutputs.push({ cnName: def.cnName, name: def.name, output: parsed.output })
+      } catch (error) {
+        state.status = "failed"
+        state.error = error instanceof Error ? error.message : "该 Agent 执行失败。"
+        // 失败也继续链路，下游拿到已有的上游输出
       }
-      const userContent = buildAgentUserContent(def, run.product, priorOutputs)
-      const parsed = await runAgentJson({ def, baseUrl, model, apiKey, fetchImpl: context.fetch!, userContent })
-      state.output = parsed.output
-      state.summary = parsed.summary
-      state.status = "done"
-      priorOutputs.push({ cnName: def.cnName, name: def.name, output: parsed.output })
-    } catch (error) {
-      state.status = "failed"
-      state.error = error instanceof Error ? error.message : "该 Agent 执行失败。"
-      // 失败也继续链路，下游拿到已有的上游输出
     }
-  }
 
-  const anyFailed = run.agents.some((a) => a.status === "failed")
-  run.status = anyFailed && run.agents.every((a) => a.status !== "done") ? "failed" : "done"
+    // 析微是调用方传进来的、预置为 done 的第 0 步，不是这条链路跑出来的产出。
+    // 判定「这次运行有没有产出」必须把它排除，否则 every(!== "done") 永远为 false，
+    // 整体状态永远不可能是 failed——release 那条路就是不可达的。
+    //
+    // 判据是「一个都没跑成」而不是「有人失败」：单步失败不阻断链路（见上面的 catch），
+    // 所以有人失败不等于这次运行白跑。这条判定同时决定额度怎么结算——
+    // 改成「任一失败即 failed」会让八步里挂了一步的运行整单退额度，
+    // 而其余几步的模型调用已经真实发生过了。
+    const executed = run.agents.filter((a) => a.key !== "xiwei")
+    const anyFailed = executed.some((a) => a.status === "failed")
+    run.status = anyFailed && executed.every((a) => a.status !== "done") ? "failed" : "done"
+  } catch (error) {
+    run.status = "failed"
+    throw error
+  } finally {
+    await settleGrowthRunQuota(run, context)
+  }
+}
+
+async function settleGrowthRunQuota(run: GrowthRun, context: GrowthRunContext): Promise<void> {
+  try {
+    const input = { tenantId: run.tenantId, actorId: run.actorId, runId: run.id }
+    if (run.status === "done") await context.quota.commit(input)
+    if (run.status === "failed") await context.quota.release(input)
+  } catch (error) {
+    console.error("[growth-run] quota settlement failed:", error)
+  }
 }
 
 /* ==================== 猎影：真实买家情报（ImportYeti 海关数据） ==================== */

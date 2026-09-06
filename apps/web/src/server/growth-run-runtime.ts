@@ -6,6 +6,7 @@ import {
   type GrowthRunEnv,
 } from "./growth-run-api"
 import type { ActorResolver } from "./request-actor"
+import type { GrowthRunQuota } from "./growth-run-quota"
 
 export type GrowthRunRuntimeEnv = GrowthRunEnv
 
@@ -14,6 +15,7 @@ export interface GrowthRunRuntimeOptions {
   fetch?: typeof fetch
   now?: () => string
   actorResolver: ActorResolver
+  quota: GrowthRunQuota
 }
 
 export interface GrowthRunRuntime {
@@ -35,6 +37,7 @@ export function createGrowthRunRuntime(options: GrowthRunRuntimeOptions): Growth
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.now ? { now: options.now } : {}),
     actorResolver: options.actorResolver,
+    quota: options.quota,
   })
   return {
     handle(request) {

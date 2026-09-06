@@ -122,6 +122,29 @@ describe('UploadPanel canonical material ingestion', () => {
     expect(screen.queryByText('增长工作流 · 已完成')).toBeNull()
   })
 
+  it.each([
+    '本期增长工作流额度已用尽，请联系管理员调整额度。',
+    '当前租户未开通增长工作流额度，请联系管理员开通。',
+  ])('shows the server quota rejection inline: %s', async (message) => {
+    mocks.getProductJob.mockResolvedValueOnce({
+      id: '33333333-3333-4333-8333-333333333333', type: 'product.prepare-evidence.v2', status: 'SUCCEEDED', progress: 100,
+      result: {
+        productId: '11111111-1111-4111-8111-111111111111', productFileId: '22222222-2222-4222-8222-222222222222',
+        businessOutcome: 'COMPLETE', blocks: [],
+      },
+    })
+    mocks.startGrowthRun.mockRejectedValueOnce(new mocks.ProductsApiError(429, {
+      error: { message },
+    }))
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    fireEvent.click(await screen.findByRole('button', { name: '启动增长工作流' }))
+
+    expect((await screen.findByRole('alert')).textContent).toContain(message)
+    expect(screen.queryByText('增长工作流 · 已完成')).toBeNull()
+  })
+
   it('does not issue a duplicate start while the first request is in flight', async () => {
     mocks.getProductJob.mockResolvedValueOnce({
       id: '33333333-3333-4333-8333-333333333333', type: 'product.prepare-evidence.v2', status: 'SUCCEEDED', progress: 100,

@@ -37,6 +37,7 @@ import { createPrismaMediaRepository } from "./src/server/aivo-media-prisma-repo
 import { createProductAnalysisRuntime, isProductAnalysisApiPath } from "./src/server/product-analysis-runtime"
 import { createCampaignContentRuntime, isCampaignContentApiPath } from "./src/server/campaign-content-runtime"
 import { createGrowthRunRuntime, isGrowthRunApiPath } from "./src/server/growth-run-runtime"
+import { createCanonicalGrowthRunQuota } from "./src/server/growth-run-quota"
 import {
   createGrowthSuggestionsRuntime,
   isGrowthSuggestionsApiPath,
@@ -300,6 +301,7 @@ function buyerIntelligenceApiPlugin(
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
     actorResolver,
+    quota: createCanonicalGrowthRunQuota({ databaseUrl: env.CANONICAL_DATABASE_URL }),
   })
   const crmRuntime = createCrmRuntime({ actorResolver })
   // Give the campaign approve flow the SAME SMTP send path the email runtime uses

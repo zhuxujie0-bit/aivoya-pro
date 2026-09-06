@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 
+import { QuotaError } from "@aivoya/database"
 import { createGrowthRunContext, handleGrowthRunRequest } from "./growth-run-api"
 
 function request(path: string, init: RequestInit = {}) {
@@ -13,6 +14,14 @@ function actorResolverForTenant(tenantId: string) {
       userId: `user-${tenantId}`,
       role: "sales" as const,
     })),
+  }
+}
+
+function growthRunQuotaStub() {
+  return {
+    reserve: vi.fn(async () => undefined),
+    commit: vi.fn(async () => undefined),
+    release: vi.fn(async () => undefined),
   }
 }
 
@@ -31,10 +40,12 @@ describe("growth-run buyer discovery", () => {
         choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
       }), { status: 200, headers: { "Content-Type": "application/json" } })
     })
+    const quota = growthRunQuotaStub()
     const context = createGrowthRunContext({
       env: { OPENAI_API_KEY: "openai_test" },
       fetch: fetchSpy,
       actorResolver: actorResolverForTenant("tenant-a"),
+      quota,
     })
 
     const createResponse = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
@@ -76,6 +87,9 @@ describe("growth-run buyer discovery", () => {
       .filter(({ key }) => ["zhibi", "shouheng", "feishu", "fupan"].includes(key))
       .every(({ status, output }) => status === "done" && output !== undefined))
       .toBe(true)
+    expect(quota.reserve).toHaveBeenCalledOnce()
+    expect(quota.commit).toHaveBeenCalledOnce()
+    expect(quota.release).not.toHaveBeenCalled()
   })
 
   it("forwards the originating session to the internal buyer search", async () => {
@@ -128,6 +142,7 @@ describe("growth-run buyer discovery", () => {
       fetch: fetchSpy,
       now: () => "2026-08-19T02:00:00.000Z",
       actorResolver: actorResolverForTenant("tenant-a"),
+      quota: growthRunQuotaStub(),
     })
 
     const createResponse = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
@@ -213,6 +228,7 @@ describe("growth-run buyer discovery", () => {
       fetch: fetchSpy,
       now: () => "2026-08-19T02:00:00.000Z",
       actorResolver: actorResolverForTenant("tenant-a"),
+      quota: growthRunQuotaStub(),
     })
 
     const createResponse = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
@@ -262,6 +278,7 @@ describe("growth-run buyer discovery", () => {
       env: { OPENAI_API_KEY: "openai_test" },
       fetch: fetchSpy,
       actorResolver,
+      quota: growthRunQuotaStub(),
     })
 
     const createResponse = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
@@ -296,6 +313,7 @@ describe("growth-run buyer discovery", () => {
       env: { OPENAI_API_KEY: "openai_test" },
       fetch: vi.fn(),
       actorResolver: actorResolverForTenant(""),
+      quota: growthRunQuotaStub(),
     })
 
     const response = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
@@ -316,5 +334,157 @@ describe("growth-run buyer discovery", () => {
       ok: false,
       error: { message: "未识别到有效登录租户，无法创建增长工作流。" },
     })
+  })
+
+  it.each([
+    ["QUOTA_EXCEEDED", 429, "本期增长工作流额度已用尽，请联系管理员调整额度。"],
+    ["QUOTA_BUCKET_NOT_FOUND", 403, "当前租户未开通增长工作流额度，请联系管理员开通。"],
+    ["DATABASE_UNAVAILABLE", 503, "额度服务暂不可用，请稍后重试。"],
+  ] as const)("maps quota reservation error %s without creating a run", async (code, status, message) => {
+    const quota = growthRunQuotaStub()
+    quota.reserve.mockRejectedValueOnce(code === "DATABASE_UNAVAILABLE" ? new Error("database details") : new QuotaError(code))
+    const context = createGrowthRunContext({
+      env: { OPENAI_API_KEY: "openai_test" },
+      fetch: vi.fn(),
+      actorResolver: actorResolverForTenant("tenant-a"),
+      quota,
+    })
+
+    const response = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        product: {
+          productName: "Industrial component",
+          confidence: 80,
+          summary: "Precision industrial component",
+          knowledge: { facts: [], advantages: [], benefits: [], roles: [], scenarios: [], limits: [], credibility: [] },
+        },
+      }),
+    }), context)
+
+    expect(response.status).toBe(status)
+    expect(await response.json()).toEqual({ ok: false, error: { message } })
+    expect(context.runs.size).toBe(0)
+    expect(quota.reserve).toHaveBeenCalledOnce()
+  })
+
+  it("releases the reservation when every model step fails", async () => {
+    const quota = growthRunQuotaStub()
+    const fetchSpy = vi.fn(async () => new Response("upstream failed", { status: 500 }))
+    const context = createGrowthRunContext({
+      env: { OPENAI_API_KEY: "openai_test" },
+      fetch: fetchSpy,
+      actorResolver: actorResolverForTenant("tenant-a"),
+      quota,
+    })
+    const response = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        product: {
+          productName: "Industrial component",
+          confidence: 80,
+          summary: "Precision industrial component",
+          knowledge: { facts: [], advantages: [], benefits: [], roles: [], scenarios: [], limits: [], credibility: [] },
+        },
+      }),
+    }), context)
+    const created = await response.json() as { runId: string }
+
+    let state: { status: string } | undefined
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const poll = await handleGrowthRunRequest(request(`/api/v1/growth-run/jobs/${created.runId}`), context)
+      state = await poll.json() as { status: string }
+      if (state.status === "failed") break
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    expect(state?.status).toBe("failed")
+    expect(quota.release).toHaveBeenCalledOnce()
+    expect(quota.commit).not.toHaveBeenCalled()
+  })
+
+  it("commits — not releases — when only some steps fail", async () => {
+    // 单步失败不阻断链路，所以「有人失败」不等于这次运行没产出。若把整体状态判成
+    // failed，一次八步里挂了一步的运行会整单退额度，而那几步的模型调用已经真实发生。
+    const quota = growthRunQuotaStub()
+    const fetchSpy = vi.fn(async () => new Response("upstream failed", { status: 500 }))
+    fetchSpy.mockImplementationOnce(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createGrowthRunContext({
+      env: { OPENAI_API_KEY: "openai_test" },
+      fetch: fetchSpy,
+      actorResolver: actorResolverForTenant("tenant-a"),
+      quota,
+    })
+    const response = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        product: {
+          productName: "Industrial component",
+          confidence: 80,
+          summary: "Precision industrial component",
+          knowledge: { facts: [], advantages: [], benefits: [], roles: [], scenarios: [], limits: [], credibility: [] },
+        },
+      }),
+    }), context)
+    const created = await response.json() as { runId: string }
+
+    let state: { status: string; agents: Array<{ status: string }> } | undefined
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const poll = await handleGrowthRunRequest(request(`/api/v1/growth-run/jobs/${created.runId}`), context)
+      state = await poll.json() as { status: string; agents: Array<{ status: string }> }
+      if (state.status === "done" || state.status === "failed") break
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    // 前提：这一趟确实是「部分成功、部分失败」，否则这条测试测不到它想测的东西。
+    expect(state?.agents.some((a) => a.status === "done")).toBe(true)
+    expect(state?.agents.some((a) => a.status === "failed")).toBe(true)
+    expect(state?.status).toBe("done")
+    expect(quota.commit).toHaveBeenCalledOnce()
+    expect(quota.release).not.toHaveBeenCalled()
+  })
+
+  it("keeps a done run done when quota commit fails", async () => {
+    const quota = growthRunQuotaStub()
+    quota.commit.mockRejectedValueOnce(new Error("ledger unavailable"))
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: JSON.stringify({ ok: true }) } }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createGrowthRunContext({
+      env: { OPENAI_API_KEY: "openai_test" },
+      fetch: fetchSpy,
+      actorResolver: actorResolverForTenant("tenant-a"),
+      quota,
+    })
+    const response = await handleGrowthRunRequest(request("/api/v1/growth-run/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        product: {
+          productName: "Industrial component",
+          confidence: 80,
+          summary: "Precision industrial component",
+          knowledge: { facts: [], advantages: [], benefits: [], roles: [], scenarios: [], limits: [], credibility: [] },
+        },
+      }),
+    }), context)
+    const created = await response.json() as { runId: string }
+
+    let state: { status: string } | undefined
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const poll = await handleGrowthRunRequest(request(`/api/v1/growth-run/jobs/${created.runId}`), context)
+      state = await poll.json() as { status: string }
+      if (state.status === "done" || state.status === "failed") break
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    expect(state?.status).toBe("done")
+    expect(quota.commit).toHaveBeenCalledOnce()
+    expect(quota.release).not.toHaveBeenCalled()
   })
 })
