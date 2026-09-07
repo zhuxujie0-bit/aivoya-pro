@@ -308,7 +308,7 @@ export function CompanyDrawer({
       setSocialEnrichmentStatus(found ? 'found' : 'no_match')
       setSocialCheckedAt(new Date().toISOString())
       setSocialRetryAt(undefined)
-      toast.info(found ? '社媒数据已更新' : '已重新检查，仍未找到社媒', { description: '本次检查消耗 1 个 Outscraper 配额。' })
+      toast.info(found ? '社媒数据已更新' : '已重新检查，仍未找到社媒', { description: '本次检查消耗 1 个企业数据配额。' })
     } catch (error) {
       toast.error('社媒检查失败', { description: error instanceof Error ? error.message : '请稍后重试' })
     } finally {
@@ -769,7 +769,7 @@ export function CompanyDrawer({
                       variant="outline"
                       disabled={socialRefreshing}
                       onClick={() => void retrySocials()}
-                      title="重新检查会消耗 1 个 Outscraper 配额"
+                      title="重新检查会消耗 1 个企业数据配额"
                     >
                       <RefreshCw size={12} className={socialRefreshing ? 'animate-spin' : undefined} />
                       {socialRefreshing ? '检查中…' : '重新检查（消耗 1 配额）'}
@@ -806,7 +806,7 @@ export function CompanyDrawer({
                     ) : (
                     <button
                       type="button"
-                      aria-label="强制刷新海关贸易数据（消耗 1 个 ImportYeti 配额）"
+                      aria-label="强制刷新海关贸易数据（消耗 1 个配额）"
                       disabled={tradeDetailState === 'loading'}
                       onClick={() => void handleRefreshTradeDetail()}
                       className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 hover:border-pine-600 hover:text-pine-700 disabled:cursor-not-allowed disabled:text-sand-400"

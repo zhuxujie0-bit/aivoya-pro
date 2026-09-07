@@ -21,6 +21,24 @@ function mailboxStatusLabel(status: PublicChannelAccount['status']): string {
   return '未连接'
 }
 
+/**
+ * WhatsApp 账号状态的中文文案。
+ *
+ * 这一行原来直接把 `account.status` 拼进卡片描述里，于是用户看到的是 `connected`
+ * 这种枚举原值——而同一个文件里早就有 mailboxStatusLabel 在给邮箱做同样的事。
+ * 服务端把该字段声明成裸 string，所以这里对未知值兜底成「未连接」而不是原样透出。
+ */
+function whatsAppAccountStatusLabel(status: string): string {
+  const labels: Record<string, string> = {
+    connected: '已连接',
+    connecting: '连接中',
+    disconnected: '已断开',
+    deleting: '删除中',
+    failed: '连接失败',
+  }
+  return labels[status] ?? '未连接'
+}
+
 /** Section 2 — API 集成（8 个集成卡） */
 export function IntegrationsSection() {
   const [emailDialogOpen, setEmailDialogOpen] = useState(false)
@@ -113,7 +131,7 @@ export function IntegrationsSection() {
                 ]
               : item.id === 'whatsapp' && whatsAppAccounts
               ? (whatsAppAccounts.length
-                ? whatsAppAccounts.map((account) => `${account.displayName || account.phoneNumber || 'WhatsApp 账号'} · ${account.status} · 今日 ${account.sentToday}/${account.dailyLimit}`)
+                ? whatsAppAccounts.map((account) => `${account.displayName || account.phoneNumber || 'WhatsApp 账号'} · ${whatsAppAccountStatusLabel(account.status)} · 今日 ${account.sentToday}/${account.dailyLimit}`)
                 : ['尚未连接 WhatsApp 商务账号', '连接后可在统一回复中处理会话'])
               : item.details
           return (

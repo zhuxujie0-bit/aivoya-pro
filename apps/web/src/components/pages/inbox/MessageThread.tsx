@@ -182,31 +182,31 @@ function AutonomousReplyRunCard({ run }: { run: AutonomousReplyRunDto }) {
           {formatAutonomousReplyRunTime(run.createdAt)}
         </time>
         <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-700">
-          结果：{AUTONOMOUS_REPLY_STATUS_LABELS[run.status]}（{run.status}）
+          结果：{AUTONOMOUS_REPLY_STATUS_LABELS[run.status]}
         </span>
       </div>
 
       <dl className="mt-3 space-y-1.5 text-caption">
-        {run.reason !== null && <RunField label="reason" value={run.reason} />}
-        {run.inboundVerdict !== null && <RunField label="守衡预审 / inboundVerdict" value={run.inboundVerdict} />}
-        {run.inboundReason !== null && <RunField label="守衡预审 / inboundReason" value={run.inboundReason} />}
-        {run.sendPreflightOk !== null && <RunField label="拾节前置 / sendPreflightOk" value={String(run.sendPreflightOk)} />}
-        {run.sendPreflightReason !== null && <RunField label="拾节前置 / sendPreflightReason" value={run.sendPreflightReason} />}
-        {run.draftVerdict !== null && <RunField label="守衡复审 / draftVerdict" value={run.draftVerdict} />}
-        {run.draftReason !== null && <RunField label="守衡复审 / draftReason" value={run.draftReason} />}
-        {run.attachmentDecision !== null && <RunField label="附件决策 / attachmentDecision" value={run.attachmentDecision} />}
+        {run.reason !== null && <RunField label="原因" value={run.reason} />}
+        {run.inboundVerdict !== null && <RunField label="守衡预审结论" value={run.inboundVerdict} />}
+        {run.inboundReason !== null && <RunField label="守衡预审原因" value={run.inboundReason} />}
+        {run.sendPreflightOk !== null && <RunField label="发送前置检查" value={run.sendPreflightOk ? '通过' : '未通过'} />}
+        {run.sendPreflightReason !== null && <RunField label="发送前置原因" value={run.sendPreflightReason} />}
+        {run.draftVerdict !== null && <RunField label="守衡复审结论" value={run.draftVerdict} />}
+        {run.draftReason !== null && <RunField label="守衡复审原因" value={run.draftReason} />}
+        {run.attachmentDecision !== null && <RunField label="附件决策" value={run.attachmentDecision} />}
         {run.attachmentReasons !== null && (
-          <RunField label="附件决策 / attachmentReasons" value={JSON.stringify(run.attachmentReasons)} />
+          <RunField label="附件决策原因" value={run.attachmentReasons.join("、")} />
         )}
-        {run.draftLanguage !== null && <RunField label="draftLanguage" value={run.draftLanguage} />}
-        {run.draftChars !== null && <RunField label="draftChars" value={String(run.draftChars)} />}
-        {run.draftMs !== null && <RunField label="draftMs" value={`${run.draftMs} ms`} />}
-        {run.totalMs !== null && <RunField label="totalMs" value={`${run.totalMs} ms`} />}
+        {run.draftLanguage !== null && <RunField label="草稿语言" value={run.draftLanguage} />}
+        {run.draftChars !== null && <RunField label="草稿字数" value={`${run.draftChars} 字`} />}
+        {run.draftMs !== null && <RunField label="起草耗时" value={`${run.draftMs} 毫秒`} />}
+        {run.totalMs !== null && <RunField label="总耗时" value={`${run.totalMs} 毫秒`} />}
       </dl>
 
       {run.draftBody !== null && (
         <details className="mt-3 rounded-md border border-sand-200 bg-sand-50 px-3 py-2">
-          <summary className="cursor-pointer text-caption font-medium text-pine-700">draftBody · 草稿正文</summary>
+          <summary className="cursor-pointer text-caption font-medium text-pine-700">草稿正文</summary>
           <p className="mt-2 whitespace-pre-wrap break-words border-t border-sand-200 pt-2 text-body-sm leading-6 text-sand-800">
             {run.draftBody}
           </p>

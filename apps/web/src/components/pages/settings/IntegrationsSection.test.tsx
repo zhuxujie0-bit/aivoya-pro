@@ -49,7 +49,9 @@ describe('IntegrationsSection', () => {
     render(<IntegrationsSection />)
 
     await screen.findByText('真实 WhatsApp 商务账号')
-    expect(screen.queryByText('Sales WhatsApp · connected · 今日 4/100')).not.toBeNull()
+    // 状态过去直接透出枚举原值 `connected`，现在走中文映射。
+    expect(screen.queryByText('Sales WhatsApp · 已连接 · 今日 4/100')).not.toBeNull()
+    expect(document.body.textContent).not.toContain('connected')
   })
 
   it('shows an authentication failure for an errored mailbox record', async () => {
