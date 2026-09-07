@@ -124,7 +124,7 @@ export function CanonicalProductCard({
     <MotionLink
       data-testid="canonical-product-card"
       data-product-id={product.id}
-      aria-label={`打开真实产品 ${product.name}`}
+      aria-label={`打开产品 ${product.name}`}
       to={`/products/${product.id}`}
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
@@ -149,7 +149,11 @@ export function CanonicalProductCard({
           <Boxes size={96} className="pointer-events-none absolute -bottom-5 -right-5 text-pine-900/[0.06]" aria-hidden="true" />
         )}
 
-        <div className="absolute inset-x-3 top-3 flex items-start justify-between gap-2">
+        {/*
+          这里曾挂着一枚「真实产品」角标。它是开发期用来和析微分析产品区分的记号——
+          对用户没有意义，产品资料库里本来也只有这一种产品，不需要强调。
+        */}
+        <div className="absolute inset-x-3 top-3">
           <ProductGeneratedImage
             variant="avatar"
             image={loadedAvatarImage}
@@ -157,9 +161,6 @@ export function CanonicalProductCard({
             size={36}
             className={cn('shadow-card', coverReady && 'border-white/70 bg-white/90')}
           />
-          <span className="shrink-0 rounded-full bg-white/90 px-2 py-0.5 text-caption font-medium text-pine-700 shadow-card">
-            真实产品
-          </span>
         </div>
 
         {!coverReady && (

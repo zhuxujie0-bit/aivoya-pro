@@ -26,10 +26,18 @@ const CANONICAL_CHANNEL_TO_UI: Readonly<Record<string, ChannelKey>> = {
 
 const CONTENT_ASSET_API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/u, '') || '/api/v1'
 
-/** 内容资产页只把真实英文产物统一标成 en-US；其它语言保留服务端值，作为英文产物缺失时的展示回退。 */
+/**
+ * 语言在界面上用中文名，不用 BCP 47 代码。
+ *
+ * 这里原来把英文产物统一标成 `en-US`，而筛选下拉的选项一直是「英语」，于是
+ * Content.tsx 不得不写一条 `language === '英语' && a.language === 'en-US'` 的特例
+ * 来把两套值接上。真正该改的是显示层——代码是内部标识符，不该出现在卡片上。
+ *
+ * 服务端没给语言时返回空串，由调用方决定整段省略，而不是显示「未设置」占位词。
+ */
 function displayLanguage(language: string | null): string {
-  if (!language) return '未设置'
-  return /^(?:en)(?:[-_].*)?$/iu.test(language) || language === '英语' ? 'en-US' : language
+  if (!language) return ''
+  return /^(?:en)(?:[-_].*)?$/iu.test(language) ? '英语' : language
 }
 
 export function mapCanonicalAsset(asset: AssetView): ContentAsset {
@@ -47,7 +55,7 @@ export function mapCanonicalAsset(asset: AssetView): ContentAsset {
     type: KIND_TO_TYPE[asset.kind],
     title: version.title,
     channel: (version.channel && CANONICAL_CHANNEL_TO_UI[version.channel]) || 'general',
-    market: version.market ?? '未设置',
+    market: version.market ?? '',
     language: displayLanguage(version.language),
     ...(asset.productId ? { productId: asset.productId } : {}),
     ...(asset.folderId ? { folderId: asset.folderId } : {}),

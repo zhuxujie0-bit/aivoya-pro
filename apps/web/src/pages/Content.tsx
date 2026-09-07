@@ -320,7 +320,10 @@ export default function Content() {
     if (search) list = list.filter((a) => a.title.toLowerCase().includes(search.toLowerCase()))
     if (channels.length > 0) list = list.filter((a) => a.channel !== 'general' && channels.includes(a.channel))
     if (market !== 'all') list = list.filter((a) => a.market === market)
-    if (language !== 'all') list = list.filter((a) => (language === '英语' && a.language === 'en-US') || a.language.includes(language.replace('语', '')) || a.language === language)
+    // 显示层过去把英文标成 en-US，这里曾靠 `language === '英语' && a.language === 'en-US'`
+    // 和一个 replace('语','') 的模糊匹配把两套值接回去。显示层改用中文名后两边同源，
+    // 直接相等即可；`includes` 仍保留，用于「英语」匹配到「英语(美国)」这类更细的服务端值。
+    if (language !== 'all') list = list.filter((a) => a.language === language || a.language.includes(language))
     if (product === UNCLASSIFIED_PRODUCT) list = list.filter((a) => !a.productId)
     else if (product !== 'all') list = list.filter((a) => a.productId === product)
     const sorted = [...list]

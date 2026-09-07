@@ -307,10 +307,15 @@ export function AssetCard({
           {asset.title}
         </h4>
         <div className="mt-1.5 flex min-w-0 items-center gap-1.5 truncate text-caption text-sand-500">
+          {/*
+            市场和语言都可能没有值。原来空值会渲染成「未设置」，于是常态是
+            「通用 未设置 · en-US」——两个占位词加一个语言代码，三样都不是给用户看的。
+            现在空的就整段省略，分隔点也只在两边都有内容时才出现。
+          */}
           {asset.channel === 'general' ? <span>通用</span> : <ChannelIcon channel={asset.channel} size={12} />}
-          <span>{asset.market}</span>
-          <span className="text-sand-300">·</span>
-          <span>{displayLanguage(asset.language)}</span>
+          {asset.market && <span>{asset.market}</span>}
+          {asset.market && asset.language && <span className="text-sand-300">·</span>}
+          {asset.language && <span>{displayLanguage(asset.language)}</span>}
         </div>
         <p className="mt-auto border-t border-sand-200 pt-2 font-mono text-[11px] text-sand-600">{asset.perf}</p>
       </div>

@@ -104,14 +104,15 @@ describe('mapCanonicalAsset', () => {
     }))
 
     expect(copy.previewLines).toEqual(['line one', 'line two', 'line three'])
-    expect(copy.market).toBe('未设置')
-    expect(copy.language).toBe('未设置')
+    // 空值给空串，由卡片决定整段省略。「未设置」这种占位词不该出现在界面上。
+    expect(copy.market).toBe('')
+    expect(copy.language).toBe('')
     expect(copy.channel).toBe('general')
   })
 
-  it.each(['en', 'en-US', 'en_us', '英语'])('normalizes a real English asset language to en-US', (language) => {
+  it.each(['en', 'en-US', 'en_us', '英语'])('把英文资产的语言统一显示成中文名', (language) => {
     const mapped = mapCanonicalAsset(baseAsset({ currentVersion: { ...baseAsset().currentVersion, language } }))
-    expect(mapped.language).toBe('en-US')
+    expect(mapped.language).toBe('英语')
   })
 
   it('keeps the existing language when an English product is not present', () => {

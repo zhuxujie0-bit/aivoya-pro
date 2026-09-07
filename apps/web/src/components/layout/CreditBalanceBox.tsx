@@ -12,7 +12,8 @@ const PROVIDERS: ReadonlyArray<{ key: keyof ProviderCreditsDto; label: string }>
   { key: 'importyeti', label: '海关贸易数据' },
   { key: 'outscraper', label: '企业数据' },
   { key: 'apollo', label: '联系人数据' },
-  { key: 'openai', label: 'OpenAI' },
+  // 前三个都做了文案映射，只有这一条漏了，直接把供应商名摆在了界面上。
+  { key: 'openai', label: 'AI 模型调用' },
 ]
 
 /** Human-readable value + honest sub-label for the tenant-scoped usage ledger. */
