@@ -179,6 +179,7 @@ const BLOCKED_LABELS = {
   PARSE_FAILED: '结果页有可访问的人，但没有成功解析，疑似 LinkedIn 页面结构变化',
   NO_ACCESSIBLE_PROFILES: '这些结果对当前账号不可访问，建议换搜索范围或扩展人脉',
   NOT_READY: '结果页没有加载出实质内容，请确认页面已完成加载后重试',
+  TAB_NOT_VISIBLE: '采集窗口当前不可见（被最小化，或在另一个桌面、未显示的显示器上），页面不会渲染。请把它放到看得见的桌面上再继续',
 };
 
 const TASK_MESSAGES = new Set([

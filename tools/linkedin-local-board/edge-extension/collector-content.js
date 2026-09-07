@@ -2,7 +2,7 @@
 /**
  * blockedReason 联合类型：null | SECURITY_CHECK | LOGIN_REQUIRED | RATE_LIMITED |
  * PAGE_TYPE_MISMATCH | ANCHOR_NOT_FOUND | ANCHOR_NOT_UNIQUE | NAVIGATION_TIMEOUT |
- * UNEXPECTED_NAVIGATION | CONTENT_NOT_READY | SCROLL_CONTAINER_DETACHED |
+ * UNEXPECTED_NAVIGATION | CONTENT_NOT_READY | TAB_NOT_VISIBLE | SCROLL_CONTAINER_DETACHED |
  * SCROLL_INEFFECTIVE | PARSE_FAILED | NO_ACCESSIBLE_PROFILES | NOT_READY
  */
 (function installCollector(root) {
@@ -2606,6 +2606,20 @@
       const stop = guard('READ_PROFILE', ['PROFILE']);
       if (stop) return stop;
       const targetProfileUrl = canonicalProfile(href());
+      // 页面被判为不可见时（窗口最小化，或在另一个 macOS 桌面 / 未显示的显示器上），
+      // Chromium 会节流渲染与定时器，领英的资料头部根本不会渲染出来。真机取证：
+      // 正文 3923 字符全在、标题已是这个人的名字，h1 却始终为空。
+      // 不先判这一条的话，会白等满 15 秒就绪门，再报成 CONTENT_NOT_READY——
+      // 那个原因会把人引去查解析逻辑和页面改版，方向完全错。
+      // 只认明确的 hidden，不写成「不等于 visible」：真实浏览器这个值只有
+      // visible / hidden 两种，两种写法在真机上等价，但后者会把没实现该属性的
+      // 环境一并判成不可见。
+      if (document?.visibilityState === 'hidden') {
+        return blocked('READ_PROFILE', 'TAB_NOT_VISIBLE', {
+          profileUrl: targetProfileUrl,
+          visibilityState: document?.visibilityState ?? null,
+        });
+      }
       try { recordPartial({ snapshots: [readSectionsSnapshot(document)] }); } catch { /* 初始快照失败不阻断就绪等待 */ }
       const readyGate = await waitForProfileReady();
       recordPartial({ readyGate });

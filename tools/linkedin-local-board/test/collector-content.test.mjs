@@ -1631,6 +1631,26 @@ test('地址匹配但顶部姓名结构缺失时返回 CONTENT_NOT_READY', async
   assert.notEqual(result.blockedReason, 'IDENTITY_MISMATCH');
 });
 
+test('页面被判为不可见时报 TAB_NOT_VISIBLE，不白等就绪门也不误报页面改版', async () => {
+  // 真机：采集窗口在另一个桌面上，Chromium 节流渲染，资料头部始终没渲染出来
+  // （正文 3923 字符全在、标题已是这个人的名字，h1 却是空的）。
+  // 报成 CONTENT_NOT_READY 会把人引去查解析逻辑和页面改版，方向完全错。
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Hidden Tab | LinkedIn</title>${NAV}<main>
+    <section><h2>Experience</h2><p>渲染被节流，顶部身份区没出来。</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/hidden-tab/' });
+  Object.defineProperty(dom.window.document, 'visibilityState', { value: 'hidden', configurable: true });
+  const { env } = fakeEnv(dom, { random: () => 0, navigationTimeoutMs: 240, stepTimeoutMs: 1000 });
+
+  const started = Date.now();
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'TAB_NOT_VISIBLE');
+  assert.notEqual(result.blockedReason, 'CONTENT_NOT_READY');
+  assert.ok(Date.now() - started < 3_000, '不可见是立刻能判定的，不该先等满就绪门');
+});
+
 test('mergeProfileSnapshots 对互斥快照按稳定业务键逐项取并集且不重复', async () => {
   const api = await loadCollectorApi();
   const dom = new JSDOM(`<!doctype html><title>Merge User | LinkedIn</title>${NAV}<main><h1>Merge User</h1></main>`, { url: 'https://www.linkedin.com/in/merge-user/' });
