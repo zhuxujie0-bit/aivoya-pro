@@ -25,7 +25,8 @@ describe("customer search strategy intent parsing", () => {
       country: "Canada",
       location: "Toronto, Ontario",
       buyerType: "Owner-led laundromats under 10 employees",
-      limit: 20,
+      // discovery 阶段只拉公司、不做逐家富化，走 Apollo 分页，所以上限是 FOREGROUND_SEARCH_TARGET。
+      limit: 1000,
     })
   })
 

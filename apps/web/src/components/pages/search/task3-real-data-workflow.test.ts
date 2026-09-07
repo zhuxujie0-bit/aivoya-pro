@@ -85,7 +85,7 @@ describe("Task 3 real-data search workflow adapter", () => {
     expect(shadowed).toEqual(baseline)
     expect(shadowed).toMatchObject({
       credibility: 90, maturity: 82, priority: 86, reasons: ["官网/域名已找到", "已找到采购相关联系人邮箱"],
-      country: "United States", city: "Little Rock", state: "Arkansas", location: "Little Rock, Arkansas, 美国",
+      country: "United States", city: "Little Rock", state: "Arkansas", location: "Little Rock, Arkansas, United States",
       contact: "Morgan Chen", title: "Procurement Manager", email: "morgan.chen@littlerockhvacsupply.example",
       linkedinUrl: "https://www.linkedin.com/in/morgan-chen-procurement", phone: "+1 501-555-0100",
     })
@@ -142,7 +142,7 @@ describe("Task 3 real-data search workflow adapter", () => {
       email: "morgan.chen@littlerockhvacsupply.example",
       phone: "+1 501 555 0199",
       linkedinUrl: "https://www.linkedin.com/in/morgan-chen-procurement",
-      location: "Little Rock, Arkansas, 美国",
+      location: "Little Rock, Arkansas, United States",
       priority: 86,
       fitSummary: "Little Rock HVAC Supply 匹配 HVAC distributors。",
       buyingLikelihood: "高",
@@ -172,7 +172,6 @@ describe("Task 3 real-data search workflow adapter", () => {
   it("converts Task 3 linked results into the main search result cards", () => {
     const row = task3SearchResultToDisplayResult({
       id: "result-1",
-      discoveryTier: "expanded",
       company: {
         name: "Little Rock HVAC Supply",
         domain: "littlerockhvacsupply.example",
@@ -226,7 +225,6 @@ describe("Task 3 real-data search workflow adapter", () => {
     const profiles = task3DisplayResultsToProfiles([row])
     expect(profiles["result-1"]).toMatchObject({
       website: "littlerockhvacsupply.example",
-      discoveryTier: "expanded",
       intro: "Little Rock HVAC Supply 匹配 HVAC distributors。",
       entryPoint: "用样品、MOQ 和稳定供货切入。",
       channelAdvice: expect.stringContaining("Email"),
