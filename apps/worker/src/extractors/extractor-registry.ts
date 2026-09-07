@@ -5,26 +5,39 @@ import {
   resolvedExtractionLimits,
   type ExtractedDocument,
   type ExtractedSegment,
+  type ExtractedVisual,
   type ExtractionLimitOverrides,
   type ExtractionLimits,
   type ExtractionOutputBudget,
   type ExtractorInput,
   type UnnumberedSegment,
+  type UnnumberedVisual,
 } from './extractor.types.js'
 import { extractMetadata } from './metadata.extractor.js'
+import { extractLegacyOffice } from './legacy-office.extractor.js'
 import { extractOffice } from './office.extractor.js'
 import { extractPdf } from './pdf.extractor.js'
+import { validateRasterImage } from './raster-image.validator.js'
 import { extractCsv, extractText } from './text.extractor.js'
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+const DOC = 'application/msword'
 const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+const XLS = 'application/vnd.ms-excel'
+
+interface UnnumberedExtraction {
+  readonly segments: readonly UnnumberedSegment[]
+  readonly visuals?: readonly UnnumberedVisual[]
+}
 
 const supportedMimeTypes = new Set([
   'application/pdf',
+  DOC,
   DOCX,
   PPTX,
   XLSX,
+  XLS,
   'text/plain',
   'text/csv',
   'image/png',
@@ -49,13 +62,20 @@ export class DocumentExtractorRegistry {
     const bytes = await readBounded(input.stream, this.limits.maxInputBytes, signal)
     if (bytes.byteLength === 0) throw new DocumentExtractionError('INVALID_DOCUMENT')
     const detectedMimeType = detectContentMime(bytes)
-    if (!mimeMatches(verifiedMimeType, detectedMimeType)) throw new DocumentExtractionError('MIME_MISMATCH')
+    if (!mimeMatches(verifiedMimeType, detectedMimeType, bytes)) throw new DocumentExtractionError('MIME_MISMATCH')
     const outputBudget: ExtractionOutputBudget = { remainingCharacters: this.limits.maxTotalCharacters }
-    const rawSegments = verifiedMimeType === 'application/zip'
+    const raw = verifiedMimeType === 'application/zip'
       ? await extractArchive(bytes, this.limits, signal, (mimeType, entryBytes, entrySignal, archiveBudget, entryOutputBudget) =>
         this.extractDetectedBytes(mimeType, entryBytes, entrySignal, entryOutputBudget, archiveBudget), outputBudget)
       : await this.extractDetectedBytes(verifiedMimeType, bytes, signal, outputBudget)
-    return { mimeType: verifiedMimeType, segments: numberSegments(rawSegments) }
+    const visuals: readonly ExtractedVisual[] | undefined = raw.visuals === undefined || raw.visuals.length === 0
+      ? undefined
+      : numberVisuals(raw.visuals)
+    return {
+      mimeType: verifiedMimeType,
+      segments: numberSegments(raw.segments),
+      ...(visuals === undefined ? {} : { visuals }),
+    }
   }
 
   private async extractDetectedBytes(
@@ -64,26 +84,43 @@ export class DocumentExtractorRegistry {
     signal: AbortSignal,
     outputBudget: ExtractionOutputBudget,
     archiveBudget?: ArchiveBudget,
-  ): Promise<readonly UnnumberedSegment[]> {
+  ): Promise<UnnumberedExtraction> {
     signal.throwIfAborted()
-    if (mimeType === 'text/plain') return extractText(bytes, this.limits, outputBudget, signal)
-    if (mimeType === 'text/csv') return extractCsv(bytes, this.limits, outputBudget, signal)
-    if (mimeType === 'application/pdf') return extractPdf(bytes, this.limits, outputBudget, signal)
-    if (mimeType === DOCX || mimeType === PPTX || mimeType === XLSX) {
-      return extractOffice(mimeType, bytes, this.limits, outputBudget, signal, archiveBudget)
+    if (mimeType === 'text/plain') return { segments: await extractText(bytes, this.limits, outputBudget, signal) }
+    if (mimeType === 'text/csv') return { segments: await extractCsv(bytes, this.limits, outputBudget, signal) }
+    if (mimeType === 'application/pdf') return { segments: await extractPdf(bytes, this.limits, outputBudget, signal) }
+    if (mimeType === DOC || mimeType === XLS) {
+      return { segments: await extractLegacyOffice(mimeType, bytes, this.limits, outputBudget, signal) }
     }
-    if (mimeType.startsWith('image/') || mimeType === 'video/mp4' || mimeType === 'video/quicktime') {
+    if (mimeType === DOCX || mimeType === PPTX || mimeType === XLSX) {
+      return { segments: await extractOffice(mimeType, bytes, this.limits, outputBudget, signal, archiveBudget) }
+    }
+    if (mimeType === 'image/png' || mimeType === 'image/jpeg' || mimeType === 'image/webp') {
+      validateRasterImage(mimeType, bytes)
       const output: UnnumberedSegment[] = []
       for (const segment of await extractMetadata(mimeType, bytes, signal)) {
         appendBoundedSegment(output, segment, this.limits, outputBudget)
       }
-      return output
+      return {
+        segments: output,
+        visuals: [{ mimeType, bytes: bytes.slice(), locator: { type: 'VISUAL', visualNumber: 1 } }],
+      }
+    }
+    if (mimeType === 'video/mp4' || mimeType === 'video/quicktime') {
+      const output: UnnumberedSegment[] = []
+      for (const segment of await extractMetadata(mimeType, bytes, signal)) {
+        appendBoundedSegment(output, segment, this.limits, outputBudget)
+      }
+      return { segments: output }
     }
     throw new DocumentExtractionError('UNSUPPORTED_MIME')
   }
 }
 
-function mimeMatches(verifiedMimeType: string, detectedMimeType: string | undefined): boolean {
+function mimeMatches(verifiedMimeType: string, detectedMimeType: string | undefined, bytes: Uint8Array): boolean {
+  if (verifiedMimeType === DOC || verifiedMimeType === XLS) {
+    return bytes.byteLength >= 8 && bytes[0] === 0xd0 && bytes[1] === 0xcf
+  }
   if (verifiedMimeType === 'text/plain' || verifiedMimeType === 'text/csv') return detectedMimeType === 'text/plain'
   return verifiedMimeType === detectedMimeType
 }
@@ -129,5 +166,14 @@ function numberSegments(segments: readonly UnnumberedSegment[]): readonly Extrac
     id: `segment-${String(index + 1).padStart(6, '0')}`,
     text: segment.text,
     locator: segment.locator,
+  }))
+}
+
+function numberVisuals(visuals: readonly UnnumberedVisual[]): readonly ExtractedVisual[] {
+  return visuals.map((visual, index) => ({
+    id: `visual-${String(index + 1).padStart(6, '0')}`,
+    mimeType: visual.mimeType,
+    bytes: visual.bytes,
+    locator: visual.locator,
   }))
 }

@@ -1,13 +1,16 @@
+import { createHash } from 'node:crypto'
+
 import type {
   ContentAssetWorkflowCheckpoint,
   ContentAssetWorkflowCheckpointStep,
 } from '@aivoya/contracts'
-import type {
-  ContentAssetWorkflowExecution,
-  ContentAssetWorkflowProviderIdentity,
-  ContentAssetWorkflowStore,
-  StartContentAssetWorkflowCheckpointInput,
-  StartContentAssetWorkflowCheckpointResult,
+import {
+  ContentAssetWorkflowStoreError,
+  type ContentAssetWorkflowExecution,
+  type ContentAssetWorkflowProviderIdentity,
+  type ContentAssetWorkflowStore,
+  type StartContentAssetWorkflowCheckpointInput,
+  type StartContentAssetWorkflowCheckpointResult,
 } from '@aivoya/database'
 
 type StoreInput<Method extends keyof ContentAssetWorkflowStore> =
@@ -21,6 +24,9 @@ export interface ContentAssetPaidStagePersistencePort {
   recordRecoveredProviderOperation(input: StoreInput<'recordRecoveredProviderOperation'>): Promise<ContentAssetWorkflowCheckpoint>
   completeCheckpoint(input: StoreInput<'completeCheckpoint'>): Promise<ContentAssetWorkflowCheckpoint>
   failCheckpoint(input: StoreInput<'failCheckpoint'>): Promise<ContentAssetWorkflowCheckpoint>
+  findReusableProviderRequest(
+    input: StoreInput<'findReusableProviderRequest'>,
+  ): Promise<Readonly<{ jobId: string }> | undefined>
 }
 
 export type PaidProviderSubmitResult<Output> =
@@ -100,10 +106,20 @@ export async function runPaidProviderStage<Request, Persisted, Value>(input: Rea
   provider: ContentAssetPaidProviderPort<Request, Persisted>
   loadPersisted(): Promise<Readonly<{ value: Value; outputFingerprint: string }> | undefined>
   persistOutput(output: Persisted): Promise<Readonly<{ value: Value; outputFingerprint: string }>>
+  /**
+   * Loads the raw (pre-verification) output an equivalent provider request already produced in a
+   * different workflow run, so it can be run back through persistOutput here. Only ever called for
+   * a checkpoint the store has put into reuse mode (see isReuseInProgress) — never a shortcut for
+   * the normal submit path.
+   */
+  loadReusableOutput(source: Readonly<{ jobId: string }>): Promise<Persisted | undefined>
 }>): Promise<PaidProviderStageResult<Value>> {
   input.signal.throwIfAborted()
   const before = await readCheckpoint(input)
-  if (before.status === 'SUCCEEDED') return await succeededFromArtifact(input)
+  if (before.status === 'SUCCEEDED') {
+    assertCheckpointIdentity(input, before)
+    return await succeededFromArtifact(input)
+  }
   if (before.status === 'FAILED') return failed(before.failureCode ?? 'PROVIDER_FAILED')
   if (before.status === 'SUBMISSION_UNKNOWN') {
     return await recoverUnknownSubmission(input, before)
@@ -117,13 +133,19 @@ export async function runPaidProviderStage<Request, Persisted, Value>(input: Rea
       inputFingerprint: input.inputFingerprint,
       provider: input.providerIdentity,
     })
-  } catch {
-    throw checkpointWriteFailed()
+  } catch (error) {
+    throw checkpointWriteFailed(error)
   }
-  if (started.disposition === 'SUCCEEDED') return await succeededFromArtifact(input)
+  if (started.disposition === 'SUCCEEDED') {
+    assertCheckpointIdentity(input, started.checkpoint)
+    return await succeededFromArtifact(input)
+  }
   if (started.disposition !== 'STARTED') {
     const persisted = await input.loadPersisted()
     if (persisted !== undefined) return await completePersisted(input, started.checkpoint, persisted)
+  }
+  if (isReuseInProgress(started.checkpoint, input.requestKeyHash)) {
+    return await reuseProviderRequest(input, started.checkpoint)
   }
   if (started.disposition === 'WAITING_PROVIDER') {
     return await continueOperation(input, requiredOperationId(started.checkpoint))
@@ -132,6 +154,94 @@ export async function runPaidProviderStage<Request, Persisted, Value>(input: Rea
     return await recoverRunningSubmission(input, started.checkpoint)
   }
   return await submitFresh(input, started.checkpoint)
+}
+
+function assertCheckpointIdentity<Request, Persisted, Value>(
+  input: Parameters<typeof runPaidProviderStage<Request, Persisted, Value>>[0],
+  checkpoint: ContentAssetWorkflowCheckpoint,
+): void {
+  const provider = input.providerIdentity
+  const requestKeyHashMatches = checkpoint.providerRequestKeyHash === provider.providerRequestKeyHash
+    || checkpoint.providerRequestKeyHash === deriveReuseRequestKeyHash(
+      checkpoint.checkpointId,
+      provider.providerRequestKeyHash,
+    )
+  if (checkpoint.inputFingerprint !== input.inputFingerprint
+    || checkpoint.providerId !== provider.providerId
+    || checkpoint.modelId !== provider.modelId
+    || checkpoint.modelVersion !== provider.modelVersion
+    || checkpoint.profileVersion !== provider.profileVersion
+    || checkpoint.templateVersion !== provider.templateVersion
+    || checkpoint.promptFingerprint !== provider.promptFingerprint
+    || !requestKeyHashMatches) {
+    throw new ContentAssetPipelineExecutionError('CONTENT_ASSET_CHECKPOINT_CONFLICT', false)
+  }
+}
+
+function deriveReuseRequestKeyHash(checkpointId: string, realProviderRequestKeyHash: string): string {
+  return createHash('sha256')
+    .update(`content-asset-workflow-reuse/1:${checkpointId}:${realProviderRequestKeyHash}`, 'utf8')
+    .digest('hex')
+}
+
+/**
+ * The store writes a derived, checkpoint-row-scoped sentinel in place of the real request-key hash
+ * when this checkpoint is reusing another workflow run's already-succeeded provider request instead
+ * of submitting its own (see startCheckpoint in content-asset-workflow-store.ts — a plain null hash
+ * cannot mark this, because a DB check constraint forbids writing providerId with a null hash). The
+ * store has already validated everything else about the checkpoint's identity by the time it returns
+ * successfully, so from here the only thing distinguishing reuse mode from a normal submission is
+ * that the stored hash does not equal the real hash this stage itself computed and asked to claim.
+ */
+function isReuseInProgress(checkpoint: ContentAssetWorkflowCheckpoint, requestKeyHash: string): boolean {
+  return checkpoint.providerId !== null && checkpoint.providerRequestKeyHash !== requestKeyHash
+}
+
+async function reuseProviderRequest<Request, Persisted, Value>(
+  input: Parameters<typeof runPaidProviderStage<Request, Persisted, Value>>[0],
+  checkpoint: ContentAssetWorkflowCheckpoint,
+): Promise<PaidProviderStageResult<Value>> {
+  const providerId = checkpoint.providerId
+  if (!providerId) throw new Error('CONTENT_ASSET_REUSABLE_PROVIDER_ID_MISSING')
+
+  let source: Readonly<{ jobId: string }> | undefined
+  try {
+    source = await input.persistence.findReusableProviderRequest({
+      tenantId: input.execution.tenantId,
+      providerId,
+      providerRequestKeyHash: input.requestKeyHash,
+      step: input.step,
+    })
+  } catch {
+    throw new ContentAssetPipelineExecutionError('CONTENT_ASSET_REUSABLE_LOOKUP_FAILED', true)
+  }
+  if (source === undefined) {
+    // The equivalent request resolved to something other than SUCCEEDED since this checkpoint
+    // entered reuse mode (still in flight, or it failed permanently elsewhere). Surface a
+    // transient signal so the caller re-derives fresh state on retry instead of stalling here.
+    throw new ContentAssetPipelineExecutionError('CONTENT_ASSET_PROVIDER_REQUEST_IN_PROGRESS', true)
+  }
+
+  let raw: Persisted | undefined
+  try {
+    raw = await input.loadReusableOutput(source)
+  } catch {
+    throw new ContentAssetPipelineExecutionError('CONTENT_ASSET_REUSABLE_OUTPUT_READ_FAILED', true)
+  }
+  if (raw === undefined) return failed('CONTENT_ASSET_REUSABLE_ARTIFACT_MISSING')
+
+  try {
+    // persistOutput re-runs the exact same schema validation, fingerprinting, and object-storage
+    // write the normal submit path uses — the reused value is never trusted verbatim.
+    const persisted = await input.persistOutput(raw)
+    return await completePersisted(input, checkpoint, persisted)
+  } catch (error) {
+    if (error instanceof PaidProviderTerminalPersistError) {
+      return await failPaidStage(input, checkpoint, error.code)
+    }
+    if (error instanceof ContentAssetPipelineExecutionError) throw error
+    throw new ContentAssetPipelineExecutionError('CONTENT_ASSET_REUSABLE_PERSIST_FAILED', true)
+  }
 }
 
 async function submitFresh<Request, Persisted, Value>(
@@ -163,8 +273,8 @@ async function submitFresh<Request, Persisted, Value>(
       expectedResourceVersion: checkpoint.resourceVersion,
       providerOperationId: submitted.operationId,
     })
-  } catch {
-    throw checkpointWriteFailed()
+  } catch (error) {
+    throw checkpointWriteFailed(error)
   }
   return await continueOperation(input, requiredOperationId(waiting))
 }
@@ -185,8 +295,8 @@ async function recoverRunningSubmission<Request, Persisted, Value>(
       expectedResourceVersion: checkpoint.resourceVersion,
       providerOperationId: recovery.operationId,
     })
-  } catch {
-    throw checkpointWriteFailed()
+  } catch (error) {
+    throw checkpointWriteFailed(error)
   }
   return await continueOperation(input, requiredOperationId(waiting))
 }
@@ -210,8 +320,8 @@ async function recoverUnknownSubmission<Request, Persisted, Value>(
       expectedResourceVersion: checkpoint.resourceVersion,
       providerOperationId: recovery.operationId,
     })
-  } catch {
-    throw checkpointWriteFailed()
+  } catch (error) {
+    throw checkpointWriteFailed(error)
   }
   return await continueOperation(input, requiredOperationId(waiting))
 }
@@ -276,8 +386,8 @@ async function completePersisted<Request, Persisted, Value>(
       expectedResourceVersion: checkpoint.resourceVersion,
       outputFingerprint: persisted.outputFingerprint,
     })
-  } catch {
-    throw checkpointWriteFailed()
+  } catch (error) {
+    throw checkpointWriteFailed(error)
   }
   return { status: 'SUCCEEDED', value: persisted.value }
 }
@@ -302,8 +412,8 @@ async function markSubmissionUnknown<Request, Persisted, Value>(
       expectedResourceVersion: checkpoint.resourceVersion,
       failureCode: 'PROVIDER_SUBMISSION_UNKNOWN',
     })
-  } catch {
-    throw checkpointWriteFailed()
+  } catch (error) {
+    throw checkpointWriteFailed(error)
   }
   return await recoverUnknownSubmission(input, unknown)
 }
@@ -320,8 +430,8 @@ async function failPaidStage<Request, Persisted, Value>(
       expectedResourceVersion: checkpoint.resourceVersion,
       failureCode: errorCode,
     })
-  } catch {
-    throw checkpointWriteFailed()
+  } catch (error) {
+    throw checkpointWriteFailed(error)
   }
   return failed(errorCode)
 }
@@ -349,8 +459,44 @@ function requiredOperationId(checkpoint: ContentAssetWorkflowCheckpoint): string
   return checkpoint.providerOperationId
 }
 
-function checkpointWriteFailed(): ContentAssetPipelineExecutionError {
+/**
+ * Classifies a checkpoint-write failure without discarding its cause. A ContentAssetWorkflowStoreError
+ * carrying one of the three provider-request-collision codes is a known, meaningful outcome (not a
+ * database malfunction) and is surfaced as-is with a deliberate retryability: CONFLICT means an
+ * equivalent request already failed permanently elsewhere and retrying cannot help; IN_PROGRESS means
+ * it is still resolving elsewhere (its owning background job can still produce another attempt) and a
+ * retry may find it reusable; RECOVERY_REQUIRED means the equivalent request's holder is abandoned —
+ * its owning background job has reached a terminal status, so nothing will ever resolve it on its own —
+ * and while this run must not submit its own request on top of a possibly-already-submitted one, this
+ * is not the standard "will never work" permanent conflict either: an operator retrying the holder's
+ * background job (see JobRecoveryService.retry) resolves it safely, at which point a later run of this
+ * same request becomes reusable or a clean conflict. The store's message names that holder job — logged
+ * here, since the stable public code alone does not carry it — so whoever reads the worker log knows
+ * exactly which job to retry. Anything else is genuinely opaque (a real persistence failure), so its
+ * cause is logged — the worker log is where the next person should be able to find it, rather than
+ * needing a database server log — and the public code stays the stable, generic
+ * CONTENT_ASSET_CHECKPOINT_WRITE_FAILED that callers may already depend on.
+ */
+function checkpointWriteFailed(cause: unknown): ContentAssetPipelineExecutionError {
+  if (cause instanceof ContentAssetWorkflowStoreError) {
+    if (cause.code === 'CONTENT_ASSET_PROVIDER_REQUEST_IN_PROGRESS') {
+      return new ContentAssetPipelineExecutionError(cause.code, true)
+    }
+    if (cause.code === 'CONTENT_ASSET_PROVIDER_REQUEST_KEY_CONFLICT') {
+      return new ContentAssetPipelineExecutionError(cause.code, false)
+    }
+    if (cause.code === 'CONTENT_ASSET_PROVIDER_RECOVERY_REQUIRED') {
+      console.error('[content-asset-workflow] provider request recovery required:', describeCause(cause))
+      return new ContentAssetPipelineExecutionError(cause.code, false)
+    }
+  }
+  console.error('[content-asset-workflow] checkpoint write failed:', describeCause(cause))
   return new ContentAssetPipelineExecutionError('CONTENT_ASSET_CHECKPOINT_WRITE_FAILED', true)
+}
+
+function describeCause(error: unknown): string {
+  if (error instanceof Error) return `${error.name}: ${error.message}`
+  return String(error)
 }
 
 function safeProviderCode(error: unknown): string {

@@ -1,11 +1,69 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import Dashboard from './Dashboard'
 import { setSession } from '@/lib/team/session'
+import { useDashboardAnalytics } from '@/components/pages/dashboard/useDashboardAnalytics'
+import { useDashboardKpis } from '@/components/pages/dashboard/useDashboardKpis'
+import type { DashboardAnalytics } from '@/lib/dashboard-analytics/client'
+
+vi.mock('@/components/pages/dashboard/useDashboardAnalytics', () => ({
+  useDashboardAnalytics: vi.fn(),
+}))
+
+vi.mock('@/components/pages/dashboard/useDashboardKpis', () => ({
+  useDashboardKpis: vi.fn(),
+}))
+
+vi.mock('@/lib/agent-runs/use-agent-runs', () => ({
+  useAgentRunsPolling: () => ({ loading: false, error: null, summary: null, recent: [] }),
+}))
+
+const FUNNEL_KEYS = ['discovered', 'verified', 'reached', 'opened', 'replied', 'inquiry', 'deal']
+
+function analyticsWith(values: number[] = [0, 0, 0, 0, 0, 0, 0]): DashboardAnalytics {
+  return {
+    ok: true,
+    range: '30d',
+    asOf: '2026-09-06T12:00:00.000Z',
+    funnel: FUNNEL_KEYS.map((key, index) => ({
+      key,
+      label: key,
+      value: values[index] ?? 0,
+      rateFromPrev: index > 0 && (values[index - 1] ?? 0) > 0 ? ((values[index] ?? 0) / (values[index - 1] ?? 1)) * 100 : null,
+      definition: key,
+    })),
+    previousFunnel: FUNNEL_KEYS.map((key) => ({ key, value: 0 })),
+    channels: [
+      { key: 'email', name: 'Email', value: 0, replyRate: 0, color: '#D98E2B' },
+      { key: 'linkedin', name: 'LinkedIn', value: 0, replyRate: 0, color: '#2B6C9C' },
+      { key: 'whatsapp', name: 'WhatsApp', value: 0, replyRate: 0, color: '#3D9A63' },
+    ],
+    markets: [],
+    summary: {
+      verified: { value: values[1] ?? 0, passRate: null },
+      inquiries: { value: values[5] ?? 0, delta: 0 },
+      deals: { count: values[6] ?? 0, amount: 0, currency: 'USD', deltaPct: null },
+    },
+  }
+}
+
+function mockKpis(overrides: Partial<ReturnType<typeof useDashboardKpis>> = {}): ReturnType<typeof useDashboardKpis> {
+  return {
+    loading: false,
+    leadsError: false,
+    campaignsError: false,
+    kpis: { leadCount: 0, activeCampaigns: 0, totalSent: 0, totalReplied: 0, replyRate: 0 },
+    ...overrides,
+  }
+}
+
+function cardText(label: string): string {
+  return screen.getByText(label).parentElement?.parentElement?.textContent ?? ''
+}
 
 beforeEach(() => {
   const values = new Map<string, string>()
@@ -42,6 +100,8 @@ beforeEach(() => {
     disconnect() {}
     takeRecords(): IntersectionObserverEntry[] { return [] }
   })
+  vi.mocked(useDashboardKpis).mockReturnValue(mockKpis())
+  vi.mocked(useDashboardAnalytics).mockReturnValue({ loading: false, error: null, analytics: analyticsWith() })
 })
 
 afterEach(() => {
@@ -65,5 +125,71 @@ describe('Dashboard identity', () => {
 
     expect(screen.getByText(/早安，Aivoya Workspace Admin/)).toBeTruthy()
     expect(screen.queryByText(/早安，张睿/)).toBeNull()
+  })
+
+  it('shows — for failed KPI sources instead of falling back to mock numbers', () => {
+    vi.mocked(useDashboardKpis).mockReturnValue(mockKpis({
+      leadsError: true,
+      campaignsError: true,
+      kpis: { leadCount: null, activeCampaigns: null, totalSent: null, totalReplied: null, replyRate: null },
+    }))
+    vi.mocked(useDashboardAnalytics).mockReturnValue({ loading: false, error: '接口失败', analytics: null })
+
+    render(<MemoryRouter><Dashboard /></MemoryRouter>)
+
+    expect(cardText('线索池客户')).toContain('—')
+    expect(cardText('已验证线索')).toContain('—')
+    expect(cardText('触达发送总量')).toContain('—')
+    expect(cardText('综合回复率')).toContain('—')
+    expect(cardText('活跃询盘')).toContain('—')
+    expect(cardText('本月成交')).toContain('—')
+    expect(screen.queryByText('12,847')).toBeNull()
+    expect(screen.queryByText('3,296')).toBeNull()
+    expect(screen.queryByText('$486K')).toBeNull()
+  })
+
+  it('shows the real figures, not a count-up frozen at its 0 starting value', async () => {
+    // 上面那条「空数据显示 0」会因为错误的原因通过：beforeEach 的 IntersectionObserver
+    // 空桩永远不回调，useInView 恒为 false，count-up 从不启动，于是任何数值都渲染成 0。
+    // 这里换一个会立刻报告「已进入视口」的桩，卡片才真正走一遍取数到渲染。
+    vi.stubGlobal('IntersectionObserver', class {
+      readonly root = null
+      readonly rootMargin = '0px'
+      readonly thresholds = [0]
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        this.callback([{ target, isIntersecting: true, intersectionRatio: 1 } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+      }
+      unobserve() {}
+      disconnect() {}
+      takeRecords(): IntersectionObserverEntry[] { return [] }
+    })
+    vi.mocked(useDashboardKpis).mockReturnValue(mockKpis({
+      kpis: { leadCount: 1500, activeCampaigns: 9, totalSent: 14, totalReplied: 10, replyRate: (10 / 14) * 100 },
+    }))
+    vi.mocked(useDashboardAnalytics).mockReturnValue({
+      loading: false,
+      error: null,
+      analytics: analyticsWith([22838, 19275, 10, 0, 2, 12, 0]),
+    })
+
+    render(<MemoryRouter><Dashboard /></MemoryRouter>)
+
+    await waitFor(() => expect(cardText('已验证线索')).toContain('19,275'))
+    expect(cardText('线索池客户')).toContain('1,500')
+    expect(cardText('触达发送总量')).toContain('14')
+    expect(cardText('活跃询盘')).toContain('12')
+    expect(cardText('综合回复率')).toContain('71.4%')
+  })
+
+  it('shows zero for an empty but successful data response', () => {
+    render(<MemoryRouter><Dashboard /></MemoryRouter>)
+
+    expect(cardText('线索池客户')).toContain('0')
+    expect(cardText('已验证线索')).toContain('0')
+    expect(cardText('触达发送总量')).toContain('0')
+    expect(cardText('综合回复率')).toContain('0%')
+    expect(cardText('活跃询盘')).toContain('0')
+    expect(cardText('本月成交')).toContain('$0')
   })
 })

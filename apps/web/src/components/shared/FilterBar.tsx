@@ -18,7 +18,7 @@ interface FilterBarProps {
   /** 已选值 chip（X 可除） */
   chips?: readonly FilterChip[]
   onReset?: () => void
-  /** 结果计数（如 3296 → "共 3,296 条"） */
+  /** 结果计数（使用千分位展示） */
   total?: number
   className?: string
 }

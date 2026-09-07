@@ -15,6 +15,7 @@ input_schema: input.schema.json
 output_schema: output.schema.json
 handoffs:
   - zhibi/draft-outreach-message
+  - zhibi/manufacturing-export-sales-messaging
 ---
 
 # Form Value Hypothesis
@@ -33,6 +34,6 @@ Stop when the qualification is rejected. Return an independent review artifact w
 
 ## Output
 
-Return a cited value hypothesis, offer, proof, CTA, language recommendation, and invalidation conditions.
+Return a cited value hypothesis, offer, proof, CTA, language recommendation, and invalidation conditions. Manufacturing/export sales-message work may continue through `zhibi/manufacturing-export-sales-messaging`; general outreach drafting continues through `zhibi/draft-outreach-message`.
 
-The handoff to `zhibi/draft-outreach-message` declares where this output flows, not that outreach is approved. Whether to contact the buyer at all remains a human decision, and the drafted message still passes through `shouheng/validate-claims` and the review gate before any send.
+Both handoffs declare where this output flows, not that outreach is approved. Whether to contact the buyer at all remains a human decision, and the drafted message still passes through `shouheng/validate-claims` and the review gate before any send.

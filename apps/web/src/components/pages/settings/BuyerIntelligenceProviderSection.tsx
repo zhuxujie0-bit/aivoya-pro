@@ -1,13 +1,8 @@
 import { useMemo } from 'react'
-import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
-import { CheckCircle2, Database, ExternalLink, ServerCog, ShieldCheck } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import { Database, ServerCog } from 'lucide-react'
 import {
   buildBuyerProviderReadiness,
-  buildBuyerUsageSnapshot,
-  getBuyerCampaignHandoffs,
-  getSavedBuyerLeads,
   type BuyerProviderKey,
 } from '@/lib/buyer-intelligence'
 import { publicProviderLabel } from '@/lib/user-facing-provider-labels'
@@ -24,9 +19,6 @@ const PROVIDER_ICONS: Record<BuyerProviderKey, typeof Database> = {
 }
 
 export function BuyerIntelligenceProviderSection() {
-  const navigate = useNavigate()
-  const savedLeads = useMemo(() => getSavedBuyerLeads(), [])
-  const handoffs = useMemo(() => getBuyerCampaignHandoffs(), [])
   const providerStatus = useMemo(() => buildBuyerProviderReadiness({
     runtime: 'browser',
     env: readBrowserProviderEnv(),
@@ -34,18 +26,12 @@ export function BuyerIntelligenceProviderSection() {
   const bridgeState = useMemo(() => classifyBuyerProviderBridge({
     hasBackendBaseUrl: Boolean(readBrowserProviderEnv().API_BASE_URL),
   }), [])
-  const usage = useMemo(() => buildBuyerUsageSnapshot({
-    savedBuyerCount: savedLeads.length,
-    campaignDraftCount: handoffs.length,
-    uniqueSearchCount: new Set([...savedLeads.map((lead) => lead.searchJobId), ...handoffs.map((handoff) => handoff.searchJobId)]).size,
-    cacheHitCount: Math.max(0, savedLeads.length + handoffs.length - new Set(savedLeads.map((lead) => lead.buyer.id ?? lead.buyer.name)).size),
-  }), [handoffs, savedLeads])
 
   return (
     <SettingsSection
       id="buyer-intelligence"
       title="买家情报连接"
-      description="真实买家信号、企业核验、联系人补全和 LinkedIn 检索由后端统一托管；当前 demo 不消耗外部 credits。"
+      description="真实买家信号、企业核验、联系人补全和 LinkedIn 检索由后端统一托管。"
     >
       <div className="grid gap-3 md:grid-cols-2">
         {providerStatus.map((provider, index) => {
@@ -91,39 +77,6 @@ export function BuyerIntelligenceProviderSection() {
         })}
       </div>
 
-      <div className="mt-4 rounded-lg border border-pine-100 bg-pine-50/60 p-4">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-pine-800">
-              <ShieldCheck size={15} />
-              本地演示用量与缓存
-            </p>
-            <p className="mt-0.5 text-caption text-sand-600">用于你进页面检查 demo 是否跑通，不代表真实外部账单。</p>
-          </div>
-          <Button size="sm" className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700" onClick={() => navigate('/search')}>
-            <ExternalLink size={13} />
-            去客户搜索
-          </Button>
-        </div>
-        <div className="grid gap-2 sm:grid-cols-4">
-          {usage.cards.map((card) => (
-            <div key={card.label} className="rounded-md border border-pine-100 bg-white p-3">
-              <p className="text-caption text-sand-500">{card.label}</p>
-              <p className="mt-1 font-mono text-h2 text-pine-800">{card.value}</p>
-              <p className="mt-0.5 text-caption text-sand-500">{card.note}</p>
-            </div>
-          ))}
-        </div>
-        <div className="mt-3 space-y-1">
-          {usage.notes.map((note) => (
-            <p key={note} className="inline-flex items-start gap-1.5 text-caption text-sand-600">
-              <CheckCircle2 size={12} className="mt-0.5 shrink-0 text-success" />
-              {note}
-            </p>
-          ))}
-        </div>
-      </div>
-
       <div className="mt-4 rounded-lg border border-sand-200 bg-sand-50 p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
@@ -151,7 +104,7 @@ export function BuyerIntelligenceProviderSection() {
 function readBrowserProviderEnv() {
   const env = import.meta.env as Record<string, string | undefined>
   return {
-    TRADE_DATA_PROVIDER: env.VITE_TRADE_DATA_PROVIDER ?? 'mock',
+    TRADE_DATA_PROVIDER: env.VITE_TRADE_DATA_PROVIDER ?? 'manual',
     CONTACT_DATA_PROVIDER: env.VITE_CONTACT_DATA_PROVIDER ?? 'manual',
     WEB_RESEARCH_PROVIDER: env.VITE_WEB_RESEARCH_PROVIDER ?? 'manual',
     PROFESSIONAL_NETWORK_PROVIDER: env.VITE_PROFESSIONAL_NETWORK_PROVIDER ?? 'manual',

@@ -13,6 +13,9 @@ export const CONTENT_ASSET_BROCHURE_SPEC_SCHEMA_VERSION = 'content-asset-brochur
 export const CONTENT_ASSET_BROCHURE_PAIR_SCHEMA_VERSION = 'content-asset-brochure-pair/1' as const
 export const CONTENT_ASSET_BROCHURE_MANIFEST_SCHEMA_VERSION = 'content-asset-brochure-manifest/1' as const
 export const CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION = 'content-asset-brochure-template-light/1' as const
+// "Tolerance field" design system ported from data/产品手册's approved brochure build
+// (three fixed mm-grid templates, absolute positioning, overflow-clipped A4 sheets).
+export const CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION = 'content-asset-brochure-template-tolerance-field/2' as const
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u)
 const evidenceBlockIdSchema = z.string().regex(/^visual:[a-f0-9]{64}$/u)
@@ -33,8 +36,15 @@ export const contentAssetBrochureBlockTypeSchema = z.enum([
 
 export const contentAssetBrochurePageKindSchema = z.enum([
   'COVER',
+  // Additional angles of the customer's own uploaded photos beyond the one used as the cover
+  // hero — never the AI-generated image again, and never present when only one photo was
+  // uploaded. See composeContentAssetBrochureSpec.
   'PRODUCT_OVERVIEW',
   'VISIBLE_FEATURES',
+  // Overflow for observed visible features beyond what VISIBLE_FEATURES holds. Only present
+  // when there are enough evidence-backed features to spill onto a second page; never a
+  // repeat of VISIBLE_FEATURES' own content.
+  'ADDITIONAL_FEATURES',
   'EVIDENCE_BOUNDARY',
 ])
 
@@ -89,6 +99,26 @@ export const contentAssetBrochurePageSchema = z.object({
   }
 })
 
+// Mirrors the pagesTotal/pagesProcessed shape of ExtractionCoverage (see
+// apps/worker/src/extractors/extractor.types.ts) for the same reason: when the ceiling on a
+// page (an image gallery capped at 4 slots, a feature list capped across two pages) is smaller
+// than the observed evidence, that gap must be reported, never silently dropped. "Observed" is
+// the full count found in the evidence; "shown" is how much actually made it onto a page — equal
+// when nothing was cut, shown < observed only when a real page-count or per-page ceiling bit.
+export const contentAssetBrochurePageCoverageSchema = z.object({
+  additionalImagesObserved: z.number().int().min(0).max(1_000),
+  additionalImagesShown: z.number().int().min(0).max(4),
+  visibleFeaturesObserved: z.number().int().min(0).max(100),
+  visibleFeaturesShown: z.number().int().min(0).max(100),
+}).strict().superRefine((coverage, context) => {
+  if (coverage.additionalImagesShown > coverage.additionalImagesObserved) {
+    context.addIssue({ code: 'custom', path: ['additionalImagesShown'], message: 'shown cannot exceed observed' })
+  }
+  if (coverage.visibleFeaturesShown > coverage.visibleFeaturesObserved) {
+    context.addIssue({ code: 'custom', path: ['visibleFeaturesShown'], message: 'shown cannot exceed observed' })
+  }
+})
+
 export const contentAssetBrochureSpecSchema = z.object({
   schemaVersion: z.literal(CONTENT_ASSET_BROCHURE_SPEC_SCHEMA_VERSION),
   templateVersion: versionSchema,
@@ -98,7 +128,8 @@ export const contentAssetBrochureSpecSchema = z.object({
   regionalCopyFingerprint: sha256Schema,
   imageFingerprints: z.array(sha256Schema).max(16),
   immutableFacts: z.array(contentAssetRegionalCopyImmutableFactSchema).max(100),
-  pages: z.array(contentAssetBrochurePageSchema).min(2).max(4),
+  pages: z.array(contentAssetBrochurePageSchema).min(2).max(5),
+  pageCoverage: contentAssetBrochurePageCoverageSchema,
   specFingerprint: sha256Schema,
 }).strict().superRefine((spec, context) => {
   const pageIds = spec.pages.map(({ pageId }) => pageId)
@@ -114,10 +145,38 @@ export const contentAssetBrochureSpecSchema = z.object({
   }
   const middleKinds = spec.pages.slice(1, -1).map(({ kind }) => kind)
   if (middleKinds.some((kind) => kind === 'COVER' || kind === 'EVIDENCE_BOUNDARY')) {
-    context.addIssue({ code: 'custom', path: ['pages'], message: 'middle pages must be PRODUCT_OVERVIEW or VISIBLE_FEATURES' })
+    context.addIssue({ code: 'custom', path: ['pages'], message: 'middle pages must be PRODUCT_OVERVIEW, VISIBLE_FEATURES, or ADDITIONAL_FEATURES' })
   }
   if (new Set(middleKinds).size !== middleKinds.length) {
     context.addIssue({ code: 'custom', path: ['pages'], message: 'duplicate middle page kind' })
+  }
+  // ADDITIONAL_FEATURES is a continuation, never a standalone page: it must be immediately
+  // preceded by VISIBLE_FEATURES so a reader never meets "more features" before "features".
+  const additionalFeaturesIndex = spec.pages.findIndex(({ kind }) => kind === 'ADDITIONAL_FEATURES')
+  if (additionalFeaturesIndex !== -1 && spec.pages[additionalFeaturesIndex - 1]?.kind !== 'VISIBLE_FEATURES') {
+    context.addIssue({
+      code: 'custom',
+      path: ['pages', additionalFeaturesIndex, 'kind'],
+      message: 'ADDITIONAL_FEATURES must immediately follow VISIBLE_FEATURES',
+    })
+  }
+
+  // pageCoverage must describe what the pages actually contain, not a number the composer could
+  // drift from the real content — the same defensive cross-check style as the imageFingerprints
+  // check below.
+  const overviewPage = spec.pages.find(({ kind }) => kind === 'PRODUCT_OVERVIEW')
+  // Only UPLOADED slots count: additionalImagesShown describes real customer photos, while
+  // GENERATED slots on the overview page are AI viewing angles topping the gallery up.
+  const shownImages = overviewPage?.imageSlots
+    .filter((slot) => slot.candidates.some(({ role }) => role === 'UPLOADED')).length ?? 0
+  if (shownImages !== spec.pageCoverage.additionalImagesShown) {
+    context.addIssue({ code: 'custom', path: ['pageCoverage', 'additionalImagesShown'], message: 'does not match PRODUCT_OVERVIEW image slot count' })
+  }
+  const shownFeatures = spec.pages
+    .filter(({ kind }) => kind === 'VISIBLE_FEATURES' || kind === 'ADDITIONAL_FEATURES')
+    .reduce((total, page) => total + page.blocks.filter(({ type }) => type === 'FEATURE').length, 0)
+  if (shownFeatures !== spec.pageCoverage.visibleFeaturesShown) {
+    context.addIssue({ code: 'custom', path: ['pageCoverage', 'visibleFeaturesShown'], message: 'does not match rendered FEATURE block count' })
   }
 
   const imageFingerprints = spec.imageFingerprints

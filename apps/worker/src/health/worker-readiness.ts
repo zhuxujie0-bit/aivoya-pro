@@ -1,6 +1,9 @@
 import type { DependencyProbe } from '../runtime.js'
+import { WorkerStartupStageError, type WorkerStartupStage } from '../bootstrap.js'
 
 const WORKER_DEPENDENCY_TIMEOUT_MS = 750
+export const WORKER_STARTUP_READINESS_ATTEMPTS = 5
+export const WORKER_STARTUP_RETRY_INTERVAL_MS = 1_000
 
 export interface WorkerReadinessDependencies {
   postgresql(): Promise<void>
@@ -16,6 +19,7 @@ export interface WorkerHealthRuntimeInput {
   }
   readonly redis: {
     readonly status: string
+    connect?(): Promise<void>
     ping(): Promise<string>
     quit(): Promise<unknown>
     disconnect(): void
@@ -39,20 +43,41 @@ async function bounded(check: () => Promise<void>): Promise<void> {
   }
 }
 
-export async function checkWorkerReadiness(
+async function checkWorkerReadinessAttempt(
   dependencies: WorkerReadinessDependencies,
-): Promise<{ ready: boolean }> {
+): Promise<readonly WorkerStartupStage[]> {
   const results = await Promise.allSettled([
     bounded(dependencies.postgresql),
     bounded(dependencies.redis),
   ])
-  return { ready: results.every((result) => result.status === 'fulfilled') }
+  return (['postgres', 'redis'] as const).filter((_, index) => results[index]?.status === 'rejected')
+}
+
+export async function checkWorkerReadiness(
+  dependencies: WorkerReadinessDependencies,
+): Promise<{ ready: boolean }> {
+  const failedStages = await checkWorkerReadinessAttempt(dependencies)
+  return { ready: failedStages.length === 0 }
+}
+
+export interface WorkerStartupReadinessOptions {
+  readonly attempts?: number
+  readonly retryIntervalMs?: number
+  readonly wait?: (milliseconds: number) => Promise<void>
+}
+
+function sleep(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds))
 }
 
 export function createWorkerDependencyProbe(
   dependencies: WorkerReadinessDependencies,
+  options: WorkerStartupReadinessOptions = {},
 ): DependencyProbe {
   let closed = false
+  const attempts = options.attempts ?? WORKER_STARTUP_READINESS_ATTEMPTS
+  const retryIntervalMs = options.retryIntervalMs ?? WORKER_STARTUP_RETRY_INTERVAL_MS
+  const wait = options.wait ?? sleep
 
   async function closeDependencies(): Promise<unknown[]> {
     if (closed) return []
@@ -68,11 +93,15 @@ export function createWorkerDependencyProbe(
 
   return {
     async start() {
-      const result = await checkWorkerReadiness(dependencies)
-      if (!result.ready) {
-        await closeDependencies()
-        throw new Error('WORKER_DEPENDENCIES_UNAVAILABLE')
+      let failedStages: readonly WorkerStartupStage[] = []
+      for (let attempt = 1; attempt <= attempts; attempt += 1) {
+        failedStages = await checkWorkerReadinessAttempt(dependencies)
+        if (failedStages.length === 0) return
+        if (attempt < attempts) await wait(retryIntervalMs)
       }
+      await closeDependencies()
+      const stage = failedStages[0] ?? 'postgres'
+      throw new WorkerStartupStageError(stage)
     },
     async stop() {
       const failures = await closeDependencies()
@@ -82,12 +111,16 @@ export function createWorkerDependencyProbe(
   }
 }
 
-export function createWorkerHealthRuntime(input: WorkerHealthRuntimeInput): DependencyProbe {
+export function createWorkerHealthRuntime(
+  input: WorkerHealthRuntimeInput,
+  options: WorkerStartupReadinessOptions = {},
+): DependencyProbe {
   return createWorkerDependencyProbe({
     postgresql: async () => {
       await input.database.$queryRawUnsafe('SELECT 1')
     },
     redis: async () => {
+      if (input.redis.status === 'end') await input.redis.connect?.()
       if (await input.redis.ping() !== 'PONG') throw new Error('WORKER_REDIS_UNAVAILABLE')
     },
     closePostgresql: () => input.database.$disconnect(),
@@ -102,5 +135,5 @@ export function createWorkerHealthRuntime(input: WorkerHealthRuntimeInput): Depe
         input.redis.disconnect()
       }
     },
-  })
+  }, options)
 }

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest"
 import {
   handleInboundEmailApiRequest,
   isInboundEmailApiPath,
+  translateConversationMessage,
   type InboundEmailApiContext,
 } from "./inbound-email-api"
 import type { RequestActor } from "./request-actor"
@@ -17,8 +18,131 @@ describe("inbound email API", () => {
     expect(isInboundEmailApiPath("/api/v1/email-sync/status")).toBe(true)
     expect(isInboundEmailApiPath("/api/v1/conversations")).toBe(true)
     expect(isInboundEmailApiPath("/api/v1/conversations/abc/draft")).toBe(true)
+    expect(isInboundEmailApiPath("/api/v1/conversations/abc/messages/msg-1/translate")).toBe(true)
+    expect(isInboundEmailApiPath("/api/v1/conversations/abc/state")).toBe(true)
     expect(isInboundEmailApiPath("/api/v1/attachments/att-1/content")).toBe(true)
     expect(isInboundEmailApiPath("/api/v1/conversations/abc/reply")).toBe(false)
+  })
+
+  it("returns a cached translation without calling the provider again", async () => {
+    const provider = vi.fn(async () => "不应该调用")
+    const save = vi.fn()
+
+    const result = await translateConversationMessage({
+      actor: { tenantId: "tenant-a", userId: "sales-a", role: "sales" },
+      conversationId: "conversation-1",
+      messageId: "message-1",
+      targetLanguage: "zh-CN",
+      repository: {
+        async findMessageForTranslation() {
+          return {
+            id: "message-1",
+            originalText: "Hello",
+            translatedText: "你好",
+            translatedLanguage: "zh-CN",
+            translationSourceHash: "185f8db32271fe25f561a6fc938b2e264306ec304eda518007d1764826381969",
+            translatedAt: new Date("2026-09-03T09:00:00.000Z"),
+          }
+        },
+        saveMessageTranslation: save,
+      },
+      provider,
+    })
+
+    expect(result).toEqual({
+      status: "translated",
+      translation: {
+        messageId: "message-1",
+        translatedText: "你好",
+        translatedLanguage: "zh-CN",
+        translatedAt: "2026-09-03T09:00:00.000Z",
+        cached: true,
+      },
+    })
+    expect(provider).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it("returns unavailable and does not persist when translation provider fails", async () => {
+    const save = vi.fn()
+    const result = await translateConversationMessage({
+      actor: { tenantId: "tenant-a", userId: "sales-a", role: "sales" },
+      conversationId: "conversation-1",
+      messageId: "message-1",
+      targetLanguage: "zh-CN",
+      repository: {
+        async findMessageForTranslation() {
+          return {
+            id: "message-1",
+            originalText: "Hello",
+            translatedText: null,
+            translatedLanguage: null,
+            translationSourceHash: null,
+            translatedAt: null,
+          }
+        },
+        saveMessageTranslation: save,
+      },
+      provider: async () => null,
+    })
+
+    expect(result).toEqual({ status: "unavailable" })
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it("translates a message through the endpoint and returns a stable provider failure code", async () => {
+    const actor: RequestActor = { tenantId: "tenant-a", userId: "sales-a", role: "sales" }
+    const translateMessage = vi.fn()
+      .mockResolvedValueOnce({
+        status: "translated",
+        translation: {
+          messageId: "message-1",
+          translatedText: "你好",
+          translatedLanguage: "zh-CN",
+          translatedAt: "2026-09-03T09:00:00.000Z",
+          cached: false,
+        },
+      })
+      .mockResolvedValueOnce({ status: "unavailable" })
+    const context = contextWith({ actor, translateMessage })
+
+    const success = await handleInboundEmailApiRequest(request(
+      "/api/v1/conversations/conversation-1/messages/message-1/translate",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ targetLanguage: "zh-CN" }) },
+    ), context)
+    const failure = await handleInboundEmailApiRequest(request(
+      "/api/v1/conversations/conversation-1/messages/message-1/translate",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ targetLanguage: "zh-CN" }) },
+    ), context)
+
+    expect(success.status).toBe(200)
+    expect(await success.json()).toMatchObject({ ok: true, translation: { translatedText: "你好", cached: false } })
+    expect(failure.status).toBe(503)
+    expect(await failure.json()).toEqual({
+      ok: false,
+      error: { code: "translation_unavailable", message: "翻译失败，请稍后重试。" },
+    })
+    expect(translateMessage).toHaveBeenCalledWith(actor, "conversation-1", "message-1", "zh-CN")
+  })
+
+  it("patches only the current user's conversation state", async () => {
+    const actor: RequestActor = { tenantId: "tenant-a", userId: "sales-a", role: "sales" }
+    const updateConversationState = vi.fn(async () => ({ starred: true, read: false, archived: true }))
+    const response = await handleInboundEmailApiRequest(request(
+      "/api/v1/conversations/conversation-a/state",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ starred: true, archived: true }),
+      },
+    ), contextWith({ actor, updateConversationState }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ ok: true, state: { starred: true, read: false, archived: true } })
+    expect(updateConversationState).toHaveBeenCalledWith(actor, "conversation-a", {
+      starred: true,
+      archived: true,
+    })
   })
 
   it("serves stored attachment bytes with their mime type", async () => {
@@ -143,6 +267,7 @@ describe("inbound email API", () => {
         customerName: "Postmaster",
         customerCompany: "SZYQAI",
         customerHandle: "postmaster@szyqai.com",
+        leadId: "lead-1",
         intent: "要资料",
         language: "English",
         preview: "Please send the catalog.",
@@ -167,10 +292,49 @@ describe("inbound email API", () => {
         status: "open",
         canReply: true,
         intent: "要资料",
+        leadId: "lead-1",
       }],
     })
     expect(JSON.stringify(body)).not.toContain("encryptedSecret")
     expect(JSON.stringify(body)).not.toContain("OPENAI_API_KEY")
+  })
+
+  it("normalizes missing identity sentinels before returning the public DTO", async () => {
+    const context = contextWith({
+      listConversations: async () => [{
+        id: "conversation-sentinel",
+        externalThreadId: "thread-sentinel",
+        channel: "whatsapp",
+        status: "open",
+        channelAccountId: "account-1",
+        ownerUserId: null,
+        canReply: true,
+        subject: "",
+        customerName: "待补全联系人",
+        customerCompany: "  ",
+        customerHandle: "+447700900123",
+        intent: "一般沟通",
+        language: "未知",
+        preview: "Hello",
+        unread: 1,
+        confidence: 0,
+        leadId: null,
+        lastMessageAt: "2026-09-03T08:00:00.000Z",
+        messages: [],
+      }],
+    })
+
+    const response = await handleInboundEmailApiRequest(request("/api/v1/conversations"), context)
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      conversations: [{
+        customerName: null,
+        customerCompany: null,
+        customerHandle: "+447700900123",
+        leadId: null,
+      }],
+    })
   })
 
   it("returns a stable sanitized failure response", async () => {

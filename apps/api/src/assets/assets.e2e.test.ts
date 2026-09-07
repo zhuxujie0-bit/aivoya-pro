@@ -10,6 +10,7 @@ import cookieParser from 'cookie-parser'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+import { AuthLoginAbuseModule } from '../auth/auth-login-abuse.module.js'
 import { SessionService } from '../auth/session.service.js'
 import { RequestContextMiddleware } from '../common/request-context.middleware.js'
 import { AssetsModule } from './assets.module.js'
@@ -21,6 +22,8 @@ type Identity = Readonly<{ tenantId: string; actorId: string; cookie: string }>
 
 class StorageFake implements ObjectStorageProvider {
   readonly downloadCalls: Array<{ key: string; expiresInSeconds: number; tenantId: string }> = []
+  /** disposition 单独记一份，不混进 downloadCalls——避免动到既有的严格 toEqual 断言。 */
+  readonly downloadDispositions: Array<'inline' | 'attachment' | undefined> = []
 
   async createMultipart(input: { key: string }) { return { key: input.key, uploadId: randomUUID() } }
   async signPart(input: { key: string; partNumber: number; expiresInSeconds: number }) {
@@ -30,8 +33,12 @@ class StorageFake implements ObjectStorageProvider {
   async abortMultipart() {}
   async headObject(input: { key: string }) { return this.object(input.key) }
   async getObject() { return new ReadableStream<Uint8Array>({ start: (controller) => controller.close() }) }
-  async signDownload(input: { key: string; expiresInSeconds: number }, context: { tenantId: string }) {
+  async signDownload(
+    input: { key: string; expiresInSeconds: number; disposition?: 'inline' | 'attachment' },
+    context: { tenantId: string },
+  ) {
     this.downloadCalls.push({ key: input.key, expiresInSeconds: input.expiresInSeconds, tenantId: context.tenantId })
+    this.downloadDispositions.push(input.disposition)
     return {
       url: `https://signed.invalid/download?signature=asset-download-secret&key=${encodeURIComponent(input.key)}`,
       expiresAt: new Date(Date.now() + input.expiresInSeconds * 1_000),
@@ -51,7 +58,9 @@ describe('asset folders and assets API', () => {
 
   beforeAll(async () => {
     admin = createDatabaseClient(getPostgres16Fixture().urls.admin)
-    const module = await Test.createTestingModule({ imports: [AssetsModule.register(config())] })
+    const module = await Test.createTestingModule({
+      imports: [AuthLoginAbuseModule.register(config()), AssetsModule.register(config())],
+    })
       .overrideProvider(OBJECT_STORAGE_PROVIDER)
       .useValue(storage)
       .compile()
@@ -207,11 +216,42 @@ describe('asset folders and assets API', () => {
     const archived = await request(app.getHttpServer()).delete(`/api/v1/assets/${text.body.id}`)
       .set('Cookie', owner.cookie).set('Idempotency-Key', 'archive-asset')
       .send({ version: 3 }).expect(200)
-    expect(archived.body).toMatchObject({ status: 'ARCHIVED', version: 4 })
+    expect(archived.body).toMatchObject({
+      status: 'ARCHIVED', version: 4, archivedFromStatus: 'APPROVED',
+      archivedAt: expect.any(String), archivedById: owner.actorId,
+    })
+    await request(app.getHttpServer()).get('/api/v1/assets?limit=100')
+      .set('Cookie', owner.cookie).expect(200)
+      .expect(({ body }) => expect(body.items.map((item: { id: string }) => item.id)).not.toContain(text.body.id))
+    await request(app.getHttpServer()).get('/api/v1/assets?status=ARCHIVED&limit=100')
+      .set('Cookie', owner.cookie).expect(200)
+      .expect(({ body }) => expect(body.items.map((item: { id: string }) => item.id)).toContain(text.body.id))
     await request(app.getHttpServer()).post(`/api/v1/assets/${text.body.id}/approve`)
       .set('Cookie', owner.cookie).set('Idempotency-Key', 'approve-archived')
       .send({ version: 4 }).expect(409)
       .expect(({ body }) => expect(body).toMatchObject({ code: 'ASSET_NOT_APPROVABLE' }))
+
+    const restored = await request(app.getHttpServer()).post(`/api/v1/assets/${text.body.id}/restore`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'restore-asset')
+      .send({ version: 4 }).expect(200)
+    expect(restored.body).toMatchObject({
+      status: 'APPROVED', version: 5, archivedAt: null, archivedById: null, archivedFromStatus: null,
+    })
+    await request(app.getHttpServer()).post(`/api/v1/assets/${text.body.id}/restore`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'restore-not-archived')
+      .send({ version: 5 }).expect(409)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'ASSET_NOT_ARCHIVED' }))
+
+    const legacy = await request(app.getHttpServer()).post('/api/v1/assets')
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'legacy-unknown-asset')
+      .send({ kind: 'COPY', title: 'Legacy unknown archive', body: 'Body' }).expect(201)
+    await admin.contentAsset.update({ where: { id: legacy.body.id }, data: {
+      status: 'ARCHIVED', archivedAt: new Date(), archivedById: owner.actorId, archivedFromStatus: null,
+    } })
+    await request(app.getHttpServer()).post(`/api/v1/assets/${legacy.body.id}/restore`)
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'legacy-unknown-restore')
+      .send({ version: legacy.body.version }).expect(409)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'ASSET_RESTORE_STATUS_UNKNOWN' }))
 
     await request(app.getHttpServer()).post('/api/v1/assets')
       .set('Cookie', outsider.cookie).set('Idempotency-Key', 'wrong-folder')
@@ -277,6 +317,30 @@ describe('asset folders and assets API', () => {
       orderBy: { occurredAt: 'desc' },
     })
     expect(JSON.stringify(audit)).not.toMatch(/asset-download-secret|signed\.invalid|current\.pdf|objectKey/i)
+  })
+
+  it('回归：?disposition=inline 签发内联预览地址，省略/attachment 仍默认强制下载', async () => {
+    // 此前 signDownload 无条件签 attachment——浏览器把预览用的 iframe/video/img 导航当成下载，
+    // PDF 手册资产卡「点开就直接下载、没有内嵌预览」正是这里。这里锁死路由层把 query 转发给
+    // storage.signDownload 的行为，防止再退化成硬编码 attachment。
+    const owner = await seedIdentity(['content.read', 'content.manage'])
+    const uploadId = await seedCompletedUpload(owner, 'preview.pdf')
+    const created = await request(app.getHttpServer()).post('/api/v1/assets')
+      .set('Cookie', owner.cookie).set('Idempotency-Key', 'download-disposition')
+      .send({ kind: 'DOCUMENT', uploadId, title: 'Disposition document' }).expect(201)
+
+    await request(app.getHttpServer()).get(`/api/v1/assets/${created.body.id}/download`)
+      .set('Cookie', owner.cookie).expect(200)
+    await request(app.getHttpServer()).get(`/api/v1/assets/${created.body.id}/download?disposition=inline`)
+      .set('Cookie', owner.cookie).expect(200)
+    await request(app.getHttpServer()).get(`/api/v1/assets/${created.body.id}/download?disposition=attachment`)
+      .set('Cookie', owner.cookie).expect(200)
+    await request(app.getHttpServer()).get(`/api/v1/assets/${created.body.id}/download?disposition=bogus`)
+      .set('Cookie', owner.cookie).expect(400)
+
+    // 省略 query 时 service.download() 的默认参数把它落实成 'attachment'（不是 undefined）——
+    // 对存储层来说“默认下载”必须是一个显式值，而不是留空指望 provider 自己兜底。
+    expect(storage.downloadDispositions.slice(-3)).toEqual(['attachment', 'inline', 'attachment'])
   })
 
   async function createFolder(owner: Identity, name: string, parentId: string | null, key: string) {

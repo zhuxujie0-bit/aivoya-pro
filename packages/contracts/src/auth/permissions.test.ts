@@ -6,7 +6,9 @@ import {
   AuthLoginIntentResponseSchema,
   AuthLoginRequestSchema,
   DevLoginRequestSchema,
+  FUNCTION_PERMISSIONS,
   PERMISSION_KEYS,
+  permissionsForFunctions,
   SYSTEM_ROLE_KEYS,
 } from '../index.js'
 
@@ -50,6 +52,16 @@ describe('identity contracts', () => {
     expect(PERMISSION_KEYS).toContain('job.read')
     expect(PERMISSION_KEYS).toContain('job.recover')
     expect(SYSTEM_ROLE_KEYS).toEqual(['tenant_admin', 'sales', 'reviewer'])
+  })
+
+  it('grants content members the read access required by the generation workflow', () => {
+    expect(FUNCTION_PERMISSIONS.content).toEqual(['product.read', 'content.read', 'content.manage'])
+    expect(permissionsForFunctions(['content'])).toEqual([
+      'tenant.read',
+      'product.read',
+      'content.read',
+      'content.manage',
+    ])
   })
 
   it('normalizes a development login request without accepting tenant or actor ids', () => {

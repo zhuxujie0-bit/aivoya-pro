@@ -7,11 +7,14 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common'
 
+import { contentAssetGenerationRequestSchema } from '@aivoya/contracts'
+
 import type { AuthContext } from '../auth/auth-context.js'
 import {
   CONTENT_ASSET_WORKFLOW_PORT,
   ContentAssetWorkflowError,
   type ContentAssetArtifactKind,
+  type ContentAssetLocale,
   type ContentAssetJobView,
   type ContentAssetWorkflowBackendArtifact,
   type ContentAssetWorkflowBackendJob,
@@ -30,23 +33,17 @@ export class ContentAssetsService {
     auth: AuthContext,
     requestId: string,
     idempotencyKey: string | undefined,
-    body: Readonly<{ sourceUploadIds: readonly string[] }>,
+    body: unknown,
     signal: AbortSignal,
   ) {
     const normalizedKey = idempotencyKey?.trim()
     if (!normalizedKey || normalizedKey.length > 255) {
       throw new BadRequestException({ code: 'IDEMPOTENCY_KEY_REQUIRED' })
     }
-    const sourceUploadIds = body.sourceUploadIds
-    if (sourceUploadIds.length < 1 || sourceUploadIds.length > 8
-      || sourceUploadIds.some((id) => !uuidPattern.test(id))
-      || new Set(sourceUploadIds).size !== sourceUploadIds.length) {
-      throw new BadRequestException({ code: 'CONTENT_ASSET_IMAGE_BATCH_INVALID' })
-    }
+    const parsed = contentAssetGenerationRequestSchema.safeParse(body)
+    if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
     try {
-      const result = await this.workflow.createJob(this.context(auth, requestId), {
-        sourceUploadIds: [...sourceUploadIds],
-      }, {
+      const result = await this.workflow.createJob(this.context(auth, requestId), parsed.data, {
         idempotencyKey: normalizedKey,
         signal,
       })
@@ -78,12 +75,35 @@ export class ContentAssetsService {
     }
   }
 
+  async getPoster(
+    auth: AuthContext,
+    requestId: string,
+    jobId: string,
+    locale: string,
+    signal: AbortSignal,
+  ) {
+    if (!uuidPattern.test(jobId) || !posterLocales.has(locale as ContentAssetLocale)) {
+      throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+    }
+    try {
+      return await this.workflow.getPoster(
+        this.context(auth, requestId),
+        jobId,
+        locale as ContentAssetLocale,
+        signal,
+      )
+    } catch (error) {
+      rethrowWorkflowError(error)
+    }
+  }
+
   private context(auth: AuthContext, requestId: string) {
     return { actorId: auth.actorId, tenantId: auth.tenantId, requestId }
   }
 }
 
 const visibleArtifactKinds = new Set<ContentAssetArtifactKind>(['GENERATED_IMAGE', 'HTML', 'PDF'])
+const posterLocales = new Set<ContentAssetLocale>(['zh-CN', 'en-US'])
 
 function publicJobView(job: ContentAssetWorkflowBackendJob): ContentAssetJobView {
   return {
@@ -92,6 +112,7 @@ function publicJobView(job: ContentAssetWorkflowBackendJob): ContentAssetJobView
     progress: job.progress,
     statusMessage: statusMessage(job),
     errorCode: job.errorCode,
+    contentAssetId: job.contentAssetId,
     checkpoints: job.checkpoints.map(({ step, status }) => ({ step, status })),
     artifacts: job.artifacts
       .filter(isVisibleArtifact)
@@ -104,6 +125,11 @@ function publicJobView(job: ContentAssetWorkflowBackendJob): ContentAssetJobView
         byteSize: artifact.byteSize,
         contentPath: `/api/v1/content-assets/artifacts/${artifact.artifactId}/content`,
       })),
+    posterArtifacts: job.posterArtifacts.map(({ locale, filename, byteSize }) => ({
+      locale,
+      filename,
+      byteSize,
+    })),
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
   }

@@ -104,6 +104,13 @@ class MemoryPersistence implements ContentAssetPipelineDependencies['persistence
       finishedAt: '2026-08-24T00:00:01.000Z',
     })
   }
+  async findReusableProviderRequest() {
+    // None of these tests trigger a provider-request-key collision (that requires a real Postgres
+    // unique index — see content-asset-workflow-store.integration.test.ts and
+    // content-asset-pipeline.integration.test.ts for that coverage), so this is never expected to be
+    // called; it exists only to satisfy ContentAssetWorkflowPersistencePort.
+    return undefined
+  }
   async getArtifacts() { return structuredClone(this.artifacts) }
   async appendArtifact(input: AppendContentAssetWorkflowArtifactInput) {
     const existing = this.artifacts.find(({ artifactKey }) => artifactKey === input.artifactKey)
@@ -192,7 +199,6 @@ function setup(options: {
   failGeneratedImageWriteOnce?: boolean
   failCheckpointReadStepOnce?: ContentAssetWorkflowCheckpointStep
   failGeneratedImageReadOnce?: boolean
-  imageConsistencyDecision?: 'CONSISTENT' | 'INCONSISTENT' | 'INCONCLUSIVE'
 } = {}) {
   const input = pipelineInput(options.uploadCount ?? 5)
   const objects = new MemoryObjects()
@@ -204,7 +210,7 @@ function setup(options: {
   for (const candidate of input.uploads) objects.values.set(candidate.inputArtifact.objectKey, Uint8Array.of(1, 2, 3))
   const persistence = new MemoryPersistence(input.uploads.map(({ inputArtifact }) => inputArtifact))
   persistence.failGetCheckpointStepOnce = options.failCheckpointReadStepOnce
-  const calls = { vision: 0, image: 0, copy: 0, pdf: 0, consistency: 0 }
+  const calls = { vision: 0, image: 0, copy: 0, pdf: 0, poster: 0 }
   const imageReferenceOrder: string[] = []
   let pdfFailures = options.pdfFailures ?? 0
   const vision = paidProvider(identity('vision', 'vision-model', 'vision/1', 'b'), {
@@ -247,12 +253,6 @@ function setup(options: {
     })),
     vision,
     imageGeneration: image,
-    imageConsistency: {
-      async verify() {
-        calls.consistency += 1
-        return { decision: options.imageConsistencyDecision ?? 'CONSISTENT', observed: 'observed-object' }
-      },
-    },
     regionalCopy: copy,
     persistence,
     objects,
@@ -261,6 +261,16 @@ function setup(options: {
         calls.pdf += 1
         if (pdfFailures > 0) { pdfFailures -= 1; throw new Error('CHROMIUM_UNAVAILABLE') }
         return Uint8Array.from(Buffer.from('%PDF-1.7\nfixture'))
+      },
+    },
+    posterComposer: {
+      // Deterministic per locale (ignores the actual image bytes/copy text) so a checkpoint replay
+      // of the same run produces byte-identical poster output, exactly like the pdfRenderer fake
+      // above — this suite is hermetic and never shells out to the real Python/Pillow compositor
+      // (see runtime/poster-compositor.ts), which is exercised separately.
+      async compose({ locale }) {
+        calls.poster += 1
+        return Uint8Array.from(Buffer.from(`FAKE-POSTER-PNG:${locale}`))
       },
     },
   }
@@ -277,7 +287,7 @@ describe('canonical content asset pipeline', () => {
       status: 'FAILED', failedStage: 'EVIDENCE',
       errorCode: 'CONTENT_ASSET_OBJECT_READ_FAILED', retryable: true,
     })
-    expect(fixture.calls).toEqual({ vision: 0, image: 0, copy: 0, pdf: 0, consistency: 0 })
+    expect(fixture.calls).toEqual({ vision: 0, image: 0, copy: 0, pdf: 0, poster: 0 })
   })
 
   test('recovers an image object-write transient from WAITING_PROVIDER without resubmitting', async () => {
@@ -331,7 +341,7 @@ describe('canonical content asset pipeline', () => {
     expect(fixture.calls.copy).toBe(calls.copy)
   })
 
-  test.each([1, 3, 5, 8])('accepts %i uploaded images and gives Aivo the canonical first five at most', async (uploadCount) => {
+  test.each([1, 3, 5, 8, 9])('accepts %i uploaded images and gives every canonical reference to Aivo', async (uploadCount) => {
     const fixture = setup({ uploadCount })
 
     const result = await createContentAssetPipeline(fixture.dependencies).run(fixture.input)
@@ -340,9 +350,8 @@ describe('canonical content asset pipeline', () => {
     const expected = fixture.input.uploads
       .map(({ inputArtifact }) => inputArtifact.artifactId)
       .sort()
-      .slice(0, 5)
     expect(fixture.imageReferenceOrder).toEqual(expected)
-    expect(fixture.imageReferenceOrder).toHaveLength(Math.min(uploadCount, 5))
+    expect(fixture.imageReferenceOrder).toHaveLength(uploadCount)
   })
 
   test('writes every canonical artifact and a seven-slot manifest without location fields', async () => {
@@ -400,7 +409,16 @@ describe('canonical content asset pipeline', () => {
       providerRequestKeyHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
       providerOperationId: 'aivo-operation-1',
     })
-    expect(fixture.calls).toEqual({ vision: 1, image: 1, copy: 2, pdf: 2, consistency: 1 })
+    // vision/image/copy/pdf are all checkpointed — the replay run above reuses their persisted
+    // output instead of re-invoking the provider. Poster synthesis is deliberately not checkpointed
+    // (see pipeline.ts's comment on why), so it recomputes on every run: 2 locales x 2 runs.
+    expect(fixture.calls).toEqual({ vision: 1, image: 1, copy: 2, pdf: 2, poster: 4 })
+    expect(result.posterArtifacts.map((poster) => poster.locale).sort()).toEqual(['en-US', 'zh-CN'])
+    for (const poster of result.posterArtifacts) {
+      expect(poster.mimeType).toBe('image/png')
+      expect(poster.sha256).toMatch(/^[a-f0-9]{64}$/u)
+      expect(BigInt(poster.byteSize)).toBeGreaterThan(0n)
+    }
   })
 
   test('uses one canonical upload order for fingerprinted image references and generated-image HTML closure', async () => {
@@ -411,7 +429,6 @@ describe('canonical content asset pipeline', () => {
     const expected = fixture.input.uploads
       .map(({ inputArtifact }) => inputArtifact.artifactId)
       .sort()
-      .slice(0, 5)
     expect(fixture.imageReferenceOrder).toEqual(expected)
     for (const locale of ['zh-CN', 'en-US']) {
       const html = fixture.persistence.artifacts.find(({ artifactKey }) => artifactKey === `brochure-html:${locale}`)!
@@ -430,33 +447,6 @@ describe('canonical content asset pipeline', () => {
       status: 'FAILED', failedStage: 'BROCHURE_SPEC_ZH_CN', retryable: false,
     })
     expect(fixture.persistence.artifacts.some(({ kind }) => kind === 'BROCHURE_SPEC')).toBe(false)
-  })
-
-  test('blocks a generated image that does not depict the identified product', async () => {
-    const fixture = setup({ imageConsistencyDecision: 'INCONSISTENT' })
-
-    const result = await createContentAssetPipeline(fixture.dependencies).run(fixture.input)
-
-    expect(result).toMatchObject({
-      status: 'FAILED',
-      failedStage: 'IMAGE_GENERATION',
-      errorCode: 'CONTENT_ASSET_IMAGE_PROFILE_INCONSISTENT',
-      retryable: false,
-    })
-    expect(fixture.calls.consistency).toBe(1)
-    expect(fixture.calls.copy).toBe(0)
-    expect(fixture.calls.pdf).toBe(0)
-    expect(fixture.persistence.artifacts.some(({ kind }) => kind === 'GENERATED_IMAGE')).toBe(false)
-  })
-
-  test('does not block the line when the consistency verdict is inconclusive', async () => {
-    const fixture = setup({ imageConsistencyDecision: 'INCONCLUSIVE' })
-
-    const result = await createContentAssetPipeline(fixture.dependencies).run(fixture.input)
-
-    expect(result.status).toBe('SUCCEEDED')
-    expect(fixture.calls.consistency).toBe(1)
-    expect(fixture.persistence.artifacts.some(({ kind }) => kind === 'GENERATED_IMAGE')).toBe(true)
   })
 
   test('retries a deterministic PDF failure from its checkpoint without invoking paid providers again', async () => {
@@ -492,7 +482,7 @@ function paidProvider<Request, Persisted>(
 }
 
 function pipelineInput(uploadCount = 5): ContentAssetPipelineInput {
-  const letters = ['8', '3', '6', '1', '7', '2', '5', '4'].slice(0, uploadCount)
+  const letters = ['8', '3', '6', '1', '7', '2', '5', '4', '9'].slice(0, uploadCount)
   const ordered = letters.map((letter) => {
     const uploadId = `00000000-0000-4000-8000-${letter.repeat(12)}`
     const artifact = inputArtifact(uploadId, letter)

@@ -8,8 +8,8 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { PageHeader, SectionCard, WorldMapPanel } from '@/components/shared'
-import { CURRENT_USER, KPI, TENANT, fmtNum } from '@/data/mock'
-import { getSession } from '@/lib/team/session'
+import { fmtNum } from '@/data/mock'
+import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -26,8 +26,33 @@ import { AiSuggestions } from '@/components/pages/dashboard/AiSuggestions'
 import { RecentInquiries } from '@/components/pages/dashboard/RecentInquiries'
 import { InfoTip } from '@/components/pages/dashboard/InfoTip'
 import { useDashboardKpis } from '@/components/pages/dashboard/useDashboardKpis'
+import { useDashboardAnalytics } from '@/components/pages/dashboard/useDashboardAnalytics'
+import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
+
+type FunnelStage = NonNullable<ReturnType<typeof useDashboardAnalytics>['analytics']>['funnel'][number]
+
+function findFunnelStage(analytics: ReturnType<typeof useDashboardAnalytics>['analytics'], key: string): FunnelStage | null {
+  return analytics?.funnel.find((stage) => stage.key === key) ?? null
+}
+
+function signedCount(value: number): string {
+  return value > 0 ? `+${fmtNum(value)}` : fmtNum(value)
+}
+
+function formatMoney(amount: number, currency: string | null): string {
+  const code = currency?.toUpperCase() ?? 'USD'
+  return code === 'USD' ? `$${fmtNum(Math.round(amount))}` : `${code} ${fmtNum(Math.round(amount))}`
+}
+
+function reportNumber(value: number | null | undefined): string {
+  return value === null || value === undefined ? '暂无数据' : fmtNum(value)
+}
+
+function reportPercent(value: number | null | undefined): string {
+  return value === null || value === undefined ? '暂无数据' : `${value.toFixed(1)}%`
+}
 
 /** 区块入场（500ms ease-out-expo，stagger 80ms，进入视口触发一次） */
 function Section({ i, className, children }: { i: number; className?: string; children: ReactNode }) {
@@ -46,14 +71,21 @@ function Section({ i, className, children }: { i: number; className?: string; ch
 
 export default function Dashboard() {
   const navigate = useNavigate()
-  const currentUserName = getSession()?.displayName ?? CURRENT_USER.name
+  const session = useWorkspaceSession()
+  const currentUserName = session?.displayName
   const [range, setRange] = useState('30d')
   const [compare, setCompare] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const { loading: kpiLoading, leadsError, campaignsError, kpis } = useDashboardKpis()
+  const dashboardAnalytics = useDashboardAnalytics(range)
+  const agentRuns = useAgentRunsPolling({ includeRecent: true, recentLimit: 12 })
+  const analytics = dashboardAnalytics.analytics
+  const verifiedStage = findFunnelStage(analytics, 'verified')
+  const inquiryStage = findFunnelStage(analytics, 'inquiry')
+  const deals = analytics?.summary.deals ?? null
 
-  /** 时间范围切换：全页 250ms opacity 0.4→1 过渡刷新（数据不变仅演示状态） */
+  /** 时间范围切换：全页 250ms opacity 0.4→1 过渡刷新。 */
   const onRangeChange = (v: string) => {
     setRange(v)
     setRefreshing(true)
@@ -70,28 +102,28 @@ export default function Dashboard() {
       const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>Aivoya 增长周报 ${dateStr}</title>
 <style>body{font-family:-apple-system,"PingFang SC",sans-serif;max-width:720px;margin:40px auto;padding:0 24px;color:#1a1a1a;line-height:1.8}h1{font-size:22px;border-bottom:2px solid #265947;padding-bottom:10px}h2{font-size:16px;color:#265947;margin-top:28px}table{border-collapse:collapse;width:100%;font-size:14px}td{border:1px solid #ddd;padding:8px 10px}td:first-child{background:#f6f9f7;font-weight:600;width:40%}.meta{color:#888;font-size:12px}</style></head><body>
 <h1>Aivoya 增长周报</h1>
-<p class="meta">生成时间:${now.toLocaleString('zh-CN')} · 统计范围:${range === 'today' ? '今天' : range === '7d' ? '近 7 天' : range === '30d' ? '近 30 天' : '近 90 天'} · ${TENANT.name}</p>
+<p class="meta">生成时间:${now.toLocaleString('zh-CN')} · 统计范围:${range === 'today' ? '今天' : range === '7d' ? '近 7 天' : range === '30d' ? '近 30 天' : '近 90 天'}${session?.tenantName ? ` · ${session.tenantName}` : ''}</p>
 <h2>核心指标</h2>
 <table>
-<tr><td>累计发现客户</td><td>${KPI.discovered.value.toLocaleString()}(较上月 +${KPI.discovered.delta}%)</td></tr>
-<tr><td>已验证线索</td><td>${KPI.verified.value.toLocaleString()}(通过率 ${KPI.verified.passRate}%)</td></tr>
-<tr><td>本月触达</td><td>${KPI.reached.value.toLocaleString()}(Email ${KPI.reached.byChannel.email} / LinkedIn ${KPI.reached.byChannel.linkedin} / WhatsApp ${KPI.reached.byChannel.whatsapp})</td></tr>
-<tr><td>打开率</td><td>${KPI.openRate.value}%(+${KPI.openRate.delta}pt)</td></tr>
-<tr><td>综合回复率</td><td>${KPI.replyRate.value}%(+${KPI.replyRate.delta}pt)</td></tr>
-<tr><td>活跃询盘</td><td>${KPI.inquiries.value}(本月 +${KPI.inquiries.delta})</td></tr>
-<tr><td>本月成交</td><td>$${KPI.deals.amount.toLocaleString()} · ${KPI.deals.count} 笔(+${KPI.deals.delta}%)</td></tr>
-<tr><td>覆盖市场</td><td>${KPI.markets.value} 个国家/地区</td></tr>
+<tr><td>累计发现客户</td><td>${reportNumber(leadsError ? null : kpis.leadCount)}</td></tr>
+<tr><td>已验证线索</td><td>${reportNumber(dashboardAnalytics.error ? null : verifiedStage?.value)}${verifiedStage?.rateFromPrev !== null && verifiedStage?.rateFromPrev !== undefined ? `(通过率 ${reportPercent(verifiedStage.rateFromPrev)})` : ''}</td></tr>
+<tr><td>本月触达</td><td>${reportNumber(campaignsError ? null : kpis.totalSent)}</td></tr>
+<tr><td>打开率</td><td>暂无数据</td></tr>
+<tr><td>综合回复率</td><td>${reportPercent(campaignsError ? null : kpis.replyRate)}</td></tr>
+<tr><td>活跃询盘</td><td>${reportNumber(dashboardAnalytics.error ? null : inquiryStage?.value)}${analytics ? `（较上期 ${signedCount(analytics.summary.inquiries.delta)}）` : ''}</td></tr>
+<tr><td>本月成交</td><td>${deals ? `${deals.amount === null ? '金额暂无数据' : formatMoney(deals.amount, deals.currency)} · ${fmtNum(deals.count)} 笔订单${deals.deltaPct === null ? '' : `（较上期 ${deals.deltaPct >= 0 ? '+' : ''}${deals.deltaPct.toFixed(1)}%）`}` : '暂无数据'}</td></tr>
+<tr><td>覆盖市场</td><td>${analytics && !dashboardAnalytics.error ? `${reportNumber(analytics.markets.length)} 个国家/地区` : '暂无数据'}</td></tr>
 </table>
 <h2>AI Agent 执行</h2>
 <table>
-<tr><td>今日执行任务</td><td>${KPI.agent.tasksToday.toLocaleString()} 次</td></tr>
-<tr><td>任务成功率</td><td>${KPI.agent.successRate}%</td></tr>
-<tr><td>平均耗时</td><td>${KPI.agent.avgDuration}s</td></tr>
-<tr><td>待人工审核</td><td>${KPI.agent.pendingReview} 条</td></tr>
+<tr><td>今日执行任务</td><td>—</td></tr>
+<tr><td>任务成功率</td><td>—</td></tr>
+<tr><td>平均耗时</td><td>—</td></tr>
+<tr><td>待人工审核</td><td>—</td></tr>
 </table>
 <h2>内容资产</h2>
 <table>
-<tr><td>总量</td><td>${KPI.content.total} 份(文案 ${KPI.content.copy} / 图片 ${KPI.content.image} / 海报 ${KPI.content.poster} / 视频 ${KPI.content.video} / 数字人 ${KPI.content.digitalHuman})</td></tr>
+<tr><td>总量</td><td>暂无数据</td></tr>
 </table>
 <p class="meta">本报告由 Aivoya GROWTH OS 自动生成</p>
 </body></html>`
@@ -122,7 +154,7 @@ export default function Dashboard() {
       >
         <PageHeader
           title="增长工作台"
-          description={`早安，${currentUserName} · 今天 AI Agent 已执行 ${fmtNum(KPI.agent.tasksToday)} 次任务，${KPI.agent.pendingReview} 条内容等待你的授权`}
+          description={currentUserName ? `早安，${currentUserName}` : '正在读取当前账户…'}
           actions={
             <>
               <Select value={range} onValueChange={onRangeChange}>
@@ -176,38 +208,36 @@ export default function Dashboard() {
             <KpiCard
               key="discovered"
               label="线索池客户"
-              value={kpis.leadCount ?? KPI.discovered.value}
+              value={kpis.leadCount ?? 0}
               icon={Radar}
               loading={kpiLoading}
-              demo={leadsError}
-              spark={leadsError ? KPI.discovered.spark : undefined}
+              unavailable={leadsError}
               subline={leadsError ? undefined : '线索池累计客户数'}
               tip={
                 leadsError
-                  ? '线索服务暂不可用，显示示例数据（覆盖 7 国市场）'
+                  ? '线索服务暂不可用'
                   : '线索池当前累计客户数（实时来自线索接口）'
               }
             />,
-            // 已验证线索 —— 暂无真实后端，保留并标注示例
+            // 已验证线索 —— analytics 漏斗中的验证级
             <KpiCard
               key="verified"
               label="已验证线索"
-              value={KPI.verified.value}
+              value={verifiedStage?.value ?? 0}
               icon={ShieldCheck}
-              demo
-              spark={KPI.verified.spark}
-              subline={`验证通过率 ${KPI.verified.passRate}%`}
-              tip="示例数据：三级可信验证尚未接入实时统计"
+              loading={dashboardAnalytics.loading}
+              unavailable={Boolean(dashboardAnalytics.error)}
+              subline={verifiedStage?.rateFromPrev === null || verifiedStage?.rateFromPrev === undefined ? undefined : `验证通过率 ${verifiedStage.rateFromPrev.toFixed(1)}%`}
+              tip={dashboardAnalytics.error ? '仪表盘数据暂不可用' : '验证级线索数及通过率（实时来自仪表盘聚合）'}
             />,
             // 本月触达 —— 实时：全部活动发送总量（listCampaigns metrics.sent 求和）
             <KpiCard
               key="reached"
               label="触达发送总量"
-              value={kpis.totalSent ?? KPI.reached.value}
+              value={kpis.totalSent ?? 0}
               icon={Send}
               loading={kpiLoading}
-              demo={campaignsError}
-              spark={campaignsError ? KPI.reached.spark : undefined}
+              unavailable={campaignsError}
               subline={
                 campaignsError
                   ? undefined
@@ -215,7 +245,7 @@ export default function Dashboard() {
               }
               tip={
                 campaignsError
-                  ? '活动服务暂不可用，显示示例数据'
+                  ? '活动服务暂不可用'
                   : '全部触达活动已发送量合计（实时来自活动接口）'
               }
             />,
@@ -223,13 +253,13 @@ export default function Dashboard() {
             <KpiCard
               key="replyRate"
               label="综合回复率"
-              value={kpis.replyRate ?? KPI.replyRate.value}
+              value={kpis.replyRate ?? 0}
               icon={Reply}
               loading={kpiLoading}
-              demo={campaignsError}
+              // 接口失败和「一封没发所以算不出」都显示 —；两者都不该显示 0.0%。
+              unavailable={campaignsError || kpis.replyRate === null}
               decimals={1}
               suffix="%"
-              spark={campaignsError ? KPI.replyRate.spark : undefined}
               accent
               subline={
                 campaignsError
@@ -238,32 +268,34 @@ export default function Dashboard() {
               }
               tip={
                 campaignsError
-                  ? '活动服务暂不可用，显示示例数据'
-                  : '回复率 = 回复数 ÷ 发送数（实时来自活动接口）'
+                  ? '活动服务暂不可用'
+                  : kpis.replyRate === null
+                    ? '尚未发送任何触达，无法计算回复率'
+                    : '回复率 = 回复数 ÷ 发送数（实时来自活动接口）'
               }
             />,
-            // 活跃询盘 —— 暂无真实后端，保留并标注示例
+            // 活跃询盘 —— analytics 漏斗中的询盘级
             <KpiCard
               key="inquiries"
               label="活跃询盘"
-              value={KPI.inquiries.value}
+              value={inquiryStage?.value ?? 0}
               icon={Inbox}
-              demo
-              spark={KPI.inquiries.spark}
-              subline="本月新增 +23"
-              tip="示例数据：询盘统计尚未接入实时来源"
+              loading={dashboardAnalytics.loading}
+              unavailable={Boolean(dashboardAnalytics.error)}
+              subline={analytics ? `较上期 ${signedCount(analytics.summary.inquiries.delta)}` : undefined}
+              tip={dashboardAnalytics.error ? '仪表盘数据暂不可用' : '当前时间窗口的询盘级线索及环比增量（实时来自仪表盘聚合）'}
             />,
-            // 本月成交 —— 暂无真实后端，保留并标注示例
+            // 本月成交 —— analytics 漏斗中的成交级及 Deal 金额摘要
             <KpiCard
               key="deals"
               label="本月成交"
-              value={KPI.deals.amount / 1000}
+              value={deals?.amount ?? 0}
               icon={BadgeDollarSign}
-              demo
-              spark={KPI.deals.spark}
-              format={(v) => `$${fmtNum(Math.round(v))}K`}
-              subline={`${KPI.deals.count} 笔订单`}
-              tip="示例数据：成交金额尚未接入实时来源"
+              loading={dashboardAnalytics.loading}
+              unavailable={Boolean(dashboardAnalytics.error) || (deals !== null && deals.amount === null)}
+              format={(v) => formatMoney(v, deals?.currency ?? 'USD')}
+              subline={deals ? `${fmtNum(deals.count)} 笔订单${deals.deltaPct === null ? '' : ` · 较上期 ${deals.deltaPct >= 0 ? '+' : ''}${deals.deltaPct.toFixed(1)}%`}` : undefined}
+              tip={dashboardAnalytics.error ? '仪表盘数据暂不可用' : deals?.amount === null ? '成交数量可用，但成交金额尚未记录' : '当前时间窗口的成交金额、笔数及环比（实时来自 Deal 聚合）'}
             />,
           ].map((card, i) => (
             <motion.div
@@ -283,8 +315,8 @@ export default function Dashboard() {
             className="xl:col-span-2"
             title={
               <span className="inline-flex items-center gap-1.5">
-                增长漏斗 · 本月
-                <InfoTip text="口径：发现→验证→触达→打开→回复→询盘→成交，逐级转化率见条间标注" />
+                增长漏斗 · 当前窗口
+                <InfoTip text="真实口径：Lead→VerificationResult→SendJob→InteractionEvent/Message→Conversation→Deal，逐级转化率见条间标注" />
               </span>
             }
             actions={
@@ -294,18 +326,28 @@ export default function Dashboard() {
               </label>
             }
           >
-            <GrowthFunnel compare={compare} />
+            <GrowthFunnel
+              compare={compare}
+              stages={dashboardAnalytics.analytics?.funnel ?? []}
+              previous={Object.fromEntries((dashboardAnalytics.analytics?.previousFunnel ?? []).map((stage) => [stage.key, stage.value]))}
+              loading={dashboardAnalytics.loading}
+              error={dashboardAnalytics.error}
+            />
           </SectionCard>
 
           <SectionCard
             title={
               <span className="inline-flex items-center gap-1.5">
                 触达渠道构成
-                <InfoTip text="本月触达 1,842 的三渠道构成及各渠道回复率" />
+                <InfoTip text="当前统计范围内的渠道触达构成及各渠道回复率" />
               </span>
             }
           >
-            <ChannelDonut />
+            <ChannelDonut
+              slices={dashboardAnalytics.analytics?.channels ?? []}
+              loading={dashboardAnalytics.loading}
+              error={dashboardAnalytics.error}
+            />
           </SectionCard>
         </Section>
 
@@ -315,12 +357,17 @@ export default function Dashboard() {
             title={
               <span className="inline-flex items-center gap-1.5">
                 世界地图客户分布
-                <InfoTip text="累计发现客户的市场分布（合计 12,847），动点大小按客户数" />
+                <InfoTip text="线索所关联公司的市场分布，动点大小按客户数" />
               </span>
             }
-            description="宁波出发 · 覆盖 7 国目标市场"
+            description="按线索关联公司的国家字段聚合"
           >
-            <WorldMapPanel showList showArcs />
+            <WorldMapPanel
+              markets={dashboardAnalytics.analytics?.markets ?? []}
+              loading={dashboardAnalytics.loading}
+              error={dashboardAnalytics.error}
+              showList
+            />
           </SectionCard>
         </Section>
 
@@ -331,18 +378,20 @@ export default function Dashboard() {
             title={
               <span className="inline-flex items-center gap-2">
                 AI Agent 实时动态
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-pine-50 px-2 py-0.5">
-                  <span className="relative flex h-1.5 w-1.5">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
-                    <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-danger" />
+                {!agentRuns.loading && !agentRuns.error && agentRuns.summary !== null && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-pine-50 px-2 py-0.5">
+                    <span className="relative flex h-1.5 w-1.5">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
+                      <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-danger" />
+                    </span>
+                    <span className="text-micro text-danger">LIVE</span>
                   </span>
-                  <span className="text-micro text-danger">LIVE</span>
-                </span>
+                )}
               </span>
             }
             actions={<InfoTip text="8 类 Agent 的任务动态实时流，点击头像查看 Agent 中心" />}
           >
-            <AgentLiveFeed />
+            <AgentLiveFeed items={agentRuns.recent} loading={agentRuns.loading} error={agentRuns.error} />
           </SectionCard>
 
           <SectionCard

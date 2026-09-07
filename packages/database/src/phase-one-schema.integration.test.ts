@@ -175,6 +175,43 @@ describe('phase one PostgreSQL schema', () => {
       }),
     ).rejects.toThrow();
 
+    await expect(admin.knowledgeEvidence.create({
+      data: {
+        tenantId: tenantAId,
+        knowledgeVersionId: version.id,
+        productFileId: file.id,
+        locatorType: 'PAGE',
+        archiveEntryPath: 'technical/specs.pdf',
+        pageNumber: 7,
+        excerpt: 'Archive member page evidence.',
+        excerptSha256: 'b'.repeat(64),
+        confidence: 85,
+      },
+    })).resolves.toMatchObject({
+      locatorType: 'PAGE',
+      archiveEntryPath: 'technical/specs.pdf',
+      pageNumber: 7,
+    });
+
+    for (const archiveEntryPath of [
+      '../escape.pdf', '/absolute.pdf', 'C:/windows.pdf', 'nested\\windows.pdf',
+      'nested//file.pdf', 'nested/\u0000file.pdf', 'x'.repeat(513),
+    ]) {
+      await expect(admin.knowledgeEvidence.create({
+        data: {
+          tenantId: tenantAId,
+          knowledgeVersionId: version.id,
+          productFileId: file.id,
+          locatorType: 'PAGE',
+          archiveEntryPath,
+          pageNumber: 8,
+          excerpt: 'Unsafe archive path.',
+          excerptSha256: 'c'.repeat(64),
+          confidence: 80,
+        },
+      })).rejects.toThrow();
+    }
+
     const asset = await admin.contentAsset.create({
       data: {
         tenantId: tenantAId,

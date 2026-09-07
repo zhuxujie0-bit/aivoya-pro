@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'framer-motion'
-import { MoveDown } from 'lucide-react'
-import { FUNNEL, fmtNum } from '@/data/mock'
+import { BarChart3, MoveDown } from 'lucide-react'
+import { EmptyState } from '@/components/shared/EmptyState'
+import { fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 
@@ -12,36 +13,48 @@ function stageColor(t: number): string {
   return `rgb(${c[0]},${c[1]},${c[2]})`
 }
 
-/** 上月漏斗值（由 design.md §10 本期值与环比 delta 反推，供「较上月」幻影条演示） */
-const FUNNEL_PREV: Record<string, number> = {
-  discovered: 10580,
-  verified: 2529,
-  reached: 1333,
-  opened: 700,
-  replied: 220,
-  inquiry: 44,
-  deal: 4,
+export interface GrowthFunnelStage {
+  key: string
+  label: string
+  value: number
+  rateFromPrev: number | null
+  definition: string
 }
 
 interface GrowthFunnelProps {
-  /** 开启后每条下方显示上月虚线幻影条（sand-300） */
+  stages: readonly GrowthFunnelStage[]
+  previous?: Readonly<Record<string, number>>
   compare: boolean
+  loading?: boolean
+  error?: string | null
   className?: string
 }
 
 /** 增长漏斗（design.md §7.6 + dashboard.md §2：对数宽度 min 64px，转化率 caption，可选上月幻影条） */
-export function GrowthFunnel({ compare, className }: GrowthFunnelProps) {
-  const max = Math.max(...FUNNEL.map((s) => s.value))
+export function GrowthFunnel({ stages, previous = {}, compare, loading = false, error, className }: GrowthFunnelProps) {
+  if (loading) return <div className={cn('h-[360px] animate-pulse rounded-md bg-sand-100', className)} aria-label="漏斗数据加载中" />
+  if (error || stages.length === 0 || stages.every((stage) => stage.value === 0)) {
+    return (
+      <EmptyState
+        icon={BarChart3}
+        title="暂无漏斗数据"
+        description={error ?? '当前时间窗口还没有可统计的业务记录。'}
+        className={cn('h-[360px] py-8', className)}
+      />
+    )
+  }
+
+  const max = Math.max(...stages.map((s) => s.value), 1)
   const logMax = Math.log(max)
 
   return (
     <TooltipProvider delayDuration={150}>
       <div className={cn('flex flex-col', className)}>
-        {FUNNEL.map((stage, i) => {
-          const t = FUNNEL.length > 1 ? i / (FUNNEL.length - 1) : 0
-          const widthPct = Math.max((Math.log(stage.value) / logMax) * 100, 10)
-          const prev = FUNNEL_PREV[stage.key]
-          const prevPct = prev ? Math.max((Math.log(prev) / logMax) * 100, 10) : 0
+        {stages.map((stage, i) => {
+          const t = stages.length > 1 ? i / (stages.length - 1) : 0
+          const widthPct = stage.value > 0 ? Math.max((Math.log(stage.value) / logMax) * 100, 10) : 10
+          const prev = previous[stage.key]
+          const prevPct = prev && prev > 0 ? Math.max((Math.log(prev) / logMax) * 100, 10) : 0
           const dark = t < 0.55
           return (
             <div key={stage.key}>
@@ -49,9 +62,9 @@ export function GrowthFunnel({ compare, className }: GrowthFunnelProps) {
                 <div className="flex items-center gap-1 py-1 pl-2 text-caption text-sand-500">
                   <MoveDown size={11} className="text-sand-400" />
                   <span className="font-mono">↓ {stage.rateFromPrev?.toFixed(1)}%</span>
-                  {compare && prev && (
+                  {compare && prev !== undefined && (
                     <span className="font-mono text-[10px] text-sand-400">
-                      （上月 {fmtNum(prev)}）
+                      （上期 {fmtNum(prev)}）
                     </span>
                   )}
                 </div>
@@ -79,13 +92,13 @@ export function GrowthFunnel({ compare, className }: GrowthFunnelProps) {
                     {stage.label} · {fmtNum(stage.value)}
                   </p>
                   {stage.rateFromPrev !== null && <p>转化率 {stage.rateFromPrev.toFixed(1)}%</p>}
-                  {prev && <p>上月同期 {fmtNum(prev)}</p>}
+                  {prev !== undefined && <p>上期同期 {fmtNum(prev)}</p>}
                   <p className="text-pine-300">{stage.definition}</p>
                 </TooltipContent>
               </Tooltip>
               {/* 上月幻影条（dashboard.md §2：虚线 sand-300） */}
               <AnimatePresence initial={false}>
-                {compare && prev && (
+                {compare && prev !== undefined && prev > 0 && (
                   <motion.div
                     key="ghost"
                     className="mt-1 overflow-hidden"

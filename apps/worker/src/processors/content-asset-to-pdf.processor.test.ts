@@ -45,6 +45,25 @@ const input = {
   },
 } as unknown as ContentAssetPipelineInput
 
+const posterArtifacts = [
+  {
+    locale: 'zh-CN' as const,
+    objectKey: `content-assets/${tenantId}/${jobId}/poster-image:zh-CN`,
+    sha256: '9'.repeat(64),
+    byteSize: '2048',
+    mimeType: 'image/png' as const,
+    filename: 'poster-zh-CN.png',
+  },
+  {
+    locale: 'en-US' as const,
+    objectKey: `content-assets/${tenantId}/${jobId}/poster-image:en-US`,
+    sha256: 'a'.repeat(64),
+    byteSize: '2049',
+    mimeType: 'image/png' as const,
+    filename: 'poster-en-US.png',
+  },
+]
+
 function success(): ContentAssetPipelineResult {
   return {
     status: 'SUCCEEDED',
@@ -54,6 +73,7 @@ function success(): ContentAssetPipelineResult {
       inputFingerprint: '1'.repeat(64),
       artifacts: manifestArtifacts(),
     }),
+    posterArtifacts,
   }
 }
 
@@ -99,7 +119,10 @@ describe('ContentAssetToPdfProcessor', () => {
       jobId,
       manifest: pipelineResult.status === 'SUCCEEDED' ? pipelineResult.manifest : undefined,
     })
-    expect(result.payload).toEqual(expectedPayload)
+    // The poster PNGs are not something buildSuccessResult (packages/database) knows how to produce
+    // — they are written straight to object storage by the pipeline itself (see pipeline.ts) — so
+    // the processor folds pipelineResult.posterArtifacts into buildSuccessResult's own payload.
+    expect(result.payload).toEqual({ ...expectedPayload, posterArtifacts })
     expect(progress).toEqual([5, 95])
   })
 

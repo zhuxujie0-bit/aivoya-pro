@@ -1,4 +1,4 @@
-import { decryptEmailSecret, type ChannelAccountRecord } from "./email-service"
+import { classifyEmailError, decryptEmailSecret, type ChannelAccountRecord } from "./email-service"
 import type { SalesEmailProcessingResult } from "./email/sales-email-processing"
 import { parseInboundEmail, type RawInboundEmail } from "./inbound-email-message"
 import type { EmailSyncStateRecord, InboundEmailRepository } from "./inbound-email-prisma-repository"
@@ -34,7 +34,7 @@ export interface EmailSyncSummary {
 
 export type SyncInboundEmailRepository = Pick<
   InboundEmailRepository,
-  "getSyncState" | "commitSyncProgress"
+  "getSyncState" | "commitSyncProgress" | "markChannelAccountError"
 >
 
 export async function syncInboundEmail(input: {
@@ -116,6 +116,10 @@ export async function syncInboundEmail(input: {
     if (checkpoint.status === "stale") throw staleSyncCheckpoint()
     return summary
   } catch (error) {
+    const errorCode = classifyEmailError(error)
+    if (errorCode === "EMAIL_AUTHENTICATION_FAILED") {
+      await input.repository.markChannelAccountError(input.tenantId, input.account.id, errorCode).catch(() => undefined)
+    }
     logImapFailure(input.account, error)
     return {
       ...summary,
@@ -148,9 +152,11 @@ function maxUid(left: string, right: string): string {
 }
 
 function safeImapError(error: unknown): string {
-  const code = error && typeof error === "object" ? String((error as Record<string, unknown>).code ?? "") : ""
-  if (code === "AUTHENTICATIONFAILED" || code === "EAUTH") return "IMAP authentication failed"
-  if (code === "STALE_SYNC_CHECKPOINT") return "Inbound email sync checkpoint became stale"
+  const code = classifyEmailError(error)
+  const rawCode = error && typeof error === "object" ? String((error as Record<string, unknown>).code ?? "") : ""
+  if (code === "EMAIL_AUTHENTICATION_FAILED") return "IMAP authentication failed"
+  if (code === "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE") return "IMAP connection temporarily unavailable"
+  if (rawCode === "STALE_SYNC_CHECKPOINT") return "Inbound email sync checkpoint became stale"
   return "IMAP connection failed"
 }
 
@@ -173,16 +179,8 @@ function logImapFailure(account: ChannelAccountRecord, error: unknown): void {
     authenticationFailed: record.authenticationFailed === true,
     responseTextCode: typeof record.responseTextCode === "string" ? record.responseTextCode : null,
     command: typeof record.command === "string" ? record.command : null,
-    detail: diagnosticMessage(record, account),
+    // Never log provider response text: it may contain mailbox or credential data.
   })
-}
-
-function diagnosticMessage(record: Record<string, unknown>, account: ChannelAccountRecord): string | null {
-  if (typeof record.message !== "string") return null
-  return record.message
-    .replaceAll(account.email, "[mailbox]")
-    .replaceAll(account.username, "[username]")
-    .slice(0, 240)
 }
 
 export type { EmailSyncStateRecord }

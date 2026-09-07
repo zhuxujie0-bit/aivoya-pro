@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { motion } from 'framer-motion'
 import { RotateCcw } from 'lucide-react'
 import { AGENT_MAP, type AgentKey } from '@/data/mock'
-import { AGENT_RUNTIME_MAP } from './data'
+import type { GrowthRunRecord, GrowthRunStepStatus } from '@/lib/products/client'
 import { cn } from '@/lib/utils'
+import { canvasNodeStyle, edgeTier } from './growth-run-visuals'
 
 /* ============================== 画布几何（stage 1040×360，snake 三行流向） ============================== */
 
@@ -24,17 +25,17 @@ const NODES: readonly NodeDef[] = [
   { key: 'fupan', x: 100, y: 276 },
 ] as const
 
-interface EdgeDef { id: string; from: AgentKey; d: string; arrow: string; dashed?: boolean }
+interface EdgeDef { id: string; from: AgentKey; to: AgentKey; d: string; arrow: string; dashed?: boolean }
 
 const EDGES: readonly EdgeDef[] = [
-  { id: 'e1', from: 'xiwei',   d: 'M 144,76 L 316,76',   arrow: '308,70 316,76 308,82' },
-  { id: 'e2', from: 'guanlan', d: 'M 404,76 L 576,76',   arrow: '568,70 576,76 568,82' },
-  { id: 'e3', from: 'lieying', d: 'M 664,76 L 836,76',   arrow: '828,70 836,76 828,82' },
-  { id: 'e4', from: 'zhiyin',  d: 'M 880,108 L 880,244', arrow: '874,236 880,244 886,236' },
-  { id: 'e5', from: 'zhibi',   d: 'M 836,276 L 672,276', arrow: '680,270 672,276 680,282' },
-  { id: 'e6', from: 'shouheng',d: 'M 568,276 L 404,276', arrow: '412,270 404,276 412,282' },
-  { id: 'e7', from: 'feishu',  d: 'M 316,276 L 144,276', arrow: '152,270 144,276 152,282' },
-  { id: 'e8', from: 'fupan',   d: 'M 100,244 C 40,230 40,122 100,108', arrow: '94,116 100,108 106,116', dashed: true },
+  { id: 'e1', from: 'xiwei',   to: 'guanlan',  d: 'M 144,76 L 316,76',   arrow: '308,70 316,76 308,82' },
+  { id: 'e2', from: 'guanlan', to: 'lieying',  d: 'M 404,76 L 576,76',   arrow: '568,70 576,76 568,82' },
+  { id: 'e3', from: 'lieying', to: 'zhiyin',   d: 'M 664,76 L 836,76',   arrow: '828,70 836,76 828,82' },
+  { id: 'e4', from: 'zhiyin',  to: 'zhibi',    d: 'M 880,108 L 880,244', arrow: '874,236 880,244 886,236' },
+  { id: 'e5', from: 'zhibi',   to: 'shouheng', d: 'M 836,276 L 672,276', arrow: '680,270 672,276 680,282' },
+  { id: 'e6', from: 'shouheng',to: 'feishu',   d: 'M 568,276 L 404,276', arrow: '412,270 404,276 412,282' },
+  { id: 'e7', from: 'feishu',  to: 'fupan',    d: 'M 316,276 L 144,276', arrow: '152,270 144,276 152,282' },
+  { id: 'e8', from: 'fupan',   to: 'xiwei',    d: 'M 100,244 C 40,230 40,122 100,108', arrow: '94,116 100,108 106,116', dashed: true },
 ] as const
 
 interface TooltipState { key: AgentKey; x: number; y: number }
@@ -43,6 +44,32 @@ interface OrchestrationCanvasProps {
   onSelect: (agent: AgentKey) => void
   takeover: Record<AgentKey, boolean>
   pendingCount: number
+  run?: GrowthRunRecord | null
+  runLoading?: boolean
+  runError?: boolean
+}
+
+const STEP_STATUS_META: Record<GrowthRunStepStatus, { label: string; className: string; dotClassName: string }> = {
+  pending: { label: '待执行', className: 'bg-sand-100 text-sand-500', dotClassName: 'bg-sand-400' },
+  running: { label: '运行中', className: 'bg-info-bg text-info', dotClassName: 'bg-info' },
+  done: { label: '已完成', className: 'bg-success-bg text-success', dotClassName: 'bg-success' },
+  failed: { label: '失败', className: 'bg-danger-bg text-danger', dotClassName: 'bg-danger' },
+}
+
+function runStatusLabel(status: GrowthRunRecord['status']): string {
+  return STEP_STATUS_META[status === 'done' ? 'done' : status === 'failed' ? 'failed' : 'running'].label
+}
+
+function formatStartedAt(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  }).format(date)
+}
+
+function truncateRunId(id: string): string {
+  return id.length > 20 ? `${id.slice(0, 12)}…${id.slice(-6)}` : id
 }
 
 /**
@@ -50,7 +77,14 @@ interface OrchestrationCanvasProps {
  * 八 Agent 节点 + 守衡菱形审核节点，任务包沿连线流动（dash 流动 + animateMotion），
  * 滚轮缩放 0.8-1.2x、拖拽平移、hover tooltip、点击打开详情 Drawer。
  */
-export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: OrchestrationCanvasProps) {
+export function OrchestrationCanvas({
+  onSelect,
+  takeover,
+  pendingCount,
+  run = null,
+  runLoading = false,
+  runError = false,
+}: OrchestrationCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [dims, setDims] = useState({ w: 1040, h: 380 })
   const [view, setView] = useState({ scale: 1, x: 0, y: 10 })
@@ -59,8 +93,8 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<{ startX: number; startY: number; panX: number; panY: number; moved: boolean } | null>(null)
   const suppressClickRef = useRef(false)
-  const [activeStep, setActiveStep] = useState(0)
   const [tooltip, setTooltip] = useState<TooltipState | null>(null)
+  const stepByAgent = new Map((run?.steps ?? []).map((step) => [step.agentKey, step]))
 
   /* 容器尺寸测量 + 初始适配缩放 */
   useEffect(() => {
@@ -79,20 +113,6 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-
-  /* 活动边轮换：8 条边中仅 3 条同时流动（design.md §6 动画预算） */
-  useEffect(() => {
-    const t = window.setInterval(() => setActiveStep((s) => s + 1), 2200)
-    return () => window.clearInterval(t)
-  }, [])
-  const activeEdges = useMemo(
-    () => new Set([activeStep % 8, (activeStep + 3) % 8, (activeStep + 6) % 8].map((i) => EDGES[i].id)),
-    [activeStep],
-  )
-  const activeSources = useMemo(
-    () => new Set(EDGES.filter((e) => activeEdges.has(e.id)).map((e) => e.from)),
-    [activeEdges],
-  )
 
   /* 滚轮缩放（非 passive 监听以便 preventDefault） */
   useEffect(() => {
@@ -163,15 +183,21 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
     <section className="overflow-hidden rounded-lg border border-sand-200 bg-white shadow-card">
       {/* 标题行 + 图例 + 视图控制 */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-sand-200 px-5 py-3.5">
-        <div className="flex items-center gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <h3 className="text-h3 text-sand-900">增长闭环编排</h3>
-          <span className="flex items-center gap-1.5 rounded-full bg-success-bg px-2 py-0.5 text-caption text-success">
-            <span className="relative flex h-1.5 w-1.5">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-75" />
-              <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-success" />
-            </span>
-            实时运行中
-          </span>
+          {run && (
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-caption text-sand-500" data-testid="growth-run-identity">
+              <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-pine-700" data-testid="growth-run-id" title={run.id}>
+                {truncateRunId(run.id)}
+              </span>
+              <span className="max-w-[180px] truncate" data-testid="growth-run-product">{run.productName ?? '未关联产品'}</span>
+              <span className="text-sand-300" aria-hidden>·</span>
+              <span>开始 {formatStartedAt(run.startedAt)}</span>
+              <span className={cn('rounded-full px-2 py-0.5 font-medium', STEP_STATUS_META[run.status === 'done' ? 'done' : run.status === 'failed' ? 'failed' : 'running'].className)}>
+                {runStatusLabel(run.status)}
+              </span>
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-4">
           <span className="hidden items-center gap-4 text-caption text-sand-500 md:flex">
@@ -195,6 +221,18 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
         </div>
       </header>
 
+      {(runLoading || runError || !run) && (
+        <div
+          className={cn(
+            'border-b px-5 py-2 text-caption',
+            runError ? 'border-danger/20 bg-danger-bg text-danger' : runLoading ? 'border-info/20 bg-info-bg text-info' : 'border-sand-200 bg-sand-50 text-sand-500',
+          )}
+          role={runError ? 'alert' : undefined}
+        >
+          {runLoading ? '正在加载运行记录' : runError ? '运行记录加载失败，请稍后重试' : '尚无运行记录'}
+        </div>
+      )}
+
       {/* 画布区 */}
       <div
         ref={containerRef}
@@ -208,29 +246,55 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
           className="absolute left-0 top-0"
           style={{ width: STAGE_W, height: STAGE_H, transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, transformOrigin: '0 0' }}
         >
-          {/* 连线层 */}
+          {/*
+            连线层：三态而非八条一视同仁——已流过（下游已 done，静态实色）/
+            当前活跃（上游 done、下游 running，明亮流动 + glow，是画布里
+            仅次于运行节点的"次高音"）/ 未到达（含固定归为此档的回流虚线
+            e8，因为它背后还没实现），一眼就能看出光带走到了第几步。
+          */}
           <svg width={STAGE_W} height={STAGE_H} className="absolute inset-0" aria-hidden>
+            <defs>
+              {/* 活跃边是次要音，glow 强度收一档：更小的模糊半径、单层叠加（不再重复 blur 节点加倍强度）。 */}
+              <filter id="growth-edge-glow" x="-80%" y="-80%" width="260%" height="260%">
+                <feGaussianBlur in="SourceGraphic" stdDeviation="1.4" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
             {EDGES.map((e, i) => {
-              const active = activeEdges.has(e.id)
-              const color = e.dashed ? '#7AAE97' : AGENT_MAP[e.from].color
+              const fromStatus = stepByAgent.get(e.from)?.status ?? 'pending'
+              const toStatus = stepByAgent.get(e.to)?.status ?? 'pending'
+              const tier = edgeTier(fromStatus, toStatus, Boolean(e.dashed))
+              const litColor = e.dashed ? '#7AAE97' : AGENT_MAP[e.from].color
+              const idleColor = e.dashed ? litColor : '#D9D2C2'
+              const strokeColor = tier === 'idle' ? idleColor : litColor
               return (
-                <motion.g key={e.id} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.15 + i * 0.08, duration: 0.4 }}>
+                <motion.g
+                  key={e.id}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  transition={{ delay: 0.15 + i * 0.08, duration: 0.4 }}
+                  data-edge-tier={tier}
+                >
+                  {tier === 'active' && (
+                    <path d={e.d} fill="none" stroke={litColor} strokeWidth={1.6} strokeOpacity={0.85} strokeLinecap="round" />
+                  )}
                   <path
                     d={e.d}
                     fill="none"
-                    stroke={active ? color : '#D6CFC0'}
-                    strokeWidth={active ? 2 : 1.5}
-                    strokeDasharray={e.dashed || active ? '6 6' : undefined}
-                    className={e.dashed || active ? 'animate-dash' : undefined}
+                    stroke={strokeColor}
+                    strokeWidth={tier === 'active' ? 3.2 : tier === 'passed' ? 2 : 1.4}
+                    strokeOpacity={tier === 'idle' ? 0.55 : 1}
+                    strokeDasharray={tier === 'active' ? (e.dashed ? '6 10' : '10 10') : e.dashed ? '6 6' : undefined}
                     strokeLinecap="round"
+                    filter={tier === 'active' ? 'url(#growth-edge-glow)' : undefined}
+                    className={tier === 'active' ? (e.dashed ? 'animate-growth-edge-flow-dashed' : 'animate-growth-edge-flow') : undefined}
+                    data-testid={`growth-run-edge-flow-${e.id}`}
+                    data-edge-tier={tier}
                   />
-                  <polygon points={e.arrow} fill={active ? color : '#D6CFC0'} />
-                  {/* 任务包：活动边上流动的小方块（2-4s 循环） */}
-                  {active && (
-                    <rect key={`${e.id}-${activeStep}`} width="7" height="7" x="-3.5" y="-3.5" rx="1.5" fill={color} opacity="0.9">
-                      <animateMotion dur={`${2.4 + (i % 3) * 0.7}s`} repeatCount="indefinite" path={e.d} />
-                    </rect>
-                  )}
+                  <polygon points={e.arrow} fill={strokeColor} opacity={tier === 'idle' ? 0.55 : 1} />
                 </motion.g>
               )
             })}
@@ -240,10 +304,17 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
           {/* 节点层 */}
           {NODES.map((n, i) => {
             const def = AGENT_MAP[n.key]
-            const rt = AGENT_RUNTIME_MAP[n.key]
             const taken = takeover[n.key]
+            const step = stepByAgent.get(n.key)
+            const stepStatus = step?.status ?? 'pending'
+            const statusMeta = STEP_STATUS_META[stepStatus]
+            const isRunning = stepStatus === 'running'
             if (n.diamond) {
-              /* 守衡：菱形人工授权点 */
+              /* 守衡：菱形人工授权点。它的品牌色历来是 amber（不是 shouheng 在
+                 AGENT_MAP 里偏灰的主题色），running 辉光延续这个既有识别色。 */
+              const DIAMOND_COLOR = '#D98E2B'
+              const diamondStyle = canvasNodeStyle(DIAMOND_COLOR, stepStatus)
+              if (taken) diamondStyle.backgroundColor = '#FDF7EC'
               return (
                 <motion.div
                   key={n.key}
@@ -252,18 +323,23 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
                   transition={{ delay: 0.1 + i * 0.06, type: 'spring', stiffness: 300, damping: 20 }}
                   className="absolute flex w-[120px] flex-col items-center"
                   style={{ left: n.x - 60, top: n.y - 46 }}
+                  data-testid={`growth-run-node-${n.key}`}
                 >
                   <button
                     type="button"
                     onClick={() => handleNodeClick(n.key)}
                     onPointerMove={nodeTooltip(n.key)}
                     onPointerLeave={() => setTooltip(null)}
+                    aria-label={`${def.codename} · ${def.name} · ${statusMeta.label}`}
+                    data-running={isRunning ? 'true' : undefined}
                     className="relative cursor-pointer transition-transform duration-fast hover:scale-105"
                   >
                     <span
+                      data-testid={`growth-run-node-glow-${n.key}`}
+                      style={diamondStyle}
                       className={cn(
-                        'flex h-[62px] w-[62px] rotate-45 items-center justify-center rounded-lg border-2 bg-white shadow-card',
-                        taken ? 'border-amber-500 bg-amber-50' : 'border-amber-500',
+                        'relative z-10 flex h-[62px] w-[62px] rotate-45 items-center justify-center rounded-lg border-2',
+                        isRunning && 'animate-growth-node-glow',
                       )}
                     >
                       <span className="flex -rotate-45 flex-col items-center gap-0.5">
@@ -283,7 +359,10 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
                     )}
                   </button>
                   <span className="mt-2.5 text-caption font-medium text-amber-600">人工授权点</span>
-                  <span className="font-mono text-[10px] text-sand-500">今日 {rt.today} 次</span>
+                  <span className={cn('mt-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium', statusMeta.className)}>
+                    <span className={cn('h-1.5 w-1.5 rounded-full', statusMeta.dotClassName)} />
+                    {statusMeta.label}
+                  </span>
                 </motion.div>
               )
             }
@@ -295,32 +374,39 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
                 transition={{ delay: 0.1 + i * 0.06, type: 'spring', stiffness: 300, damping: 20 }}
                 className="absolute w-[88px]"
                 style={{ left: n.x - 44, top: n.y - 32 }}
+                data-testid={`growth-run-node-${n.key}`}
               >
                 <button
                   type="button"
                   onClick={() => handleNodeClick(n.key)}
                   onPointerMove={nodeTooltip(n.key)}
                   onPointerLeave={() => setTooltip(null)}
-                  className="relative flex h-16 w-[88px] cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 bg-white shadow-card transition-transform duration-fast hover:scale-105"
-                  style={{
-                    borderColor: def.color,
-                    backgroundColor: activeSources.has(n.key) ? `${def.color}1A` : '#ffffff',
-                  }}
+                  aria-label={`${def.codename} · ${def.name} · ${statusMeta.label}`}
+                  data-running={isRunning ? 'true' : undefined}
+                  data-testid={`growth-run-node-glow-${n.key}`}
+                  className={cn(
+                    'relative flex h-16 w-[88px] cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 transition-transform duration-fast hover:scale-105',
+                    isRunning && 'animate-growth-node-glow',
+                  )}
+                  style={canvasNodeStyle(def.color, stepStatus)}
                 >
                   <span
-                    className="flex h-6 w-6 items-center justify-center rounded-md text-[11px] font-medium text-white"
+                    className="relative z-10 flex h-6 w-6 items-center justify-center rounded-md text-[11px] font-medium text-white"
                     style={{ backgroundColor: def.color }}
                   >
                     {def.char}
                   </span>
-                  <span className="text-caption font-medium leading-none text-sand-800">{def.codename}</span>
+                  <span className="relative z-10 text-caption font-medium leading-none text-sand-800">{def.codename}</span>
                   {taken && (
                     <span className="absolute -top-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-amber-500 px-1.5 py-px text-[9px] font-semibold leading-tight text-pine-950">
                       已接管
                     </span>
                   )}
                 </button>
-                <p className="mt-1 text-right font-mono text-[10px] text-sand-500">今日 {rt.today} 次</p>
+                <span className={cn('mx-auto mt-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium', statusMeta.className)}>
+                  <span className={cn('h-1.5 w-1.5 rounded-full', statusMeta.dotClassName)} />
+                  {statusMeta.label}
+                </span>
               </motion.div>
             )
           })}
@@ -334,7 +420,6 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
           >
             {(() => {
               const def = AGENT_MAP[tooltip.key]
-              const rt = AGENT_RUNTIME_MAP[tooltip.key]
               return (
                 <>
                   <div className="flex items-center gap-2">
@@ -349,11 +434,11 @@ export function OrchestrationCanvas({ onSelect, takeover, pendingCount }: Orches
                       <p className="truncate text-caption text-pine-200">{def.duty}</p>
                     </div>
                   </div>
-                  <div className="mt-2 grid grid-cols-3 gap-1 border-t border-white/10 pt-2 text-center">
-                    <div><p className="font-mono text-[13px] font-medium">{rt.today}</p><p className="text-[10px] text-pine-200">今日任务</p></div>
-                    <div><p className="font-mono text-[13px] font-medium">{rt.successRate}%</p><p className="text-[10px] text-pine-200">成功率</p></div>
-                    <div><p className="font-mono text-[13px] font-medium">{rt.avgDuration}s</p><p className="text-[10px] text-pine-200">平均耗时</p></div>
-                  </div>
+                  {stepByAgent.get(tooltip.key)?.summary && (
+                    <p className="mt-2 border-t border-pine-800 pt-2 text-[11px] leading-relaxed text-pine-100" data-testid={`growth-run-summary-${tooltip.key}`}>
+                      {stepByAgent.get(tooltip.key)?.summary}
+                    </p>
+                  )}
                   <p className="mt-1.5 text-[11px] text-amber-300">点击查看详情与提示词配置</p>
                 </>
               )

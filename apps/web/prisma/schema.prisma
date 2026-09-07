@@ -149,6 +149,8 @@ model Company {
   name           String
   normalizedName String
   importYetiSlug String?
+  tradeStats      Json?
+  tradeCapturedAt DateTime?
   domain         String?
   website        String?
   phone          String?
@@ -160,6 +162,9 @@ model Company {
   rating         Float?
   reviewCount    Int?
   socialLinks    Json?
+  socialEnrichmentStatus    String? // found | no_match; null means never checked
+  socialEnrichmentCheckedAt DateTime?
+  socialEnrichmentRetryAt   DateTime?
   description    String?
   verificationStatus String @default("unknown") // verified | risky | unverified | unknown
   verificationSource    String?
@@ -169,9 +174,34 @@ model Company {
   updatedAt      DateTime @updatedAt
 
   domains CompanyDomain[]
+  tradeDetailSnapshots CompanyTradeDetailSnapshot[]
 
   @@unique([tenantId, dedupKey])
   @@index([tenantId])
+}
+
+model CompanyTradeDetailSnapshot {
+  id                    String   @id
+  tenantId              String   @default("default")
+  companyId             String
+  importYetiSlug        String
+  capturedAt            DateTime
+  firstShipmentDate     String?
+  lastShipmentDate      String?
+  activeYears           Float?
+  monthsSinceLastShipment Float?
+  trend                 String?
+  monthlyTeuRecent      Float?
+  monthlyTeuPrior       Float?
+  totalShipments        Float?
+  chinaShipmentSharePct Float?
+  suppliers             Json?
+  newSupplierSignal     Boolean  @default(false)
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, importYetiSlug])
+  @@index([tenantId, companyId, capturedAt])
 }
 
 model Contact {
@@ -188,6 +218,7 @@ model Contact {
   verificationSource    String?
   verificationCheckedAt DateTime?
   emailVerifiedAt       DateTime?
+  enrichedAt           DateTime?
   sourceIds          Json
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
@@ -195,6 +226,22 @@ model Contact {
   @@unique([tenantId, dedupKey])
   @@index([tenantId, companyId])
   @@index([tenantId, email])
+}
+
+enum LeadSquareStatus {
+  LISTED
+  HIDDEN
+}
+
+enum UserLeadRelationType {
+  SEARCHED
+  CLAIMED
+  IMPORTED
+}
+
+enum UserLeadRelationStatus {
+  ACTIVE
+  RELEASED
 }
 
 model Lead {
@@ -209,6 +256,7 @@ model Lead {
   evidenceIds        Json
   scores             Json
   verificationStatus String   @default("unknown")
+  squareStatus       LeadSquareStatus @default(LISTED)
   ownerMemberId           String?
   currentScoreSnapshotId  String?
   currentCredibilityScore Float?
@@ -227,6 +275,7 @@ model Lead {
   quoteTasks       QuoteTask[]
   owner            WorkspaceMember?    @relation("LeadOwner", fields: [tenantId, ownerMemberId], references: [tenantId, id], onDelete: Restrict)
   currentScoreSnapshot LeadScoreSnapshot? @relation("CurrentLeadScore", fields: [tenantId, id, currentScoreSnapshotId], references: [tenantId, leadId, id], onDelete: Restrict)
+  userRelations       UserLeadRelation[]
 
   @@unique([tenantId, dedupKey])
   @@unique([tenantId, id])
@@ -234,6 +283,26 @@ model Lead {
   @@index([tenantId, createdByUserId])
   @@index([tenantId, ownerMemberId])
   @@index([tenantId, updatedAt, id], map: "Lead_tenant_updated_id_idx")
+}
+
+model UserLeadRelation {
+  id           String                 @id @default(cuid())
+  tenantId     String                 @default("default")
+  userId       String
+  leadId       String
+  relationType UserLeadRelationType
+  status       UserLeadRelationStatus @default(ACTIVE)
+  claimedAt    DateTime?
+  releasedAt   DateTime?
+  version      Int                    @default(1)
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+
+  lead Lead @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, userId, leadId, relationType])
+  @@index([tenantId, userId, status, updatedAt(sort: Desc), leadId], map: "UserLeadRelation_user_active_updated_idx")
+  @@index([tenantId, leadId, status, relationType], map: "UserLeadRelation_lead_active_type_idx")
 }
 
 model LeadEvidence {
@@ -307,7 +376,7 @@ model ChannelAccount {
   email            String
   displayName      String    @default("")
   status           String    @default("connected") // connected | warming | paused | error
-  authMode         String    @default("smtp") // oauth | smtp
+  authMode         String    @default("smtp") // legacy default; email saves explicitly write app-password (OAuth unsupported)
   smtpHost         String?
   smtpPort         Int?
   imapHost         String?
@@ -488,13 +557,33 @@ model Conversation {
 
   classificationDecision EmailClassificationDecision? @relation(fields: [tenantId, classificationDecisionId], references: [tenantId, id], onDelete: Restrict)
   emailIngest            EmailIngest?                  @relation(fields: [tenantId, emailIngestId], references: [tenantId, id], onDelete: Restrict)
+  userStates             ConversationUserState[]
 
   @@unique([tenantId, channel, channelAccountId, externalThreadId])
+  @@unique([tenantId, id])
   @@index([tenantId, status, lastMessageAt])
   @@index([tenantId, ownerUserId, status, lastMessageAt])
   @@index([tenantId, channel, channelAccountId, lastMessageAt])
   @@index([leadId])
   @@index([tenantId, salesCategory, lastMessageAt])
+}
+
+model ConversationUserState {
+  id             String    @id @default(cuid())
+  tenantId       String
+  conversationId String
+  userId         String
+  starred        Boolean   @default(false)
+  readAt         DateTime?
+  archivedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  conversation Conversation @relation(fields: [tenantId, conversationId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([conversationId, userId])
+  @@index([tenantId, userId, starred])
+  @@index([tenantId, userId, archivedAt])
 }
 
 model WhatsAppAccount {
@@ -585,6 +674,10 @@ model Message {
   fromHandle        String    @default("")
   toHandle          String    @default("")
   originalText      String
+  translatedText       String?
+  translatedLanguage   String?
+  translationSourceHash String?
+  translatedAt         DateTime?
   providerMessageId String    @default("")
   mailboxName       String?
   uidValidity       String?
@@ -605,6 +698,63 @@ model Message {
   @@index([conversationId, createdAt])
   @@index([tenantId, channelAccountId, providerMessageId])
   @@index([tenantId, channelAccountId, rfcMessageId])
+}
+
+model AutonomousReplyRun {
+  id                    String   @id @default(cuid())
+  tenantId              String   @default("default")
+  conversationId        String
+  messageUid            String
+  leadId                String?
+  status                String // sent | held | skipped | error
+  reason                String?
+  inboundVerdict       String?
+  inboundReason        String?
+  sendPreflightOk      Boolean?
+  sendPreflightReason  String?
+  draftVerdict         String?
+  draftReason          String?
+  attachmentDecision   String?
+  attachmentReasons    Json?
+  draftBody            String?
+  draftLanguage        String?
+  draftChars           Int?
+  draftMs              Int?
+  totalMs              Int?
+  createdAt             DateTime @default(now())
+
+  @@index([tenantId, conversationId, createdAt])
+  @@index([tenantId, createdAt])
+}
+
+model GrowthRunRecord {
+  id          String    @id
+  tenantId    String
+  actorId     String
+  productId   String?
+  productName String?
+  status      String
+  startedAt   DateTime
+  finishedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([tenantId, startedAt(sort: Desc)])
+}
+
+model GrowthRunStepRecord {
+  id         String    @id @default(cuid())
+  runId      String
+  tenantId   String
+  agentKey   String
+  stepIndex  Int
+  status     String
+  summary    String?
+  error      String?
+  startedAt  DateTime?
+  finishedAt DateTime?
+
+  @@unique([runId, agentKey])
+  @@index([tenantId, runId])
 }
 
 model EmailSyncState {
@@ -914,6 +1064,23 @@ model InteractionEvent {
   @@index([tenantId, leadId])
 }
 
+// Minimal won-deal record used by the dashboard conversion funnel.
+// This intentionally is not a CRM order model: the dashboard only needs to
+// count tenant-scoped completed deals by their close date.
+model Deal {
+  id       String   @id
+  tenantId String   @default("default")
+  leadId   String
+  status   String   @default("won") // won | lost | open
+  amount   Decimal? @db.Decimal(18, 2)
+  currency String   @default("USD")
+  closedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([tenantId, status, closedAt])
+  @@index([tenantId, leadId])
+}
+
 model ContentAsset {
   id          String   @id @default(cuid())
   tenantId    String   @default("default")
@@ -958,4 +1125,25 @@ model ContentAssetFolder {
 
   @@unique([tenantId, name])
   @@index([tenantId])
+}
+
+model ImportYetiCompanyProfile {
+  id                        String   @id @default(cuid())
+  tenantId                  String
+  slug                      String
+  profileDataJson           Json
+  schemaVersion             String
+  requestId                 String?
+  requestCost               Float?
+  executionTime             String?
+  lastRefreshIdempotencyKey String?
+  salesBriefJson            Json?
+  salesBriefModel           String?
+  salesBriefGeneratedAt     DateTime?
+  fetchedAt                 DateTime
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+
+  @@unique([tenantId, slug])
+  @@index([tenantId, fetchedAt])
 }

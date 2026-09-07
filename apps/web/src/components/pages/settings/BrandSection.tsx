@@ -1,51 +1,139 @@
-import { useState } from 'react'
-import { BadgeCheck, Loader2, Upload } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Loader2, Upload } from 'lucide-react'
+import type { BrandProfileResponse } from '@aivoya/contracts'
 import { toast } from 'sonner'
-import { CURRENT_USER, TENANT } from '@/data/mock'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { SettingsSection } from './Section'
+import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 
-interface CompanyField { key: string; label: string; value: string; mono?: boolean }
+interface BrandForm {
+  companyName: string
+  nameEn: string
+  site: string
+  business: string
+  address: string
+  signature: string
+}
+
+interface CompanyField { key: keyof BrandForm; label: string; mono?: boolean }
 
 const COMPANY_FIELDS: readonly CompanyField[] = [
-  { key: 'name', label: '公司名称', value: TENANT.name },
-  { key: 'nameEn', label: '英文名', value: 'Jingcheng Automotive Components Co., Ltd.' },
-  { key: 'site', label: '官网', value: 'www.jingcheng-auto.com', mono: true },
-  { key: 'business', label: '主营', value: TENANT.business },
-  { key: 'address', label: '地址', value: '浙江省宁波市鄞州区姜山工业园区 18 号' },
+  { key: 'companyName', label: '公司名称' },
+  { key: 'nameEn', label: '英文名' },
+  { key: 'site', label: '官网', mono: true },
+  { key: 'business', label: '主营' },
+  { key: 'address', label: '地址' },
 ] as const
 
-const DEFAULT_SIGNATURE = `{姓名} · {职位}
-宁波精成汽车部件有限公司 | Jingcheng Automotive
-电话 +86 574 8765 4321 · www.jingcheng-auto.com
-IATF16949 认证 · 精密冲压件 / 精冲模具`
+const EMPTY_FORM: BrandForm = {
+  companyName: '',
+  nameEn: '',
+  site: '',
+  business: '',
+  address: '',
+  signature: '',
+}
+
+/** 接口以 400 拒绝了这份内容——与「服务不可用」是两回事。 */
+class BrandProfileRejected extends Error {}
 
 /** Section 4 — 品牌与签名 */
 export function BrandSection() {
-  const [form, setForm] = useState<Record<string, string>>(() =>
-    Object.fromEntries(COMPANY_FIELDS.map((f) => [f.key, f.value])),
-  )
+  const session = useWorkspaceSession()
+  const [form, setForm] = useState<BrandForm>(EMPTY_FORM)
+  const [profileVersion, setProfileVersion] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
   const [savingInfo, setSavingInfo] = useState(false)
-  const [signature, setSignature] = useState(DEFAULT_SIGNATURE)
   const [savingSign, setSavingSign] = useState(false)
 
-  const save = (kind: 'info' | 'sign') => {
+  useEffect(() => {
+    let cancelled = false
+    void fetch('/api/v1/brand-profile', { credentials: 'include', headers: { Accept: 'application/json' } })
+      .then(async (response) => {
+        if (!response.ok) throw new Error('BRAND_PROFILE_REQUEST_FAILED')
+        // 租户还没有品牌资料时，接口返回 200 但 body 长度为零。
+        // 直接 response.json() 会抛 SyntaxError，被下面的 catch 当成读取失败，
+        // 于是「还没填过」在界面上显示成「暂不可读取」。空 body 就是「还没有」。
+        const text = await response.text()
+        if (!text.trim()) return null
+        return JSON.parse(text) as BrandProfileResponse | null
+      })
+      .then((profile) => {
+        if (cancelled) return
+        if (!profile) {
+          setForm(EMPTY_FORM)
+          setProfileVersion(0)
+          return
+        }
+        setForm({
+          companyName: profile.companyName,
+          nameEn: profile.nameEn,
+          site: profile.site,
+          business: profile.business,
+          address: profile.address,
+          signature: profile.signature,
+        })
+        setProfileVersion(profile.version)
+      })
+      .catch(() => {
+        if (!cancelled) setLoadError(true)
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+
+    return () => { cancelled = true }
+  }, [])
+
+  const save = async (kind: 'info' | 'sign') => {
     const setLoading = kind === 'info' ? setSavingInfo : setSavingSign
     setLoading(true)
-    window.setTimeout(() => {
-      setLoading(false)
+    try {
+      const response = await fetch('/api/v1/brand-profile', {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...form, version: profileVersion }),
+      })
+      // 400 是「这份内容不合规」，不是「服务不可用」。两者提示同一句话，
+      // 用户会去等它恢复，而实际上要做的是补一个签名。
+      if (response.status === 400) throw new BrandProfileRejected()
+      if (!response.ok) throw new Error('BRAND_PROFILE_SAVE_FAILED')
+      const saved = await response.json() as BrandProfileResponse
+      setProfileVersion(saved.version)
+      setForm({
+        companyName: saved.companyName,
+        nameEn: saved.nameEn,
+        site: saved.site,
+        business: saved.business,
+        address: saved.address,
+        signature: saved.signature,
+      })
       toast.success('设置已保存', {
         description: kind === 'sign' ? 'AI 生成内容将自动附加此签名与退订链接' : '公司信息已同步至全部外发模板',
       })
-    }, 700)
+    } catch (error) {
+      if (error instanceof BrandProfileRejected) {
+        toast.error('未保存', {
+          description: form.signature.trim()
+            ? '公司名称与签名不能为空，请检查后重试'
+            : '签名不能为空——它会附在全部外发内容末尾。请先填写下方「邮件签名」再保存',
+        })
+      } else {
+        toast.error('暂不可保存', { description: '品牌资料接口暂不可用，请稍后重试' })
+      }
+    } finally {
+      setLoading(false)
+    }
   }
 
   /* 签名预览：占位符替换为当前用户 */
-  const preview = signature
-    .replaceAll('{姓名}', CURRENT_USER.name)
-    .replaceAll('{职位}', CURRENT_USER.title)
+  const preview = session?.displayName
+    ? form.signature.replaceAll('{姓名}', session.displayName)
+    : form.signature
 
   return (
     <div className="flex flex-col gap-4">
@@ -58,8 +146,8 @@ export function BrandSection() {
           <Button
             size="sm"
             className="bg-pine-800 text-white hover:bg-pine-700"
-            disabled={savingInfo}
-            onClick={() => save('info')}
+            disabled={loading || savingInfo}
+            onClick={() => void save('info')}
           >
             {savingInfo && <Loader2 size={14} className="animate-spin" />}
             保存
@@ -69,8 +157,9 @@ export function BrandSection() {
         <div className="grid gap-4 sm:grid-cols-2">
           {COMPANY_FIELDS.map((f) => (
             <div key={f.key} className={f.key === 'address' ? 'sm:col-span-2' : ''}>
-              <label className="mb-1.5 block text-caption font-medium text-sand-700">{f.label}</label>
+              <label htmlFor={`brand-${f.key}`} className="mb-1.5 block text-caption font-medium text-sand-700">{f.label}</label>
               <Input
+                id={`brand-${f.key}`}
                 value={form[f.key]}
                 onChange={(e) => setForm((prev) => ({ ...prev, [f.key]: e.target.value }))}
                 className={f.mono ? 'border-sand-300 font-mono' : 'border-sand-300'}
@@ -78,6 +167,7 @@ export function BrandSection() {
             </div>
           ))}
         </div>
+        {loadError && <p className="mt-3 text-caption text-amber-700">品牌资料暂不可读取，当前为空表单。</p>}
 
         {/* 品牌资产行 */}
         <div className="mt-4 flex items-center gap-3 rounded-md border border-sand-200 bg-sand-50 p-3">
@@ -91,7 +181,7 @@ export function BrandSection() {
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => toast.success('上传组件已就绪', { description: '支持 SVG / PNG，建议 96×96 以上' })}
+            onClick={() => toast.info('上传功能暂未接入', { description: 'Logo 上传接口接入后开放' })}
           >
             <Upload size={14} />
             上传替换
@@ -108,8 +198,8 @@ export function BrandSection() {
           <Button
             size="sm"
             className="bg-pine-800 text-white hover:bg-pine-700"
-            disabled={savingSign}
-            onClick={() => save('sign')}
+            disabled={loading || savingSign}
+            onClick={() => void save('sign')}
           >
             {savingSign && <Loader2 size={14} className="animate-spin" />}
             保存签名
@@ -119,12 +209,13 @@ export function BrandSection() {
         <div className="grid gap-4 md:grid-cols-2">
           {/* 源码编辑 */}
           <div>
-            <label className="mb-1.5 block text-caption font-medium text-sand-700">
+            <label htmlFor="brand-signature" className="mb-1.5 block text-caption font-medium text-sand-700">
               模板源码（支持 {'{姓名}'} / {'{职位}'} 占位符）
             </label>
             <Textarea
-              value={signature}
-              onChange={(e) => setSignature(e.target.value)}
+              id="brand-signature"
+              value={form.signature}
+              onChange={(e) => setForm((prev) => ({ ...prev, signature: e.target.value }))}
               className="min-h-[168px] border-sand-300 font-mono text-body-sm leading-6"
             />
           </div>
@@ -145,14 +236,6 @@ export function BrandSection() {
                     {line}
                   </p>
                 ))}
-                <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-sand-100 pt-2.5">
-                  <span className="flex items-center gap-1 rounded-full bg-pine-100 px-2 py-0.5 text-[11px] font-medium text-pine-700">
-                    <BadgeCheck size={11} />
-                    IATF16949 认证
-                  </span>
-                  <span className="rounded-full bg-sand-100 px-2 py-0.5 text-[11px] text-sand-600">精密冲压件</span>
-                  <span className="rounded-full bg-sand-100 px-2 py-0.5 text-[11px] text-sand-600">精冲模具</span>
-                </div>
               </div>
             </div>
           </div>

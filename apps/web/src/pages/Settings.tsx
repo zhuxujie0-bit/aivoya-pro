@@ -26,7 +26,7 @@ export default function Settings() {
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4, ease: EASE }}
     >
-      <PageHeader title="系统设置" description="宁波精成汽车部件有限公司 · 企业版" />
+      <PageHeader title="系统设置" description="管理工作区、品牌资料、集成与账单" />
 
       <SettingsNavMobile sections={sections} />
 

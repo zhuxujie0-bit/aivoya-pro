@@ -4,6 +4,8 @@ dist
 .env
 .env.*
 !.env.example
+.demo-tenant-credentials.json
+.demo-tenant-credentials.json.*
 *.local
 coverage
 *.tsbuildinfo
@@ -29,3 +31,20 @@ dev.db
 # "* [0-9]" would hide real files whose names happen to end in a digit.
 node_modules [0-9]
 node_modules [0-9][0-9]
+.trial-tenant-credentials.json
+
+# 软件著作权申请资料：业务文档，不属于源码（28MB / 51 个文件）。
+# 目录未被任何 ignore 规则覆盖，一次 `git add -A` 就会被提交进来。
+软件著作权申请资料/
+
+# Claude Code 的代理工作区。这些是 git worktree，本地曾累积到 810MB。
+# 只忽略 worktrees，不动 .claude/skills/ —— 那里有被跟踪的项目技能定义。
+.claude/worktrees/
+
+# 本地辅助工具的记忆文件与会话转录残留，与构建无关。
+.workbuddy/
+*-this-session-is-being-continued-from-a-previous-c.txt
+
+# macOS 在共享目录复制时生成的重名副本（形如 "client 2.ts"）。
+# 它们不是源码，误提交会直接打断 tsc -b。
+* 2.*

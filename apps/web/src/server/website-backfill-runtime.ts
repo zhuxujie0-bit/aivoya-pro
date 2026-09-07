@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client"
 import { prisma as defaultPrisma } from "./db"
+import type { ActorResolver } from "./request-actor"
 import { findCompanyWebsite } from "./website-finder"
 import { enrichFromWebsite, extractSocialsFromWebsite } from "./website-enricher"
 import { enrichCompanyViaProspeo, enrichPersonViaProspeo } from "./prospeo-enricher"
@@ -32,9 +33,11 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 export function createWebsiteBackfillRuntime(options: {
   prisma?: typeof defaultPrisma
   env?: Record<string, string | undefined>
-} = {}) {
+  actorResolver: ActorResolver
+}) {
   const prisma = options.prisma ?? defaultPrisma
   const env = options.env ?? {}
+  const actorResolver = options.actorResolver
   const attemptedBackfill = new Set<string>()
   const attemptedEnrich = new Set<string>()
   const attemptedSocials = new Set<string>()
@@ -144,18 +147,28 @@ export function createWebsiteBackfillRuntime(options: {
     async handle(request: Request): Promise<Response> {
       const url = new URL(request.url)
       const pathname = url.pathname
-      // Read-only: the drawer reads a company's stored socials straight from the DB (by domain),
-      // so social icons always reflect the database — no manual "补全" action needed.
+      // Read-only: the drawer reads a tenant's stored socials straight from the DB (by domain),
+      // so social icons and the persisted enrichment state reflect the database.
       if (pathname === "/api/v1/companies/social-links" && request.method === "GET") {
+        const actor = await actorResolver.resolve(request)
         const domain = (url.searchParams.get("domain") || "").trim().toLowerCase().replace(/^https?:\/\//u, "").replace(/^www\./u, "").replace(/\/.*$/u, "")
         if (!domain) return json({ ok: true, socialLinks: {} })
         const row = await prisma.company.findFirst({
-          where: { domain },
-          select: { socialLinks: true },
+          where: { tenantId: actor.tenantId, domain },
+          select: { socialLinks: true, socialEnrichmentStatus: true, socialEnrichmentCheckedAt: true, socialEnrichmentRetryAt: true },
           orderBy: { updatedAt: "desc" },
         }).catch(() => null)
         const socialLinks = row?.socialLinks && typeof row.socialLinks === "object" ? row.socialLinks : {}
-        return json({ ok: true, socialLinks })
+        const status = row?.socialEnrichmentStatus === "found" || row?.socialEnrichmentStatus === "no_match"
+          ? row.socialEnrichmentStatus
+          : Object.keys(socialLinks).length > 0 ? "found" : "never_checked"
+        return json({
+          ok: true,
+          socialLinks,
+          status,
+          checkedAt: row?.socialEnrichmentCheckedAt?.toISOString(),
+          retryAt: row?.socialEnrichmentRetryAt?.toISOString(),
+        })
       }
       if (request.method !== "POST") return json({ ok: false, error: { message: "Use POST." } }, 405)
       const body = await request.json().catch(() => ({})) as {

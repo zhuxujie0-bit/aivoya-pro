@@ -28,6 +28,7 @@ import {
 import { DocumentExtractorRegistry } from '../extractors/extractor-registry.js'
 import {
   DocumentExtractionError,
+  type DirectSourceLocator,
   type ExtractedSegment,
   type SourceLocator,
 } from '../extractors/extractor.types.js'
@@ -37,6 +38,7 @@ import type {
   ProcessorContext,
   ProductParseJobProcessorResult,
 } from './job-processor.js'
+import { extractImageEvidence, type ImageEvidenceProvider } from './image-evidence.js'
 
 const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
 const dimensions = new Set<KnowledgeDimension>([
@@ -90,6 +92,8 @@ export type ProductParseProcessorDependencies = Readonly<{
   afterProviderResultBeforeCommit?: () => Promise<void>
   memoryRuntime?: Pick<AgentMemoryRuntime, 'prepare'>
   runPipeline?: Pick<AgentRunPipeline, 'start' | 'captureContext' | 'complete' | 'load'>
+  providerProvenance?: Readonly<{ providerKey: string; model: string; adapterVersion: string }>
+  visionProvider?: ImageEvidenceProvider
 }>
 
 export class ProductParseProcessor implements JobProcessor {
@@ -101,6 +105,8 @@ export class ProductParseProcessor implements JobProcessor {
   private readonly afterProviderResultBeforeCommit: () => Promise<void>
   private readonly memoryRuntime: Pick<AgentMemoryRuntime, 'prepare'> | undefined
   private readonly runPipeline: Pick<AgentRunPipeline, 'start' | 'captureContext' | 'complete' | 'load'> | undefined
+  private readonly providerProvenance: ProductParseProcessorDependencies['providerProvenance']
+  private readonly visionProvider: ImageEvidenceProvider | undefined
 
   constructor(dependencies: ProductParseProcessorDependencies) {
     this.storage = dependencies.storage
@@ -112,6 +118,8 @@ export class ProductParseProcessor implements JobProcessor {
       ?? (async () => undefined)
     this.memoryRuntime = dependencies.memoryRuntime
     this.runPipeline = dependencies.runPipeline
+    this.providerProvenance = dependencies.providerProvenance
+    this.visionProvider = dependencies.visionProvider
   }
 
   async execute(rawInput: unknown, context: ProcessorContext): Promise<ProductParseProcessorResult> {
@@ -177,10 +185,23 @@ export class ProductParseProcessor implements JobProcessor {
         verifiedMimeType: source.productFile.mimeType,
         stream,
       }, context.signal)
-      if (document.segments.length === 0) invalidEvidence()
+      if (document.visuals !== undefined && this.visionProvider === undefined) {
+        throw new JobExecutionError('PRODUCT_VISION_PROVIDER_REQUIRED', 'PRODUCT_VISION_PROVIDER_REQUIRED', false)
+      }
+      const visualEvidence = document.visuals === undefined
+        ? undefined
+        : await extractImageEvidence(this.visionProvider!, document.visuals, providerContext)
+      const visualSegments = visualEvidence?.segments ?? []
+      const evidenceSegments = document.visuals === undefined
+        ? document.segments
+        : [
+            ...document.segments.filter((segment) => segment.locator.type !== 'METADATA'),
+            ...visualSegments,
+          ]
+      if (evidenceSegments.length === 0) invalidEvidence()
 
       await context.reportProgress(45)
-      const memory = await this.prepareMemory(source, document.segments, context)
+      const memory = await this.prepareMemory(source, evidenceSegments, context)
       if (agentRun) {
         try {
           await this.runPipeline!.captureContext(agentRun, memory)
@@ -188,14 +209,14 @@ export class ProductParseProcessor implements JobProcessor {
           // Context capture degrades independently from the business task.
         }
       }
-      const completionInput = structuredCompletionInput(source.product, document.segments, memory)
+      const completionInput = structuredCompletionInput(source.product, evidenceSegments, memory)
       await context.reportProgress(60)
       const completion = await this.llm.completeStructured(completionInput, providerContext)
 
       await context.reportProgress(85)
       const modelExtraction = parseModelExtraction(completion.value)
-      validateDecisionTrace(modelExtraction.decisionTrace, memory, document.segments)
-      const entries = groundedEntries(modelExtraction, document.segments)
+      validateDecisionTrace(modelExtraction.decisionTrace, memory, evidenceSegments)
+      const entries = groundedEntries(modelExtraction, evidenceSegments)
 
       await this.afterProviderResultBeforeCommit()
       await context.reportProgress(95)
@@ -237,6 +258,8 @@ export class ProductParseProcessor implements JobProcessor {
           productId: committed.productId,
           productFileId: committed.productFileId,
           knowledgeVersionCount: committed.knowledgeVersionCount,
+          ...(this.providerProvenance === undefined ? {} : { providerProvenance: this.providerProvenance }),
+          ...(visualEvidence === undefined ? {} : { visionProvenance: visualEvidence.provenance }),
         },
       }
     } catch (caught) {
@@ -417,7 +440,7 @@ const KNOWLEDGE_EXTRACTION_JSON_SCHEMA = Object.freeze({
               additionalProperties: false,
               required: ['segmentId', 'confidence'],
               properties: {
-                segmentId: { type: 'string', pattern: '^segment-[0-9]{6}$' },
+                segmentId: { type: 'string', pattern: '^(?:segment|visual-segment)-[0-9]{6}$' },
                 confidence: { type: 'integer', minimum: 0, maximum: 100 },
               },
             },
@@ -441,7 +464,7 @@ const KNOWLEDGE_EXTRACTION_JSON_SCHEMA = Object.freeze({
           },
           evidenceSegmentIds: {
             type: 'array', minItems: 1, maxItems: 100,
-            items: { type: 'string', pattern: '^segment-[0-9]{6}$' },
+            items: { type: 'string', pattern: '^(?:segment|visual-segment)-[0-9]{6}$' },
           },
           outcome: { type: 'string', enum: ['CONFIRMED', 'UNCONFIRMED'] },
         },
@@ -564,16 +587,25 @@ function groundedEntries(
 }
 
 function evidenceLocator(locator: SourceLocator): ExtractionEvidenceInput['locator'] {
-  if (locator.type === 'ARCHIVE_ENTRY') return { type: 'WHOLE_FILE' }
+  if (locator.type === 'ARCHIVE_ENTRY') {
+    return { type: 'ARCHIVE_ENTRY', path: locator.path, locator: directEvidenceLocator(locator.locator) }
+  }
+  return directEvidenceLocator(locator)
+}
+
+function directEvidenceLocator(
+  locator: DirectSourceLocator,
+): Exclude<ExtractionEvidenceInput['locator'], { type: 'ARCHIVE_ENTRY' }> {
   switch (locator.type) {
     case 'PAGE': return { type: 'PAGE', pageNumber: locator.pageNumber }
+    case 'PARAGRAPH': return { type: 'PARAGRAPH', paragraphNumber: locator.paragraphNumber }
+    case 'TABLE': return { type: 'TABLE', tableNumber: locator.tableNumber }
     case 'SLIDE': return { type: 'SLIDE', slideNumber: locator.slideNumber }
     case 'CELL': return { type: 'SHEET_CELL', sheetName: locator.sheetName, cellRange: locator.cell }
     case 'TEXT':
-    case 'PARAGRAPH':
-    case 'TABLE':
     case 'ROW':
-    case 'METADATA': return { type: 'WHOLE_FILE' }
+    case 'METADATA':
+    case 'VISUAL': return { type: 'WHOLE_FILE' }
   }
 }
 

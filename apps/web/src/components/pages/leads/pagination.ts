@@ -4,6 +4,8 @@ export const LEADS_PAGE_SIZE_OPTIONS = [20, 50, 100] as const
 
 export type LeadsPageSize = (typeof LEADS_PAGE_SIZE_OPTIONS)[number]
 export type LeadPageTab = 'pool' | 'all' | 'pending' | 'risk'
+export type LeadPageView = 'square' | 'mine'
+export type LeadRelationFilter = 'searched' | 'claimed' | 'imported'
 export type LeadPageSortKey = 'priority' | 'company'
 export type LeadPageSortDirection = 'asc' | 'desc'
 export type LeadPageVerification = 'phone' | 'email' | 'customs'
@@ -13,6 +15,8 @@ export interface LeadPageQuery {
   pageSize: LeadsPageSize
   q: string
   tab: LeadPageTab
+  view: LeadPageView
+  relation?: LeadRelationFilter
   country: string[]
   stage: string[]
   source: string[]
@@ -36,6 +40,8 @@ export interface LeadPageQueryInput {
   pageSize: LeadsPageSize
   search: string
   tab: LeadPageTab
+  view: LeadPageView
+  relation?: LeadRelationFilter
   countries: ReadonlySet<string>
   stages: ReadonlySet<string>
   sources: ReadonlySet<string>
@@ -64,6 +70,8 @@ export function buildLeadPageQuery(input: LeadPageQueryInput): LeadPageQuery {
     pageSize: input.pageSize,
     q: input.search.trim(),
     tab: input.tab,
+    view: input.view,
+    relation: input.relation,
     country: [...input.countries].sort(),
     stage: [...input.stages].sort(),
     source: [...input.sources].sort(),
@@ -84,6 +92,8 @@ export function serializeLeadPageQuery(query: LeadPageQuery): string {
   params.set('pageSize', String(query.pageSize))
   if (query.q) params.set('q', query.q)
   params.set('tab', query.tab)
+  params.set('view', query.view)
+  if (query.relation) params.set('relation', query.relation)
   query.country.forEach((value) => params.append('country', value))
   query.stage.forEach((value) => params.append('stage', value))
   query.source.forEach((value) => params.append('source', value))

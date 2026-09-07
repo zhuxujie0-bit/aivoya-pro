@@ -41,7 +41,7 @@ export function CustomerPanel({ conv, onView360, onCreateQuote, onTransfer }: Cu
   const customer = customerOf(conv)
   return (
     <motion.aside
-      key={conv.customerId}
+      key={conv.conversationId}
       initial={{ opacity: 0, x: 8 }}
       animate={{ opacity: 1, x: 0 }}
       transition={{ duration: 0.3, ease: EASE }}
@@ -59,8 +59,9 @@ export function CustomerPanel({ conv, onView360, onCreateQuote, onTransfer }: Cu
           <div>
             <p className="text-body font-semibold text-sand-900">{customer.company}</p>
             <p className="mt-0.5 text-caption text-sand-500">
-              {customer.contact.name} · {customer.contact.title}
+              {conv.displayName} · {customer.contact.title}
             </p>
+            <p className="mt-0.5 break-all font-mono text-[10px] text-sand-400">{conv.customerHandle}</p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1 rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-700">
@@ -158,7 +159,7 @@ export function CustomerPanel({ conv, onView360, onCreateQuote, onTransfer }: Cu
         <Section title="快捷操作" index={5}>
           <div className="flex flex-col">
             {[
-              { icon: CircleUserRound, label: '查看客户 360', onClick: onView360 },
+              { icon: CircleUserRound, label: '查看客户 360', onClick: onView360, requiresLead: true },
               { icon: FileSignature, label: '创建报价任务', onClick: onCreateQuote },
               { icon: UserRoundPlus, label: '移交同事', onClick: onTransfer },
             ].map((a) => (
@@ -166,7 +167,9 @@ export function CustomerPanel({ conv, onView360, onCreateQuote, onTransfer }: Cu
                 key={a.label}
                 type="button"
                 onClick={a.onClick}
-                className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-left text-body-sm text-sand-700 transition-colors duration-fast hover:bg-sand-100"
+                disabled={a.requiresLead && !conv.leadId}
+                title={a.requiresLead && !conv.leadId ? '尚未关联线索' : undefined}
+                className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-left text-body-sm text-sand-700 transition-colors duration-fast hover:bg-sand-100 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
               >
                 <a.icon size={14} className="text-sand-400" />
                 {a.label}

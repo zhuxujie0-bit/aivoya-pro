@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { assetGenerationTruthSchema } from './content-asset-generation-truth.js'
 import { cursorPageSchema } from './cursor.js'
 
 const dateTimeSchema = z.string().datetime({ offset: true })
@@ -85,6 +86,20 @@ export const assetVersionViewSchema = z.object({
   width: z.number().int().positive().nullable(),
   height: z.number().int().positive().nullable(),
   generationRecordId: z.string().uuid().nullable(),
+  /**
+   * The GENERATED_IMAGE artifact belonging to the generation task that produced this version.
+   * It is projected for authenticated content-library thumbnails; the storage object key remains
+   * server-only.
+   */
+  generatedImageArtifactId: z.string().uuid().nullable().optional(),
+  /**
+   * Server-derived signal for whether this version was really produced by a configured paid
+   * provider, or by a local/offline placeholder — see deriveAssetGenerationTruth in
+   * content-asset-generation-truth.ts. null means unknown provenance (predates this field, or was
+   * never linked to a GenerationRecord that records a truthLabel at all): unknown must never be
+   * presented as PROVIDER_GENERATED.
+   */
+  generationTruth: assetGenerationTruthSchema.nullable(),
   createdAt: dateTimeSchema,
 }).strict()
 
@@ -96,9 +111,23 @@ export const assetViewSchema = z.object({
   status: assetStatusSchema,
   version: optimisticVersionSchema,
   currentVersion: assetVersionViewSchema,
+  archivedAt: dateTimeSchema.nullable().optional(),
+  archivedById: z.string().uuid().nullable().optional(),
+  archivedFromStatus: assetStatusSchema.nullable().optional(),
   createdAt: dateTimeSchema,
   updatedAt: dateTimeSchema,
-}).strict()
+}).strict().superRefine(({ status, archivedAt, archivedById, archivedFromStatus }, context) => {
+  const archived = status === 'ARCHIVED'
+  if (archived && (archivedAt == null || archivedById == null)) {
+    context.addIssue({ code: 'custom', message: 'archive timestamp and actor must be present when status is ARCHIVED' })
+  }
+  if (!archived && (archivedAt != null || archivedById != null || archivedFromStatus != null)) {
+    context.addIssue({ code: 'custom', message: 'archive metadata must be absent when status is not ARCHIVED' })
+  }
+  if (archivedFromStatus === 'ARCHIVED') {
+    context.addIssue({ code: 'custom', path: ['archivedFromStatus'], message: 'archivedFromStatus cannot be ARCHIVED' })
+  }
+})
 
 export const assetPageSchema = cursorPageSchema(assetViewSchema)
 
@@ -122,9 +151,18 @@ export const approveAssetRequestSchema = z.object({
   version: optimisticVersionSchema,
 }).strict()
 
+export const restoreAssetRequestSchema = z.object({
+  version: optimisticVersionSchema,
+}).strict()
+
 export const signedDownloadResponseSchema = z.object({
-  url: z.string().url(),
+  url: z.string().url().refine((value) => ['http:', 'https:'].includes(new URL(value).protocol)),
   expiresAt: dateTimeSchema,
+}).strict()
+
+/** GET /assets/:id/download?disposition=…：`inline`（默认）供浏览器内预览用，`attachment` 供显式下载按钮强制另存为。 */
+export const assetDownloadQuerySchema = z.object({
+  disposition: z.enum(['inline', 'attachment']).optional(),
 }).strict()
 
 export const generateTextRequestSchema = z.object({

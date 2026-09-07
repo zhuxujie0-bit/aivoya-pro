@@ -13,9 +13,10 @@ export interface RequestOptions {
   readonly idempotencyKey?: string
   readonly signal?: AbortSignal
   readonly timeoutMs?: number
+  readonly cache?: RequestCache
 }
 
-export type RequestControlOptions = Pick<RequestOptions, 'signal' | 'timeoutMs'>
+export type RequestControlOptions = Pick<RequestOptions, 'signal' | 'timeoutMs' | 'cache'>
 export type CommandOptions = RequestControlOptions & Readonly<{ idempotencyKey: string }>
 
 export function appendQuery(path: string, query: object = {}): string {
@@ -120,6 +121,7 @@ export function createApiClient({
       method,
       credentials: 'include',
       headers,
+      ...(options.cache === undefined ? {} : { cache: options.cache }),
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       ...(requestAbort.signal === undefined ? {} : { signal: requestAbort.signal }),
     }

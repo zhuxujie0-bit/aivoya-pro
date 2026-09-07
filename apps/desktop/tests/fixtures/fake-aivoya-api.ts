@@ -15,12 +15,15 @@ const principal: MeResponse = {
     name: 'Aivoya',
     timezone: 'Asia/Shanghai',
     locale: 'zh-CN',
+    accountManagerName: null,
+    accountManagerEmail: null,
   },
   membership: {
     id: '10000000-0000-4000-8000-000000000003',
     roles: ['owner'],
   },
   permissions: [],
+  subscription: null,
   entitlements: [],
   sessionExpiresAt: '2099-09-01T00:00:00.000Z',
 }

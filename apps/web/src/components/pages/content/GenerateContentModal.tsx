@@ -1,17 +1,18 @@
 /**
  * AI 生成内容 Modal（content.md 交互补充）：选产品 → 选渠道 → 选市场/角色 → 生成（真实任务轮询 → 结果卡）。
  */
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { AlertCircle, Loader2, RefreshCw, Save, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { CHANNEL_MAP, PRODUCTS } from '@/data/mock'
+import { Input } from '@/components/ui/input'
+import { CHANNEL_MAP } from '@/data/mock'
 import { ChannelIcon } from '@/components/shared'
 import { createMediaJob, getMediaJob, type MediaAssetDto, type MediaJobType } from '@/lib/media/client'
 import { roleLabelsFor, CONTENT_GEN_ROLE_KEYS } from '@/lib/audience/buyer-roles'
-import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
+import { listProducts, type ProductView } from '@/lib/products/client'
 import { MARKET_LANGUAGE } from './mapMediaAsset'
 import { ContactInfoInput, rememberContactInfo } from './ContactInfoInput'
 
@@ -24,7 +25,6 @@ const TYPE_TO_API: Partial<Record<GenerateType, MediaJobType>> = {
   视频脚本: 'script',
 }
 
-const MARKETS = ['德国', '美国', '墨西哥', '波兰', '阿联酋', '越南', '巴西'] as const
 /* 受众标签统一取自 @/lib/audience/buyer-roles；内容生成不含渠道商，理由见该文件注释。 */
 const ROLES = roleLabelsFor(CONTENT_GEN_ROLE_KEYS)
 
@@ -52,18 +52,45 @@ interface GenerateContentModalProps {
 }
 
 export function GenerateContentModal({ open, type, onOpenChange, onSaved }: GenerateContentModalProps) {
-  const [product, setProduct] = useState('gear')
+  const [product, setProduct] = useState('')
+  const [productOptions, setProductOptions] = useState<readonly ProductView[]>([])
+  const [productsLoading, setProductsLoading] = useState(false)
+  const [productsError, setProductsError] = useState(false)
   const [channel, setChannel] = useState('email')
-  const [market, setMarket] = useState('德国')
+  const [market, setMarket] = useState('')
   const [role, setRole] = useState('采购负责人')
   const [contactInfo, setContactInfo] = useState('')
   const [phase, setPhase] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
   const [result, setResult] = useState<MediaAssetDto | null>(null)
   const [errorMessage, setErrorMessage] = useState('')
   const runRef = useRef(0)
-  const analyzedProducts = useAnalyzedProducts()
 
   const apiType = TYPE_TO_API[type]
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    void Promise.resolve().then(() => {
+      if (cancelled) return undefined
+      setProductsLoading(true)
+      setProductsError(false)
+      return listProducts()
+    }).then((page) => {
+      if (!page) return
+      if (cancelled) return
+      setProductOptions(page.items)
+      setProductsError(false)
+      setProduct((current) => page.items.some(({ id }) => id === current) ? current : page.items[0]?.id ?? '')
+    }).catch(() => {
+      if (cancelled) return
+      setProductOptions([])
+      setProduct('')
+      setProductsError(true)
+    }).finally(() => {
+      if (!cancelled) setProductsLoading(false)
+    })
+    return () => { cancelled = true }
+  }, [open])
 
   const reset = () => {
     runRef.current += 1
@@ -105,7 +132,6 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
       market,
       role,
       ...(trimmedContactInfo ? { contactInfo: trimmedContactInfo } : {}),
-      ...(referenceImage ? { referenceImage } : {}),
     })
     if (runId !== runRef.current) return
     if (!created.ok) return fail(created.error.message)
@@ -118,14 +144,7 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
     onOpenChange(o)
   }
 
-  // 合并「刚析微分析完成的产品」+ demo 产品,供内容生成选择
-  const productOptions = [
-    ...analyzedProducts.map((a) => ({ id: a.id, name: a.productName, analyzed: true })),
-    ...PRODUCTS.map((p) => ({ id: p.id, name: p.name, analyzed: false })),
-  ]
   const productName = productOptions.find((p) => p.id === product)?.name ?? ''
-  // 选中的产品是析微分析产品且有上传原图缩略图时，把原图作为图生图锚点传给后端
-  const referenceImage = analyzedProducts.find((a) => a.id === product)?.thumbnailDataUrl
   const isImageResult = result?.type === 'poster' || result?.type === 'product_image'
   const resultParagraphs = result?.textContent?.split('\n').map((l) => l.trim()).filter(Boolean) ?? []
 
@@ -146,16 +165,16 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <p className="mb-1.5 text-caption text-sand-600">选择产品</p>
-                <Select value={product} onValueChange={(v) => { setProduct(v); reset() }}>
-                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <Select value={product} onValueChange={(v) => { setProduct(v); reset() }} disabled={productsLoading || productsError || productOptions.length === 0}>
+                  <SelectTrigger className="w-full"><SelectValue placeholder={productsLoading ? '加载中…' : '请选择产品'} /></SelectTrigger>
                   <SelectContent>
                     {productOptions.map((p) => (
-                      <SelectItem key={p.id} value={p.id}>
-                        {p.analyzed ? `${p.name} · 本次分析` : p.name}
-                      </SelectItem>
+                      <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+                {productsError && <p role="alert" className="mt-1 text-caption text-danger">产品档案加载失败</p>}
+                {!productsLoading && !productsError && productOptions.length === 0 && <p className="mt-1 text-caption text-sand-500">暂无产品档案</p>}
               </div>
               <div>
                 <p className="mb-1.5 text-caption text-sand-600">投放渠道</p>
@@ -177,15 +196,8 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <p className="mb-1.5 text-caption text-sand-600">目标市场</p>
-                <Select value={market} onValueChange={(v) => { setMarket(v); reset() }}>
-                  <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    {MARKETS.map((m) => (
-                      <SelectItem key={m} value={m}>{m}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                <p className="mt-1 text-caption text-sand-500">输出语言：{market} → {MARKET_LANGUAGE_LABEL[market] ?? '英语'}</p>
+                <Input value={market} onChange={(event) => { setMarket(event.target.value); reset() }} placeholder="输入真实目标市场" />
+                <p className="mt-1 text-caption text-sand-500">输出语言：{market ? MARKET_LANGUAGE_LABEL[market] ?? '由 AI 按市场决定' : '待填写市场'}</p>
               </div>
               <div>
                 <p className="mb-1.5 text-caption text-sand-600">目标角色</p>
@@ -208,14 +220,9 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
                 </p>
               </div>
             )}
-            {referenceImage && (
-              <p className="flex items-center gap-1.5 rounded-md bg-pine-50 px-2.5 py-1.5 text-caption leading-5 text-pine-700">
-                🔒 将基于上传原图生成，产品外观保持一致
-              </p>
-            )}
             <Button
               onClick={() => void generate()}
-              disabled={phase === 'loading' || !apiType}
+              disabled={phase === 'loading' || !apiType || !product || !market.trim()}
               className="w-full cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
             >
               {phase === 'loading' ? <Loader2 size={14} className="mr-1.5 animate-spin" /> : <Sparkles size={14} className="mr-1.5" />}

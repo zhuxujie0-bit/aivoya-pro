@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto"
+
 import type { LiveConversationRecord } from "./inbound-email-prisma-repository"
 import type { GenerateConversationDraftResult } from "./inbound-email-draft"
 import type { EmailSyncSummary } from "./inbound-email-sync"
@@ -26,6 +28,10 @@ export interface LiveConversationCounts {
   customer_buyer: number
   qualified_prospect: number
   uncertain: number
+  /** 所有当前可见会话中的未读入站消息数。 */
+  unreadCount: number
+  /** 首条入站消息到其后首条出站消息的会话平均分钟数；无完整配对时为 null。 */
+  averageFirstResponseMinutes: number | null
 }
 
 export const FILTERED_EMAIL_CATEGORIES = [
@@ -79,6 +85,63 @@ export interface InboundEmailSyncStatus {
   summaries: EmailSyncSummary[]
 }
 
+export interface ConversationUserStatePatch {
+  starred?: boolean
+  read?: boolean
+  archived?: boolean
+}
+
+export interface ConversationUserStateResult {
+  starred: boolean
+  read: boolean
+  archived: boolean
+}
+
+export interface MessageTranslationRecord {
+  id: string
+  originalText: string
+  translatedText: string | null
+  translatedLanguage: string | null
+  translationSourceHash: string | null
+  translatedAt: Date | null
+}
+
+export interface MessageTranslationRepository {
+  findMessageForTranslation(
+    actor: RequestActor,
+    conversationId: string,
+    messageId: string,
+  ): Promise<MessageTranslationRecord | null>
+  saveMessageTranslation(input: {
+    actor: RequestActor
+    conversationId: string
+    messageId: string
+    originalText: string
+    translatedText: string
+    translatedLanguage: string
+    translationSourceHash: string
+    translatedAt: Date
+  }): Promise<MessageTranslationRecord | null>
+}
+
+export type MessageTranslationResult =
+  | {
+      status: "translated"
+      translation: {
+        messageId: string
+        translatedText: string
+        translatedLanguage: string
+        translatedAt: string
+        cached: boolean
+      }
+    }
+  | { status: "not-found" | "unavailable" | "source-changed" }
+
+export type MessageTranslationProvider = (input: {
+  text: string
+  targetLanguage: string
+}) => Promise<string | null>
+
 export interface InboundEmailApiContext {
   actor: RequestActor
   actorMemberId?: string | null
@@ -104,6 +167,17 @@ export interface InboundEmailApiContext {
     idempotencyKey: string
   }): Promise<ReclassifiedConversation>
   generateDraft(actor: RequestActor, conversationId: string): Promise<GenerateConversationDraftResult>
+  translateMessage?(
+    actor: RequestActor,
+    conversationId: string,
+    messageId: string,
+    targetLanguage: string,
+  ): Promise<MessageTranslationResult>
+  updateConversationState?(
+    actor: RequestActor,
+    conversationId: string,
+    patch: ConversationUserStatePatch,
+  ): Promise<ConversationUserStateResult | null>
   readAttachment?(actor: RequestActor, attachmentId: string): Promise<{ fileName: string; mimeType: string; bytes: Uint8Array } | null>
 }
 
@@ -116,6 +190,8 @@ const INBOUND_PATHS = new Set([
 export function isInboundEmailApiPath(pathname: string): boolean {
   return INBOUND_PATHS.has(pathname)
     || draftConversationId(pathname) !== null
+    || translationPathIds(pathname) !== null
+    || stateConversationId(pathname) !== null
     || attachmentContentId(pathname) !== null
     || salesCategoryConversationId(pathname) !== null
     || restoreEmailIngestId(pathname) !== null
@@ -164,13 +240,57 @@ export async function handleInboundEmailApiRequest(
       const [conversations, counts] = await Promise.all([
         context.listConversations(context.actor, category),
         context.countConversations?.(context.actor)
-          ?? Promise.resolve({ all_valid: 0, customer_buyer: 0, qualified_prospect: 0, uncertain: 0 }),
+          ?? Promise.resolve({
+            all_valid: 0, customer_buyer: 0, qualified_prospect: 0, uncertain: 0,
+            unreadCount: 0, averageFirstResponseMinutes: null,
+          }),
       ])
       return json({
         ok: true,
         conversations: conversations.map(publicLiveConversation),
         counts,
       })
+    }
+    const translationIds = translationPathIds(pathname)
+    if (translationIds && request.method === "POST") {
+      if (!actorCan(context.actor, "inbox.read")) {
+        return apiError(403, "forbidden", "当前账号无统一回复权限。")
+      }
+      const targetLanguage = await readTargetLanguage(request)
+      if (!targetLanguage) {
+        return apiError(400, "invalid_target_language", "目标语言无效。")
+      }
+      if (!context.translateMessage) {
+        return apiError(503, "translation_unavailable", "翻译失败，请稍后重试。")
+      }
+      const result = await context.translateMessage(
+        context.actor,
+        translationIds.conversationId,
+        translationIds.messageId,
+        targetLanguage,
+      )
+      if (result.status === "translated") return json({ ok: true, translation: result.translation })
+      if (result.status === "not-found") {
+        return apiError(404, "translation_message_not_found", "未找到该会话消息。")
+      }
+      if (result.status === "source-changed") {
+        return apiError(409, "translation_source_changed", "消息内容已更新，请重试翻译。")
+      }
+      return apiError(503, "translation_unavailable", "翻译失败，请稍后重试。")
+    }
+    const stateId = stateConversationId(pathname)
+    if (stateId && request.method === "PATCH") {
+      if (!actorCan(context.actor, "inbox.read")) {
+        return apiError(403, "forbidden", "当前账号无统一回复权限。")
+      }
+      const patch = await readConversationStatePatch(request)
+      if (!patch) return apiError(400, "invalid_conversation_state", "会话状态请求无效。")
+      if (!context.updateConversationState) {
+        return apiError(503, "conversation_state_unavailable", "会话状态暂时无法保存。")
+      }
+      const state = await context.updateConversationState(context.actor, stateId, patch)
+      if (!state) return apiError(404, "conversation_not_found", "未找到该邮件会话。")
+      return json({ ok: true, state })
     }
     if (pathname === "/api/v1/email-classifications/filtered" && request.method === "GET") {
       const category = filteredEmailCategory(url.searchParams.get("category"))
@@ -276,15 +396,34 @@ function contentDisposition(fileName: string): string {
   return `inline; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(fileName)}`
 }
 
-function publicLiveConversation(conversation: LiveConversationRecord): LiveConversationRecord {
-  if (conversation.salesCategory !== "uncertain") return conversation
-  const safe = { ...conversation } as Record<string, unknown>
+function publicLiveConversation(conversation: LiveConversationRecord): Record<string, unknown> {
+  const normalizedCustomerName = normalizedIdentityText(conversation.customerName)
+  const normalizedCustomerCompany = normalizedIdentityText(conversation.customerCompany)
+  if (conversation.salesCategory !== "uncertain") {
+    return {
+      ...conversation,
+      customerName: normalizedCustomerName,
+      customerCompany: normalizedCustomerCompany,
+      leadId: conversation.leadId ?? null,
+      ...(conversation.customer ? {
+        customer: {
+          ...conversation.customer,
+          company: normalizedIdentityText(conversation.customer.company),
+          contactName: normalizedIdentityText(conversation.customer.contactName),
+        },
+      } : {}),
+    }
+  }
+  const safe = {
+    ...conversation,
+    customerName: normalizedCustomerName,
+    customerCompany: null,
+    leadId: null,
+  } as Record<string, unknown>
   for (const key of [
-    "customerCompany",
     "customer",
     "aiNote",
     "draft",
-    "leadId",
     "credibilityScore",
     "maturityScore",
     "priorityScore",
@@ -294,7 +433,12 @@ function publicLiveConversation(conversation: LiveConversationRecord): LiveConve
   ]) {
     delete safe[key]
   }
-  return safe as unknown as LiveConversationRecord
+  return safe
+}
+
+function normalizedIdentityText(value: string | null | undefined): string | null {
+  const normalized = value?.trim() ?? ""
+  return normalized && normalized !== "待补全联系人" ? normalized : null
 }
 
 function publicFilteredEmailPage(result: FilteredEmailPage) {
@@ -317,6 +461,23 @@ function draftConversationId(pathname: string): string | null {
   } catch {
     return null
   }
+}
+
+function translationPathIds(pathname: string): { conversationId: string; messageId: string } | null {
+  const match = /^\/api\/v1\/conversations\/([^/]+)\/messages\/([^/]+)\/translate$/.exec(pathname)
+  if (!match) return null
+  try {
+    return {
+      conversationId: decodeURIComponent(match[1]!),
+      messageId: decodeURIComponent(match[2]!),
+    }
+  } catch {
+    return null
+  }
+}
+
+function stateConversationId(pathname: string): string | null {
+  return decodedPathId(pathname, /^\/api\/v1\/conversations\/([^/]+)\/state$/)
 }
 
 function salesCategoryConversationId(pathname: string): string | null {
@@ -381,6 +542,116 @@ async function readSalesCategoryBody(request: Request): Promise<{
   return {
     salesCategory: record.salesCategory as SalesMailCategory,
     reason: reason || "manual_review",
+  }
+}
+
+async function readTargetLanguage(request: Request): Promise<string | null> {
+  const body = await readJsonObject(request)
+  if (!body || typeof body.targetLanguage !== "string") return null
+  const value = body.targetLanguage.trim()
+  return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(value) ? value : null
+}
+
+async function readConversationStatePatch(request: Request): Promise<ConversationUserStatePatch | null> {
+  const body = await readJsonObject(request)
+  if (!body) return null
+  const patch: ConversationUserStatePatch = {}
+  for (const key of ["starred", "read", "archived"] as const) {
+    if (key in body) {
+      if (typeof body[key] !== "boolean") return null
+      patch[key] = body[key]
+    }
+  }
+  return Object.keys(patch).length ? patch : null
+}
+
+async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const body = await request.json() as unknown
+    return body && typeof body === "object" && !Array.isArray(body)
+      ? body as Record<string, unknown>
+      : null
+  } catch {
+    return null
+  }
+}
+
+export async function translateConversationMessage(input: {
+  actor: RequestActor
+  conversationId: string
+  messageId: string
+  targetLanguage: string
+  repository: MessageTranslationRepository
+  provider: MessageTranslationProvider
+  now?: () => Date
+}): Promise<MessageTranslationResult> {
+  const message = await input.repository.findMessageForTranslation(
+    input.actor,
+    input.conversationId,
+    input.messageId,
+  )
+  if (!message) return { status: "not-found" }
+  const sourceHash = createHash("sha256").update(message.originalText).digest("hex")
+  if (
+    message.translatedText
+    && message.translatedAt
+    && message.translatedLanguage === input.targetLanguage
+    && message.translationSourceHash === sourceHash
+  ) {
+    return {
+      status: "translated",
+      translation: publicTranslation(
+        message.id,
+        message.translatedText,
+        message.translatedLanguage,
+        message.translatedAt,
+        true,
+      ),
+    }
+  }
+  const translatedText = (await input.provider({
+    text: message.originalText,
+    targetLanguage: input.targetLanguage,
+  }))?.trim()
+  if (!translatedText) return { status: "unavailable" }
+  const saved = await input.repository.saveMessageTranslation({
+    actor: input.actor,
+    conversationId: input.conversationId,
+    messageId: input.messageId,
+    originalText: message.originalText,
+    translatedText,
+    translatedLanguage: input.targetLanguage,
+    translationSourceHash: sourceHash,
+    translatedAt: (input.now ?? (() => new Date()))(),
+  })
+  if (!saved?.translatedText || !saved.translatedLanguage || !saved.translatedAt) {
+    return { status: "source-changed" }
+  }
+  return {
+    status: "translated",
+    translation: publicTranslation(
+      saved.id,
+      saved.translatedText,
+      saved.translatedLanguage,
+      saved.translatedAt,
+      false,
+    ),
+  }
+}
+
+function publicTranslation(
+  messageId: string,
+  translatedText: string,
+  translatedLanguage: string,
+  translatedAt: Date,
+  cached: boolean,
+) {
+  return {
+    messageId,
+    translatedText,
+    translatedLanguage,
+    translatedAt: translatedAt.toISOString(),
+    cached,
   }
 }
 

@@ -152,6 +152,7 @@ describe("handleApproveReview → promote campaign draft→running", () => {
       promoteToRunningIfDraft: async (_tenantId, campaignId) => {
         promoted.push(campaignId)
       },
+      markReviewSent: async () => undefined,
       ...overrides,
     }
     return { repository: base as CampaignRepository, promoted }
@@ -176,6 +177,27 @@ describe("handleApproveReview → promote campaign draft→running", () => {
     )
     expect(response.status).toBe(404)
     expect(promoted).toEqual([])
+  })
+
+  it("sends an approved review only through the actor's tenant", async () => {
+    const { repository } = fakeRepository({
+      getReviewSendContext: async () => ({ ...sendContext, email: "buyer@example.com" }),
+    })
+    const sentTenants: string[] = []
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/reviews/msg-1/approve", { method: "POST" }),
+      {
+        actor: { ...actor, tenantId: "tenant-a" },
+        repository,
+        emailSender: async (input) => {
+          sentTenants.push(input.tenantId)
+          return { ok: true, duplicate: false }
+        },
+      },
+    )
+
+    expect(response.status).toBe(200)
+    expect(sentTenants).toEqual(["tenant-a"])
   })
 })
 

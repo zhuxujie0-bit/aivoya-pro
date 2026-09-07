@@ -5,6 +5,8 @@ import {
   type SearchLeadsFetch,
   type SearchLeadsServerEnv,
 } from "./search-leads-api"
+import type { ImportYetiCompanyProfileRepositoryFactory } from "./importyeti-company-profile-repository"
+import { createPrismaImportYetiCompanyProfileRepositoryFactory } from "./importyeti-company-profile-prisma-repository"
 import { createPrismaSearchLeadsRepositoryFactory } from "./search-leads-prisma-repository"
 import { createDevelopmentActorResolver, type ActorResolver, type DevelopmentActorEnv } from "./request-actor"
 import { createMarketSearchStrategyRepository, type MarketSearchStrategyRepository } from "./market-search-strategy-prisma-repository"
@@ -16,6 +18,7 @@ export interface SearchLeadsRuntimeOptions {
   now?: () => string
   actorResolver?: ActorResolver
   repositoryFactory?: SearchLeadsRepositoryFactory
+  importYetiProfileRepositoryFactory?: ImportYetiCompanyProfileRepositoryFactory
   marketSearchStrategyRepository?: MarketSearchStrategyRepository
 }
 
@@ -47,6 +50,8 @@ export function createSearchLeadsRuntime(options: SearchLeadsRuntimeOptions = {}
   // Search results must survive a web-server restart so another workspace can
   // reuse the provider result set. Tests can still inject the in-memory factory.
   const repositoryFactory = options.repositoryFactory ?? createPrismaSearchLeadsRepositoryFactory(prisma)
+  const importYetiProfileRepositoryFactory = options.importYetiProfileRepositoryFactory
+    ?? createPrismaImportYetiCompanyProfileRepositoryFactory(prisma)
   const marketSearchStrategyRepository = options.marketSearchStrategyRepository ?? createMarketSearchStrategyRepository(prisma)
 
   return {
@@ -54,12 +59,14 @@ export function createSearchLeadsRuntime(options: SearchLeadsRuntimeOptions = {}
       try {
         const actor = await actorResolver.resolve(request)
         const repository = repositoryFactory.forTenant(actor.tenantId)
+        const importYetiProfileRepository = importYetiProfileRepositoryFactory.forTenant(actor.tenantId)
         return handleSearchLeadsApiRequest(request, createSearchLeadsServerContext({
           actor,
           env: options.env,
           fetch: options.fetch,
           now: options.now,
           repository,
+          importYetiProfileRepository,
           marketSearchStrategyRepository,
         }))
       } catch {

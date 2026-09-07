@@ -7,9 +7,10 @@ import type { StoredAuthCredential } from './credential-store.js'
 const now = new Date('2026-08-12T10:00:00.000Z')
 const principal: MeResponse = {
   user: { id: '10000000-0000-4000-8000-000000000001', email: 'admin@aivoya.local', displayName: 'Admin', locale: 'zh-CN' },
-  tenant: { id: '10000000-0000-4000-8000-000000000002', slug: 'aivoya', name: 'Aivoya', timezone: 'Asia/Shanghai', locale: 'zh-CN' },
+  tenant: { id: '10000000-0000-4000-8000-000000000002', slug: 'aivoya', name: 'Aivoya', timezone: 'Asia/Shanghai', locale: 'zh-CN', accountManagerName: null, accountManagerEmail: null },
   membership: { id: '10000000-0000-4000-8000-000000000003', roles: ['owner'] },
   permissions: [],
+  subscription: null,
   entitlements: [],
   sessionExpiresAt: '2026-09-01T00:00:00.000Z',
 }

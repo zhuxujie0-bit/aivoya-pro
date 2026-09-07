@@ -6,6 +6,7 @@ import type { BuyerDossierQueryGroup, BuyerDossierViewModel } from "./buyer-work
 
 export interface Task3DisplayResult {
   id: string
+  leadId: string
   company: string
   importYetiSlug: string
   website: string
@@ -24,9 +25,11 @@ export interface Task3DisplayResult {
     originPorts?: string[]
     entryPorts?: string[]
   }
+  tradeCapturedAt?: string
   contact: string
   title: string
   email: string
+  emailVerificationStatus: string
   linkedinUrl: string
   phone: string
   country: string
@@ -52,10 +55,24 @@ export interface Task3DisplayResult {
   dataSources: string[]
 }
 
+/** Derive an ImportYeti-shaped slug (e.g. "exxpress-tire-delivery") from a domain or company
+ * name when the API doesn't supply one, so the trade-detail drawer still has something to fetch. */
+function deriveImportYetiSlug(value: string): string {
+  const base = value
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .replace(/\.[a-z.]+$/, "")
+  const slug = base.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")
+  return /^[a-z0-9][a-z0-9-]*$/.test(slug) && /[a-z]/.test(slug) ? slug : ""
+}
+
 export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayResult {
   const row = recordValue(value)
   const company = recordValue(row.company)
   const contact = recordValue(row.contact)
+  const lead = recordValue(row.lead)
   const scores = recordValue(row.scores)
   const intelligence = recordValue(row.intelligence)
   const drafts = recordValue(intelligence.drafts)
@@ -66,8 +83,12 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
 
   return {
     id: stringValue(row.id) || `task3-${companyName}`,
+    leadId: stringValue(lead.id) || stringValue(row.id),
     company: companyName,
-    importYetiSlug: stringValue(company.importYetiSlug),
+    importYetiSlug:
+      stringValue(company.importYetiSlug) ||
+      deriveImportYetiSlug(stringValue(company.domain) || stringValue(company.website)) ||
+      deriveImportYetiSlug(companyName),
     website: stringValue(company.website),
     domain: stringValue(company.domain),
     socialLinks: socialLinksValue(company.socialLinks),
@@ -76,9 +97,11 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
     industry: stringValue(company.industry) || stringValue(company.category),
     foundedYear: numberValue(company.foundedYear),
     tradeStats: tradeStatsValue(company.tradeStats),
+    tradeCapturedAt: stringValue(company.tradeCapturedAt),
     contact: stringValue(contact.fullName) || "待补全联系人",
     title: stringValue(contact.title) || "采购 / 负责人",
     email: stringValue(contact.email),
+    emailVerificationStatus: stringValue(contact.verificationStatus),
     linkedinUrl: stringValue(contact.linkedinUrl),
     phone: stringValue(contact.phone) || stringValue(company.phone),
     country,
@@ -130,12 +153,18 @@ export function task3DisplayResultToLeadInput(row: Task3DisplayResult): Task3Lea
   }
 }
 
-export function task3DisplayResultsToCustomers(rows: readonly Task3DisplayResult[]): Customer[] {
-  return rows.map((row) => ({
+export function task3DisplayResultsToCustomers(
+  rows: readonly Task3DisplayResult[],
+  fallbackCountry?: string,
+): Customer[] {
+  const fallbackIso = fallbackCountry ? countryIso(fallbackCountry) : ""
+  return rows.map((row) => {
+    const iso = inferCustomerIso(row, fallbackIso)
+    return {
     id: row.id,
     company: row.company,
-    country: countryLabel(row.country),
-    countryIso: countryIso(row.country),
+    country: labelForInferredIso(iso, row.country),
+    countryIso: iso,
     role: row.title || "采购联系人",
     contact: {
       name: row.contact,
@@ -152,7 +181,8 @@ export function task3DisplayResultsToCustomers(rows: readonly Task3DisplayResult
       priority: row.priority || row.credibility,
     },
     stage: "新发现",
-  }))
+    }
+  })
 }
 
 export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[]): Record<string, ResultProfile> {
@@ -171,6 +201,9 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
         website,
         socials: Object.keys(row.socialLinks).length > 0 ? row.socialLinks : undefined,
         importYetiSlug: row.importYetiSlug || undefined,
+        tradeSnapshot: hasTradeStats(row.tradeStats)
+          ? { ...row.tradeStats, capturedAt: row.tradeCapturedAt || undefined }
+          : undefined,
         city: row.location,
         revenue: row.revenue || pending,
         intro: joinBlurb(
@@ -183,22 +216,14 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
           ...(row.tradeStats.products?.slice(0, 2) ?? []),
           row.buyingLikelihood ? `采购可能性${row.buyingLikelihood}` : "",
         ].filter(Boolean),
-        contacts: [
-          {
-            name: row.contact,
-            title: row.whoToContact || row.title,
-            channel: "email",
-            value: row.email || "邮箱待补全",
-            verified: Boolean(row.email),
-          },
-          {
-            name: row.contact,
-            title: row.title || "采购 / 负责人",
-            channel: "linkedin",
-            value: row.linkedinUrl || row.drafts.linkedin || "LinkedIn 资料待补全",
-            verified: Boolean(row.linkedinUrl),
-          },
-        ],
+        leadId: row.leadId || undefined,
+        contacts: hasKnownContact(row) ? [{
+          name: row.contact,
+          title: row.whoToContact || row.title,
+          channel: row.email ? "email" : "linkedin",
+          value: row.email || row.linkedinUrl,
+          verified: row.emailVerificationStatus === "verified" || Boolean(row.linkedinUrl),
+        }] : [],
         signals: [
           ...row.evidenceSummary.map((text, index) => ({
             date: index === 0 ? "证据" : "补充",
@@ -661,11 +686,141 @@ function countryLabel(value: string): string {
   return value || "待确认"
 }
 
+/**
+ * 常见国家名 → ISO-3166 alpha-2 映射（英文 + 部分中文别名）。
+ * 覆盖主要制造/出口市场，命中后才能被 result-map-geo 放置到点阵地图上。
+ * 未知国家回退到原始输入首两位大写（尽量不误伤），仍无法识别则返回 "--"。
+ */
+const COUNTRY_ISO_BY_NAME: Record<string, string> = {
+  // North America
+  "united states": "US", "united states of america": "US", "usa": "US", "us": "US", "u.s.": "US", "u.s.a.": "US", "america": "US", "美国": "US",
+  "canada": "CA", "加拿大": "CA",
+  "mexico": "MX", "墨西哥": "MX",
+  // Greater China / East Asia
+  "china": "CN", "people's republic of china": "CN", "prc": "CN", "mainland china": "CN", "中国": "CN", "中国大陆": "CN",
+  "hong kong": "HK", "香港": "HK",
+  "taiwan": "TW", "台湾": "TW", "chinese taipei": "TW",
+  "japan": "JP", "日本": "JP",
+  "south korea": "KR", "korea": "KR", "republic of korea": "KR", "韩国": "KR",
+  // Europe
+  "germany": "DE", "deutschland": "DE", "德国": "DE",
+  "united kingdom": "GB", "uk": "GB", "u.k.": "GB", "great britain": "GB", "britain": "GB", "england": "GB", "英国": "GB",
+  "france": "FR", "法国": "FR",
+  "italy": "IT", "意大利": "IT",
+  "spain": "ES", "西班牙": "ES",
+  "netherlands": "NL", "the netherlands": "NL", "holland": "NL", "荷兰": "NL",
+  "poland": "PL", "波兰": "PL",
+  "belgium": "BE", "比利时": "BE",
+  "switzerland": "CH", "瑞士": "CH",
+  "sweden": "SE", "瑞典": "SE",
+  "austria": "AT", "奥地利": "AT",
+  "czech republic": "CZ", "czechia": "CZ", "捷克": "CZ",
+  "portugal": "PT", "葡萄牙": "PT",
+  "greece": "GR", "希腊": "GR",
+  "russia": "RU", "russian federation": "RU", "俄罗斯": "RU",
+  "turkey": "TR", "türkiye": "TR", "turkiye": "TR", "土耳其": "TR",
+  // Middle East / Africa
+  "united arab emirates": "AE", "uae": "AE", "u.a.e.": "AE", "阿联酋": "AE",
+  "saudi arabia": "SA", "沙特": "SA", "沙特阿拉伯": "SA",
+  "egypt": "EG", "埃及": "EG",
+  "south africa": "ZA", "南非": "ZA",
+  "nigeria": "NG", "尼日利亚": "NG",
+  // South / Southeast Asia
+  "india": "IN", "印度": "IN",
+  "pakistan": "PK", "巴基斯坦": "PK",
+  "bangladesh": "BD", "孟加拉": "BD", "孟加拉国": "BD",
+  "vietnam": "VN", "viet nam": "VN", "越南": "VN",
+  "thailand": "TH", "泰国": "TH",
+  "indonesia": "ID", "印度尼西亚": "ID", "印尼": "ID",
+  "malaysia": "MY", "马来西亚": "MY",
+  "singapore": "SG", "新加坡": "SG",
+  "philippines": "PH", "the philippines": "PH", "菲律宾": "PH",
+  // Oceania
+  "australia": "AU", "澳大利亚": "AU", "澳洲": "AU",
+  "new zealand": "NZ", "新西兰": "NZ",
+  // South America
+  "brazil": "BR", "brasil": "BR", "巴西": "BR",
+  "argentina": "AR", "阿根廷": "AR",
+  "chile": "CL", "智利": "CL",
+  "colombia": "CO", "哥伦比亚": "CO",
+}
+
 function countryIso(value: string): string {
   const normalized = value.trim().toLowerCase()
-  if (normalized === "united states" || normalized === "usa" || normalized === "us") return "US"
-  if (normalized === "china") return "CN"
+  if (!normalized) return "--"
+  const mapped = COUNTRY_ISO_BY_NAME[normalized]
+  if (mapped) return mapped
+  // 输入本身已是 2 位 ISO 代码（如 "de"、"gb"）
+  if (/^[a-z]{2}$/.test(normalized)) return normalized.toUpperCase()
   return normalized.slice(0, 2).toUpperCase() || "--"
+}
+
+/** ISO → 中文国家名（取 COUNTRY_ISO_BY_NAME 中的中文别名），用于推断出国家后回填展示标签。 */
+const ISO_ZH_LABEL: Record<string, string> = (() => {
+  const out: Record<string, string> = {}
+  for (const [name, iso] of Object.entries(COUNTRY_ISO_BY_NAME)) {
+    if (!out[iso] && /[一-龥]/.test(name)) out[iso] = name
+  }
+  return out
+})()
+
+/** 明确的国家 ccTLD → ISO（仅收录无歧义的国家顶级域，跳过 .com/.net/.org/.io/.co/.ai 等通用域）。 */
+const TLD_ISO: Record<string, string> = {
+  us: "US", ca: "CA", mx: "MX", de: "DE", uk: "GB", fr: "FR", it: "IT", es: "ES",
+  nl: "NL", pl: "PL", be: "BE", ch: "CH", se: "SE", at: "AT", cz: "CZ", pt: "PT",
+  gr: "GR", ru: "RU", tr: "TR", ae: "AE", sa: "SA", eg: "EG", za: "ZA", cn: "CN",
+  hk: "HK", tw: "TW", jp: "JP", kr: "KR", in: "IN", pk: "PK", bd: "BD", vn: "VN",
+  th: "TH", id: "ID", my: "MY", sg: "SG", ph: "PH", au: "AU", nz: "NZ", br: "BR",
+  ar: "AR", cl: "CL",
+}
+
+function isoFromDomain(value: string): string {
+  const host = value.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0]
+  const tld = host.includes(".") ? host.slice(host.lastIndexOf(".") + 1) : ""
+  return TLD_ISO[tld] ?? ""
+}
+
+/** E.164 国家区号 → ISO，按前缀长度降序匹配；+1 归为 US。 */
+const PHONE_CC_ISO: ReadonlyArray<readonly [string, string]> = [
+  ["971", "AE"], ["966", "SA"], ["880", "BD"], ["852", "HK"], ["886", "TW"], ["420", "CZ"], ["351", "PT"], ["234", "NG"],
+  ["44", "GB"], ["49", "DE"], ["48", "PL"], ["52", "MX"], ["86", "CN"], ["84", "VN"], ["91", "IN"], ["81", "JP"],
+  ["82", "KR"], ["61", "AU"], ["55", "BR"], ["65", "SG"], ["60", "MY"], ["66", "TH"], ["62", "ID"], ["63", "PH"],
+  ["64", "NZ"], ["90", "TR"], ["39", "IT"], ["34", "ES"], ["33", "FR"], ["31", "NL"], ["32", "BE"], ["41", "CH"],
+  ["46", "SE"], ["43", "AT"], ["30", "GR"], ["20", "EG"], ["27", "ZA"], ["54", "AR"], ["56", "CL"], ["57", "CO"],
+  ["92", "PK"], ["7", "RU"], ["1", "US"],
+]
+
+function isoFromPhone(value: string): string {
+  const digits = value.replace(/[^\d+]/g, "")
+  if (!digits.startsWith("+")) return ""
+  const cc = digits.slice(1)
+  for (const [code, iso] of PHONE_CC_ISO) {
+    if (cc.startsWith(code)) return iso
+  }
+  return ""
+}
+
+/**
+ * 推断线索所属国家 ISO，让缺失地理位置（"位置待确认"）的公司也能落到结果分布地图上。
+ * 优先级：明确国家字段 → 官网 ccTLD → 电话区号 → ImportYeti 美国入境口岸 → 本次搜索国家兜底。
+ */
+function inferCustomerIso(row: Task3DisplayResult, fallbackIso: string): string {
+  const explicitNorm = row.country.trim().toLowerCase()
+  const explicit = COUNTRY_ISO_BY_NAME[explicitNorm] ?? (/^[a-z]{2}$/.test(explicitNorm) ? explicitNorm.toUpperCase() : "")
+  if (explicit) return explicit
+  const fromDomain = isoFromDomain(row.domain || row.website)
+  if (fromDomain) return fromDomain
+  const fromPhone = isoFromPhone(row.phone)
+  if (fromPhone) return fromPhone
+  // ImportYeti 的入境口岸均为美国海关口岸，有记录即说明该买家在美国清关
+  if ((row.tradeStats.entryPorts?.length ?? 0) > 0) return "US"
+  if (fallbackIso && fallbackIso !== "--") return fallbackIso
+  return "--"
+}
+
+function labelForInferredIso(iso: string, rawCountry: string): string {
+  if (iso !== "--" && ISO_ZH_LABEL[iso]) return ISO_ZH_LABEL[iso]
+  return countryLabel(rawCountry)
 }
 
 function buyingLikelihoodScore(value: string, fallback: number): number {

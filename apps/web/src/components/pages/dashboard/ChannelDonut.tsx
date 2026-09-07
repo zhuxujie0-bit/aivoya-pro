@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts'
-import { CHANNEL_MAP, KPI, fmtNum, fmtPct } from '@/data/mock'
+import { BarChart3 } from 'lucide-react'
+import { fmtNum, fmtPct } from '@/data/mock'
 import { useCountUp } from '@/components/shared'
+import { EmptyState } from '@/components/shared/EmptyState'
 import { cn } from '@/lib/utils'
 
 interface ChannelSlice {
@@ -13,16 +15,22 @@ interface ChannelSlice {
   color: string
 }
 
-const SLICES: readonly ChannelSlice[] = [
-  { key: 'email', name: 'Email', value: KPI.reached.byChannel.email, replyRate: 16.2, color: CHANNEL_MAP.email.color },
-  { key: 'linkedin', name: 'LinkedIn', value: KPI.reached.byChannel.linkedin, replyRate: 21.4, color: CHANNEL_MAP.linkedin.color },
-  { key: 'whatsapp', name: 'WhatsApp', value: KPI.reached.byChannel.whatsapp, replyRate: 24.8, color: CHANNEL_MAP.whatsapp.color },
-]
+interface ChannelDonutProps {
+  slices: readonly ChannelSlice[]
+  loading?: boolean
+  error?: string | null
+}
 
 /** 触达渠道构成环形图（dashboard.md §2：内径 62%，中心 data-md 总计 + 图例列表） */
-export function ChannelDonut() {
+export function ChannelDonut({ slices, loading = false, error }: ChannelDonutProps) {
   const [active, setActive] = useState<string | null>(null)
-  const { ref, value: total } = useCountUp<HTMLDivElement>(KPI.reached.value, { duration: 800 })
+  const totalTarget = slices.reduce((sum, slice) => sum + slice.value, 0)
+  const { ref, value: total } = useCountUp<HTMLDivElement>(totalTarget, { duration: 800 })
+
+  if (loading) return <div className="h-[360px] animate-pulse rounded-md bg-sand-100" aria-label="渠道数据加载中" />
+  if (error || slices.length === 0 || totalTarget === 0) {
+    return <EmptyState icon={BarChart3} title="暂无渠道数据" description={error ?? '当前时间窗口还没有发送记录。'} className="h-[360px] py-8" />
+  }
 
   return (
     <div ref={ref}>
@@ -30,7 +38,7 @@ export function ChannelDonut() {
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
             <Pie
-              data={SLICES as unknown as Record<string, unknown>[]}
+              data={slices as unknown as Record<string, unknown>[]}
               dataKey="value"
               nameKey="name"
               innerRadius="62%"
@@ -44,7 +52,7 @@ export function ChannelDonut() {
               onMouseEnter={(data) => setActive((data as unknown as ChannelSlice).key)}
               onMouseLeave={() => setActive(null)}
             >
-              {SLICES.map((s) => (
+              {slices.map((s) => (
                 <Cell
                   key={s.key}
                   fill={s.color}
@@ -64,8 +72,8 @@ export function ChannelDonut() {
 
       {/* 图例列表：渠道色点 + 名称 + 数值 + 占比 + 回复率 */}
       <ul className="mt-4 flex flex-col">
-        {SLICES.map((s) => {
-          const share = (s.value / KPI.reached.value) * 100
+        {slices.map((s) => {
+          const share = totalTarget > 0 ? (s.value / totalTarget) * 100 : 0
           return (
             <li
               key={s.key}

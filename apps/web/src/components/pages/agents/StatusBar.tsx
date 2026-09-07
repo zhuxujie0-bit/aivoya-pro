@@ -1,28 +1,33 @@
 import { motion } from 'framer-motion'
 import { ArrowRight, Bot, CircleCheck, ShieldCheck, Timer } from 'lucide-react'
-import { AGENT_RUNNING_COUNT, fmtNum, KPI } from '@/data/mock'
-import { useCountUp } from '@/components/shared'
+import { AGENTS } from '@/data/mock'
 import { cn } from '@/lib/utils'
+import { formatAgentDuration, formatAgentSuccessRate } from './agent-run-helpers'
+
+/** 8 类预设 Agent 的总数（design.md §2.4，固定值，不随后端数据变化）。 */
+const TOTAL_AGENT_KINDS = AGENTS.length
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
-function CountCell({ value, decimals = 0, suffix = '' }: { value: number; decimals?: number; suffix?: string }) {
-  const { ref, value: v } = useCountUp<HTMLSpanElement>(value, { duration: 800, decimals })
-  return (
-    <span ref={ref} className="font-display text-data-md text-sand-900">
-      {fmtNum(Math.round(v * 10 ** decimals) / 10 ** decimals)}{suffix}
-    </span>
-  )
-}
-
 interface StatusBarProps {
-  /** 剩余待审核条数（实时同步审核队列） */
+  /** 运行中步骤数（来自 growth-run/agent-stats，30s 轮询）。 */
+  runningCount: number | null
+  today: {
+    executionCount: number
+    successRate: number | null
+    averageDurationMs: number | null
+  } | null
   pendingCount: number
   onGoReview: () => void
+  loading?: boolean
+  error?: boolean
 }
 
 /** 全局状态条（agents.md §Section 0：4 格横排，stagger 60ms + count-up） */
-export function StatusBar({ pendingCount, onGoReview }: StatusBarProps) {
+export function StatusBar({ runningCount, today, pendingCount, onGoReview, loading = false, error = false }: StatusBarProps) {
+  const allIdle = runningCount === 0
+  const unavailable = loading || error || runningCount === null
+  const unavailableNote = error ? '数据加载失败' : loading ? '正在加载数据' : '数据暂不可用'
   const cells = [
     {
       key: 'agents',
@@ -30,33 +35,34 @@ export function StatusBar({ pendingCount, onGoReview }: StatusBarProps) {
       label: '运行中 Agent',
       value: (
         <span className="flex items-center gap-2">
+          {/* 静态点：「谁在跑」已经由画布节点的辉光和卡片边框表达，这里再闪一次
+              就是同一条信息在第三个地方抢注意力。只保留颜色区分。 */}
           <span className="relative flex h-2.5 w-2.5">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-75" />
-            <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-success" />
+            <span className={cn('relative inline-flex h-2.5 w-2.5 rounded-full', allIdle || unavailable ? 'bg-sand-300' : 'bg-success')} />
           </span>
           <span className="font-display text-data-md text-sand-900">
-            {AGENT_RUNNING_COUNT}/{AGENT_RUNNING_COUNT}
+            {unavailable ? '—' : `${runningCount}/${TOTAL_AGENT_KINDS}`}
           </span>
         </span>
       ),
-      note: '全部在线 · 无异常',
-      noteClass: 'text-success',
+      note: unavailable ? unavailableNote : allIdle ? '当前无运行中任务' : `${TOTAL_AGENT_KINDS - runningCount} 个空闲`,
+      noteClass: unavailable ? 'text-danger' : allIdle ? 'text-sand-500' : 'text-success',
     },
     {
       key: 'tasks',
       icon: Timer,
       label: '今日任务',
-      value: <CountCell value={KPI.agent.tasksToday} />,
-      note: '↑ 18% 较昨日',
-      noteClass: 'text-success',
+      value: <span className="font-display text-data-md text-sand-900">{today ? today.executionCount : '—'}</span>,
+      note: unavailable ? unavailableNote : today ? `平均耗时 ${formatAgentDuration(today.averageDurationMs)}` : '数据暂不可用',
+      noteClass: unavailable || !today ? 'text-danger' : 'text-sand-500',
     },
     {
       key: 'rate',
       icon: CircleCheck,
       label: '任务成功率',
-      value: <CountCell value={KPI.agent.successRate} decimals={1} suffix="%" />,
-      note: `平均耗时 ${KPI.agent.avgDuration}s`,
-      noteClass: 'text-sand-500',
+      value: <span className="font-display text-data-md text-sand-900">{formatAgentSuccessRate(today?.successRate)}</span>,
+      note: unavailable ? unavailableNote : today ? `平均耗时 ${formatAgentDuration(today.averageDurationMs)}` : '数据暂不可用',
+      noteClass: unavailable || !today ? 'text-danger' : 'text-sand-500',
     },
     {
       key: 'review',

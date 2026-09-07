@@ -4,7 +4,7 @@
 import type { ChannelKey } from '@/data/mock'
 import type { EvidenceItem } from '@/components/shared'
 
-export type AssetType = 'copy' | 'image' | 'poster' | 'video' | 'dh'
+export type AssetType = 'copy' | 'image' | 'poster' | 'video' | 'dh' | 'document'
 
 export const TYPE_LABEL: Record<AssetType, string> = {
   copy: '文案',
@@ -12,6 +12,7 @@ export const TYPE_LABEL: Record<AssetType, string> = {
   poster: '海报',
   video: '视频',
   dh: '数字人',
+  document: '手册',
 }
 
 /** Tabs 计数（design.md §10：342 = 156 + 128 + 34 + 16 + 8） */
@@ -22,13 +23,14 @@ export const TYPE_COUNT: Record<AssetType | 'all', number> = {
   poster: 34,
   video: 16,
   dh: 8,
+  document: 0,
 }
 
 export interface ContentAsset {
   id: string
   type: AssetType
   title: string
-  channel: ChannelKey
+  channel: ChannelKey | 'general'
   market: string
   language: string
   productId?: string
@@ -53,6 +55,11 @@ export interface ContentAsset {
   topBadge?: string
   evidence: readonly EvidenceItem[]
   created: string
+  assetKind?: 'COPY' | 'IMAGE' | 'POSTER' | 'VIDEO' | 'DIGITAL_HUMAN' | 'DOCUMENT'
+  assetStatus?: 'DRAFT' | 'PENDING_REVIEW' | 'APPROVED' | 'ARCHIVED'
+  assetVersion?: number
+  mimeType?: string | null
+  archiveRestoreKnown?: boolean
 }
 
 const EV = {

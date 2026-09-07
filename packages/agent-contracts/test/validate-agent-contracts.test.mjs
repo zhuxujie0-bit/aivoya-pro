@@ -112,10 +112,52 @@ function resignArtifact(artifact, prefix) {
   return { ...artifact, artifactId: `${prefix}:${value}`, fingerprint: value, contentFingerprint: value }
 }
 
-test("validates the complete eight-agent, twenty-four-skill library", async () => {
+test("validates the complete eight-agent, twenty-five-skill library", async () => {
   const result = await validateAgentContracts({ root: packageRoot })
 
-  assert.deepEqual(result, { agentCount: 8, skillCount: 24, fixtureCount: 52, sharedSchemaCount: 20 })
+  assert.deepEqual(result, { agentCount: 8, skillCount: 25, fixtureCount: 54, sharedSchemaCount: 20 })
+})
+
+test("validates controlled Zhibi manufacturing-export messaging inputs and lineage", async () => {
+  await withContractCopy(async (root) => {
+    await replace(
+      root,
+      "agents/zhibi/skills/manufacturing-export-sales-messaging/tests/fixtures/value-hypothesis-input.json",
+      '"id": "ev-site",\n      "tenant_id": "11111111-1111-4111-8111-111111111111"',
+      '"id": "ev-site",\n      "tenant_id": "foreign-tenant"',
+    )
+    await assert.rejects(
+      validateAgentContracts({ root }),
+      /INPUT_FIXTURE_SEMANTIC_INVALID.*evidence tenant_id lineage mismatch/,
+    )
+  })
+})
+
+test("binds the Zhibi manufacturing-export success fixture to canonical input", async () => {
+  await withContractCopy(async (root) => {
+    await replace(
+      root,
+      "agents/zhibi/skills/manufacturing-export-sales-messaging/fixtures/success.json",
+      '"input_fingerprint": "aa00ecb6816df32186c052c8d256ba9d0e32a28e557b554d1052a0ce66267a42"',
+      '"input_fingerprint": "0000000000000000000000000000000000000000000000000000000000000000"',
+    )
+    await assert.rejects(
+      validateAgentContracts({ root }),
+      /FIXTURE_LINEAGE_INVALID.*input_fingerprint does not match canonical input/,
+    )
+  })
+})
+
+test("requires exactly four declared Xiwei skills while keeping other agents at three", async () => {
+  for (const [agent, skill] of [["xiwei", "prepare-product-evidence"], ["guanlan", "research-target-market"]]) {
+    await withContractCopy(async (root) => {
+      await replace(root, `agents/${agent}/AGENT.md`, `  - ${skill}\n`, "")
+      await assert.rejects(
+        validateAgentContracts({ root }),
+        new RegExp(`INVALID_AGENT_SKILL_COUNT.*${agent}`),
+      )
+    })
+  }
 })
 
 test("requires a schema-valid paired normalized input for every Design and Monitor output fixture", async () => {

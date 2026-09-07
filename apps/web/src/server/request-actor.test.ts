@@ -65,12 +65,15 @@ describe("authenticated request actor resolver", () => {
             name: "Example",
             timezone: "Asia/Shanghai",
             locale: "zh-CN",
+            accountManagerName: null,
+            accountManagerEmail: null,
           },
           membership: {
             id: "33333333-3333-4333-8333-333333333333",
             roles: ["tenant_admin"],
           },
           permissions: [],
+          subscription: null,
           entitlements: [],
           sessionExpiresAt: "2026-09-18T00:00:00.000Z",
         }), { status: 200, headers: { "Content-Type": "application/json" } })
@@ -92,9 +95,9 @@ describe("authenticated request actor resolver", () => {
       apiBaseUrl: "http://127.0.0.1:3355",
       fetch: async () => new Response(JSON.stringify({
         user: { id: "11111111-1111-4111-8111-111111111111", email: "reviewer@example.com", displayName: "Reviewer", locale: "zh-CN" },
-        tenant: { id: "22222222-2222-4222-8222-222222222222", slug: "example", name: "Example", timezone: "Asia/Shanghai", locale: "zh-CN" },
+        tenant: { id: "22222222-2222-4222-8222-222222222222", slug: "example", name: "Example", timezone: "Asia/Shanghai", locale: "zh-CN", accountManagerName: null, accountManagerEmail: null },
         membership: { id: "33333333-3333-4333-8333-333333333333", roles: ["reviewer"] },
-        permissions: ["inbox.read"], entitlements: [], sessionExpiresAt: "2026-09-18T00:00:00.000Z",
+        permissions: ["inbox.read"], subscription: null, entitlements: [], sessionExpiresAt: "2026-09-18T00:00:00.000Z",
       }), { status: 200, headers: { "Content-Type": "application/json" } }),
     })
     await expect(resolver.resolve(new Request("https://aivoya.test", { headers: { cookie: "session=x" } }))).resolves.toMatchObject({ role: "viewer" })

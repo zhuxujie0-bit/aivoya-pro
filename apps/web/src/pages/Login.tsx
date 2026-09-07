@@ -5,9 +5,8 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { ClawCaptcha } from 'playcaptcha'
 import 'playcaptcha/clawcaptcha.css'
 import {
-  Activity, Eye, EyeOff, Loader2, X,
+  Eye, EyeOff, Loader2, X,
 } from 'lucide-react'
-import { ACTIVITY_POOL, KPI, fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
 import { setSession, type WorkspaceSession } from '@/lib/team/session'
@@ -95,70 +94,6 @@ const GrowthLoop = memo(function GrowthLoop() {
     </div>
   )
 })
-
-/* ============================== 实时动态条 ============================== */
-
-const LiveTicker = memo(function LiveTicker() {
-  const [idx, setIdx] = useState(0)
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    const id = window.setInterval(() => setIdx((v) => (v + 1) % ACTIVITY_POOL.length), 3000)
-    return () => window.clearInterval(id)
-  }, [])
-  const item = ACTIVITY_POOL[idx]
-  return (
-    <div className="flex items-center gap-2.5">
-      <span className="flex shrink-0 items-center gap-1.5">
-        <Activity size={13} className="text-pine-300" />
-        <span className="flex items-center gap-1 text-micro uppercase text-[#C9D8CE]">
-          <span className="relative flex h-1.5 w-1.5">
-            <span className="absolute h-full w-full animate-ping rounded-full bg-danger opacity-75" />
-            <span className="relative h-1.5 w-1.5 rounded-full bg-danger" />
-          </span>
-          Live
-        </span>
-      </span>
-      <div className="relative h-10 min-w-0 flex-1 overflow-hidden">
-        <AnimatePresence mode="popLayout">
-          <motion.div
-            key={item.id}
-            className="absolute inset-0 flex items-center gap-2 whitespace-nowrap"
-            initial={{ y: '100%', opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            exit={{ y: '-100%', opacity: 0 }}
-            transition={{ duration: 0.3, ease: EASE_EXPO }}
-          >
-            <span className="font-mono text-caption text-pine-300">[{item.time}]</span>
-            <span className="truncate text-caption text-[#C9D8CE]">{item.text}</span>
-          </motion.div>
-        </AnimatePresence>
-      </div>
-    </div>
-  )
-})
-
-/* ============================== 数据带数字（延迟 400ms count-up 800ms） ============================== */
-
-function BandNumber({ value, format }: { value: number; format: (n: number) => string }) {
-  const [v, setV] = useState(0)
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      const t0 = window.setTimeout(() => setV(value), 0)
-      return () => window.clearTimeout(t0)
-    }
-    let raf = 0
-    const start = performance.now() + 400
-    const tick = (now: number) => {
-      const p = Math.min(1, Math.max(0, (now - start) / 800))
-      const e = p >= 1 ? 1 : 1 - Math.pow(2, -10 * p)
-      setV(value * e)
-      if (p < 1) raf = requestAnimationFrame(tick)
-    }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
-  }, [value])
-  return <>{format(v)}</>
-}
 
 /* ============================== 登录页 ============================== */
 
@@ -357,30 +292,6 @@ export default function Login() {
             </motion.div>
           </motion.div>
 
-          {/* 实时动态条 + 数据带 */}
-          <motion.div
-            initial={{ opacity: 0, y: 16 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.5, delay: 0.36, ease: EASE_EXPO }}
-          >
-            <div className="rounded-lg border border-white/[0.06] bg-white/[0.03] px-4 py-1">
-              <LiveTicker />
-            </div>
-            <div className="mt-6 flex items-center">
-              {[
-                { value: KPI.discovered.value, format: (n: number) => fmtNum(Math.round(n)), label: '累计发现客户' },
-                { value: KPI.markets.value, format: (n: number) => `${Math.round(n)}`, label: '国目标市场' },
-                { value: KPI.replyRate.value, format: (n: number) => `${n.toFixed(1)}%`, label: '综合回复率' },
-              ].map((s, i) => (
-                <div key={s.label} className={cn('flex items-center gap-2.5', i > 0 && 'ml-6 border-l border-pine-800 pl-6')}>
-                  <span className="font-display text-data-md text-[#E9F0EA]">
-                    <BandNumber value={s.value} format={s.format} />
-                  </span>
-                  <span className="text-caption text-pine-300">{s.label}</span>
-                </div>
-              ))}
-            </div>
-          </motion.div>
         </div>
       </div>
 

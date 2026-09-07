@@ -45,7 +45,7 @@ export const FUNCTION_PERMISSIONS: Record<WorkspaceFunctionId, readonly Permissi
   discovery: ['job.create', 'job.read', 'lead.manage'],
   campaigns: ['campaign.read', 'campaign.manage'],
   inbox: ['inbox.read', 'inbox.manage'],
-  content: ['content.read', 'content.manage'],
+  content: ['product.read', 'content.read', 'content.manage'],
   analytics: ['usage.read', 'campaign.read'],
   integrations: ['integration.read', 'integration.manage'],
   billing: ['usage.read'],

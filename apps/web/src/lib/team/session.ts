@@ -6,7 +6,6 @@
 // the rest of the app — notably the Team settings section — can gate admin-only
 // actions such as creating sub-accounts and assigning functions.
 
-import { CURRENT_USER } from "@/data/mock"
 import {
   allFunctionIds,
   normalizeEmail,
@@ -46,27 +45,7 @@ export interface WorkspaceSession {
   role: WorkspaceRole
   functions: WorkspaceFunctionId[]
   authMethod?: AuthMethod
-}
-
-/** The primary admin account for the workspace (the demo owner). */
-export const OWNER_EMAIL = normalizeEmail(CURRENT_USER.email)
-
-export function ownerSession(): WorkspaceSession {
-  return {
-    userId: "owner",
-    email: OWNER_EMAIL,
-    displayName: CURRENT_USER.name,
-    role: "admin",
-    functions: allFunctionIds(),
-  }
-}
-
-/**
- * Enterprise SSO login (企业微信 / 钉钉). At this tier the enterprise identity
- * maps to the workspace owner admin; the provider is recorded on the session.
- */
-export function enterpriseSession(provider: EnterpriseProvider): WorkspaceSession {
-  return { ...ownerSession(), authMethod: provider }
+  tenantName?: string
 }
 
 /** Session for a self-registered account — admin of its own workspace. */
@@ -86,9 +65,8 @@ function getBrowserStorage(): TeamStorage | null {
 }
 
 /**
- * Resolve a login email into a session. Returns the owner admin session for the
- * owner email, a member session for a matching active sub-account, or null when
- * the email belongs to no known account.
+ * Resolve a locally registered email into a session. Production login is built
+ * exclusively from GET /me via sessionFromMe; there is no hard-coded owner.
  */
 export function resolveLogin(
   email: string,
@@ -96,8 +74,6 @@ export function resolveLogin(
 ): WorkspaceSession | null {
   const normalized = normalizeEmail(email)
   if (!normalized) return null
-  if (normalized === OWNER_EMAIL) return ownerSession()
-
   const registered = findRegisteredAccount(normalized, storage)
   if (registered) return registeredAccountSession(registered)
 
@@ -142,6 +118,9 @@ export function getSession(storage: TeamStorage | null = getBrowserStorage()): W
       parsed.authMethod === "password" || parsed.authMethod === "wecom" || parsed.authMethod === "dingtalk"
         ? parsed.authMethod
         : undefined
+    const tenantName = typeof parsed.tenantName === "string" && parsed.tenantName.trim()
+      ? parsed.tenantName.trim()
+      : undefined
     return {
       userId: parsed.userId,
       email: parsed.email,
@@ -152,6 +131,7 @@ export function getSession(storage: TeamStorage | null = getBrowserStorage()): W
           ? allFunctionIds()
           : sanitizeGrantedFunctions(parsed.functions as WorkspaceFunctionId[]),
       ...(authMethod ? { authMethod } : {}),
+      ...(tenantName ? { tenantName } : {}),
     }
   } catch {
     return null

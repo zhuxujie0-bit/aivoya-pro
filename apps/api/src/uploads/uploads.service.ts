@@ -1,9 +1,9 @@
-import { extname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 import { Inject, Injectable } from '@nestjs/common'
 import type { NodeConfig } from '@aivoya/config'
 import {
+  PRODUCT_MATERIAL_MAX_INPUT_BYTES,
   uploadViewSchema,
   type CompleteUploadRequest,
   type CreateUploadRequest,
@@ -26,27 +26,13 @@ import type { AuthContext } from '../auth/auth-context.js'
 import {
   FileInspectionError,
   inspectObject,
+  isSupportedUploadDeclaration,
   type FileInspectionErrorCode,
 } from './file-inspection.js'
-import { UploadHttpError, rethrowUploadError } from './uploads.errors.js'
+import { UploadHttpError, rethrowUploadCompleteError, rethrowUploadError } from './uploads.errors.js'
 
 export const OBJECT_STORAGE_PROVIDER = Symbol.for('aivoya.object-storage-provider')
 export const UPLOAD_NODE_CONFIG = Symbol('UPLOAD_NODE_CONFIG')
-
-const acceptedTypes = new Map<string, readonly string[]>([
-  ['application/pdf', ['.pdf']],
-  ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', ['.docx']],
-  ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ['.xlsx']],
-  ['application/vnd.openxmlformats-officedocument.presentationml.presentation', ['.pptx']],
-  ['image/png', ['.png']],
-  ['image/jpeg', ['.jpg', '.jpeg']],
-  ['image/webp', ['.webp']],
-  ['video/mp4', ['.mp4']],
-  ['video/quicktime', ['.mov']],
-  ['text/plain', ['.txt']],
-  ['text/csv', ['.csv']],
-  ['application/zip', ['.zip']],
-])
 
 @Injectable()
 export class UploadsService {
@@ -259,7 +245,7 @@ export class UploadsService {
       if ('error' in result.body) throw new UploadHttpError(result.body.code, result.statusCode)
       return result
     } catch (error) {
-      rethrowUploadError(error)
+      rethrowUploadCompleteError(error)
     }
   }
 
@@ -319,8 +305,12 @@ export class UploadsService {
 
   private validateDeclaredFile(body: CreateUploadRequest, size: bigint): void {
     if (size > BigInt(this.config.storage.maxBytes)) throw new UploadHttpError('FILE_TOO_LARGE', 413)
-    const extensions = acceptedTypes.get(body.declaredMimeType.toLowerCase())
-    if (!extensions || !extensions.includes(extname(body.originalName).toLowerCase())) {
+    if ((body.declaredMimeType.toLowerCase() === 'application/msword'
+      || body.declaredMimeType.toLowerCase() === 'application/vnd.ms-excel')
+      && size > BigInt(PRODUCT_MATERIAL_MAX_INPUT_BYTES)) {
+      throw new UploadHttpError('FILE_TOO_LARGE', 413)
+    }
+    if (!isSupportedUploadDeclaration(body.originalName, body.declaredMimeType)) {
       throw new UploadHttpError('FILE_TYPE_UNSUPPORTED', 415)
     }
   }

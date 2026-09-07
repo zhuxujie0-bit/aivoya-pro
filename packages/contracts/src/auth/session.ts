@@ -77,12 +77,18 @@ export const MeResponseSchema = z.object({
     name: z.string().min(1),
     timezone: z.string().min(1),
     locale: z.string().min(2),
+    accountManagerName: z.string().min(1).nullable(),
+    accountManagerEmail: z.string().email().nullable(),
   }),
   membership: z.object({
     id: z.string().uuid(),
     roles: z.array(z.string().min(1).max(64)),
   }),
   permissions: z.array(z.enum(PERMISSION_KEYS)),
+  subscription: z.object({
+    planName: z.string().min(1),
+    endsAt: z.string().datetime().nullable(),
+  }).nullable(),
   entitlements: z.array(
     z.object({
       key: z.string().min(1),

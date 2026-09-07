@@ -34,6 +34,15 @@ export function task3LeadToLead(value: unknown): Lead {
   const fromOverseas = sourceIds.some((id) => id.startsWith("overseas-"))
   const manuallyAdded = evidence.some((item) => stringValue(item.providerId) === "manual")
   const fromDesktop = evidence.some((item) => stringValue(item.providerId) === "desktop")
+  const verification = recordValue(row.verification)
+  const relationTypes = arrayValue(row.myRelations)
+    .map((item) => stringValue(recordValue(item).relationType))
+    .filter((item): item is 'SEARCHED' | 'CLAIMED' | 'IMPORTED' => ['SEARCHED', 'CLAIMED', 'IMPORTED'].includes(item))
+  const phoneVerification = mapVerificationStatus(stringValue(verification.phone))
+  const emailVerification = mapVerificationStatus(stringValue(verification.email))
+  const customsVerification = mapVerificationStatus(stringValue(verification.reverseEvidence))
+  const customsEvidence = evidence.find((item) => stringValue(item.providerId) === "importyeti")
+  const tradeStats = recordValue(company.tradeStats)
 
   return {
     id: stringValue(row.id) || `task3-${stringValue(company.name)}`,
@@ -45,13 +54,7 @@ export function task3LeadToLead(value: unknown): Lead {
       name: stringValue(contact.fullName) || "待补全联系人",
       title: stringValue(contact.title) || "采购 / 负责人",
     },
-    verification: manuallyAdded
-      ? ["pending", "pending", "pending"]
-      : [
-        stringValue(company.phone) || stringValue(contact.phone) ? "pass" : "pending",
-        mapVerificationStatus(stringValue(row.verificationStatus) || stringValue(contact.verificationStatus)),
-        "pending",
-      ],
+    verification: [phoneVerification, emailVerification, customsVerification],
     scores: {
       credibility: numberValue(scores.credibility),
       maturity: numberValue(scores.maturity),
@@ -59,11 +62,12 @@ export function task3LeadToLead(value: unknown): Lead {
     },
     stage: mapStage(stringValue(row.stage)),
     source: fromOverseas ? "海外线索" : manuallyAdded ? "手动添加" : fromDesktop ? "桌面端导入" : "搜索",
+    relationTypes,
     lastActivity: fromOverseas ? "海外线索" : manuallyAdded ? "手动添加客户 · 刚刚" : fromDesktop ? "桌面端导入" : "搜索",
     phone: stringValue(company.phone) || stringValue(contact.phone)
       ? {
         number: stringValue(company.phone) || stringValue(contact.phone),
-        status: "待复核",
+        status: phoneVerification === "pass" ? "已验证" : phoneVerification === "fail" ? "无效" : "待验证",
         region: [stringValue(company.city), stringValue(company.state), country].filter(Boolean).join(", "),
         lineType: "公开号码",
         verifiedAt: capturedAt.slice(0, 10) || "待验证",
@@ -73,13 +77,22 @@ export function task3LeadToLead(value: unknown): Lead {
       ? {
         address: stringValue(contact.email),
         format: true,
-        mx: mapVerificationStatus(stringValue(row.verificationStatus)) === "pass",
-        smtp: mapVerificationStatus(stringValue(row.verificationStatus)) === "pass",
-        risk: mapVerificationStatus(stringValue(row.verificationStatus)) === "pass" ? "低" : "中",
+        mx: emailVerification === "pass",
+        smtp: emailVerification === "pass",
+        risk: emailVerification === "pass" ? "低" : emailVerification === "fail" ? "高" : "中",
         disposable: false,
       }
       : null,
-    customs: null,
+    customs: customsVerification === "pending" && !customsEvidence
+      ? null
+      : {
+        ok: customsVerification === "pass",
+        ...(numberValue(tradeStats.shipments) > 0 ? { shipments: numberValue(tradeStats.shipments) } : {}),
+        ...(stringValue(tradeStats.hsCode) ? { hsCode: stringValue(tradeStats.hsCode) } : {}),
+        ...(customsVerification === "pass"
+          ? {}
+          : { failReason: customsVerification === "fail" ? "海关贸易数据未验证通过" : "暂无确定的海关贸易记录" }),
+      },
     nextReview: "2026-07-29",
     ...(stringValue(row.ownerMemberId) ? { ownerMemberId: stringValue(row.ownerMemberId) } : {}),
     ...(stringValue(row.ownerName) ? { ownerName: stringValue(row.ownerName) } : {}),

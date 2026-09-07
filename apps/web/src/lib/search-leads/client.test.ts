@@ -6,11 +6,14 @@ import {
   createSearchLeadJobRequestIdentity,
   createSearchLeadJob,
   createTask3Lead,
+  importTask3LeadsCsv,
   getSearchJobProgress,
   getV2ShadowDiagnostics,
   listTask3Leads,
   normalizeTask3ApiBaseUrl,
+  resolveTask3CompanyTradeDetail,
   verifyTask3Lead,
+  verifyTask3Leads,
 } from "./client"
 
 describe("Task 3 search leads client", () => {
@@ -18,6 +21,23 @@ describe("Task 3 search leads client", () => {
     expect(normalizeTask3ApiBaseUrl(" https://api.aivoya.test/// ")).toBe("https://api.aivoya.test")
     expect(normalizeTask3ApiBaseUrl("")).toBe("")
     expect(normalizeTask3ApiBaseUrl(undefined)).toBe("")
+  })
+
+  it("resolves trade detail for a company discovered without a provider slug", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe("https://api.aivoya.test/api/v1/companies/resolve-trade-detail?name=Samsung+Electronics&website=https%3A%2F%2Fsamsung.com&country=US")
+      expect(init?.method).toBe("GET")
+      return jsonResponse({ ok: true, slug: "samsung-electronics-america" }, 200)
+    })
+
+    const result = await resolveTask3CompanyTradeDetail({
+      name: "Samsung Electronics",
+      website: "https://samsung.com",
+      country: "US",
+    }, { apiBaseUrl: "https://api.aivoya.test", fetch: fetchSpy })
+
+    expect(result).toMatchObject({ ok: true, slug: "samsung-electronics-america" })
+    expect(fetchSpy).toHaveBeenCalledOnce()
   })
 
   it("creates a search job with an idempotency key", async () => {
@@ -97,7 +117,7 @@ describe("Task 3 search leads client", () => {
   it("unwraps V2 diagnostics from the API data envelope", async () => {
     const result = await getV2ShadowDiagnostics("search-job-v2", {
       apiBaseUrl: "https://api.aivoya.test",
-      fetch: async (_input: RequestInfo | URL, _init?: RequestInit) => jsonResponse({
+      fetch: async () => jsonResponse({
         ok: true,
         data: {
           dataMode: "live",
@@ -179,6 +199,56 @@ describe("Task 3 search leads client", () => {
       "GET https://api.aivoya.test/api/v1/leads",
       "POST https://api.aivoya.test/api/v1/leads/lead-1/verify",
     ])
+  })
+
+  it("submits untouched CSV text to the legacy import endpoint", async () => {
+    const csv = '\uFEFFcompany,email\r\n"Acme, Inc.",buyer@acme.example\r\n'
+    const result = await importTask3LeadsCsv(csv, {
+      apiBaseUrl: "https://api.aivoya.test/",
+      fetch: async (input, init) => {
+        expect(String(input)).toBe("https://api.aivoya.test/api/v1/leads/imports")
+        expect(init?.method).toBe("POST")
+        expect(new Headers(init?.headers).get("Content-Type")).toBe("text/csv;charset=utf-8")
+        expect(init?.body).toBe(csv)
+        return jsonResponse({ ok: true, imported: 1, skipped: 0, errors: [] }, 201)
+      },
+    })
+
+    expect(result).toEqual({ ok: true, imported: 1, skipped: 0, errors: [] })
+  })
+
+  it("redacts a supplier name from API errors before UI consumers receive it", async () => {
+    const result = await createTask3Lead({ company: "Acme" }, {
+      fetch: async () => jsonResponse({
+        ok: false,
+        error: { providerId: "apollo", category: "missing_config", message: "Apollo API key is required." },
+      }, 409),
+    })
+
+    expect(result.error?.providerId).toBe("apollo")
+    expect(result.error?.message).toBe("联系人补全 API key is required.")
+  })
+
+  it("batch-verifies deduped lead IDs through the real three-channel endpoint", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe("https://api.aivoya.test/api/v1/leads/batch-verify")
+      expect(init?.method).toBe("POST")
+      expect(new Headers(init?.headers).get("Content-Type")).toBe("application/json")
+      expect(new Headers(init?.headers).get("Idempotency-Key")).toBe("batch-1")
+      expect(JSON.parse(String(init?.body))).toEqual({ leadIds: ["lead-1", "lead-2"] })
+      return jsonResponse({
+        ok: true,
+        results: [{ leadId: "lead-1", verification: { email: "verified", phone: "verified", reverseEvidence: "verified" } }],
+        summary: { requested: 2, completed: 1, partial: 1, failed: 0 },
+      }, 200)
+    })
+
+    const result = await verifyTask3Leads(["lead-1", "lead-2", "lead-1"], {
+      apiBaseUrl: "https://api.aivoya.test",
+      fetch: fetchSpy,
+      idempotencyKey: "batch-1",
+    })
+    expect(result.summary).toEqual({ requested: 2, completed: 1, partial: 1, failed: 0 })
   })
 
   it("creates a manual customer with only the approved nested request fields", async () => {

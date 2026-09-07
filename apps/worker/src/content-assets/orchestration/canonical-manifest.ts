@@ -24,7 +24,9 @@ export function buildCanonicalContentAssetManifest(input: Readonly<{
 }>): ContentAssetWorkflowManifest {
   const entries = slots.map(([kind, locale]) => {
     const artifact = input.artifacts.find((candidate) =>
-      candidate.kind === kind && candidate.locale === locale)
+      candidate.kind === kind && candidate.locale === locale
+      // Angle companions share the GENERATED_IMAGE kind; the manifest slot is the primary image.
+      && (kind !== 'GENERATED_IMAGE' || candidate.artifactKey === 'generated-image'))
     if (!artifact) throw new Error(`CONTENT_ASSET_MANIFEST_SLOT_MISSING:${kind}:${locale ?? 'global'}`)
     return {
       artifactId: artifact.artifactId,

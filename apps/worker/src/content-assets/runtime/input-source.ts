@@ -22,8 +22,12 @@ const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
 const IMAGE_PROMPT = 'Studio product photograph on a clean neutral background, faithful to the '
   + 'provided product reference images; realistic materials and proportions, soft even lighting, '
   + 'no added text, no logos, no people.'
-const IMAGE_PROMPT_PROFILE = 'r9/1'
-const IMAGE_PROVIDER_PROFILE = 'r9/1'
+// r9/1 -> r10/1: must match the bump in runtime/providers.ts (createContentAssetImageGenerationPort's
+// live and offline identities) — the live request shape changed from text-only generation to an
+// edits call that actually attaches reference images, so pre-bump checkpoints must never be treated
+// as reusable for a post-bump request. See the comment on that port's identity for the full reasoning.
+const IMAGE_PROMPT_PROFILE = 'r10/1'
+const IMAGE_PROVIDER_PROFILE = 'r10/1'
 const COPY_PROMPT_PROFILE = 'copy-prompt/1'
 const COPY_MODEL_PROFILE = 'copy/1'
 const REGION_PROFILE_VERSIONS = { 'zh-CN': 'zh/1', 'en-US': 'en/1' } as const
@@ -58,9 +62,13 @@ export function createContentAssetInputSource(
       const inputArtifacts = view.artifacts.filter((artifact) => artifact.kind === 'INPUT_IMAGE')
       if (inputArtifacts.length < 1) throw new Error('CONTENT_ASSET_NO_INPUT_IMAGES')
 
-      const uploadRows = await run(tenantId, (tx) =>
+      const uploadIds = inputArtifacts.flatMap(({ uploadId }) => uploadId ? [uploadId] : [])
+      // Derived evidence images are frozen as INPUT_IMAGE artifacts with uploadId=null and their
+      // deterministic product-evidence object key. They need no FileUpload row: objects.get reads
+      // their bytes through the same artifact boundary used by uploaded images.
+      const uploadRows = uploadIds.length === 0 ? [] : await run(tenantId, (tx) =>
         tx.fileUpload.findMany({
-          where: { tenantId, purpose: 'CONTENT_ASSET_WORKFLOW', id: { in: inputArtifacts.map((a) => a.uploadId!).filter(Boolean) } },
+          where: { tenantId, purpose: 'CONTENT_ASSET_WORKFLOW', id: { in: uploadIds } },
         }),
       )
       const uploadById = new Map(uploadRows.map((row) => [row.id, row]))

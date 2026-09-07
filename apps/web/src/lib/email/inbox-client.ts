@@ -23,6 +23,8 @@ export interface LiveConversationCountsDto {
   customer_buyer: number
   qualified_prospect: number
   uncertain: number
+  unreadCount: number
+  averageFirstResponseMinutes: number | null
 }
 
 export interface LiveConversationDto {
@@ -34,13 +36,16 @@ export interface LiveConversationDto {
   ownerUserId?: string | null
   canReply?: boolean
   subject: string
-  customerName: string
-  customerCompany?: string
+  customerName: string | null
+  customerCompany?: string | null
   customerHandle: string
   intent: "询盘" | "要资料" | "约会议" | "砍价" | "一般沟通" | "投诉"
   language: string
   preview: string
   unread: number
+  starred?: boolean
+  read?: boolean
+  archived?: boolean
   aiNote?: string
   confidence: number
   salesCategory?: VisibleSalesCategory
@@ -70,16 +75,19 @@ export interface LiveConversationDto {
     id: string
     direction: "incoming" | "outgoing"
     text: string
+    translatedText?: string | null
+    translatedLanguage?: string | null
+    translatedAt?: string | null
     status?: string
     createdAt: string
     attachment?: { name: string; size: number; mimeType?: string; url?: string }
     attachments?: Array<{ name: string; mimeType: string; size: number; url?: string }>
   }>
   customer?: {
-    company: string
+    company: string | null
     country: string
     city: string
-    contactName: string
+    contactName: string | null
     contactTitle: string
     stage: string
     scores: unknown
@@ -103,6 +111,30 @@ export interface GeneratedConversationDraftDto {
   aiNote: string
   paragraphs: string[]
   evidence: Array<{ claim: string; confidence: number; providerId: string }>
+}
+
+export interface AutonomousReplyRunDto {
+  id: string
+  tenantId: string
+  conversationId: string
+  messageUid: string
+  leadId: string | null
+  status: "sent" | "held" | "skipped" | "error"
+  reason: string | null
+  inboundVerdict: string | null
+  inboundReason: string | null
+  sendPreflightOk: boolean | null
+  sendPreflightReason: string | null
+  draftVerdict: string | null
+  draftReason: string | null
+  attachmentDecision: string | null
+  attachmentReasons: string[] | null
+  draftBody: string | null
+  draftLanguage: string | null
+  draftChars: number | null
+  draftMs: number | null
+  totalMs: number | null
+  createdAt: string
 }
 
 export async function listLiveConversations(
@@ -129,6 +161,60 @@ export async function generateConversationDraft(
   config: EmailClientConfig = {},
 ): Promise<EmailApiResponse<{ draft: GeneratedConversationDraftDto }>> {
   return request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/draft`, { method: "POST" }, config)
+}
+
+export async function listAutonomousReplyRuns(
+  conversationId: string,
+  config: EmailClientConfig = {},
+): Promise<EmailApiResponse<{ runs: AutonomousReplyRunDto[] }>> {
+  return request(
+    `/api/v1/inbox/autonomous-reply-runs?conversationId=${encodeURIComponent(conversationId)}`,
+    { method: "GET" },
+    config,
+  )
+}
+
+export interface MessageTranslationDto {
+  messageId: string
+  translatedText: string
+  translatedLanguage: string
+  translatedAt: string
+  cached: boolean
+}
+
+export async function translateConversationMessage(
+  conversationId: string,
+  messageId: string,
+  targetLanguage: string,
+  config: EmailClientConfig = {},
+): Promise<EmailApiResponse<{ translation: MessageTranslationDto }>> {
+  return request(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/translate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ targetLanguage }),
+    },
+    config,
+  )
+}
+
+export interface ConversationUserStateDto {
+  starred: boolean
+  read: boolean
+  archived: boolean
+}
+
+export async function setConversationState(
+  conversationId: string,
+  patch: Partial<ConversationUserStateDto>,
+  config: EmailClientConfig = {},
+): Promise<EmailApiResponse<{ state: ConversationUserStateDto }>> {
+  return request(`/api/v1/conversations/${encodeURIComponent(conversationId)}/state`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  }, config)
 }
 
 export async function setConversationSalesCategory(

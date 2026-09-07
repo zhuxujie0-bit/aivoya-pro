@@ -166,13 +166,31 @@ export class AssetsService {
         const asset = await this.assets.archiveAsset(tx, { id, version: body.version, actorId: auth.actorId })
         await this.audit.append(tx, context, {
           action: 'ASSET_ARCHIVED', resourceType: 'content_asset', resourceId: asset.id, outcome: 'SUCCESS',
+          after: { status: asset.status, version: asset.version, archivedFromStatus: asset.archivedFromStatus },
+        })
+        return { statusCode: 200, body: this.view(asset) }
+      })
+  }
+
+  restore(auth: AuthContext, requestId: string, key: string | undefined, id: string, body: { version: number }) {
+    return this.command(auth, requestId, key, `POST /api/v1/assets/${id}/restore`, 'POST',
+      '/api/v1/assets/:id/restore', body, async (tx, context) => {
+        const asset = await this.assets.restoreAsset(tx, { id, version: body.version, actorId: auth.actorId })
+        await this.audit.append(tx, context, {
+          action: 'ASSET_RESTORED', resourceType: 'content_asset', resourceId: asset.id, outcome: 'SUCCESS',
           after: { status: asset.status, version: asset.version },
         })
         return { statusCode: 200, body: this.view(asset) }
       })
   }
 
-  async download(auth: AuthContext, requestId: string, id: string, signal: AbortSignal) {
+  async download(
+    auth: AuthContext,
+    requestId: string,
+    id: string,
+    signal: AbortSignal,
+    disposition: 'inline' | 'attachment' = 'attachment',
+  ) {
     try {
       const context = this.context(auth, requestId)
       const authorized = await withTenantTransaction(context, async (tx) => {
@@ -189,6 +207,7 @@ export class AssetsService {
         key: authorized.objectKey,
         filename: authorized.title,
         expiresInSeconds: 600,
+        disposition,
       }, this.providerContext(auth, requestId, signal))
       await withTenantTransaction(context, (tx) => this.audit.append(tx, context, {
         action: 'ASSET_DOWNLOAD_SIGNED', resourceType: 'content_asset', resourceId: id, outcome: 'SUCCESS',
@@ -228,6 +247,9 @@ export class AssetsService {
     return assetViewSchema.parse({
       id: asset.id, folderId: asset.folderId, productId: asset.productId, kind: asset.kind,
       status: asset.status, version: asset.version, currentVersion: this.versionView(asset.currentVersion),
+      archivedAt: asset.archivedAt?.toISOString() ?? null,
+      archivedById: asset.archivedById,
+      archivedFromStatus: asset.archivedFromStatus,
       createdAt: asset.createdAt.toISOString(), updatedAt: asset.updatedAt.toISOString(),
     })
   }
@@ -249,6 +271,8 @@ export class AssetsService {
       width: version.width,
       height: version.height,
       generationRecordId: version.generationRecordId,
+      generatedImageArtifactId: version.generatedImageArtifactId ?? null,
+      generationTruth: version.generationTruth,
       createdAt: version.createdAt.toISOString(),
     })
   }

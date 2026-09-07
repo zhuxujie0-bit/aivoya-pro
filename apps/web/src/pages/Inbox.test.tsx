@@ -3,16 +3,19 @@
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import Inbox from './Inbox'
-import type { LiveConversationDto } from '@/lib/email/inbox-client'
+import type { AutonomousReplyRunDto, LiveConversationDto } from '@/lib/email/inbox-client'
 
 const emailApi = vi.hoisted(() => ({
   generateConversationDraft: vi.fn(),
+  listAutonomousReplyRuns: vi.fn(),
   listLiveConversations: vi.fn(),
+  setConversationState: vi.fn(),
+  translateConversationMessage: vi.fn(),
 }))
 
 const crmApi = vi.hoisted(() => ({
@@ -49,6 +52,7 @@ beforeEach(() => {
   }
   window.scrollTo = vi.fn()
   emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [] })
+  emailApi.listAutonomousReplyRuns.mockResolvedValue({ ok: true, runs: [] })
   emailApi.generateConversationDraft.mockResolvedValue({
     ok: true,
     draft: {
@@ -58,6 +62,20 @@ beforeEach(() => {
       aiNote: 'Updated note.',
       paragraphs: ['Updated draft.'],
       evidence: [],
+    },
+  })
+  emailApi.setConversationState.mockResolvedValue({
+    ok: true,
+    state: { starred: false, read: true, archived: false },
+  })
+  emailApi.translateConversationMessage.mockResolvedValue({
+    ok: true,
+    translation: {
+      messageId: 'incoming-1',
+      translatedText: '请发送产品目录。',
+      translatedLanguage: 'zh-CN',
+      translatedAt: '2026-09-03T09:00:00.000Z',
+      cached: false,
     },
   })
 })
@@ -98,6 +116,38 @@ describe('Unibox nested scrolling', () => {
       region.dispatchEvent(wheel)
       expect(wheel.defaultPrevented).toBe(false)
     })
+  })
+})
+
+describe('Unibox polling', () => {
+  it('skips a poll tick while the previous fetch is still in flight', async () => {
+    vi.useFakeTimers()
+    try {
+      // 生产实测：这一趟要 4 秒，而轮询间隔是 15 秒。取数一旦慢过间隔，
+      // 没有守卫的定时器会不停叠加请求，把「慢」放大成「不可用」。
+      let settle: (() => void) | null = null
+      emailApi.listLiveConversations.mockImplementation(
+        () => new Promise((resolve) => {
+          settle = () => resolve({ ok: true, conversations: [] })
+        }),
+      )
+
+      renderInbox()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(emailApi.listLiveConversations).toHaveBeenCalledTimes(1)
+
+      // 首趟还没返回，连跳三拍——一个新请求都不该发出。
+      await vi.advanceTimersByTimeAsync(45_000)
+      expect(emailApi.listLiveConversations).toHaveBeenCalledTimes(1)
+
+      settle?.()
+      await vi.advanceTimersByTimeAsync(0)
+      // 首趟落地后，下一拍照常发。
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(emailApi.listLiveConversations).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
@@ -225,6 +275,93 @@ describe('Unibox AI suggestion disclosure', () => {
   })
 })
 describe('Unibox accurate live data', () => {
+  it('shows the channel handle consistently in the list, header, and customer panel', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({
+      ok: true,
+      conversations: [
+        conversation({ customerHandle: 'buyer@example.com' }),
+        conversation({
+          id: 'conversation-whatsapp',
+          channel: 'whatsapp',
+          customerName: 'WhatsApp Buyer',
+          customerCompany: 'WhatsApp Co',
+          customerHandle: '+447700900123',
+          leadId: 'lead-whatsapp',
+          customer: { company: 'WhatsApp Co', country: 'United Kingdom', city: 'London', contactName: 'WhatsApp Buyer', contactTitle: 'Buyer', stage: 'qualified', scores: {} },
+        }),
+        conversation({
+          id: 'conversation-linkedin',
+          channel: 'linkedin',
+          customerName: 'LinkedIn Buyer',
+          customerCompany: 'LinkedIn Co',
+          customerHandle: 'linkedin.com/in/linkedin-buyer',
+          leadId: 'lead-linkedin',
+          customer: { company: 'LinkedIn Co', country: 'United States', city: 'Detroit', contactName: 'LinkedIn Buyer', contactTitle: 'Buyer', stage: 'qualified', scores: {} },
+        }),
+      ],
+    })
+    const user = userEvent.setup()
+    renderInbox()
+
+    await screen.findByText('来自 Email · buyer@example.com')
+    expect(screen.getAllByText('buyer@example.com')).toHaveLength(2)
+
+    await user.click(screen.getByRole('button', { name: /WhatsApp Buyer · WhatsApp Co/ }))
+    await screen.findByText('来自 WhatsApp · +447700900123')
+    expect(screen.getAllByText('+447700900123')).toHaveLength(2)
+
+    await user.click(screen.getByRole('button', { name: /LinkedIn Buyer · LinkedIn Co/ }))
+    await screen.findByText('来自 LinkedIn · linkedin.com/in/linkedin-buyer')
+    expect(screen.getAllByText('linkedin.com/in/linkedin-buyer')).toHaveLength(2)
+  })
+
+  it('uses the real lead id for both customer-360 entries and the send payload', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      channel: 'email',
+      status: 'sent',
+      summary: { sent: 1, skipped: 0, failed: 0, duplicate: false },
+    }), { headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchSpy)
+    const user = userEvent.setup()
+    renderInbox()
+
+    await screen.findByText('来自 Email · postmaster@szyqai.com')
+    await user.click(screen.getByRole('button', { name: '查看客户 360' }))
+    expect(screen.getByTestId('location').textContent).toBe('/leads?leadId=lead-1')
+
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByRole('menuitem', { name: '查看客户 360' }))
+    expect(screen.getByTestId('location').textContent).toBe('/leads?leadId=lead-1')
+
+    await user.click(screen.getByRole('button', { name: /AI 辅助模式/ }))
+    await user.type(screen.getByPlaceholderText(/输入回复/), 'Reply with the real lead')
+    await user.click(screen.getByRole('button', { name: '发送' }))
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce())
+    const [path, init] = fetchSpy.mock.calls[0]
+    expect(path).toBe('/api/v1/conversations/conversation-1/reply')
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      recipients: [{ leadId: 'lead-1', email: 'postmaster@szyqai.com' }],
+    })
+    await waitFor(() => expect(emailApi.setConversationState).toHaveBeenCalledWith('conversation-1', { read: true }))
+  })
+
+  it('disables both customer-360 entries when the conversation has no linked lead', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation({ leadId: null })] })
+    const user = userEvent.setup()
+    renderInbox()
+
+    const panelEntry = await screen.findByRole<HTMLButtonElement>('button', { name: '查看客户 360' })
+    expect(panelEntry.disabled).toBe(true)
+    expect(panelEntry.title).toBe('尚未关联线索')
+
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    const menuEntry = await screen.findByRole('menuitem', { name: '查看客户 360' })
+    expect(menuEntry.getAttribute('aria-disabled')).toBe('true')
+    expect(menuEntry.getAttribute('title')).toBe('尚未关联线索')
+  })
+
   it('shows pending score data and uncalibrated conversion without numeric zero', async () => {
     emailApi.listLiveConversations.mockResolvedValue({
       ok: true,
@@ -265,12 +402,219 @@ describe('Unibox accurate live data', () => {
     expect(screen.getByText('31%')).toBeTruthy()
     expect(screen.queryByText('99%')).toBeNull()
   })
+
+  it('lets the server reject a missing stored email and shows the stable recipient message', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({
+      ok: true,
+      conversations: [conversation({ customerHandle: 'missing-email' })],
+    })
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      ok: false,
+      error: { code: 'conversation_recipient_missing', message: '该会话没有可用邮箱' },
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchSpy)
+    const errorToast = vi.spyOn(toast, 'error')
+    const user = userEvent.setup()
+    renderInbox()
+
+    await screen.findByText('来自 Email · missing-email')
+    await user.click(screen.getByRole('button', { name: /AI 辅助模式/ }))
+    await user.type(screen.getByPlaceholderText(/输入回复/), 'Reply')
+    await user.click(screen.getByRole('button', { name: '发送' }))
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce())
+    expect(errorToast).toHaveBeenCalledWith('该会话没有可用邮箱', expect.any(Object))
+  })
+
+  it('shows translated text only after translation succeeds', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    const user = userEvent.setup()
+    renderInbox()
+
+    await screen.findAllByText('Please send the catalog.')
+    await user.click(screen.getByRole('button', { name: '切换为中文翻译' }))
+
+    expect(await screen.findByText('请发送产品目录。')).toBeTruthy()
+    expect(screen.getByText(/已翻译为中文/)).toBeTruthy()
+    expect(emailApi.translateConversationMessage).toHaveBeenCalledWith('conversation-1', 'incoming-1', 'zh-CN')
+  })
+
+  it('shows a retry state and never says translated when the provider fails', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    emailApi.translateConversationMessage.mockResolvedValue({
+      ok: false,
+      error: { code: 'translation_unavailable', message: '翻译失败，请稍后重试。' },
+    })
+    const user = userEvent.setup()
+    renderInbox()
+
+    await screen.findAllByText('Please send the catalog.')
+    await user.click(screen.getByRole('button', { name: '切换为中文翻译' }))
+
+    expect(await screen.findByRole('button', { name: '重试翻译' })).toBeTruthy()
+    expect(screen.queryByText(/已翻译为中文/)).toBeNull()
+    expect(screen.getAllByText('Please send the catalog.')).toHaveLength(2)
+  })
+
+  it('persists A/B stars independently and sends read/archive state mutations', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({
+      ok: true,
+      conversations: [
+        conversation({ starred: false, read: false, archived: false }),
+        conversation({
+          id: 'conversation-2',
+          externalThreadId: 'thread-2',
+          customerName: 'Ada',
+          customerCompany: 'Example',
+          customerHandle: 'ada@example.com',
+          customer: {
+            company: 'Example',
+            country: 'United States',
+            city: 'New York',
+            contactName: 'Ada',
+            contactTitle: 'Buyer',
+            stage: 'qualified',
+            scores: {},
+          },
+          starred: false,
+          read: false,
+          archived: false,
+        }),
+      ],
+    })
+    emailApi.setConversationState.mockImplementation(async (_id: string, patch: Record<string, boolean>) => ({
+      ok: true,
+      state: { starred: false, read: false, archived: false, ...patch },
+    }))
+    const user = userEvent.setup()
+    renderInbox()
+
+    const firstStar = await screen.findByRole('button', { name: '星标会话' })
+    expect(firstStar.getAttribute('aria-pressed')).toBe('false')
+    await user.click(firstStar)
+    await waitFor(() => expect(emailApi.setConversationState).toHaveBeenCalledWith('conversation-1', { starred: true }))
+    expect(screen.getByRole('button', { name: '取消星标会话' }).getAttribute('aria-pressed')).toBe('true')
+
+    await user.click(screen.getByRole('button', { name: /Ada · Example/ }))
+    await waitFor(() => expect(emailApi.setConversationState).toHaveBeenCalledWith('conversation-2', { read: true }))
+    expect(screen.getByRole('button', { name: '星标会话' }).getAttribute('aria-pressed')).toBe('false')
+    await user.click(screen.getByRole('button', { name: '星标会话' }))
+    await waitFor(() => expect(emailApi.setConversationState).toHaveBeenCalledWith('conversation-2', { starred: true }))
+
+    await user.click(screen.getByRole('button', { name: '更多操作' }))
+    await user.click(await screen.findByRole('menuitem', { name: '归档会话' }))
+    await waitFor(() => expect(emailApi.setConversationState).toHaveBeenCalledWith('conversation-2', { archived: true }))
+  })
+
+  it('does not select an archived conversation after refresh or login', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({
+      ok: true,
+      conversations: [
+        conversation({ archived: true }),
+        conversation({
+          id: 'conversation-visible',
+          externalThreadId: 'thread-visible',
+          customerName: 'Visible Buyer',
+          customerCompany: 'Visible Co',
+          customerHandle: 'visible@example.com',
+          archived: false,
+          customer: {
+            company: 'Visible Co', country: 'China', city: 'Shanghai',
+            contactName: 'Visible Buyer', contactTitle: 'Buyer', stage: 'qualified', scores: {},
+          },
+        }),
+      ],
+    })
+
+    renderInbox()
+
+    expect(await screen.findByText('来自 Email · visible@example.com')).toBeTruthy()
+    expect(screen.queryByText('来自 Email · postmaster@szyqai.com')).toBeNull()
+  })
 })
 
-function renderInbox() {
+describe('Autonomous reply run disclosure', () => {
+  it('renders both records with the returned statuses and reasons', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    emailApi.listAutonomousReplyRuns.mockResolvedValue({
+      ok: true,
+      runs: [
+        autonomousReplyRun({
+          id: 'run-sent',
+          status: 'sent',
+          reason: 'reply-sent',
+          createdAt: '2026-09-06T02:00:00.000Z',
+        }),
+        autonomousReplyRun({
+          id: 'run-held',
+          status: 'held',
+          reason: 'key-node:pricing(报价/价格)',
+          createdAt: '2026-09-06T01:00:00.000Z',
+        }),
+      ],
+    })
+
+    renderInbox()
+
+    expect(await screen.findByText('reply-sent')).toBeTruthy()
+    expect(screen.getByText('key-node:pricing(报价/价格)')).toBeTruthy()
+    expect(screen.getByText(/已发送（sent）/)).toBeTruthy()
+    expect(screen.getByText(/已拦截（held）/)).toBeTruthy()
+    expect(emailApi.listAutonomousReplyRuns).toHaveBeenCalledWith('conversation-1')
+  })
+
+  it('keeps draftBody collapsed until expanded and then shows the returned body', async () => {
+    const draftBody = '这是一段来自数据库的被拦截草稿正文。'
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    emailApi.listAutonomousReplyRuns.mockResolvedValue({
+      ok: true,
+      runs: [autonomousReplyRun({ draftBody })],
+    })
+    const user = userEvent.setup()
+
+    renderInbox()
+
+    const summary = await screen.findByText('draftBody · 草稿正文')
+    expect(summary.closest('details')?.open).toBe(false)
+    await user.click(summary)
+    expect(screen.getByText(draftBody)).toBeTruthy()
+    expect(summary.closest('details')?.open).toBe(true)
+  })
+
+  it('shows a failure state instead of the empty state when the records request fails', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    emailApi.listAutonomousReplyRuns.mockResolvedValue({
+      ok: false,
+      error: { message: '自动回复记录服务不可用' },
+    })
+
+    renderInbox()
+
+    expect((await screen.findByRole('alert')).textContent).toBe('自动回复记录加载失败：自动回复记录服务不可用')
+    expect(screen.queryByText('该会话没有自动回复记录。')).toBeNull()
+  })
+
+  it('shows the empty state for a successful empty response', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    emailApi.listAutonomousReplyRuns.mockResolvedValue({ ok: true, runs: [] })
+
+    renderInbox()
+
+    expect(await screen.findByText('该会话没有自动回复记录。')).toBeTruthy()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+function LocationProbe() {
+  const location = useLocation()
+  return <span data-testid="location">{location.pathname}{location.search}</span>
+}
+
+function renderInbox(initialEntry = '/inbox') {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Inbox />
+      <LocationProbe />
     </MemoryRouter>,
   )
 }
@@ -287,6 +631,9 @@ function conversation(overrides: Partial<LiveConversationDto> = {}): LiveConvers
     language: 'English',
     preview: 'Please send the catalog.',
     unread: 1,
+    starred: false,
+    read: false,
+    archived: false,
     aiNote: 'Catalog requested.',
     confidence: 0.9,
     salesCategory: 'qualified_prospect',
@@ -321,6 +668,33 @@ function conversation(overrides: Partial<LiveConversationDto> = {}): LiveConvers
       stage: 'qualified',
       scores: { credibility: 80, maturity: 70, priority: 90 },
     },
+    ...overrides,
+  }
+}
+
+function autonomousReplyRun(overrides: Partial<AutonomousReplyRunDto> = {}): AutonomousReplyRunDto {
+  return {
+    id: 'run-1',
+    tenantId: 'tenant-1',
+    conversationId: 'conversation-1',
+    messageUid: 'message-1',
+    leadId: null,
+    status: 'held',
+    reason: 'reply-held',
+    inboundVerdict: 'hold',
+    inboundReason: 'reply-held',
+    sendPreflightOk: null,
+    sendPreflightReason: null,
+    draftVerdict: null,
+    draftReason: null,
+    attachmentDecision: null,
+    attachmentReasons: null,
+    draftBody: null,
+    draftLanguage: null,
+    draftChars: null,
+    draftMs: null,
+    totalMs: 12,
+    createdAt: '2026-09-06T00:00:00.000Z',
     ...overrides,
   }
 }

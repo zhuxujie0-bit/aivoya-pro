@@ -234,3 +234,11 @@ HVAC distributors in Little Rock Arkansas, need purchasing managers, importer or
 - CSV import error-report download.
 - Admin/provider settings UI for Task 3 providers.
 - Production backend deployment using the same handler contracts.
+
+### ImportYeti company-profile credits
+
+- The first uncached company open calls `GET /v1.0/company/{slug}` and persists the complete sanitized `data` object.
+- Reopening the company, including after a Web restart, reads PostgreSQL and consumes zero ImportYeti credits.
+- Age never triggers an automatic refresh.
+- “刷新 ImportYeti 数据” requires an explicit one-credit confirmation and an idempotency key.
+- Company BOL records are a separate paid dataset and are not fetched by this flow.

@@ -47,7 +47,7 @@ export function admitContentAssetImageBatch(uploads: readonly UploadView[]): {
       continue
     }
     const sizeBytes = Number(upload.verifiedSize)
-    if (!Number.isSafeInteger(sizeBytes) || sizeBytes > 15 * 1024 * 1024) {
+    if (!Number.isSafeInteger(sizeBytes) || sizeBytes > 60 * 1024 * 1024) {
       rejected.push({ sourceId: upload.id, code: 'IMAGE_TOO_LARGE' })
       continue
     }

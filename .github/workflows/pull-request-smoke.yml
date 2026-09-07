@@ -65,3 +65,18 @@ jobs:
 
       - name: Test provider SDK boundary
         run: npm test --workspace @aivoya/provider-sdk -- src/llm/llm-provider.test.ts
+
+      - name: Verify web contract
+        run: npm run verify:web
+
+      - name: Build API runtime
+        run: npm run build --workspace @aivoya/api
+
+      - name: Build worker runtime
+        run: npm run build --workspace @aivoya/worker
+
+      - name: Verify production graph
+        run: npm run verify:phase-one:production
+
+      - name: Build Web application
+        run: npm run build --workspace @aivoya/web

@@ -27,6 +27,7 @@ import {
   toTrustedActionPreflightReceiptManifest,
 } from "../../contracts/dist/index.js"
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+const EXPECTED_AGENT_SKILL_COUNTS = Object.freeze({ xiwei: 4, zhibi: 4 })
 const expectedStages = new Set([1, 2, 3, 4, 5, 6, 7])
 const LIEYING_MODEL_VERSION = "qualification-v2.1/2.1.0"
 const LIEYING_MODEL_FINGERPRINT = "83a8e56d3168bd2067486ff22a71e98b246b63daa2d1508bad03c2a382556be7"
@@ -2486,6 +2487,330 @@ export function validateShouhengOutputSemantics(skillId, output, pairedInput, tr
   return issues
 }
 
+export function validateZhibiSalesMessagingOutputSemantics(skillId, output) {
+  if (skillId !== "zhibi/manufacturing-export-sales-messaging"
+    || !["completed", "needs_review"].includes(output?.status)
+    || !output?.data) return []
+  const issues = []
+  if ((output.evidence_refs ?? []).some((ref) => ref.tenant_id !== output.data.tenant_id)) {
+    issues.push("evidence tenant_id lineage mismatch")
+  }
+  const binding = output.data.trigger_binding
+  if (binding?.kind !== output.data.trigger_type) {
+    issues.push("trigger_type lineage mismatch")
+  } else {
+    const boundRef = binding.kind === "value_hypothesis"
+      ? binding.artifact_ref
+      : binding.kind === "interaction_event"
+        ? binding.interaction_event_ref
+        : binding.request_ref
+    if (boundRef !== output.data.trigger_ref) issues.push("trigger_ref lineage mismatch")
+  }
+  if (output.data.message?.cta !== output.data.strategy?.cta) {
+    issues.push("message CTA must match strategy CTA")
+  }
+  if (output.data.content_fingerprint !== zhibiSalesMessageContentFingerprint(output.data)) {
+    issues.push("content_fingerprint mismatch")
+  }
+  const envelopeEvidenceIds = new Set((output.evidence_refs ?? []).map((ref) => ref.id))
+  const referencedIds = [
+    ...(output.data.claim_refs ?? []),
+    ...(output.data.strategy?.proof_claim_refs ?? []),
+    ...(output.data.adaptations ?? []).map((adaptation) => adaptation.evidence_ref),
+    ...(output.data.assertions ?? []).map((assertion) => assertion.evidence_ref).filter(Boolean),
+  ]
+  const unresolved = [...new Set(referencedIds)].filter((id) => id && !envelopeEvidenceIds.has(id)).sort()
+  if (unresolved.length > 0) issues.push(`unresolved evidence_refs: ${unresolved.join(",")}`)
+  const usedTerms = new Set(output.data.commercial_term_refs_used ?? [])
+  for (const assertion of output.data.assertions ?? []) {
+    if (assertion.commercial_term_ref && !usedTerms.has(assertion.commercial_term_ref)) {
+      issues.push(`unresolved commercial_term_ref: ${assertion.commercial_term_ref}`)
+    }
+  }
+  const trade = output.data.strategy?.negotiation_trade
+  for (const termRef of trade ? [trade.give_term_ref, trade.get_term_ref] : []) {
+    if (!usedTerms.has(termRef)) issues.push(`unresolved commercial_term_ref: ${termRef}`)
+  }
+  const body = output.data.message?.body ?? ""
+  const englishRulesActive = String(output.data.language ?? "").toLowerCase().startsWith("en") && !hasNonLatinAlphanumeric(body)
+  if (!englishRulesActive) {
+    if (output.data.language_review?.mode !== "qualified_human_review" || !output.data.language_review?.reviewer_ref) {
+      issues.push("non-English copy requires qualified review")
+    } else if (output.status === "completed") {
+      issues.push("qualified language review requires needs_review status")
+    }
+  }
+  const unknownRegistry = new Map((output.data.unresolved_unknowns ?? []).map((unknown) => [unknown.id, unknown]))
+  const assertionSpans = []
+  for (const assertion of output.data.assertions ?? []) {
+    const span = assertion.text_span ?? ""
+    if (!body.includes(span)) {
+      issues.push("assertion span missing from message body")
+      continue
+    }
+    if (span.includes("\n")) issues.push("assertion span crosses line boundary")
+    assertionSpans.push(normalizeText(span))
+    if (["product_claim", "buyer_fact", "hypothesis"].includes(assertion.kind)
+      && (!assertion.evidence_ref || !envelopeEvidenceIds.has(assertion.evidence_ref))) {
+      issues.push(`assertion missing evidence: ${assertion.kind}`)
+    }
+    if (englishRulesActive && assertion.kind === "hypothesis"
+      && /\b(guarantee|highest|best|leader|certif(?:ied|ication)|customer case|client|will save|relationship|MOQ|price|lead time|payment|delivery|discount)\b|\d|[$€£%]/i.test(span)) {
+      issues.push("prohibited hypothesis downgrade")
+    }
+    if (assertion.kind === "commercial_unknown") {
+      if (!assertion.unresolved_unknown_id) issues.push("commercial unknown missing binding")
+      else if (unknownRegistry.get(assertion.unresolved_unknown_id)?.kind !== "commercial") {
+        issues.push(`commercial unknown registry mismatch: ${assertion.unresolved_unknown_id}`)
+      }
+      if (englishRulesActive && !/\b(unknown|not (?:yet )?(?:confirmed|approved|available|known)|cannot|need|pending|to be confirmed)\b/i.test(span)) {
+        issues.push("commercial unknown stated as fact")
+      }
+    }
+    if (englishRulesActive && assertion.kind === "courtesy"
+      && (span.includes("\n") || !/^(hi|hello|dear|thanks|thank you|appreciate|pleased|best regards|regards)\b/i.test(span)
+        || /\d|[$€£%]|\b(guarantee|MOQ|price)\b/i.test(span))) {
+      issues.push("invalid courtesy assertion")
+    }
+  }
+  for (const match of body.matchAll(/([^.!?。！？]+)([.!?。！？]|$)/g)) {
+    const sentence = match[1].trim()
+    const terminator = match[2]
+    if (!sentence || ["?", "？"].includes(terminator)) continue
+    const words = sentence.match(/[\p{L}\p{N}’'-]+/gu) ?? []
+    const cjk = sentence.match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/gu) ?? []
+    if (words.length < 3 && cjk.length < 6) continue
+    const normalized = normalizeText(sentence)
+    if (!assertionSpans.some((span) => span.includes(normalized) || normalized.includes(span))) {
+      issues.push("unmapped declarative sentence")
+      break
+    }
+  }
+  const asks = output.data.outbound_asks ?? []
+  const primaryAsk = asks.find((ask) => ask.kind === "primary_cta")
+  if (asks.length !== 1 || !primaryAsk || primaryAsk.text_span !== output.data.message?.cta || !body.includes(primaryAsk.text_span)) {
+    issues.push("invalid primary CTA binding")
+  }
+  for (const match of body.matchAll(/[^.!。！?]+[?？]/g)) {
+    const question = normalizeText(match[0])
+    if (!asks.some((ask) => normalizeText(ask.text_span ?? "") === question)) {
+      issues.push("unmapped outbound question")
+      break
+    }
+  }
+  if (englishRulesActive) {
+    const imperativePattern = /^(?:please\s+)?(?:also\s+)?(?:send|share|provide|confirm|reply|forward|tell me|let me know)\b/i
+    for (const line of body.split(/\n+/g).map((part) => part.trim()).filter(Boolean)) {
+      for (const match of line.matchAll(/([^.!?。！？]+)([.!?。！？]|$)/g)) {
+        const sentence = match[1].trim()
+        if (imperativePattern.test(sentence)
+          && !asks.some((ask) => normalizeText(ask.text_span ?? "") === normalizeText(sentence))) {
+          issues.push("unmapped imperative request")
+          break
+        }
+      }
+      if (issues.includes("unmapped imperative request")) break
+    }
+  }
+  const answerIds = new Set((output.data.answers ?? []).map((answer) => answer.buyer_question_id))
+  const declaredAnswered = new Set(output.data.answered_question_ids ?? [])
+  if (answerIds.size !== declaredAnswered.size || [...answerIds].some((id) => !declaredAnswered.has(id))) {
+    issues.push("answered question lineage mismatch")
+  }
+  const primaryPosition = primaryAsk ? body.indexOf(primaryAsk.text_span) : -1
+  for (const answer of output.data.answers ?? []) {
+    const answerPosition = body.indexOf(answer.answer_span)
+    if (answerPosition < 0) issues.push(`answer span missing: ${answer.buyer_question_id}`)
+    else if (primaryPosition >= 0 && answerPosition > primaryPosition) issues.push(`answer after CTA: ${answer.buyer_question_id}`)
+  }
+  return issues
+}
+
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize)
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalize(value[key])]))
+  }
+  return value
+}
+
+function normalizeText(value) {
+  return String(value).trim().toLowerCase().replace(/^[\s.,!?。！？]+|[\s.,!?。！？]+$/g, "").replace(/\s+/g, " ")
+}
+
+function hasNonLatinAlphanumeric(value) {
+  for (const character of String(value)) {
+    if (!/[\p{L}\p{N}]/u.test(character)) continue
+    if (/[A-Za-z0-9\u00c0-\u024f]/u.test(character)) continue
+    return true
+  }
+  return false
+}
+
+export function zhibiSalesMessageContentFingerprint(data) {
+  const projection = {
+    intent: data.intent,
+    conversation_state: data.conversation_state,
+    channel_format: data.channel_format,
+    language: data.language,
+    strategy: data.strategy,
+    message: data.message,
+    adaptations: data.adaptations,
+    quality: data.quality,
+    answered_question_ids: data.answered_question_ids,
+    claim_refs: data.claim_refs,
+    assertions: data.assertions,
+    commercial_term_refs_used: data.commercial_term_refs_used,
+    followup_delta_ref: data.followup_delta_ref,
+    followup_delta_span: data.followup_delta_span,
+    outbound_asks: data.outbound_asks,
+    answers: data.answers,
+    language_review: data.language_review,
+    information_units: data.information_units,
+    unresolved_unknowns: data.unresolved_unknowns,
+    risk_flags: data.risk_flags,
+  }
+  return createHash("sha256").update(JSON.stringify(canonicalize(projection))).digest("hex")
+}
+
+export function zhibiSalesMessageInputFingerprint(input) {
+  return createHash("sha256").update(JSON.stringify(canonicalize(input))).digest("hex")
+}
+
+export function zhibiSalesMessageQuality(data) {
+  const body = String(data.message?.body ?? "")
+  const tokenPattern = /[\p{L}\p{N}_’'-]+/gu
+  const cjkPattern = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/gu
+  const tokens = body.match(tokenPattern) ?? []
+  const cjkCharacters = body.match(cjkPattern) ?? []
+  const latinWords = tokens.filter((token) => !/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/u.test(token)).length
+  const sentenceParts = body.split(/[.!?。！？]+/u).filter((part) => part.trim())
+  const sentenceWordCounts = sentenceParts.map((part) => (part.match(tokenPattern) ?? []).length)
+  const paragraphs = body.split(/\n\s*\n/u).filter((part) => part.trim())
+  let visualLines = Math.max(0, paragraphs.length - 1)
+  for (const paragraph of paragraphs) {
+    let width = 0
+    for (const character of paragraph) {
+      width += /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/u.test(character) ? 2 : 1
+    }
+    visualLines += Math.max(1, Math.ceil(width / 42))
+  }
+  return {
+    word_count: tokens.length,
+    latin_word_count: latinWords,
+    cjk_character_count: cjkCharacters.length,
+    content_unit_count: latinWords + Math.ceil(cjkCharacters.length / 2),
+    sentence_count: sentenceParts.length,
+    paragraph_count: paragraphs.length,
+    cta_count: (data.outbound_asks ?? []).length,
+    information_unit_count: (data.information_units ?? []).length,
+    max_sentence_words: Math.max(0, ...sentenceWordCounts),
+    estimated_visual_lines: visualLines,
+    viewport_fill_ratio: Math.round((visualLines / 20) * 1000) / 1000,
+    quality_source: "mobile_text_estimate",
+  }
+}
+
+export function validateZhibiSalesMessagingInputOutputSemantics(input, output) {
+  const issues = []
+  const data = output?.data ?? {}
+  const context = input?.context ?? {}
+  if (data.tenant_id !== context.tenant_id) issues.push("output tenant_id does not match input context")
+  if (data.input_fingerprint !== zhibiSalesMessageInputFingerprint(input)) {
+    issues.push("output input_fingerprint does not match canonical input")
+  }
+  if (data.product_profile_version !== context.product_profile_version
+    || data.product_profile_fingerprint !== context.product_profile_fingerprint) {
+    issues.push("output product profile lineage mismatch")
+  }
+  if (data.as_of !== context.as_of) issues.push("output as_of lineage mismatch")
+  if (data.trigger_type !== input?.data?.trigger_type
+    || data.trigger_ref !== input?.data?.trigger_ref
+    || JSON.stringify(canonicalize(data.trigger_binding)) !== JSON.stringify(canonicalize(input?.data?.trigger_binding))) {
+    issues.push("output trigger lineage mismatch")
+  }
+  const seller = input?.data?.seller_context ?? {}
+  const approvedClaims = new Set(seller.approved_claim_refs ?? [])
+  const usedClaimRefs = new Set([
+    ...(data.claim_refs ?? []),
+    ...(data.strategy?.proof_claim_refs ?? []),
+    ...(data.assertions ?? []).filter((assertion) => assertion.kind === "product_claim").map((assertion) => assertion.evidence_ref),
+  ].filter(Boolean))
+  for (const ref of usedClaimRefs) {
+    if (!approvedClaims.has(ref)) issues.push(`output claim is not approved by input: ${ref}`)
+  }
+  const terms = new Map((input?.data?.commercial_context?.terms ?? []).map((term) => [term.id, term]))
+  const approvedTermRefs = new Set(seller.approved_commercial_term_refs ?? [])
+  for (const ref of data.commercial_term_refs_used ?? []) {
+    const term = terms.get(ref)
+    if (!term?.approved || !approvedTermRefs.has(ref)) issues.push(`output commercial term is not approved by input: ${ref}`)
+  }
+  for (const token of seller.protected_tokens ?? []) {
+    if (!data.message?.body?.includes(token) || !(data.message?.protected_tokens_used ?? []).includes(token)) {
+      issues.push(`output protected token missing: ${token}`)
+    }
+  }
+  const buyerQuestionIds = new Set(input?.data?.conversation_context?.buyer_question_ids ?? [])
+  const answerIds = new Set((data.answers ?? []).map((answer) => answer.buyer_question_id))
+  if (buyerQuestionIds.size !== answerIds.size || [...buyerQuestionIds].some((id) => !answerIds.has(id))) {
+    issues.push("output answers do not cover input buyer questions")
+  }
+  const priority = { country_prior: 1, company: 2, person_signal: 3, conversation: 4, person_preference: 5 }
+  const confidenceCap = { country_prior: 0.25, company: 0.70, person_signal: 0.60, conversation: 0.90, person_preference: 1.0 }
+  const inputAdaptations = input?.data?.target_context?.adaptation_evidence ?? []
+  for (const adaptation of data.adaptations ?? []) {
+    const candidates = inputAdaptations.filter((candidate) => candidate.dimension === adaptation.dimension)
+    const exact = candidates.find((candidate) => candidate.evidence_ref === adaptation.evidence_ref
+      && candidate.evidence_layer === adaptation.evidence_layer && candidate.value === adaptation.value)
+    if (!exact) issues.push(`output adaptation is not bound to input: ${adaptation.dimension}`)
+    if (exact && exact.confidence > (confidenceCap[exact.evidence_layer] ?? 0)) {
+      issues.push(`input adaptation exceeds confidence cap: ${adaptation.dimension}`)
+    }
+    const highest = Math.max(0, ...candidates.map((candidate) => priority[candidate.evidence_layer] ?? 0))
+    if ((priority[adaptation.evidence_layer] ?? 0) < highest) {
+      issues.push(`output adaptation ignored higher-priority input: ${adaptation.dimension}`)
+    }
+  }
+  const expectedQuality = zhibiSalesMessageQuality(data)
+  if (JSON.stringify(canonicalize(data.quality)) !== JSON.stringify(canonicalize(expectedQuality))) {
+    issues.push("output quality metrics do not match message")
+  }
+  return issues
+}
+
+export function validateZhibiSalesMessagingInputSemantics(skillId, input) {
+  if (skillId !== "zhibi/manufacturing-export-sales-messaging" || !input?.data) return []
+  const issues = []
+  if ((input.evidence_refs ?? []).some((ref) => ref.tenant_id !== input.context?.tenant_id)) {
+    issues.push("evidence tenant_id lineage mismatch")
+  }
+  const binding = input.data.trigger_binding
+  if (binding?.kind !== input.data.trigger_type) {
+    issues.push("trigger_type lineage mismatch")
+  } else {
+    const boundRef = binding.kind === "value_hypothesis"
+      ? binding.artifact_ref
+      : binding.kind === "interaction_event"
+        ? binding.interaction_event_ref
+        : binding.request_ref
+    if (boundRef !== input.data.trigger_ref) issues.push("trigger_ref lineage mismatch")
+    if (binding.kind === "human_request" && binding.actor_id !== input.context?.actor_id) {
+      issues.push("human_request actor_id lineage mismatch")
+    }
+  }
+  const envelopeEvidenceIds = new Set((input.evidence_refs ?? []).map((ref) => ref.id))
+  const referencedIds = [
+    ...(input.data.seller_context?.approved_claim_refs ?? []),
+    ...(input.data.target_context?.adaptation_evidence ?? []).map((adaptation) => adaptation.evidence_ref),
+  ]
+  for (const term of input.data.commercial_context?.terms ?? []) {
+    referencedIds.push(...(term.evidence_refs ?? []))
+  }
+  const unresolved = [...new Set(referencedIds)].filter((id) => id && !envelopeEvidenceIds.has(id)).sort()
+  if (unresolved.length > 0) issues.push(`unresolved input evidence_refs: ${unresolved.join(",")}`)
+  return issues
+}
+
 function canReach(graph, starts, goal) {
   const queue = [...starts]
   const visited = new Set()
@@ -2534,7 +2859,8 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
     requireStringList(metadata, "skills", agentFile)
     requireStringList(metadata, "allowed_tool_families", agentFile)
     if (metadata.schema_version !== 1 || metadata.id !== agentId) fail("INVALID_AGENT_ID", agentFile)
-    if (metadata.skills.length !== 3) fail("INVALID_AGENT_SKILL_COUNT", agentId)
+    const expectedSkillCount = EXPECTED_AGENT_SKILL_COUNTS[agentId] ?? 3
+    if (metadata.skills.length !== expectedSkillCount) fail("INVALID_AGENT_SKILL_COUNT", agentId)
     agents.set(agentId, metadata)
 
     const skillRoot = path.join(agentsRoot, agentId, "skills")
@@ -2573,6 +2899,26 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
       }
       if (!validateInput || !validateOutput) fail("INVALID_SKILL_SCHEMA", skillId)
       if (skillId.startsWith("shouheng/")) shouhengInputValidators.set(skillId, validateInput)
+
+      const controlledInputs = []
+      if (skillId === "zhibi/manufacturing-export-sales-messaging") {
+        const inputFixtureRoot = path.join(skillRoot, skillName, "tests", "fixtures")
+        const inputFixtureFiles = (await readdir(inputFixtureRoot))
+          .filter((name) => name.endsWith("-input.json"))
+          .sort()
+        if (inputFixtureFiles.length === 0) fail("MISSING_INPUT_FIXTURES", skillId)
+        for (const inputFixtureFile of inputFixtureFiles) {
+          const inputFixture = await json(path.join(inputFixtureRoot, inputFixtureFile))
+          if (!validateInput(inputFixture)) {
+            fail("INPUT_FIXTURE_SCHEMA_INVALID", `${skillId}/${inputFixtureFile}: ${formatAjvErrors(validateInput.errors)}`)
+          }
+          const semanticIssues = validateZhibiSalesMessagingInputSemantics(skillId, inputFixture)
+          if (semanticIssues.length > 0) {
+            fail("INPUT_FIXTURE_SEMANTIC_INVALID", `${skillId}/${inputFixtureFile}: ${semanticIssues.join("; ")}`)
+          }
+          controlledInputs.push(inputFixture)
+        }
+      }
 
       const fixtureRoot = path.join(skillRoot, skillName, "fixtures")
       const fixtureFiles = (await readdir(fixtureRoot)).filter((name) => name.endsWith(".json")).sort()
@@ -2666,12 +3012,14 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
           if (normalizedInput && !validateInput(normalizedInput)) {
             fail("INPUT_FIXTURE_SCHEMA_INVALID", `${skillId}/${fixtureFile}: ${formatAjvErrors(validateInput.errors)}`)
           }
-          if (normalizedInput) {
+          if (normalizedInput && skillId !== "zhibi/manufacturing-export-sales-messaging") {
             const inputSemanticIssues = validateZhibiInputSemantics(skillId, normalizedInput)
             if (inputSemanticIssues.length > 0) fail("INPUT_FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${inputSemanticIssues.join("; ")}`)
           }
-          const semanticIssues = validateZhibiOutputSemantics(skillId, fixture, normalizedInput)
-          if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
+          if (skillId !== "zhibi/manufacturing-export-sales-messaging") {
+            const semanticIssues = validateZhibiOutputSemantics(skillId, fixture, normalizedInput)
+            if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
+          }
         }
         if (skillId === ZHIYIN_SCORE_SKILL_ID) {
           const semanticIssues = validateZhiyinScoreOutputSemantics(skillId, fixture)
@@ -2685,6 +3033,18 @@ export async function validateAgentContracts({ root = packageRoot } = {}) {
           const semanticIssues = validateShouhengOutputSemantics(skillId, fixture)
           if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
           if (fixtureFile === "success.json") shouhengSuccessFixtures.set(skillId, fixture)
+        }
+        if (skillId === "zhibi/manufacturing-export-sales-messaging") {
+          const semanticIssues = validateZhibiSalesMessagingOutputSemantics(skillId, fixture)
+          if (semanticIssues.length > 0) fail("FIXTURE_SEMANTIC_INVALID", `${skillId}/${fixtureFile}: ${semanticIssues.join("; ")}`)
+          if (["completed", "needs_review"].includes(fixture.status)) {
+            const matchingInput = controlledInputs.find((input) => input.data.trigger_ref === fixture.data.trigger_ref)
+            if (!matchingInput) fail("FIXTURE_LINEAGE_INVALID", `${skillId}/${fixtureFile}: controlled input not found`)
+            const lineageIssues = validateZhibiSalesMessagingInputOutputSemantics(matchingInput, fixture)
+            if (lineageIssues.length > 0) {
+              fail("FIXTURE_LINEAGE_INVALID", `${skillId}/${fixtureFile}: ${lineageIssues.join("; ")}`)
+            }
+          }
         }
         if (fixture.skill_id !== skillId) fail("FIXTURE_SKILL_MISMATCH", `${skillId}/${fixtureFile}`)
         if (fixtureFile === "success.json" && fixture.status !== "completed") fail("INVALID_SUCCESS_FIXTURE", skillId)

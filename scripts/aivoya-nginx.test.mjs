@@ -8,6 +8,10 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const config = await readFile(resolve(root, 'website/deploy/aivoya.nginx.conf'), 'utf8')
 const includedConfig = await readFile(resolve(root, 'website/deploy/aivoya-unibox.nginx.conf'), 'utf8')
 
+test('the public server accepts a 60 MiB file plus base64 JSON overhead', () => {
+  assert.match(config, /^\s*client_max_body_size 84m;$/m)
+})
+
 test('API proxy overwrites client forwarding identity with the adjacent socket peer', () => {
   const match = config.match(/location \/api\/ \{([\s\S]*?)\n    \}/)
   assert.ok(match, 'missing /api/ location')

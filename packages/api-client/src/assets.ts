@@ -9,6 +9,7 @@ import {
   createAssetRequestSchema,
   createFolderRequestSchema,
   generateTextRequestSchema,
+  restoreAssetRequestSchema,
   signedDownloadResponseSchema,
   updateAssetRequestSchema,
   updateFolderRequestSchema,
@@ -40,6 +41,7 @@ type UpdateFolderRequest = z.input<typeof updateFolderRequestSchema>
 type CreateAssetRequest = z.input<typeof createAssetRequestSchema>
 type UpdateAssetRequest = z.input<typeof updateAssetRequestSchema>
 type ApproveAssetRequest = z.input<typeof approveAssetRequestSchema>
+type RestoreAssetRequest = z.input<typeof restoreAssetRequestSchema>
 type GenerateTextRequest = z.input<typeof generateTextRequestSchema>
 
 export interface AssetsClient {
@@ -52,6 +54,7 @@ export interface AssetsClient {
   get(id: string, options?: RequestControlOptions): Promise<AssetView>
   update(id: string, body: UpdateAssetRequest, options: CommandOptions): Promise<AssetView>
   archive(id: string, body: ApproveAssetRequest, options: CommandOptions): Promise<AssetView>
+  restore(id: string, body: RestoreAssetRequest, options: CommandOptions): Promise<AssetView>
   listVersions(id: string, query?: PageQuery, options?: RequestControlOptions): Promise<AssetVersionPage>
   approve(id: string, body: ApproveAssetRequest, options: CommandOptions): Promise<AssetView>
   download(id: string, options?: RequestControlOptions): Promise<SignedDownload>
@@ -93,6 +96,11 @@ export function createAssetsClient(client: ApiClient): AssetsClient {
     ),
     archive: (id, body, options) => client.delete(
       `/assets/${segment(id)}`,
+      assetViewSchema,
+      requestWithBody(body, options),
+    ),
+    restore: (id, body, options) => client.post(
+      `/assets/${segment(id)}/restore`,
       assetViewSchema,
       requestWithBody(body, options),
     ),

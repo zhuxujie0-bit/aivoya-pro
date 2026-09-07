@@ -48,14 +48,16 @@ describe('authenticated session endpoints', () => {
     const role = await admin.role.create({
       data: { tenantId: tenant.id, key: 'session_reader', name: 'Session Reader' },
     })
-    await admin.permission.upsert({
-      where: { key: 'audit.read' },
-      update: {},
-      create: { key: 'audit.read', description: 'Read audit records' },
-    })
-    await admin.rolePermission.create({
-      data: { tenantId: tenant.id, roleId: role.id, permissionKey: 'audit.read' },
-    })
+    for (const permission of [
+      { key: 'audit.read', description: 'Read audit records' },
+      { key: 'content.read', description: 'Read content' },
+      { key: 'content.manage', description: 'Manage content' },
+    ] as const) {
+      await admin.permission.upsert({ where: { key: permission.key }, update: {}, create: permission })
+      await admin.rolePermission.create({
+        data: { tenantId: tenant.id, roleId: role.id, permissionKey: permission.key },
+      })
+    }
     await admin.membershipRole.create({
       data: { tenantId: tenant.id, membershipId: membership.id, roleId: role.id },
     })
@@ -107,14 +109,48 @@ describe('authenticated session endpoints', () => {
     expect(MeResponseSchema.parse(response.body)).toEqual(response.body)
     expect(response.body).toMatchObject({
       user: { id: identity.userId }, tenant: { id: identity.tenantId }, membership: { id: identity.membershipId },
-      permissions: ['audit.read'], entitlements: [],
+      permissions: expect.arrayContaining(['content.read', 'content.manage', 'audit.read']), subscription: null, entitlements: [],
     })
     expect(JSON.stringify(response.body)).not.toMatch(/token|hash|credential|ipHash|userAgentHash/i)
     expect(context).toMatchObject({
       actorId: identity.userId, tenantId: identity.tenantId, membershipId: identity.membershipId,
-      permissions: ['audit.read'],
+      permissions: expect.arrayContaining(['content.read', 'content.manage', 'audit.read']),
     })
     expect(context?.sessionId).toEqual(expect.any(String))
+  })
+
+  it('writes a brand profile and reads the same persisted values back', async () => {
+    const input = {
+      version: 0,
+      companyName: '真实公司资料',
+      nameEn: 'Persisted Company',
+      site: 'persisted.example',
+      business: 'Precision components',
+      address: 'Ningbo address',
+      signature: '{姓名} · {职位}',
+    }
+    const saved = await request(app.getHttpServer())
+      .patch('/api/v1/brand-profile')
+      .set('Cookie', cookie)
+      .send(input)
+      .expect(200)
+    expect(saved.body).toMatchObject({ ...input, id: expect.any(String), version: 1 })
+
+    await request(app.getHttpServer())
+      .get('/api/v1/brand-profile')
+      .set('Cookie', cookie)
+      .expect(200, saved.body)
+    await expect(admin.brandProfileVersion.findFirstOrThrow({
+      where: { tenantId: identity.tenantId },
+    })).resolves.toMatchObject({
+      voice: input.signature,
+      companyFacts: {
+        nameEn: input.nameEn,
+        site: input.site,
+        business: input.business,
+        address: input.address,
+      },
+    })
   })
 
   it('returns feature and quota entitlements without internal identifiers', async () => {
@@ -137,12 +173,20 @@ describe('authenticated session endpoints', () => {
     await admin.quotaBucket.create({
       data: { tenantId: identity.tenantId, subscriptionId, entitlementKey: quotaKey, periodKey: '2026-07', limitValue: 10n, usedValue: 2n, reservedValue: 3n },
     })
+    await admin.tenant.update({
+      where: { id: identity.tenantId },
+      data: { accountManagerName: 'Account Manager', accountManagerEmail: 'manager@example.com' },
+    })
 
     const response = await request(app.getHttpServer()).get('/api/v1/me').set('Cookie', cookie).expect(200)
     expect(response.body.entitlements).toEqual(expect.arrayContaining([
       { key: featureKey, kind: 'FEATURE', enabled: true, limit: null, used: null, reserved: null },
       { key: quotaKey, kind: 'QUOTA', enabled: true, limit: '10', used: '2', reserved: '3' },
     ]))
+    expect(response.body.subscription).toEqual({ planName: 'Entitlement plan', endsAt: null })
+    expect(response.body.tenant).toMatchObject({
+      accountManagerName: 'Account Manager', accountManagerEmail: 'manager@example.com',
+    })
     expect(JSON.stringify(response.body.entitlements)).not.toMatch(/bucketId|subscriptionId|planId|tenantId/i)
   })
 

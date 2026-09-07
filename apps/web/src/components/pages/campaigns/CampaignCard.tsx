@@ -42,7 +42,7 @@ export function CampaignCard({ campaign, index, onToast }: CampaignCardProps) {
     >
       {/* 右缘 hover 操作 */}
       <div
-        className="absolute right-4 top-4 flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100"
+        className="absolute right-4 top-4 z-10 flex items-center gap-1 rounded-full bg-white/95 px-1 shadow-card backdrop-blur-sm opacity-0 transition-opacity duration-fast group-hover:opacity-100"
         onClick={(e) => e.stopPropagation()}
       >
         <Button variant="ghost" size="icon" className="h-8 w-8 text-sand-500 hover:text-pine-700" title="查看详情" onClick={goDetail}>

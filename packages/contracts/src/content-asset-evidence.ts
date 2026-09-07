@@ -15,7 +15,7 @@ export const contentAssetImageSourceSchema = z.object({
   sourceId: stableIdSchema,
   mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
   sha256: sha256Schema,
-  sizeBytes: z.number().int().positive().max(15 * 1024 * 1024),
+  sizeBytes: z.number().int().positive().max(60 * 1024 * 1024),
   width: z.number().int().positive(),
   height: z.number().int().positive(),
   privacyFlags: z.array(z.enum([
@@ -88,7 +88,7 @@ export const contentAssetObservedOrUnknownFieldSchema = z.discriminatedUnion('st
 
 export const contentAssetProductGroupSchema = z.object({
   groupId: stableIdSchema,
-  sourceIds: z.array(stableIdSchema).min(1).max(8),
+  sourceIds: z.array(stableIdSchema).min(1),
   evidenceBlockIds: z.array(evidenceBlockIdSchema).max(1_000),
   confidence: z.number().finite().min(0).max(1),
 }).strict().superRefine(({ sourceIds, evidenceBlockIds }, context) => {
@@ -102,7 +102,7 @@ export const contentAssetProductGroupSchema = z.object({
 
 export const contentAssetEvidenceBundleSchema = z.object({
   schemaVersion: z.literal(CONTENT_ASSET_EVIDENCE_SCHEMA_VERSION),
-  sources: z.array(contentAssetImageSourceSchema).min(1).max(8),
+  sources: z.array(contentAssetImageSourceSchema).min(1),
   evidenceBlocks: z.array(contentAssetEvidenceBlockSchema).max(1_000),
   productGroup: contentAssetProductGroupSchema,
   warnings: z.array(z.string().trim().min(1).max(1_000)).max(200),

@@ -88,9 +88,12 @@ describe("production login", () => {
           name: "Example",
           timezone: "Asia/Shanghai",
           locale: "zh-CN",
+          accountManagerName: null,
+          accountManagerEmail: null,
         },
         membership: { id: "33333333-3333-4333-8333-333333333333", roles: ["tenant_admin"] },
         permissions: [],
+        subscription: null,
         entitlements: [],
         sessionExpiresAt: "2026-09-18T00:00:00.000Z",
       }), { status: 200, headers: { "Content-Type": "application/json" } }))
@@ -193,7 +196,7 @@ describe("production login", () => {
     await waitFor(() => {
       expect(JSON.parse(String(window.localStorage.getItem("aivoya.team.session.v1")))).toMatchObject({
         role: "member",
-        functions: ["leads", "discovery", "campaigns", "inbox", "content", "analytics"],
+        functions: ["leads", "discovery", "campaigns", "inbox", "analytics"],
       })
     })
   })

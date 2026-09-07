@@ -2,6 +2,7 @@ import { ImapFlow, type ImapFlowOptions } from "imapflow"
 
 import type { RawInboundEmail } from "./inbound-email-message"
 import type { ImapTransport } from "./inbound-email-sync"
+import { validateEmailServerEndpoint, type EmailHostResolver } from "./email-service"
 
 interface ImapFetchMessage {
   uid: number
@@ -13,6 +14,8 @@ interface ImapClientLike {
   mailbox: false | { uidValidity: bigint; uidNext?: bigint }
   connect(): Promise<void>
   logout(): Promise<void>
+  close?(): void
+  on?(event: "error", listener: (error: unknown) => void): unknown
   getMailboxLock(path: string): Promise<{ release(): void }>
   search(query: { since: Date }, options: { uid: true }): Promise<number[] | false>
   fetch(
@@ -26,15 +29,20 @@ export type ImapClientFactory = (options: ImapFlowOptions) => ImapClientLike
 
 export function createImapTransport(options: {
   createClient?: ImapClientFactory
+  resolveHost?: EmailHostResolver
 } = {}): ImapTransport {
   const createClient = options.createClient ?? ((config) => new ImapFlow(config) as unknown as ImapClientLike)
   return {
     async connect(account, secret) {
       if (!account.imapHost || !account.imapPort) throw new Error("IMAP server is not configured")
+      const imapPort = account.imapPort
+      const endpoint = await validateEmailServerEndpoint(account.imapHost, imapPort, "imap", options.resolveHost)
       const client = createClient({
-        host: account.imapHost,
-        port: account.imapPort,
-        secure: account.security === "ssl" || account.imapPort === 993,
+        host: endpoint.host,
+        port: imapPort,
+        secure: imapPort === 993,
+        doSTARTTLS: imapPort === 143,
+        ...(endpoint.servername ? { tls: { servername: endpoint.servername } } : {}),
         auth: {
           user: account.username || account.email,
           pass: secret,
@@ -45,12 +53,22 @@ export function createImapTransport(options: {
         greetingTimeout: 12_000,
         socketTimeout: 20_000,
       })
-      await client.connect()
-      const lock = await client.getMailboxLock("INBOX")
-      if (!client.mailbox) {
-        lock.release()
-        await client.logout().catch(() => undefined)
-        throw new Error("INBOX mailbox is unavailable")
+      // ImapFlow is an EventEmitter: after a failed login the socket can still time out and emit
+      // 'error' with no listener, which is an uncaught exception that takes the whole Web runtime
+      // down. Swallow post-connect socket errors (the sync loop reports failures per account).
+      client.on?.("error", () => undefined)
+      let lock: { release(): void }
+      try {
+        await client.connect()
+        lock = await client.getMailboxLock("INBOX")
+        if (!client.mailbox) {
+          lock.release()
+          await client.logout().catch(() => undefined)
+          throw new Error("INBOX mailbox is unavailable")
+        }
+      } catch (error) {
+        client.close?.()
+        throw error
       }
       const uidValidity = client.mailbox.uidValidity.toString()
       let closed = false

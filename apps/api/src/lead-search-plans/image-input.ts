@@ -66,7 +66,7 @@ export class LeadSearchImageService {
         { type: 'text', text: ANALYZE_IMAGE_PROMPT },
         {
           type: 'image_url',
-          image_url: {
+          imageUrl: {
             url: `data:${upload.detectedMimeType};base64,${Buffer.from(bytes).toString('base64')}`,
             detail: 'low',
           },

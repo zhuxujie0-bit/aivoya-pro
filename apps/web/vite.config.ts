@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import path from "path"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import type { Plugin } from "vite"
@@ -9,7 +10,8 @@ import { createBuyerIntelligenceRuntime } from "./src/server/buyer-intelligence-
 import { createCampaignRuntime, isCampaignApiPath } from "./src/server/campaign-runtime"
 import { createCrmRuntime, isCrmRuntimePath } from "./src/server/crm/crm-runtime"
 import { createEmailRuntime, isEmailApiPath, type EmailRuntime, type EmailRuntimeEnv } from "./src/server/email-runtime"
-import { createEmailServerContext, sendCampaignEmail } from "./src/server/email-api"
+import { createEmailServerContext, sendCampaignEmail, type EmailServerContext } from "./src/server/email-api"
+import { resolveEmailCredentialKey } from "./src/server/email-service"
 import { createPrismaInboundEmailRepository } from "./src/server/inbound-email-prisma-repository"
 import { createPrismaEmailRepository } from "./src/server/email-prisma-repository"
 import { configuredWebDatabaseUrlFromEnvironment, createPrismaClient } from "./src/server/db"
@@ -25,9 +27,11 @@ import {
   type SearchLeadsRuntimeOptions,
 } from "./src/server/search-leads-runtime"
 import { createPrismaSearchLeadsRepositoryFactory } from "./src/server/search-leads-prisma-repository"
+import { createPrismaImportYetiCompanyProfileRepositoryFactory } from "./src/server/importyeti-company-profile-prisma-repository"
 import {
   type SearchLeadsRepositoryFactory,
 } from "./src/server/search-leads-api"
+import type { ImportYetiCompanyProfileRepositoryFactory } from "./src/server/importyeti-company-profile-repository"
 import { createLinkedInRuntime, isLinkedInApiPath } from "./src/server/linkedin-runtime"
 import { createPrismaLinkedInRepository } from "./src/server/linkedin-prisma-repository"
 import { createMediaRuntime, isMediaApiPath } from "./src/server/aivo-media-runtime"
@@ -35,6 +39,7 @@ import { createPrismaMediaRepository } from "./src/server/aivo-media-prisma-repo
 import { createProductAnalysisRuntime, isProductAnalysisApiPath } from "./src/server/product-analysis-runtime"
 import { createCampaignContentRuntime, isCampaignContentApiPath } from "./src/server/campaign-content-runtime"
 import { createGrowthRunRuntime, isGrowthRunApiPath } from "./src/server/growth-run-runtime"
+import { createCanonicalGrowthRunQuota } from "./src/server/growth-run-quota"
 import {
   createGrowthSuggestionsRuntime,
   isGrowthSuggestionsApiPath,
@@ -43,7 +48,9 @@ import { createWebsiteBackfillRuntime, isWebsiteBackfillApiPath } from "./src/se
 import { createDesktopLeadSyncRuntime, isDesktopLeadSyncApiPath, startDesktopLeadSyncPoll } from "./src/server/desktop-lead-sync-runtime"
 import { createSettingsRuntime, isSettingsApiPath } from "./src/server/settings-runtime"
 import { createComposerAssetsRuntime, isComposerAssetsApiPath } from "./src/server/composer-assets-runtime"
-import { PRODUCTS } from "./src/data/mock"
+import { createDashboardAnalyticsRuntime, isDashboardAnalyticsApiPath } from "./src/server/dashboard-analytics-runtime"
+import { createAnalyticsRuntime, isAnalyticsApiPath } from "./src/server/analytics-runtime"
+import { createAutonomousReplyRunsRuntime, isAutonomousReplyRunsApiPath } from "./src/server/autonomous-reply-runs-runtime"
 import {
   createAuthenticatedActorResolver,
   createDevelopmentActorResolver,
@@ -57,8 +64,9 @@ const DEFAULT_AUTH_API_BASE_URL = "http://127.0.0.1:3355"
 const BUYER_INTELLIGENCE_API_PREFIX = "/api/v1/buyer-intelligence"
 const MAX_JSON_REQUEST_BODY_BYTES = 1024 * 1024
 const MAX_MULTIPART_REQUEST_BODY_BYTES = 64 * 1024 * 1024
-// 产品资料上传走 base64 JSON，15MB 文件约 20MB base64，需放宽该路径的 JSON 体积上限。
-const MAX_PRODUCT_ANALYSIS_BODY_BYTES = 24 * 1024 * 1024
+// 遗留产品分析上传走 base64 JSON：60MiB 文件约为 80MiB base64，
+// 再保留 4MiB 给 JSON 字段与元数据。canonical 上传仍走对象存储分片。
+const MAX_PRODUCT_ANALYSIS_BODY_BYTES = 84 * 1024 * 1024
 
 interface ApiRuntime { handle(request: Request): Promise<Response> }
 
@@ -105,6 +113,8 @@ export function requiresAuthenticatedSession(pathname: string): boolean {
     // nothing.
     || isWebsiteBackfillApiPath(pathname)
     || isDesktopLeadSyncApiPath(pathname)
+    || isDashboardAnalyticsApiPath(pathname)
+    || isAutonomousReplyRunsApiPath(pathname)
 }
 
 export class RequestBodyTooLargeError extends Error {
@@ -115,7 +125,7 @@ export class RequestBodyTooLargeError extends Error {
 }
 
 // https://vite.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   const env = { ...loadEnv(mode, REPO_ROOT, ""), ...process.env }
   const authProxy = createAuthProxyConfig(env)
 
@@ -123,7 +133,7 @@ export default defineConfig(({ mode }) => {
     // 相对 base + 单文件内联：预览/下载场景在任意子路径（甚至无末尾斜杠）下都能加载，
     // JS/CSS 全部内联进 index.html，彻底消除静态资源 404 白屏风险。
     base: './',
-    plugins: [inspectAttr(), react(), viteSingleFile(), buyerIntelligenceApiPlugin(env, mode)],
+    plugins: [inspectAttr(), react(), viteSingleFile(), buyerIntelligenceApiPlugin(env, mode, command)],
     server: {
       host: '127.0.0.1',
       port: 3344,
@@ -142,6 +152,11 @@ export default defineConfig(({ mode }) => {
         "@": path.resolve(__dirname, "./src"),
       },
     },
+    test: {
+      // See vitest.setup.ts: works around Node's broken (without --localstorage-file)
+      // globalThis.localStorage in jsdom-environment test files.
+      setupFiles: [path.resolve(__dirname, "./vitest.setup.ts")],
+    },
   }
 });
 
@@ -152,10 +167,13 @@ export function createAuthProxyConfig(
   return {
     "/api/v1/auth": { target },
     "/api/v1/me": { target },
+    "/api/v1/brand-profile": { target },
     // Canonical content-assets workflow + uploads live on the API (3355). The SPA calls them
     // with a relative /api/v1 base (see content-assets client), so proxy them here; leads/
     // campaigns keep an empty base and stay on the web embedded server.
     "/api/v1/content-assets": { target },
+    "/api/v1/assets": { target },
+    "/api/v1/asset-folders": { target },
     "/api/v1/uploads": { target },
     // Canonical find-customers agent-run enqueue/poll lives on the API (3355). The SPA /
     // growth-run worker bridge call it with a relative or 3355-absolute base; proxy the
@@ -165,6 +183,10 @@ export function createAuthProxyConfig(
     // permissions) lives on the API (3355). The web embedded server owns no /members
     // route, so proxy it through to the canonical RBAC tables.
     "/api/v1/members": { target },
+    "/api/v1/products": { target },
+    // Canonical product/content job status lives on the API (3355). The SPA uses a
+    // relative /api/v1 base by default, so proxy job polling through to the API.
+    "/api/v1/jobs": { target },
   }
 }
 
@@ -176,7 +198,7 @@ export function createEmailRuntimeEnv(
   const heartbeat = parseWhatsAppHeartbeatConfiguration(env)
   return {
     EMAIL_CREDENTIAL_KEY: env.EMAIL_CREDENTIAL_KEY,
-    EMAIL_TENANT_ID: env.EMAIL_TENANT_ID,
+    APP_ENV: env.APP_ENV,
     OPENAI_API_KEY: env.OPENAI_API_KEY,
     OPENAI_MODEL: env.OPENAI_MODEL,
     OPENAI_BASE_URL: env.OPENAI_BASE_URL,
@@ -203,7 +225,11 @@ export function mediaStorageDirFromEnvironment(
   return env.AIVO_MEDIA_STORAGE_DIR?.trim() || undefined
 }
 
-function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mode: string): Plugin {
+function buyerIntelligenceApiPlugin(
+  env: Record<string, string | undefined>,
+  mode: string,
+  command: "serve" | "build" = "serve",
+): Plugin {
   const buyerIntelligenceRuntime = createBuyerIntelligenceRuntime({
     env,
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
@@ -245,7 +271,9 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
     storageDir: mediaStorageDirFromEnvironment(env),
-    productName: (productId) => PRODUCTS.find((product) => product.id === productId)?.name ?? productId,
+    // 生成提示词里的「产品：」取这里。回调是同步签名、拿不到库，所以只能回落到 productId；
+    // 真实产品名接入需要把签名改成异步并查 webPrismaClient，属于单独一件事。
+    productName: (productId) => productId,
   })
   const productAnalysisRuntime = createProductAnalysisRuntime({
     env: {
@@ -263,6 +291,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
+  const actorResolver = createRuntimeActorResolver(env, mode)
   const growthRunRuntime = createGrowthRunRuntime({
     env: {
       OPENAI_API_KEY: env.OPENAI_API_KEY,
@@ -276,21 +305,44 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
       WORKER_FIND_CUSTOMERS: env.WORKER_FIND_CUSTOMERS,
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    actorResolver,
+    quota: createCanonicalGrowthRunQuota({ databaseUrl: env.CANONICAL_DATABASE_URL }),
   })
-  const crmRuntime = createCrmRuntime({ actorResolver: createRuntimeActorResolver(env, mode) })
+  const crmRuntime = createCrmRuntime({ actorResolver })
   // Give the campaign approve flow the SAME SMTP send path the email runtime uses
   // (shared prisma email repository + nodemailer transport + idempotency/logging).
   // No SMTP is re-implemented here — sendCampaignEmail wraps email-api's executeSend.
-  const campaignEmailContext = createEmailServerContext({
-    env: { EMAIL_CREDENTIAL_KEY: emailEnv.EMAIL_CREDENTIAL_KEY },
-    repository: createPrismaEmailRepository(webPrismaClient),
-  })
+  // Built lazily: `vite build` loads this config with mode=production on the CI runner,
+  // which has no EMAIL_CREDENTIAL_KEY; the production fail-closed check must run at
+  // server start (see assertEmailCredentialKeyOnStartup), not at config load.
+  let campaignEmailContext: EmailServerContext | undefined
+  const campaignEmailContextEnv = {
+    EMAIL_CREDENTIAL_KEY: emailEnv.EMAIL_CREDENTIAL_KEY,
+    NODE_ENV: emailEnv.NODE_ENV,
+    APP_ENV: emailEnv.APP_ENV,
+  }
+  const getCampaignEmailContext = (): EmailServerContext => {
+    if (campaignEmailContext) return campaignEmailContext
+    campaignEmailContext = createEmailServerContext({
+      env: campaignEmailContextEnv,
+      repository: createPrismaEmailRepository(webPrismaClient),
+    })
+    return campaignEmailContext
+  }
+  const assertEmailCredentialKeyOnStartup = () => {
+    if (emailEnv.NODE_ENV === "production" || emailEnv.APP_ENV === "production") {
+      resolveEmailCredentialKey(emailEnv.EMAIL_CREDENTIAL_KEY, campaignEmailContextEnv)
+    }
+  }
+  // Dev/preview servers (the production Web runtime is `vite preview`) fail closed at
+  // config load; `vite build` only emits static assets and never needs the key.
+  if (command === "serve") assertEmailCredentialKeyOnStartup()
   const campaignRuntime = createCampaignRuntime({
     env,
     prisma: webPrismaClient,
-    actorResolver: createRuntimeActorResolver(env, mode),
+    actorResolver,
     emailSender: async (input) => {
-      const result = await sendCampaignEmail(campaignEmailContext, {
+      const result = await sendCampaignEmail(getCampaignEmailContext(), {
         tenantId: input.tenantId,
         campaignId: input.campaignId,
         recipient: {
@@ -310,6 +362,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
   })
   const websiteBackfillRuntime = createWebsiteBackfillRuntime({
     prisma: webPrismaClient,
+    actorResolver,
     env: {
       OPENAI_API_KEY: env.OPENAI_API_KEY,
       OPENAI_MODEL: env.OPENAI_MODEL,
@@ -327,8 +380,10 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
     DESKTOP_LEAD_SYNC_TENANTS: env.DESKTOP_LEAD_SYNC_TENANTS,
   }
   const desktopLeadSyncRuntime = createDesktopLeadSyncRuntime({ env: desktopSyncEnv })
-  const actorResolver = createRuntimeActorResolver(env, mode)
   const settingsRuntime = createSettingsRuntime({ prisma: webPrismaClient, actorResolver })
+  const dashboardAnalyticsRuntime = createDashboardAnalyticsRuntime({ prisma: webPrismaClient, actorResolver })
+  const analyticsRuntime = createAnalyticsRuntime({ prisma: webPrismaClient, actorResolver })
+  const autonomousReplyRunsRuntime = createAutonomousReplyRunsRuntime({ prisma: webPrismaClient, actorResolver })
   // 工作台「AI 增长建议」：复盘 Agent 基于近 30 天真实经营快照（活动/会话/线索）产出建议，按租户内存缓存。
   const growthSuggestionsRuntime = createGrowthSuggestionsRuntime({
     actorResolver,
@@ -406,6 +461,12 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
           ? websiteBackfillRuntime
         : isDesktopLeadSyncApiPath(pathname)
           ? desktopLeadSyncRuntime
+        : isDashboardAnalyticsApiPath(pathname)
+          ? dashboardAnalyticsRuntime
+        : isAutonomousReplyRunsApiPath(pathname)
+          ? autonomousReplyRunsRuntime
+        : isAnalyticsApiPath(pathname)
+          ? analyticsRuntime
         : isSettingsApiPath(pathname)
           ? settingsRuntime
         : isComposerAssetsApiPath(pathname)
@@ -478,6 +539,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
   return {
     name: "aivoya-buyer-intelligence-api",
     configureServer(server) {
+      assertEmailCredentialKeyOnStartup()
       const desktopSyncPoll = startDesktopLeadSyncPoll(desktopSyncEnv, (message) => server.config.logger.info(message))
       server.httpServer?.once("close", () => {
         if (emailRuntimeStarted) void emailRuntime?.stop()
@@ -487,6 +549,7 @@ function buyerIntelligenceApiPlugin(env: Record<string, string | undefined>, mod
       server.middlewares.use(middleware)
     },
     configurePreviewServer(server) {
+      assertEmailCredentialKeyOnStartup()
       const desktopSyncPoll = startDesktopLeadSyncPoll(desktopSyncEnv, (message) => server.config.logger.info(message))
       server.httpServer?.once("close", () => {
         if (emailRuntimeStarted) void emailRuntime?.stop()
@@ -504,16 +567,30 @@ export function createSearchLeadsRuntimeOptions(
   factories: {
     createPrismaFactory?: () => SearchLeadsRepositoryFactory
     createInMemoryFactory?: () => SearchLeadsRepositoryFactory
+    createPrismaProfileFactory?: () => ImportYetiCompanyProfileRepositoryFactory
+    createInMemoryProfileFactory?: () => ImportYetiCompanyProfileRepositoryFactory
   } = {},
 ): SearchLeadsRuntimeOptions {
   const actorEnv = createEmailRuntimeEnv(env, mode)
+  let webPrismaClient: ReturnType<typeof createPrismaClient> | undefined
+  const prismaClient = () => {
+    if (!webPrismaClient) {
+      const webDatabaseUrl = configuredWebDatabaseUrlFromEnvironment(env)
+      if (!webDatabaseUrl) throw new Error("DATABASE_URL must be configured for PostgreSQL")
+      webPrismaClient = createPrismaClient(webDatabaseUrl)
+    }
+    return webPrismaClient
+  }
   const repositoryFactory = factories.createPrismaFactory
     ? factories.createPrismaFactory()
-    : (() => {
-        const webDatabaseUrl = configuredWebDatabaseUrlFromEnvironment(env)
-        if (!webDatabaseUrl) throw new Error("DATABASE_URL must be configured for PostgreSQL")
-        return createPrismaSearchLeadsRepositoryFactory(createPrismaClient(webDatabaseUrl))
-      })()
+    : factories.createInMemoryFactory
+      ? factories.createInMemoryFactory()
+      : createPrismaSearchLeadsRepositoryFactory(prismaClient())
+  const importYetiProfileRepositoryFactory = factories.createPrismaProfileFactory
+    ? factories.createPrismaProfileFactory()
+    : factories.createInMemoryProfileFactory
+      ? factories.createInMemoryProfileFactory()
+      : createPrismaImportYetiCompanyProfileRepositoryFactory(prismaClient())
   return {
     env: {
       TRADE_DATA_PROVIDER: env.TRADE_DATA_PROVIDER,
@@ -530,6 +607,10 @@ export function createSearchLeadsRuntimeOptions(
       EMAIL_VERIFICATION_PROVIDER: env.EMAIL_VERIFICATION_PROVIDER,
       EMAIL_VERIFIER_API_KEY: env.EMAIL_VERIFIER_API_KEY,
       ZEROBOUNCE_API_KEY: env.ZEROBOUNCE_API_KEY,
+      EMAIL_VERIFY_MCP_URL: env.EMAIL_VERIFY_MCP_URL,
+      EMAIL_VERIFY_MCP_TOKEN: env.EMAIL_VERIFY_MCP_TOKEN,
+      PHONE_VERIFY_MCP_URL: env.PHONE_VERIFY_MCP_URL,
+      PHONE_VERIFY_MCP_TOKEN: env.PHONE_VERIFY_MCP_TOKEN,
       LEAD_INTELLIGENCE_PROVIDER: env.LEAD_INTELLIGENCE_PROVIDER,
       OPENAI_API_KEY: env.OPENAI_API_KEY,
       OPENAI_MODEL: env.OPENAI_MODEL,
@@ -539,6 +620,7 @@ export function createSearchLeadsRuntimeOptions(
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
     actorResolver: createRuntimeActorResolver(env, mode),
     repositoryFactory: repositoryFactory,
+    importYetiProfileRepositoryFactory,
   }
 }
 

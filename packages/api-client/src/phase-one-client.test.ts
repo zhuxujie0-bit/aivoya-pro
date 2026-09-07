@@ -144,12 +144,13 @@ describe('createPhaseOneClient', () => {
       createdAt: NOW,
       updatedAt: NOW,
     }
-    const responses = [file, { items: [file], nextCursor: null }, { jobId: THIRD_ID, status: 'ACCEPTED' }, { items: [job], nextCursor: null }, job]
+    const responses = [file, { items: [file], nextCursor: null }, { ...file, status: 'DELETED' }, { jobId: THIRD_ID, status: 'ACCEPTED' }, { items: [{ ...job, productFileId: OTHER_ID }], nextCursor: null }, job]
     const fetchImpl = vi.fn(async () => Response.json(responses.shift()))
     const client = createPhaseOneClient(createApiClient({ baseUrl: 'https://api.test/api/v1', fetchImpl }))
 
     await client.products.attachFile(ID, { uploadId: OTHER_ID }, { idempotencyKey: 'attach-file' })
     await client.products.listFiles(ID, { limit: 10 })
+    await client.products.removeFile(ID, OTHER_ID, { idempotencyKey: 'remove-file' })
     await client.products.parseFile(ID, OTHER_ID, { idempotencyKey: 'parse-file' })
     await client.products.listParseJobs(ID, { cursor: 'next', limit: undefined })
     await client.jobs.get(THIRD_ID)
@@ -157,10 +158,29 @@ describe('createPhaseOneClient', () => {
     expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
       `https://api.test/api/v1/products/${ID}/files`,
       `https://api.test/api/v1/products/${ID}/files?limit=10`,
+      `https://api.test/api/v1/products/${ID}/files/${OTHER_ID}`,
       `https://api.test/api/v1/products/${ID}/files/${OTHER_ID}/parse`,
       `https://api.test/api/v1/products/${ID}/parse-jobs?cursor=next`,
       `https://api.test/api/v1/jobs/${THIRD_ID}`,
     ])
+  })
+
+  it('submits V2 evidence profiles and reason code as a strict parse request body', async () => {
+    const responses = [{ jobId: THIRD_ID, status: 'ACCEPTED' }]
+    const fetchImpl = vi.fn(async () => Response.json(responses.shift()))
+    const client = createPhaseOneClient(createApiClient({ baseUrl: 'https://api.test/api/v1', fetchImpl }))
+
+    await client.products.parseFile(ID, OTHER_ID, {
+      supplementalProfiles: ['OCR', 'VISION'],
+      reasonCode: 'USER_REQUESTED',
+    }, { idempotencyKey: 'parse-v2' })
+
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe(`https://api.test/api/v1/products/${ID}/files/${OTHER_ID}/parse`)
+    expect(fetchImpl.mock.calls[0]?.[1]).toMatchObject({
+      method: 'POST',
+      body: JSON.stringify({ supplementalProfiles: ['OCR', 'VISION'], reasonCode: 'USER_REQUESTED' }),
+      headers: expect.objectContaining({ 'Idempotency-Key': 'parse-v2' }),
+    })
   })
 
   it('sends knowledge optimistic bodies, boolean filters, and idempotency keys on command routes only', async () => {
@@ -209,6 +229,7 @@ describe('createPhaseOneClient', () => {
       width: null,
       height: null,
       generationRecordId: null,
+      generationTruth: null,
       createdAt: NOW,
     }
     const asset = { id: ID, folderId: null, productId: THIRD_ID, kind: 'COPY', status: 'DRAFT', version: 1, currentVersion: version, createdAt: NOW, updatedAt: NOW }
@@ -224,7 +245,8 @@ describe('createPhaseOneClient', () => {
       asset,
       { items: [version], nextCursor: null },
       asset,
-      { ...asset, status: 'ARCHIVED', version: 3 },
+      { ...asset, status: 'ARCHIVED', version: 3, archivedAt: NOW, archivedById: OTHER_ID, archivedFromStatus: 'APPROVED' },
+      { ...asset, status: 'APPROVED', version: 4 },
       { url: 'https://storage.test/download', expiresAt: NOW },
       { jobId: OTHER_ID, status: 'ACCEPTED' },
     ]
@@ -242,6 +264,7 @@ describe('createPhaseOneClient', () => {
     await client.assets.listVersions(ID, { limit: 10 })
     await client.assets.approve(ID, { version: 2 }, { idempotencyKey: 'asset-approve' })
     await client.assets.archive(ID, { version: 2 }, { idempotencyKey: 'asset-archive' })
+    await client.assets.restore(ID, { version: 3 }, { idempotencyKey: 'asset-restore' })
     await client.assets.download(ID)
     await client.generation.generateText({
       productId: THIRD_ID,
@@ -265,9 +288,13 @@ describe('createPhaseOneClient', () => {
       [`https://api.test/api/v1/assets/${ID}/versions?limit=10`, 'GET'],
       [`https://api.test/api/v1/assets/${ID}/approve`, 'POST'],
       [`https://api.test/api/v1/assets/${ID}`, 'DELETE'],
+      [`https://api.test/api/v1/assets/${ID}/restore`, 'POST'],
       [`https://api.test/api/v1/assets/${ID}/download`, 'GET'],
       ['https://api.test/api/v1/content/generate-text', 'POST'],
     ])
+    const restoreInit = fetchImpl.mock.calls[11]?.[1]
+    expect(JSON.parse(String(restoreInit?.body))).toEqual({ version: 3 })
+    expect(new Headers(restoreInit?.headers).get('Idempotency-Key')).toBe('asset-restore')
   })
 
   it('forwards abort and timeout controls through domain methods', async () => {
@@ -302,5 +329,18 @@ describe('createPhaseOneClient', () => {
     }))
 
     await expect(client.products.get(ID)).rejects.toThrow(/response schema mismatch/)
+  })
+
+  it('marks parse-job reads as no-store so progress cannot come from an HTTP cache', async () => {
+    const job = {
+      id: THIRD_ID, type: 'product.parse.v1', productFileId: OTHER_ID, status: 'RUNNING',
+      generation: 0, attempts: 1, progress: 17, errorCode: null,
+      createdAt: NOW, updatedAt: NOW, result: null,
+    }
+    const fetchImpl = vi.fn(async () => Response.json({ items: [job], nextCursor: null }))
+    const client = createPhaseOneClient(createApiClient({ baseUrl: 'https://api.test/api/v1', fetchImpl }))
+
+    await client.products.listParseJobs(ID)
+    expect(fetchImpl.mock.calls[0]?.[1]).toMatchObject({ cache: 'no-store' })
   })
 })

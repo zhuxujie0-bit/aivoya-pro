@@ -1,15 +1,219 @@
 // Import from the product subpath (not the barrel) so the browser bundle does not
 // drag in server-only contracts modules (agent-runtime → node:crypto).
-import { createProductRequestSchema, productPageSchema, productViewSchema } from "@aivoya/contracts/products"
-import type { ProductView } from "@aivoya/contracts/products"
-import type { z } from "zod"
+import { acceptedJobSchema } from '@aivoya/contracts/assets'
+import { cursorPageSchema } from '@aivoya/contracts/cursor'
+import { uploadViewSchema } from '@aivoya/contracts/uploads'
+import {
+  createProductRequestSchema,
+  productFilePageSchema,
+  productFileViewSchema,
+  productParseJobListItemSchema,
+  productParseJobViewSchema,
+  productPageSchema,
+  productViewSchema,
+  knowledgeEntryPageSchema,
+} from "@aivoya/contracts/products"
+import type { KnowledgeEntryView, ProductFileView, ProductView } from "@aivoya/contracts/products"
+import { z } from "zod"
 
 export type ProductPage = z.output<typeof productPageSchema>
-export type { ProductView }
+export type ProductFilePage = z.output<typeof productFilePageSchema>
+export type ProductParseFailureReason =
+  | 'TIMEOUT'
+  | 'INPUT_INVALID'
+  | 'PROVIDER_UNAVAILABLE'
+  | 'OUTPUT_INVALID'
+  | 'WORKER_UNAVAILABLE'
+  | 'CANCELLED'
+  | 'UNKNOWN'
+export type ProductParseJobView = z.output<typeof productParseJobListItemSchema>
+
+export type GrowthRunAgentStatus = 'pending' | 'running' | 'done' | 'failed' | 'unavailable'
+export type GrowthRunStepStatus = 'pending' | 'running' | 'done' | 'failed'
+
+export interface GrowthRunProductInput {
+  /** canonical 产品 id。服务端把它落进运行记录，用来回答「这次跑的是哪个产品」。 */
+  readonly productId?: string
+  readonly productName: string
+  readonly confidence: number
+  readonly summary: string
+  readonly knowledge: Readonly<{
+    facts: readonly string[]
+    advantages: readonly string[]
+    benefits: readonly string[]
+    roles: readonly string[]
+    scenarios: readonly string[]
+    limits: readonly string[]
+    credibility: readonly string[]
+  }>
+}
+
+export interface GrowthRunAgentView {
+  readonly key: string
+  readonly name: string
+  readonly cnName: string
+  readonly status: GrowthRunAgentStatus
+  readonly summary?: string
+  readonly error?: string
+}
+
+export interface GrowthRunView {
+  readonly status: 'running' | 'done' | 'failed'
+  readonly startedAt?: string
+  readonly agents: readonly GrowthRunAgentView[]
+  readonly error?: { readonly message?: string }
+}
+
+export interface GrowthRunStepRecord {
+  readonly agentKey: string
+  readonly status: GrowthRunStepStatus
+  readonly summary: string | null
+  readonly startedAt: string | null
+  readonly finishedAt: string | null
+}
+
+export interface GrowthRunRecord {
+  readonly id: string
+  readonly productId: string | null
+  readonly productName: string | null
+  readonly status: 'running' | 'done' | 'failed'
+  readonly startedAt: string
+  readonly finishedAt: string | null
+  readonly steps: readonly GrowthRunStepRecord[]
+}
+
+export interface GrowthRunAgentStats {
+  readonly agentKey: string
+  readonly running: number
+  readonly succeededLast24Hours: number
+  readonly failedLast24Hours: number
+  readonly latest: {
+    readonly status: GrowthRunStepStatus
+    readonly summary: string | null
+    readonly finishedAt: string | null
+  } | null
+}
+
+export interface GrowthRunAgentStatsResponse {
+  readonly agents: readonly GrowthRunAgentStats[]
+  readonly today: {
+    readonly executionCount: number
+    readonly successRate: number | null
+    readonly averageDurationMs: number | null
+  }
+  readonly running: number
+}
+
+export interface GrowthRunHistoryOptions extends ProductsClientOptions {
+  readonly limit?: number
+}
+
+const productParseJobPageSchema = cursorPageSchema(productParseJobListItemSchema)
+// Evidence v2 侧的 job 视图（ProductDetail 轮询单个 job 时使用）。
+const productJobSchema = z.object({
+  id: z.string().uuid(),
+  type: z.string().min(1),
+  status: z.enum(['ACCEPTED', 'QUEUED', 'RUNNING', 'SUCCEEDED', 'DEAD', 'CANCELLED', 'BLOCKED']),
+  generation: z.number().int().nonnegative(),
+  attempts: z.number().int().nonnegative(),
+  progress: z.number().int().min(0).max(100),
+  result: z.unknown().nullable(),
+  errorCode: z.string().nullable(),
+  createdAt: z.string().datetime({ offset: true }),
+  updatedAt: z.string().datetime({ offset: true }),
+}).strict()
+const growthRunViewSchema = z.object({
+  ok: z.literal(true).optional(),
+  status: z.enum(['running', 'done', 'failed']),
+  startedAt: z.string().optional(),
+  agents: z.array(z.object({
+    key: z.string().min(1),
+    name: z.string().min(1),
+    cnName: z.string().min(1),
+    status: z.enum(['pending', 'running', 'done', 'failed', 'unavailable']),
+    output: z.unknown().optional(),
+    summary: z.string().optional(),
+    error: z.string().optional(),
+  }).strict()),
+  error: z.object({ message: z.string().optional() }).strict().optional(),
+}).strict()
+const growthRunHistorySchema = z.object({
+  ok: z.literal(true),
+  runs: z.array(z.object({
+    id: z.string().min(1),
+    productId: z.string().nullable(),
+    productName: z.string().nullable(),
+    status: z.enum(['running', 'done', 'failed']),
+    startedAt: z.string(),
+    finishedAt: z.string().nullable(),
+    steps: z.array(z.object({
+      agentKey: z.string().min(1),
+      status: z.enum(['pending', 'running', 'done', 'failed']),
+      summary: z.string().nullable(),
+      startedAt: z.string().nullable(),
+      finishedAt: z.string().nullable(),
+    }).strict()),
+  }).strict()),
+}).strict()
+const growthRunAgentStatsSchema = z.object({
+  ok: z.literal(true),
+  agents: z.array(z.object({
+    agentKey: z.string().min(1),
+    running: z.number().int().nonnegative(),
+    succeededLast24Hours: z.number().int().nonnegative(),
+    failedLast24Hours: z.number().int().nonnegative(),
+    latest: z.object({
+      status: z.enum(['pending', 'running', 'done', 'failed']),
+      summary: z.string().nullable(),
+      finishedAt: z.string().nullable(),
+    }).strict().nullable(),
+  }).strict()),
+  today: z.object({
+    executionCount: z.number().int().nonnegative(),
+    successRate: z.number().min(0).max(1).nullable(),
+    averageDurationMs: z.number().nonnegative().nullable(),
+  }).strict(),
+  running: z.number().int().nonnegative(),
+}).strict()
+export type ProductJob = z.output<typeof productJobSchema> & {
+  readonly productFileId?: string
+}
+export type { ProductFileView, ProductView }
 
 export interface ProductsClientOptions {
   readonly fetchImpl?: typeof fetch
+  readonly apiBaseUrl?: string
+  /** Optional browser-side upload progress callback, reported across all parts. */
+  readonly onUploadProgress?: (progress: number) => void
 }
+
+export type ProductEvidenceParseRequest = {
+  readonly supplementalProfiles?: readonly ('OCR' | 'VISION')[]
+  readonly reasonCode?: ProductEvidenceReasonCode
+}
+
+export type ProductEvidenceReasonCode =
+  | 'INITIAL_UPLOAD'
+  | 'BASELINE'
+  | 'USER_REQUESTED'
+  | 'MANUAL_RETRY'
+  | 'RETRY_AFTER_NEEDS_OCR'
+  | 'RETRY_AFTER_NEEDS_VISION'
+  | 'NEEDS_OCR'
+  | 'NEEDS_VISION'
+
+const productEvidenceParseRequestSchema = z.object({
+  supplementalProfiles: z.array(z.enum(['OCR', 'VISION'])).max(2).default([])
+    .superRefine((profiles, context) => {
+      if (new Set(profiles).size !== profiles.length) {
+        context.addIssue({ code: 'custom', message: 'supplementalProfiles must be unique' })
+      }
+    }),
+  reasonCode: z.enum([
+    'INITIAL_UPLOAD', 'BASELINE', 'USER_REQUESTED', 'MANUAL_RETRY',
+    'RETRY_AFTER_NEEDS_OCR', 'RETRY_AFTER_NEEDS_VISION', 'NEEDS_OCR', 'NEEDS_VISION',
+  ]).default('INITIAL_UPLOAD'),
+}).strict()
 
 export class ProductsApiError extends Error {
   readonly status: number
@@ -23,22 +227,249 @@ export class ProductsApiError extends Error {
   }
 }
 
+export type ProductUploadErrorCode = 'UPLOAD_STORAGE_UNREACHABLE' | 'UPLOAD_COMPLETE_FAILED'
+
+export class ProductUploadError extends Error {
+  readonly code: ProductUploadErrorCode
+
+  constructor(code: ProductUploadErrorCode, options?: ErrorOptions) {
+    super(code, options)
+    this.name = 'ProductUploadError'
+    this.code = code
+  }
+}
+
 /** List the current tenant's products (real DB data behind session/tenant guards). */
 export async function listProducts(options: ProductsClientOptions = {}): Promise<ProductPage> {
-  return request<ProductPage>("/api/v1/products", { method: "GET" }, productPageSchema.parse, options)
+  return listAllPages('/products', productPageSchema.parse, options)
+}
+
+export async function getProduct(productId: string, options: ProductsClientOptions = {}): Promise<ProductView> {
+  return request<ProductView>(
+    `/products/${encodeURIComponent(productId)}`,
+    { method: 'GET' },
+    productViewSchema.parse,
+    options,
+  )
+}
+
+/** Start the explicitly user-confirmed growth workflow for one parsed product. */
+export async function startGrowthRun(
+  product: GrowthRunProductInput,
+  options: ProductsClientOptions = {},
+  idempotencyKey: string = crypto.randomUUID(),
+): Promise<{ runId: string }> {
+  return request<{ runId: string }>(
+    '/growth-run/jobs',
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify({ product }),
+    },
+    (value) => {
+      const body = z.object({ ok: z.literal(true), runId: z.string().min(1) }).strict().parse(value)
+      return { runId: body.runId }
+    },
+    options,
+  )
+}
+
+/** Read the live status of a growth workflow without collapsing failures into an empty state. */
+export async function getGrowthRun(runId: string, options: ProductsClientOptions = {}): Promise<GrowthRunView> {
+  return request<GrowthRunView>(
+    `/growth-run/jobs/${encodeURIComponent(runId)}`,
+    { method: 'GET', cache: 'no-store' },
+    (value) => growthRunViewSchema.parse(value),
+    options,
+  )
+}
+
+/** Read tenant-scoped growth-run history; the first item is the most recent persisted run. */
+export async function listGrowthRuns(
+  options: GrowthRunHistoryOptions = {},
+): Promise<{ runs: readonly GrowthRunRecord[] }> {
+  const requestedLimit = Number.isFinite(options.limit) ? Math.trunc(options.limit as number) : 10
+  const limit = Math.min(50, Math.max(1, requestedLimit))
+  return request<{ runs: readonly GrowthRunRecord[] }>(
+    `/growth-run/runs?limit=${limit}`,
+    { method: 'GET', cache: 'no-store' },
+    (value) => {
+      const body = growthRunHistorySchema.parse(value)
+      return { runs: body.runs }
+    },
+    options,
+  )
+}
+
+/** Read tenant-scoped growth-run step statistics for the Agent center. */
+export async function getGrowthRunAgentStats(
+  options: ProductsClientOptions = {},
+): Promise<GrowthRunAgentStatsResponse> {
+  return request<GrowthRunAgentStatsResponse>(
+    '/growth-run/agent-stats',
+    { method: 'GET', cache: 'no-store' },
+    (value) => {
+      const body = growthRunAgentStatsSchema.parse(value)
+      return {
+        agents: body.agents,
+        today: body.today,
+        running: body.running,
+      }
+    },
+    options,
+  )
+}
+
+export async function updateProductName(
+  productId: string,
+  name: string,
+  options: ProductsClientOptions = {},
+): Promise<ProductView> {
+  return request<ProductView>(
+    `/products/${encodeURIComponent(productId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': crypto.randomUUID(),
+      },
+      body: JSON.stringify({ name }),
+    },
+    productViewSchema.parse,
+    options,
+  )
+}
+
+export async function archiveProduct(
+  productId: string,
+  options: ProductsClientOptions = {},
+): Promise<ProductView> {
+  return request<ProductView>(
+    `/products/${encodeURIComponent(productId)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': crypto.randomUUID(),
+      },
+    },
+    productViewSchema.parse,
+    options,
+  )
+}
+
+/** List one product's files (the content-asset generation request wants PARSED ones). */
+export async function listProductFiles(
+  productId: string,
+  options: ProductsClientOptions = {},
+): Promise<ProductFilePage> {
+  return listAllPages(`/products/${encodeURIComponent(productId)}/files`, productFilePageSchema.parse, options)
+}
+
+/** List the persisted, evidence-backed Knowledge entries for one canonical product. */
+export async function listProductKnowledge(
+  productId: string,
+  options: ProductsClientOptions = {},
+): Promise<{ items: KnowledgeEntryView[]; nextCursor: null }> {
+  return listAllPages(`/products/${encodeURIComponent(productId)}/knowledge`, knowledgeEntryPageSchema.parse, options, { cache: 'no-store' })
+}
+
+/** List this product's parse jobs with their source file relation for reload-safe progress. */
+export async function listProductParseJobs(
+  productId: string,
+  options: ProductsClientOptions = {},
+): Promise<{ items: ProductParseJobView[]; nextCursor: null }> {
+  return listAllPages(`/products/${encodeURIComponent(productId)}/parse-jobs`, productParseJobPageSchema.parse, options, { cache: 'no-store' })
+}
+
+export async function startProductFileParse(
+  productId: string,
+  fileId: string,
+  options: ProductsClientOptions = {},
+  idempotencyKey = crypto.randomUUID(),
+) {
+  return request(`/products/${encodeURIComponent(productId)}/files/${encodeURIComponent(fileId)}/parse`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+  }, acceptedJobSchema.parse, options)
+}
+
+/** Remove only this product's association; the original upload bytes remain intact. */
+export async function removeProductFile(
+  productId: string,
+  fileId: string,
+  options: ProductsClientOptions = {},
+): Promise<ProductFileView> {
+  return request(`/products/${encodeURIComponent(productId)}/files/${encodeURIComponent(fileId)}`, {
+    method: 'DELETE', headers: { 'Idempotency-Key': crypto.randomUUID() },
+  }, productFileViewSchema.parse, options)
+}
+
+export async function getJob(jobId: string, options: ProductsClientOptions = {}) {
+  return request(`/jobs/${encodeURIComponent(jobId)}`, { method: 'GET', cache: 'no-store' }, productParseJobViewSchema.parse, options)
+}
+
+/** Read one canonical background job, including the V2 immutable evidence snapshot on completion. */
+export async function getProductJob(
+  jobId: string,
+  options: ProductsClientOptions = {},
+  productId?: string,
+): Promise<ProductJob> {
+  if (productId) {
+    const page = await listProductParseJobs(productId, options)
+    const job = page.items.find((item) => item.id === jobId)
+    if (!job) throw new ProductsApiError(404, { code: 'PRODUCT_PARSE_JOB_NOT_FOUND' })
+    return job
+  }
+  return request<ProductJob>(
+    `/jobs/${encodeURIComponent(jobId)}`,
+    { method: "GET", cache: 'no-store' },
+    productJobSchema.parse,
+    options,
+  )
+}
+
+/** Submit the canonical product-file parse request. The server adds the TEXT/TABLE/METADATA baseline. */
+export async function parseProductFile(
+  productId: string,
+  productFileId: string,
+  input: ProductEvidenceParseRequest = {},
+  options: ProductsApiCommandOptions = {},
+): Promise<{ jobId: string; status: 'ACCEPTED' }> {
+  const body = productEvidenceParseRequestSchema.parse(input)
+  return request<{ jobId: string; status: 'ACCEPTED' }>(
+    `/products/${encodeURIComponent(productId)}/files/${encodeURIComponent(productFileId)}/parse`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Idempotency-Key": options.idempotencyKey ?? crypto.randomUUID(),
+      },
+      body: JSON.stringify(body),
+    },
+    acceptedJobSchema.parse,
+    options,
+  )
+}
+
+export interface ProductsApiCommandOptions extends ProductsClientOptions {
+  readonly idempotencyKey?: string
 }
 
 /** Create a real product record. Requires the `product.manage` permission. */
 export async function createProduct(
   input: { name: string; description?: string },
   options: ProductsClientOptions = {},
+  idempotencyKey = crypto.randomUUID(),
 ): Promise<ProductView> {
   const body = createProductRequestSchema.parse(input)
-  return request<ProductView>("/api/v1/products", {
+  return request<ProductView>("/products", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "Idempotency-Key": crypto.randomUUID(),
+      "Idempotency-Key": idempotencyKey,
     },
     body: JSON.stringify(body),
   }, productViewSchema.parse, options)
@@ -47,51 +478,161 @@ export async function createProduct(
 export async function createProductWithFile(
   input: { name: string; description?: string; file: File },
   options: ProductsClientOptions = {},
-): Promise<ProductView> {
-  const product = await createProduct({ name: input.name, description: input.description }, options)
+): Promise<{ product: ProductView; file: ProductFileView }> {
   const fetchImpl = options.fetchImpl ?? fetch
-  const uploadId = await uploadGenericFile(input.file, fetchImpl)
-  const response = await fetchImpl(`/api/v1/products/${encodeURIComponent(product.id)}/files`, {
+  const baseUrl = apiBaseUrl(options)
+  const uploadId = await uploadGenericFile(input.file, fetchImpl, baseUrl)
+  const product = await createProduct({ name: input.name, description: input.description }, options)
+  const file = await request<ProductFileView>(`/products/${encodeURIComponent(product.id)}/files`, {
     method: 'POST', credentials: 'include',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
     body: JSON.stringify({ uploadId }),
-  })
-  if (!response.ok) throw new ProductsApiError(response.status, await response.json().catch(() => undefined))
-  return product
+  }, productFileViewSchema.parse, options)
+  return { product, file }
 }
 
-async function uploadGenericFile(file: File, fetchImpl: typeof fetch): Promise<string> {
+export async function createProductWithFileAndParse(
+  input: { name: string; description?: string; file: File },
+  options: ProductsClientOptions = {},
+) {
+  const operationKey = crypto.randomUUID()
+  const uploadId = await uploadProductMaterial(input.file, options, `${operationKey}:upload`)
+  const product = await createProduct({ name: input.name, description: input.description }, options, `${operationKey}:product`)
+  const file = await attachProductFile(product.id, uploadId, options, `${operationKey}:attach`)
+  const parseJob = await startProductFileParse(product.id, file.id, options, `${operationKey}:parse`)
+  return { product, file, parseJob }
+}
+
+export async function uploadProductMaterial(
+  file: File,
+  options: ProductsClientOptions = {},
+  idempotencyKey = crypto.randomUUID(),
+): Promise<string> {
+  return uploadGenericFile(file, options.fetchImpl ?? fetch, apiBaseUrl(options), idempotencyKey, options.onUploadProgress)
+}
+
+export async function attachProductFile(
+  productId: string,
+  uploadId: string,
+  options: ProductsClientOptions = {},
+  idempotencyKey = crypto.randomUUID(),
+): Promise<ProductFileView> {
+  return request(`/products/${encodeURIComponent(productId)}/files`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify({ uploadId }),
+  }, productFileViewSchema.parse, options)
+}
+
+async function uploadGenericFile(
+  file: File,
+  fetchImpl: typeof fetch,
+  baseUrl: string,
+  idempotencyKey = crypto.randomUUID(),
+  onProgress?: (progress: number) => void,
+): Promise<string> {
+  const mimeType = declaredMimeType(file)
   const json = async (url: string, init: RequestInit) => {
     const response = await fetchImpl(url, { ...init, credentials: 'include' })
     if (!response.ok) throw new ProductsApiError(response.status, await response.json().catch(() => undefined))
     return response.json() as Promise<Record<string, unknown>>
   }
-  const created = await json('/api/v1/uploads', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
-    body: JSON.stringify({ originalName: file.name, declaredMimeType: file.type || 'application/octet-stream', size: String(file.size) }),
+  const created = await json(`${baseUrl}/uploads`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+    body: JSON.stringify({ originalName: file.name, declaredMimeType: mimeType, size: String(file.size) }),
   })
   const id = String(created.id ?? created.uploadId ?? '')
   const partSize = Number(created.partSize)
   const partCount = Number(created.partCount)
   if (!id || !Number.isSafeInteger(partSize) || !Number.isSafeInteger(partCount)) throw new Error('上传初始化响应无效')
   const partNumbers = Array.from({ length: partCount }, (_, index) => index + 1)
-  const signed = await json(`/api/v1/uploads/${encodeURIComponent(id)}/parts`, {
+  const signed = await json(`${baseUrl}/uploads/${encodeURIComponent(id)}/parts`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ partNumbers }),
   })
   const rawParts = Array.isArray(signed.parts) ? signed.parts as Array<Record<string, unknown>> : []
   const parts: Array<{ partNumber: number; etag: string }> = []
   for (const part of rawParts) {
     const number = Number(part.partNumber); const url = String(part.url ?? '')
-    const response = await fetchImpl(url, { method: 'PUT', credentials: 'omit', headers: { 'Content-Type': file.type || 'application/octet-stream' }, body: file.slice((number - 1) * partSize, Math.min(number * partSize, file.size)) })
+    let response: Response
+      try {
+      const body = file.slice((number - 1) * partSize, Math.min(number * partSize, file.size))
+      response = onProgress
+        ? await putUploadPartWithProgress(url, mimeType, body, number - 1, partCount, onProgress)
+        : await fetchImpl(url, { method: 'PUT', credentials: 'omit', headers: { 'Content-Type': mimeType }, body })
+    } catch (error) {
+      throw new ProductUploadError('UPLOAD_STORAGE_UNREACHABLE', { cause: error })
+    }
     const etag = response.headers.get('etag')
-    if (!response.ok || !etag) throw new Error('文件分片上传失败')
+    if (!response.ok) throw new ProductUploadError('UPLOAD_STORAGE_UNREACHABLE')
+    if (!etag) throw new ProductUploadError('UPLOAD_COMPLETE_FAILED')
     parts.push({ partNumber: number, etag })
   }
-  await json(`/api/v1/uploads/${encodeURIComponent(id)}/complete`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+  const completeUrl = `${baseUrl}/uploads/${encodeURIComponent(id)}/complete`
+  const completeRequest: RequestInit = {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `${idempotencyKey}:complete` },
     body: JSON.stringify({ parts: parts.sort((a, b) => a.partNumber - b.partNumber) }),
-  })
+  }
+  try {
+    await json(completeUrl, completeRequest)
+  } catch {
+    try {
+      await json(completeUrl, completeRequest)
+    } catch (replayError) {
+      let state: z.output<typeof uploadViewSchema>
+      try {
+        state = uploadViewSchema.parse(await json(`${baseUrl}/uploads/${encodeURIComponent(id)}`, { method: 'GET' }))
+      } catch (stateError) {
+        throw new ProductUploadError('UPLOAD_COMPLETE_FAILED', { cause: stateError })
+      }
+      if (state.status !== 'COMPLETED') {
+        throw new ProductUploadError('UPLOAD_COMPLETE_FAILED', { cause: replayError })
+      }
+    }
+  }
   return id
+}
+
+function putUploadPartWithProgress(
+  url: string,
+  mimeType: string,
+  body: Blob,
+  completedParts: number,
+  partCount: number,
+  onProgress: (progress: number) => void,
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest()
+    request.open('PUT', url)
+    request.withCredentials = false
+    request.setRequestHeader('Content-Type', mimeType)
+    request.upload.onprogress = (event) => {
+      const partProgress = event.lengthComputable && event.total > 0 ? event.loaded / event.total : 0
+      onProgress(Math.min(1, (completedParts + partProgress) / Math.max(partCount, 1)))
+    }
+    request.onerror = () => reject(new TypeError('文件上传请求失败'))
+    request.onabort = () => reject(new TypeError('文件上传请求已中断'))
+    request.onload = () => {
+      onProgress(Math.min(1, (completedParts + 1) / Math.max(partCount, 1)))
+      resolve(new Response(null, {
+        status: request.status,
+        headers: request.getResponseHeader('etag') ? { etag: request.getResponseHeader('etag')! } : undefined,
+      }))
+    }
+    request.send(body)
+  })
+}
+
+function declaredMimeType(file: File): string {
+  const extension = file.name.split('.').pop()?.toLowerCase()
+  const canonical = ({
+    doc: 'application/msword',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xls: 'application/vnd.ms-excel',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
+  } as Record<string, string>)[extension ?? '']
+  if (canonical) return canonical
+  return file.type.trim().toLowerCase() || 'application/octet-stream'
 }
 
 async function request<T>(
@@ -100,7 +641,7 @@ async function request<T>(
   parse: (value: unknown) => T,
   options: ProductsClientOptions,
 ): Promise<T> {
-  const response = await (options.fetchImpl ?? fetch)(`${apiBaseUrl()}${path}`, {
+  const response = await (options.fetchImpl ?? fetch)(`${apiBaseUrl(options)}${path}`, {
     ...init,
     credentials: "include",
   })
@@ -109,6 +650,26 @@ async function request<T>(
   return parse(body)
 }
 
-function apiBaseUrl(): string {
-  return (import.meta.env.VITE_API_BASE_URL ?? "").trim().replace(/\/+$/, "")
+async function listAllPages<T>(
+  path: string,
+  parse: (value: unknown) => { items: T[]; nextCursor: string | null },
+  options: ProductsClientOptions,
+  requestInit: RequestInit = {},
+): Promise<{ items: T[]; nextCursor: null }> {
+  const items: T[] = []
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  while (true) {
+    const query = new URLSearchParams({ limit: '100', ...(cursor ? { cursor } : {}) })
+    const page = await request(`${path}?${query}`, { method: 'GET', ...requestInit }, parse, options)
+    items.push(...page.items)
+    if (!page.nextCursor) return { items, nextCursor: null }
+    if (seen.has(page.nextCursor)) throw new ProductsApiError(502, { code: 'REPEATED_CURSOR' })
+    seen.add(page.nextCursor)
+    cursor = page.nextCursor
+  }
+}
+
+function apiBaseUrl(options: ProductsClientOptions): string {
+  return (options.apiBaseUrl ?? import.meta.env.VITE_API_BASE_URL ?? '').trim().replace(/\/+$/, '') || '/api/v1'
 }

@@ -5,11 +5,10 @@ import { Button } from '@/components/ui/button'
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog'
-import { fmtNum } from '@/data/mock'
-import type { Lead } from './leads-data'
+import { importTask3LeadsCsv, normalizeTask3ApiBaseUrl, type LeadImportSummaryDto } from '@/lib/search-leads/client'
 
-const TEMPLATE_HEADER = '公司,国家,国家ISO,角色,联系人,职位,来源'
-const TEMPLATE_EXAMPLE = 'Nordwind Automotive GmbH,德国,DE,座椅系统制造商,Jan Becker,采购经理,导入'
+const TEMPLATE_HEADER = '公司,官网,国家,国家ISO,角色,联系人,职位,邮箱,来源'
+const TEMPLATE_EXAMPLE = 'Nordwind Automotive GmbH,nordwind.example,德国,DE,座椅系统制造商,Jan Becker,采购经理,jan@nordwind.example,导入'
 
 function downloadTemplate() {
   const csv = `\uFEFF${TEMPLATE_HEADER}\n${TEMPLATE_EXAMPLE}\n`
@@ -22,58 +21,39 @@ function downloadTemplate() {
   URL.revokeObjectURL(url)
 }
 
-/** 解析模板格式 CSV → Lead[]（新发现 / 三级待验证） */
-function parseLeadsCsv(text: string): Lead[] {
-  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
-  if (lines.length <= 1) return []
-  return lines.slice(1).map((line, i) => {
-    const [company = '', country = '', iso = '', role = '', contact = '', title = '', source = '导入'] = line.split(',').map((s) => s.trim())
-    return {
-      id: `csv-${Date.now()}-${i}`,
-      company: company || `未命名公司 ${i + 1}`,
-      country: country || '—',
-      countryIso: iso || '—',
-      role: role || '未知',
-      contact: { name: contact || '—', title: title || '—' },
-      verification: ['pending', 'pending', 'pending'],
-      scores: { credibility: 55, maturity: 50, priority: 52 },
-      stage: '新发现',
-      source: (['搜索', '导入', '转介绍'].includes(source) ? source : '导入') as Lead['source'],
-      lastActivity: 'CSV 导入，待验证 · 刚刚',
-      phone: null,
-      email: null,
-      customs: null,
-      nextReview: '2025-02-15',
-      intentProducts: ['座椅调角器齿板'],
-      timeline: [{ date: '今天', text: 'CSV 批量导入，进入待验证队列', current: true }],
-      aiInsight: '新导入线索，建议先运行三级验证再进入触达序列。',
-      dealProbability: 5,
-    }
-  })
-}
-
 interface ImportCsvDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onImport: (leads: Lead[]) => void
+  onImported: (result: LeadImportSummaryDto) => void
 }
 
 /** 导入 CSV（leads.md §0：outline「导入 CSV」） */
-export function ImportCsvDialog({ open, onOpenChange, onImport }: ImportCsvDialogProps) {
+export function ImportCsvDialog({ open, onOpenChange, onImported }: ImportCsvDialogProps) {
   const fileRef = useRef<HTMLInputElement>(null)
   const [dragOver, setDragOver] = useState(false)
+  const [importing, setImporting] = useState(false)
 
   const handleFile = (file: File) => {
     const reader = new FileReader()
-    reader.onload = () => {
-      const leads = parseLeadsCsv(String(reader.result ?? ''))
-      if (leads.length === 0) {
-        toast.error('未解析到有效数据行', { description: '请使用模板格式：公司,国家,国家ISO,角色,联系人,职位,来源' })
-        return
+    reader.onload = async () => {
+      setImporting(true)
+      try {
+        const result = await importTask3LeadsCsv(String(reader.result ?? ''), {
+          apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
+        })
+        if (!result.ok) {
+          toast.error('导入失败', { description: result.error?.message || '请检查 CSV 格式后重试' })
+          return
+        }
+        const summary = { imported: result.imported, skipped: result.skipped, errors: result.errors }
+        onImported(summary)
+        onOpenChange(false)
+        toast.success(`导入 ${summary.imported} 条，跳过 ${summary.skipped} 条`)
+      } catch (error) {
+        toast.error('导入失败', { description: error instanceof Error ? error.message : '请检查后端连接' })
+      } finally {
+        setImporting(false)
       }
-      onImport(leads)
-      onOpenChange(false)
-      toast.success(`成功导入 ${fmtNum(leads.length)} 条线索`, { description: '已进入待验证队列，可勾选后运行三级验证' })
     }
     reader.onerror = () => toast.error('文件读取失败')
     reader.readAsText(file)
@@ -104,7 +84,7 @@ export function ImportCsvDialog({ open, onOpenChange, onImport }: ImportCsvDialo
         >
           <FileUp size={32} strokeWidth={1.5} className="text-sand-400" />
           <p className="mt-3 text-body-sm text-sand-700">拖拽 CSV 文件到此处，或</p>
-          <Button variant="outline" size="sm" className="mt-3" onClick={() => fileRef.current?.click()}>
+          <Button variant="outline" size="sm" className="mt-3" disabled={importing} onClick={() => fileRef.current?.click()}>
             <Upload size={14} />
             选择文件
           </Button>
@@ -112,6 +92,7 @@ export function ImportCsvDialog({ open, onOpenChange, onImport }: ImportCsvDialo
             ref={fileRef}
             type="file"
             accept=".csv,text/csv"
+            aria-label="选择 CSV 文件"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0]

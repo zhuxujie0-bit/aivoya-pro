@@ -196,6 +196,64 @@ describe('KnowledgeStore', () => {
       .rejects.toThrow('knowledge_versions is append-only')
   })
 
+  it('preserves archive member provenance through revision and rollback copies', async () => {
+    const source = await seedSource()
+    const committed = await commitExtraction({
+      parseJobId: source.parseJobId,
+      productId: source.productId,
+      productFileId: source.productFileId,
+      entries: [{
+        dimension: 'FACTS', title: 'Archived source', body: 'Original body', confidence: 92,
+        evidence: [{
+          locator: {
+            type: 'ARCHIVE_ENTRY',
+            path: 'technical/specs.xlsx',
+            locator: { type: 'SHEET_CELL', sheetName: 'Specs', cellRange: 'C7' },
+          },
+          excerpt: 'Archived cell evidence',
+          confidence: 93,
+        }],
+      }],
+    })
+    const originalVersion = await admin.knowledgeVersion.findUniqueOrThrow({
+      where: { id: committed.versionIds[0]! }, include: { evidence: true },
+    })
+    const original = await withTenantTransaction(context(), (tx) => store.get(tx, originalVersion.entryId))
+    expect(original?.currentVersion.evidence[0]?.locator).toEqual({
+      type: 'ARCHIVE_ENTRY',
+      path: 'technical/specs.xlsx',
+      locator: { type: 'SHEET_CELL', sheetName: 'Specs', cellRange: 'C7' },
+    })
+
+    const revised = await withTenantTransaction(context(), (tx) => store.revise(tx, context(), {
+      id: originalVersion.entryId,
+      version: original!.version,
+      title: 'Reviewed archive source',
+      body: 'Reviewed body',
+      evidenceIds: [originalVersion.evidence[0]!.id],
+    }))
+    expect(revised.currentVersion.evidence[0]?.locator).toEqual(original?.currentVersion.evidence[0]?.locator)
+
+    const withoutEvidence = await withTenantTransaction(context(), (tx) => store.revise(tx, context(), {
+      id: originalVersion.entryId,
+      version: revised.version,
+      title: 'No retained citation',
+      body: 'Intervening body',
+      evidenceIds: [],
+    }))
+    const rolledBack = await withTenantTransaction(context(), (tx) => store.rollback(tx, context(), {
+      id: originalVersion.entryId,
+      version: withoutEvidence.version,
+      targetVersionId: revised.currentVersion.id,
+    }))
+    expect(rolledBack.currentVersion.evidence[0]?.locator).toEqual(original?.currentVersion.evidence[0]?.locator)
+    expect(new Set([
+      originalVersion.evidence[0]!.id,
+      revised.currentVersion.evidence[0]!.id,
+      rolledBack.currentVersion.evidence[0]!.id,
+    ]).size).toBe(3)
+  })
+
   it('atomically persists a human-correction signal even before the source Run closes asynchronously', async () => {
     const source = await seedSource()
     const job = await admin.parseJob.findUniqueOrThrow({ where: { id: source.parseJobId } })

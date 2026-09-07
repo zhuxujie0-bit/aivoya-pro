@@ -65,7 +65,24 @@ const repositoryFactory = createPrismaSearchLeadsRepositoryFactory(webPrisma)
 const watermarks = new Map<string, Date>()
 const watermarkKey = (canonicalTenantId: string, webTenantId: string) => `${canonicalTenantId}→${webTenantId}`
 
-type CanonicalLead = Awaited<ReturnType<typeof readDesktopLeads>>[number]
+type CanonicalLead = Awaited<ReturnType<typeof readDesktopLeads>>["leads"][number]
+
+/**
+ * Pick each committed lead's importer, earliest batch first: a desktop lead can appear in several
+ * import batches (retry, dedup-merge) and "whoever imported it first owns it". Items without a
+ * committedLeadId (previewed but never committed, or failed commits) carry no ownership.
+ */
+export function pickEarliestImporters(
+  items: ReadonlyArray<{ committedLeadId: string | null; batch: { createdById: string; createdAt: Date } }>,
+): Map<string, string> {
+  const importerByLeadId = new Map<string, string>()
+  for (const item of [...items].sort((a, b) => a.batch.createdAt.getTime() - b.batch.createdAt.getTime())) {
+    if (item.committedLeadId && !importerByLeadId.has(item.committedLeadId)) {
+      importerByLeadId.set(item.committedLeadId, item.batch.createdById)
+    }
+  }
+  return importerByLeadId
+}
 
 async function readDesktopLeads(canonical: DatabaseClient, canonicalTenantId: string, since: Date | undefined) {
   return canonical.$transaction(async (tx) => {
@@ -73,12 +90,21 @@ async function readDesktopLeads(canonical: DatabaseClient, canonicalTenantId: st
     await tx.$queryRaw`SELECT set_config('app.tenant_id', ${canonicalTenantId}, true)`
     await tx.$queryRaw`SELECT set_config('app.actor_id', ${SYNC_ACTOR_ID}, true)`
     await tx.$queryRaw`SELECT set_config('app.request_id', ${SYNC_ACTOR_ID}, true)`
-    return tx.lead.findMany({
+    const leads = await tx.lead.findMany({
       where: { tenantId: canonicalTenantId, ...(since ? { updatedAt: { gt: since } } : {}) },
       include: { contacts: true, sources: true, evidence: true },
       orderBy: { updatedAt: "asc" },
       take: READ_BATCH,
     })
+    // Importer lookup MUST stay inside this transaction: lead_import_items/batches are FORCE RLS
+    // like desktop_leads — outside the set_config'd transaction they silently read as empty.
+    const items = leads.length
+      ? await tx.leadImportItem.findMany({
+          where: { tenantId: canonicalTenantId, committedLeadId: { in: leads.map((l) => l.id) } },
+          select: { committedLeadId: true, batch: { select: { createdById: true, createdAt: true } } },
+        })
+      : []
+    return { leads, importerByLeadId: pickEarliestImporters(items) }
   })
 }
 
@@ -134,10 +160,26 @@ export async function syncDesktopLeadsForTenant(
   const since = opts.full ? undefined : watermarks.get(key)
 
   let leads: CanonicalLead[]
+  let importerByLeadId: Map<string, string>
   try {
-    leads = await readDesktopLeads(canonical, canonicalTenantId, since)
+    ;({ leads, importerByLeadId } = await readDesktopLeads(canonical, canonicalTenantId, since))
   } catch (error) {
     return { ok: false, error: `canonical read failed: ${(error as Error).message}`, canonicalTenantId, webTenantId }
+  }
+
+  // Importer canonical user id → web WorkspaceMember id, loaded once per round. WorkspaceMember is a
+  // WEB-side table (separate DB in dev), so this lookup must NOT be joined into the canonical
+  // transaction above. Importers without a member record (e.g. admin) resolve to undefined: the lead
+  // syncs unowned, never errors — admins see everything anyway.
+  let memberIdByUserId = new Map<string, string>()
+  if (importerByLeadId.size > 0) {
+    const members = await webPrisma.workspaceMember.findMany({
+      where: { tenantId: webTenantId, userId: { not: null } },
+      select: { id: true, userId: true },
+    })
+    memberIdByUserId = new Map(
+      members.flatMap((m) => (m.userId ? [[m.userId, m.id] as const] : [])),
+    )
   }
 
   const repository = repositoryFactory.forTenant(webTenantId)
@@ -201,6 +243,7 @@ export async function syncDesktopLeadsForTenant(
     }
     await repository.appendEvidence(evidence)
 
+    const importerUserId = importerByLeadId.get(lead.id)
     await repository.upsertLead({
       companyId: company.id,
       contactId,
@@ -209,6 +252,9 @@ export async function syncDesktopLeadsForTenant(
       evidenceIds: [evidenceId],
       scores: { credibility: Math.round(confidence * 100), maturity: 0, priority: 0, reasons: ["桌面采集"] },
       verificationStatus: "unknown",
+      // 导入者的 WorkspaceMember；查不到（无 member 记录 / 未经导入批次）时为 undefined —— 照常同步、
+      // 不写归属。upsertLead 只在既有归属为空时才补写，30 秒轮询的重同步不会覆盖手动改派。
+      ownerMemberId: importerUserId ? memberIdByUserId.get(importerUserId) : undefined,
     })
 
     if (duplicate) merged += 1

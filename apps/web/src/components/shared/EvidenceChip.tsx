@@ -23,25 +23,6 @@ const TYPE_ICONS: Record<NonNullable<EvidenceItem['type']>, LucideIcon> = {
   record: Database,
 }
 
-/** 默认证据链（取自 design.md §10 来源文件，页面可按 AI 输出内容传入自定义 items） */
-export const DEFAULT_EVIDENCE: readonly EvidenceItem[] = [
-  {
-    file: '《精冲工艺产品手册.pdf》', type: 'pdf', locator: 'P.12',
-    summary: '精冲齿板采用 DC04 钢，齿形精度 IT7 级，冲裁断面光洁度 Ra0.8μm，适配座椅调角器核心工况。',
-    confidence: 96, time: '2025-01-14 09:32',
-  },
-  {
-    file: '《IATF16949 证书扫描件.pdf》', type: 'pdf',
-    summary: 'IATF16949 质量管理体系认证，覆盖精密冲压件与精冲模具的设计、制造全流程。',
-    confidence: 94, time: '2025-01-14 09:32',
-  },
-  {
-    file: '海关出口记录 2023-2024', type: 'record',
-    summary: '2023-2024 年对德国出口精冲件 48 批次，平均交付周期 21 天，零批次质量索赔。',
-    confidence: 91, time: '2025-01-14 09:33',
-  },
-] as const
-
 interface EvidenceChipProps {
   /** 证据条数（默认取 items.length） */
   count?: number
@@ -53,7 +34,7 @@ interface EvidenceChipProps {
  * 证据溯源链（design.md §7.4）：AI 生成内容旁的 chip，点击弹 Popover 纵向链条。
  * 全站凡 AI 输出（价值主张、邮件正文、匹配理由、回复建议）必须带此组件。
  */
-export function EvidenceChip({ count, items = DEFAULT_EVIDENCE, className }: EvidenceChipProps) {
+export function EvidenceChip({ count, items = [], className }: EvidenceChipProps) {
   const n = count ?? items.length
   return (
     <Popover>
@@ -75,6 +56,9 @@ export function EvidenceChip({ count, items = DEFAULT_EVIDENCE, className }: Evi
           <p className="text-caption text-sand-500">AI 生成 · 可溯源 · 共 {n} 条来源</p>
         </div>
         <div data-lenis-prevent className="max-h-[320px] overflow-y-auto px-4 py-3">
+          {items.length === 0 && (
+            <p className="py-3 text-center text-caption text-sand-500">证据数量已返回，详情尚未接入。</p>
+          )}
           {items.slice(0, n).map((item, i) => {
             const Icon = TYPE_ICONS[item.type ?? 'pdf']
             return (

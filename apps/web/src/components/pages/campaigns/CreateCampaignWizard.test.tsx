@@ -21,8 +21,16 @@ vi.mock('sonner', () => ({
   Toaster: () => null,
 }))
 
-// jsdom in this repo has no window.localStorage; the analyzed-products store reads it.
-vi.mock('@/lib/products/useAnalyzedProducts', () => ({ useAnalyzedProducts: () => [] }))
+vi.mock('@/lib/products/client', () => ({
+  listProducts: vi.fn(async () => ({
+    items: [{
+      id: '11111111-1111-4111-8111-111111111111', name: '库中产品', description: '', status: 'ACTIVE',
+      knowledgePointCount: 1, sourceFileCount: 1, version: 1,
+      createdAt: '2026-09-01T00:00:00.000Z', updatedAt: '2026-09-01T00:00:00.000Z',
+    }],
+    nextCursor: null,
+  })),
+}))
 
 const poolLeads = [
   {

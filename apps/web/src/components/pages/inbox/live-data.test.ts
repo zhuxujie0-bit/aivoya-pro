@@ -8,19 +8,31 @@ describe("live Unibox data adapter", () => {
     const conversation = mapLiveConversation(dto())
 
     expect(conversation).toMatchObject({
-      customerId: "conversation-1",
+      conversationId: "conversation-1",
+      leadId: "lead-1",
       channel: "email",
       intent: "要资料",
       unread: 1,
+      starred: true,
+      read: false,
+      archived: false,
       language: "English",
       subject: "Catalog request",
       customerHandle: "postmaster@szyqai.com",
+      displayName: "Postmaster",
+      companyName: "SZYQAI",
       customer: {
         company: "SZYQAI",
         contact: { name: "Postmaster", title: "Administrator" },
       },
       messages: [
-        { id: "incoming-1", from: "customer", original: "Please send the catalog." },
+        {
+          id: "incoming-1",
+          from: "customer",
+          original: "Please send the catalog.",
+          translated: "请发送产品目录。",
+          translatedLanguage: "zh-CN",
+        },
         {
           id: "outgoing-1",
           from: "me",
@@ -38,11 +50,11 @@ describe("live Unibox data adapter", () => {
     })
   })
 
-  it("creates neutral customer details for an unknown sender", () => {
+  it("uses the company fallback when the contact name is missing", () => {
     const conversation = mapLiveConversation(dto({
       customer: undefined,
       customerCompany: "",
-      customerName: "",
+      customerName: null,
       credibilityScore: null,
       maturityScore: null,
       priorityScore: null,
@@ -51,11 +63,32 @@ describe("live Unibox data adapter", () => {
     expect(conversation.customer).toMatchObject({
       company: "szyqai.com",
       country: "未知",
-      contact: { name: "postmaster@szyqai.com", title: "邮箱联系人" },
+      contact: { name: "未识别联系人 · szyqai.com", title: "邮箱联系人" },
       scores: { credibility: null, maturity: null, priority: null },
     })
+    expect(conversation.displayName).toBe("未识别联系人 · szyqai.com")
     expect(conversation.dealProbability).toBeNull()
   })
+
+  it.each([null, "", "   ", "待补全联系人"])(
+    "treats the contact sentinel %j as missing without discarding the company",
+    (customerName) => {
+      const conversation = mapLiveConversation(dto({
+        customer: undefined,
+        customerName,
+        customerCompany: "Buyer Manufacturing",
+      }))
+
+      expect(conversation).toMatchObject({
+        displayName: "未识别联系人 · Buyer Manufacturing",
+        companyName: "Buyer Manufacturing",
+        customer: {
+          company: "Buyer Manufacturing",
+          contact: { name: "未识别联系人 · Buyer Manufacturing" },
+        },
+      })
+    },
+  )
 
   it("maps only persisted lead scores and calibrated conversion probability", () => {
     const conversation = mapLiveConversation(dto({
@@ -120,7 +153,7 @@ describe("live Unibox data adapter", () => {
     }))
 
     expect(conversation.customer).toMatchObject({
-      company: "Sender Display",
+      company: "szyqai.com",
       country: "未知",
       contact: { name: "Sender Display", title: "邮箱联系人" },
       scores: { credibility: null, maturity: null, priority: null },
@@ -154,6 +187,9 @@ function dto(overrides: Partial<LiveConversationDto> = {}): LiveConversationDto 
     language: "English",
     preview: "Please send the catalog.",
     unread: 1,
+    starred: true,
+    read: false,
+    archived: false,
     aiNote: "Catalog requested.",
     confidence: 0.9,
     salesCategory: "qualified_prospect",
@@ -171,7 +207,16 @@ function dto(overrides: Partial<LiveConversationDto> = {}): LiveConversationDto 
       evidence: [{ claim: "A catalog exists.", confidence: 0.9, providerId: "knowledge-base" }],
     },
     messages: [
-      { id: "incoming-1", direction: "incoming", text: "Please send the catalog.", createdAt: "2026-07-29T08:00:00.000Z", attachments: [] },
+      {
+        id: "incoming-1",
+        direction: "incoming",
+        text: "Please send the catalog.",
+        translatedText: "请发送产品目录。",
+        translatedLanguage: "zh-CN",
+        translatedAt: "2026-09-03T09:00:00.000Z",
+        createdAt: "2026-07-29T08:00:00.000Z",
+        attachments: [],
+      },
       {
         id: "outgoing-1",
         direction: "outgoing",

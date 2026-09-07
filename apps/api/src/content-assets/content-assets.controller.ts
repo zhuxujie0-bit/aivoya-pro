@@ -13,8 +13,9 @@ import {
   Res,
   UseGuards,
 } from '@nestjs/common'
-import { contentAssetWorkflowRequestSchema } from '@aivoya/contracts'
+import { contentAssetGenerationRequestSchema } from '@aivoya/contracts'
 import type { Request, Response } from 'express'
+import { pipeline } from 'node:stream/promises'
 
 import type { AuthContext } from '../auth/auth-context.js'
 import { AuthenticatedRequestContextGuard } from '../auth/authenticated-request-context.guard.js'
@@ -32,15 +33,15 @@ type AuthenticatedRequest = Request & { auth: AuthContext; requestId: string }
 export class ContentAssetsController {
   constructor(@Inject(ContentAssetsService) private readonly service: ContentAssetsService) {}
 
-  @Post('jobs')
+  @Post('generations')
   @HttpCode(202)
-  async createJob(
+  async createGeneration(
     @Req() request: AuthenticatedRequest,
     @Res({ passthrough: true }) response: Response,
     @Headers('idempotency-key') idempotencyKey: string | undefined,
     @Body() body: unknown,
   ) {
-    const parsed = contentAssetWorkflowRequestSchema.safeParse(body)
+    const parsed = contentAssetGenerationRequestSchema.safeParse(body)
     if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
     const result = await this.service.createJob(
       request.auth,
@@ -77,6 +78,27 @@ export class ContentAssetsController {
     response.setHeader('Content-Length', String(file.bytes.byteLength))
     response.setHeader('Content-Disposition', contentDisposition(file.filename, file.mimeType === 'application/pdf'))
     response.send(Buffer.from(file.bytes))
+  }
+
+  @Get('jobs/:jobId/poster/:locale')
+  @Header('Cache-Control', 'private, max-age=3600')
+  async getPoster(
+    @Req() request: AuthenticatedRequest,
+    @Res() response: Response,
+    @Param('jobId') jobId: string,
+    @Param('locale') locale: string,
+  ): Promise<void> {
+    const file = await this.service.getPoster(
+      request.auth,
+      request.requestId,
+      jobId,
+      locale,
+      requestSignal(request),
+    )
+    response.setHeader('Content-Type', file.mimeType)
+    response.setHeader('Content-Length', file.byteSize)
+    response.setHeader('Content-Disposition', contentDisposition(file.filename, false))
+    await pipeline(file.stream, response)
   }
 }
 

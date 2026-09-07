@@ -4,12 +4,17 @@ import { Prisma, type PrismaClient } from "@prisma/client"
 import { createPrismaClient, databaseUrlFromEnvironment } from "./db"
 import { ownershipPrismaWhere, ownershipSql } from "./lead-ownership"
 import {
+  LeadAlreadyClaimedError,
+  LeadNotFoundError,
+  LeadNotListedError,
   ManualCustomerConflictError,
   ManualCustomerIdentityAmbiguityError,
+  rankContacts,
   scoreLeadCandidate,
 } from "./search-leads-api"
 import type {
   CompanyRecord,
+  CompanyTradeDetail,
   CompanySocialLinks,
   ContactRecord,
   LeadEvidence,
@@ -28,8 +33,12 @@ import type {
   SearchLeadsRepository,
   SearchLeadsRepositoryFactory,
   SearchSource,
+  TradeSupplier,
   VerificationResult,
   VerificationStatus,
+  UserLeadRelationType,
+  MyLeadRelation,
+  LeadClaimState,
 } from "./search-leads-api"
 
 export type { SearchLeadsRepositoryFactory } from "./search-leads-api"
@@ -129,6 +138,89 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return { company: toCompanyRecord(row), duplicate: false }
     },
 
+    async getCompanyByDomain(domain) {
+      const row = await client.company.findFirst({ where: { tenantId, domain: normalizeDomain(domain) } })
+      return row ? toCompanyRecord(row) : null
+    },
+
+    async findLeadByImportIdentity(input) {
+      let row: LeadRow | null = null
+      if (input.email) {
+        const contact = await client.contact.findFirst({
+          where: { tenantId, email: input.email.toLowerCase() },
+          select: { id: true },
+        })
+        if (contact) row = await client.lead.findFirst({ where: { tenantId, contactId: contact.id } })
+      }
+      if (!row && input.domain) {
+        const company = await client.company.findFirst({
+          where: { tenantId, domain: normalizeDomain(input.domain) },
+          select: { id: true },
+        })
+        if (company) row = await client.lead.findFirst({ where: { tenantId, companyId: company.id } })
+      }
+      return row ? expandLead(client, tenantId, row) : null
+    },
+
+    async updateCompanyTradeSnapshot(importYetiSlug, tradeStats, capturedAt) {
+      const rows = await client.company.findMany({ where: { tenantId, importYetiSlug } })
+      for (const row of rows) {
+        await client.company.updateMany({
+          where: { tenantId, id: row.id },
+          data: {
+            tradeStats: json({ ...tradeStatsFromRow(row.tradeStats), ...tradeStats }),
+            tradeCapturedAt: new Date(capturedAt),
+          },
+        })
+      }
+      return rows.length
+    },
+
+    async getCompanyTradeDetail(importYetiSlug) {
+      const row = await client.companyTradeDetailSnapshot.findFirst({
+        where: {
+          tenantId,
+          importYetiSlug: importYetiSlug.toLowerCase(),
+        },
+        orderBy: { capturedAt: "desc" },
+      })
+      return row ? toCompanyTradeDetail(row) : null
+    },
+
+    async saveCompanyTradeDetail(detail, usageEntry) {
+      await client.$transaction(async (tx) => {
+        const company = await tx.company.findFirst({
+          where: { tenantId, importYetiSlug: detail.slug },
+          select: { id: true, tradeStats: true },
+        })
+        if (!company) throw new Error("Cannot persist trade detail without a tenant company")
+
+        const snapshotData = companyTradeDetailData(tenantId, company.id, detail)
+        await tx.companyTradeDetailSnapshot.upsert({
+          where: { tenantId_importYetiSlug: { tenantId, importYetiSlug: detail.slug } },
+          create: snapshotData,
+          update: snapshotData,
+        })
+        await tx.company.updateMany({
+          where: { tenantId, id: company.id },
+          data: {
+            tradeStats: detail.totalShipments === undefined
+              ? company.tradeStats ?? Prisma.JsonNull
+              : json({ ...tradeStatsFromRow(company.tradeStats), shipments: detail.totalShipments }),
+            tradeCapturedAt: new Date(detail.capturedAt),
+          },
+        })
+        if (usageEntry) {
+          const data = usageData(tenantId, usageEntry)
+          await tx.providerUsage.upsert({
+            where: { id: data.id },
+            update: data,
+            create: data,
+          })
+        }
+      })
+    },
+
     async upsertContact(input) {
       const dedupKey = contactDedupKey(input)
       const existing = await client.contact.findUnique({ where: { tenantId_dedupKey: { tenantId, dedupKey } } })
@@ -157,6 +249,12 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
           where: { tenantId, id: existing.id },
           data: {
             ...leadData(input),
+            createdByUserId: existing.createdByUserId,
+            // Ownership only backfills a NULL, never overwrites: desktop sync re-upserts every 30s,
+            // and a manual reassignment must not be flipped back to the original importer.
+            ...(existing.ownerMemberId == null && input.ownerMemberId
+              ? { ownerMemberId: input.ownerMemberId }
+              : {}),
             sourceIds: json(uniqueStrings([...stringArray(existing.sourceIds), ...input.sourceIds])),
             evidenceIds: json(uniqueStrings([...stringArray(existing.evidenceIds), ...input.evidenceIds])),
           },
@@ -165,14 +263,52 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
         return { lead: toLeadRecord(updated), duplicate: true }
       }
       const row = await client.lead.create({
-        data: { id: `lead-${randomUUID()}`, tenantId, dedupKey, ...leadData(input) },
+        data: {
+          id: `lead-${randomUUID()}`,
+          tenantId,
+          dedupKey,
+          ...leadData(input),
+          ownerMemberId: input.ownerMemberId ?? null,
+        },
       })
       return { lead: toLeadRecord(row), duplicate: false }
     },
 
-    async getLead(id) {
+    async upsertLeadWithRelation(input, relation) {
+      return client.$transaction(async (transaction) => {
+        const result = await upsertLeadRow(transaction, tenantId, input)
+        await activateRelationRow(transaction, tenantId, result.lead.id, relation.userId, relation.relationType, relation.now)
+        return result
+      })
+    },
+
+    async activateLeadRelation(leadId, userId, relationType, now) {
+      const lead = await client.lead.findFirst({ where: { tenantId, id: leadId }, select: { id: true } })
+      if (!lead) return null
+      const row = await activateRelationRow(client, tenantId, leadId, userId, relationType, now)
+      return toMyLeadRelation(row)
+    },
+
+    async getLead(id, userId) {
       const row = await client.lead.findFirst({ where: { tenantId, id } })
-      return row ? expandLead(client, tenantId, row) : null
+      if (!row) return null
+      const [lead, contacts, relationState] = await Promise.all([
+        expandLead(client, tenantId, row),
+        client.contact.findMany({ where: { tenantId, companyId: row.companyId } }),
+        userId ? readLeadRelationState(client, tenantId, id, userId) : Promise.resolve(null),
+      ])
+      return {
+        ...lead,
+        contacts: rankContacts(contacts.map(toContactRecord)).slice(0, 3),
+        ...(relationState ? relationState : {}),
+      }
+    },
+
+    async getLeadsForVerification(ids, scope) {
+      if (ids.length === 0) return []
+      const scopeWhere = await ownershipPrismaWhere(client, tenantId, scope)
+      const rows = await client.lead.findMany({ where: { tenantId, id: { in: [...ids] }, ...scopeWhere } })
+      return expandLeadsBatch(client, tenantId, rows)
     },
 
     async listLeads(scope) {
@@ -207,9 +343,8 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return expandLeadsBatch(client, tenantId, rows)
     },
 
-    async listLeadPage(input, scope) {
-      const ownership = await ownershipSql(client, tenantId, scope, "l")
-      const where = leadPageWhere(tenantId, input, ownership)
+    async listLeadPage(input, userId) {
+      const where = leadPageWhere(tenantId, input, userId)
       const priority = Prisma.sql`COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0)`
       const order = input.sort === "company"
         ? input.dir === "asc"
@@ -258,10 +393,24 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
         ? await client.lead.findMany({ where: { tenantId, id: { in: finalIdRows.map((row) => row.id) } } })
         : []
       const expanded = await expandLeadsBatch(client, tenantId, rows)
+      const relationRows = finalIdRows.length
+        ? await client.userLeadRelation.findMany({
+            where: { tenantId, leadId: { in: finalIdRows.map((row) => row.id) }, status: "ACTIVE" },
+            orderBy: { updatedAt: "desc" },
+          })
+        : []
       const byId = new Map(expanded.map((lead) => [lead.id, lead]))
       const leads = finalIdRows.flatMap(({ id }) => {
         const lead = byId.get(id)
-        return lead ? [{ ...lead, sourceCategory: persistedLeadSourceCategory(lead.sourceIds) }] : []
+        if (!lead) return []
+        const mine = relationRows.filter((relation) => relation.leadId === id && relation.userId === userId).map(toMyLeadRelation)
+        const claimedByOther = relationRows.some((relation) => relation.leadId === id && relation.userId !== userId && relation.relationType === "CLAIMED")
+        return [{
+          ...lead,
+          sourceCategory: persistedLeadSourceCategory(lead.sourceIds),
+          myRelations: mine,
+          claimState: (mine.length > 0 ? "ALREADY_IN_MY_LEADS" : claimedByOther ? "CLAIMED_BY_OTHER" : "AVAILABLE") as LeadClaimState,
+        }]
       })
       const start = (page - 1) * input.pageSize
       return {
@@ -282,9 +431,7 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       const ownershipAnd = ownership ? Prisma.sql`AND ${ownership}` : Prisma.empty
       // Company count must match the visible pool: a scoped user sees only companies behind
       // their own/assigned leads, not the whole tenant. Reuse the same ownership predicate.
-      const companyCount = ownership
-        ? Prisma.sql`(SELECT COUNT(DISTINCT l."companyId") FROM "Lead" l WHERE l."tenantId"=${tenantId} AND ${ownership})`
-        : Prisma.sql`(SELECT COUNT(*) FROM "Company" c WHERE c."tenantId"=${tenantId})`
+      const companyCount = Prisma.sql`COUNT(DISTINCT l."companyId")`
       const rows = await client.$queryRaw<Array<{
         leadCount: bigint | number
         companyCount: bigint | number
@@ -310,7 +457,9 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
           AVG(COALESCE(l."currentCredibilityScore", NULLIF(l.scores->>'credibility','')::double precision, 0)) AS "averageCredibility",
           AVG(COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0)) AS "averagePriority",
           COUNT(*) FILTER (WHERE COALESCE(l."currentPriorityScore", NULLIF(l.scores->>'priority','')::double precision, 0) >= 80) AS "highPriorityCount"
-        FROM "Lead" l WHERE l."tenantId"=${tenantId} ${ownershipAnd}`)
+        FROM "Lead" l
+        LEFT JOIN "Contact" ct ON ct.id=l."contactId" AND ct."tenantId"=l."tenantId"
+        WHERE l."tenantId"=${tenantId} ${ownershipAnd}`)
       const row = rows[0]
       const leadCount = safeCount(row?.leadCount)
       const fullyVerifiedCount = safeCount(row?.fullyVerifiedCount)
@@ -357,6 +506,26 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       const existing = await client.verificationResult.findFirst({ where: { tenantId, id } })
       if (existing) await client.verificationResult.updateMany({ where: { tenantId, id }, data })
       else await client.verificationResult.create({ data })
+
+      const lead = await client.lead.findFirst({ where: { tenantId, id: result.leadId } })
+      if (!lead) return
+      if (result.channel === "email") {
+        await client.lead.updateMany({ where: { tenantId, id: lead.id }, data: { verificationStatus: result.status } })
+        if (lead.contactId) await client.contact.updateMany({
+          where: { tenantId, id: lead.contactId },
+          data: {
+            verificationStatus: result.status,
+            verificationSource: result.providerId,
+            verificationCheckedAt: new Date(result.capturedAt),
+            ...(result.status === "verified" ? { emailVerifiedAt: new Date(result.capturedAt) } : {}),
+          },
+        })
+      } else if (result.channel === "phone") {
+        await client.company.updateMany({
+          where: { tenantId, id: lead.companyId },
+          data: { verificationStatus: result.status, verificationSource: result.providerId, verificationCheckedAt: new Date(result.capturedAt) },
+        })
+      }
     },
 
     async appendStageHistory(entry) {
@@ -391,9 +560,171 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       }
       return retryManualCustomerUniqueConflict(
         client,
-        (transaction) => saveManualCustomerTransaction(transaction, tenantId, input),
+        async (transaction) => {
+          const result = await saveManualCustomerTransaction(transaction, tenantId, input)
+          await activateRelationRow(transaction, tenantId, result.lead.id, input.actor.userId, "IMPORTED", input.createdAt)
+          return result
+        },
       )
     },
+
+    async claimLead(leadId, userId, now) {
+      try {
+        return await client.$transaction(async (transaction) => {
+          const locked = await transaction.$queryRaw<Array<{ id: string; squareStatus: string }>>(Prisma.sql`
+            SELECT id, "squareStatus"::text AS "squareStatus"
+            FROM "Lead"
+            WHERE "tenantId"=${tenantId} AND id=${leadId}
+            FOR UPDATE`)
+          const lead = locked[0]
+          if (!lead) throw new LeadNotFoundError()
+          if (lead.squareStatus !== "LISTED") throw new LeadNotListedError()
+          const mine = await transaction.userLeadRelation.findMany({ where: { tenantId, leadId, userId, status: "ACTIVE" } })
+          if (mine.length > 0) return { outcome: "ALREADY_IN_MY_LEADS" as const, relation: null, claimState: "ALREADY_IN_MY_LEADS" as const }
+          const claimed = await transaction.userLeadRelation.findFirst({ where: { tenantId, leadId, relationType: "CLAIMED", status: "ACTIVE" } })
+          if (claimed && claimed.userId !== userId) throw new LeadAlreadyClaimedError()
+          const previous = await transaction.userLeadRelation.findUnique({
+            where: { tenantId_userId_leadId_relationType: { tenantId, userId, leadId, relationType: "CLAIMED" } },
+          })
+          const relation = await activateRelationRow(transaction, tenantId, leadId, userId, "CLAIMED", now)
+          return {
+            outcome: previous ? "REACTIVATED" as const : "CLAIMED" as const,
+            relation: toMyLeadRelation(relation),
+            claimState: "ALREADY_IN_MY_LEADS" as const,
+          }
+        })
+      } catch (error) {
+        if (isPrismaUniqueConflict(error)) throw new LeadAlreadyClaimedError()
+        throw error
+      }
+    },
+
+    async releaseLead(leadId, userId, now) {
+      return client.$transaction(async (transaction) => {
+        const locked = await transaction.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          SELECT id FROM "Lead" WHERE "tenantId"=${tenantId} AND id=${leadId} FOR UPDATE`)
+        if (!locked[0]) throw new LeadNotFoundError()
+        const active = await transaction.userLeadRelation.findMany({ where: { tenantId, leadId, userId, status: "ACTIVE" } })
+        if (active.length > 0) {
+          await transaction.userLeadRelation.updateMany({
+            where: { tenantId, leadId, userId, status: "ACTIVE" },
+            data: { status: "RELEASED", releasedAt: new Date(now), version: { increment: 1 }, updatedAt: new Date(now) },
+          })
+        }
+        await transaction.lead.updateMany({ where: { tenantId, id: leadId }, data: { squareStatus: "LISTED", updatedAt: new Date(now) } })
+        return active.length > 0
+          ? { outcome: "RELEASED" as const, releasedRelationTypes: [...new Set(active.map((relation) => relation.relationType as UserLeadRelationType))], releasedAt: now }
+          : { outcome: "ALREADY_RELEASED" as const, releasedRelationTypes: [] }
+      })
+    },
+
+    async listCompanyContacts(companyId) {
+      const rows = await client.contact.findMany({ where: { tenantId, companyId } })
+      return rankContacts(rows.map(toContactRecord))
+    },
+
+    async setLeadPrimaryContact(leadId, contactId, now) {
+      await client.lead.updateMany({ where: { tenantId, id: leadId }, data: { contactId, updatedAt: new Date(now) } })
+    },
+  }
+}
+
+type LeadWriteClient = PrismaClient | Prisma.TransactionClient
+
+async function upsertLeadRow(
+  client: LeadWriteClient,
+  tenantId: string,
+  input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">,
+): Promise<{ lead: LeadRecord; duplicate: boolean }> {
+  const dedupKey = leadDedupKey(input)
+  const existing = await client.lead.findUnique({ where: { tenantId_dedupKey: { tenantId, dedupKey } } })
+  if (existing) {
+    await client.lead.updateMany({
+      where: { tenantId, id: existing.id },
+      data: {
+        ...leadData(input),
+        createdByUserId: existing.createdByUserId,
+        squareStatus: "LISTED",
+        ...(existing.ownerMemberId == null && input.ownerMemberId ? { ownerMemberId: input.ownerMemberId } : {}),
+        sourceIds: json(uniqueStrings([...stringArray(existing.sourceIds), ...input.sourceIds])),
+        evidenceIds: json(uniqueStrings([...stringArray(existing.evidenceIds), ...input.evidenceIds])),
+      },
+    })
+    const updated = await client.lead.findFirstOrThrow({ where: { tenantId, id: existing.id } })
+    return { lead: toLeadRecord(updated), duplicate: true }
+  }
+  const row = await client.lead.create({
+    data: {
+      id: `lead-${randomUUID()}`,
+      tenantId,
+      dedupKey,
+      ...leadData(input),
+      squareStatus: "LISTED",
+      ownerMemberId: input.ownerMemberId ?? null,
+    },
+  })
+  return { lead: toLeadRecord(row), duplicate: false }
+}
+
+async function activateRelationRow(
+  client: LeadWriteClient,
+  tenantId: string,
+  leadId: string,
+  userId: string,
+  relationType: UserLeadRelationType,
+  now: string,
+) {
+  const at = new Date(now)
+  return client.userLeadRelation.upsert({
+    where: { tenantId_userId_leadId_relationType: { tenantId, userId, leadId, relationType } },
+    create: {
+      tenantId,
+      userId,
+      leadId,
+      relationType,
+      status: "ACTIVE",
+      claimedAt: relationType === "CLAIMED" ? at : null,
+      releasedAt: null,
+      updatedAt: at,
+    },
+    update: {
+      status: "ACTIVE",
+      claimedAt: relationType === "CLAIMED" ? at : null,
+      releasedAt: null,
+      version: { increment: 1 },
+      updatedAt: at,
+    },
+  })
+}
+
+async function readLeadRelationState(client: PrismaClient, tenantId: string, leadId: string, userId: string): Promise<{
+  myRelations: MyLeadRelation[]
+  claimState: LeadClaimState
+}> {
+  const active = await client.userLeadRelation.findMany({ where: { tenantId, leadId, status: "ACTIVE" }, orderBy: { updatedAt: "desc" } })
+  const mine = active.filter((relation) => relation.userId === userId).map(toMyLeadRelation)
+  const claimedByOther = active.some((relation) => relation.userId !== userId && relation.relationType === "CLAIMED")
+  return {
+    myRelations: mine,
+    claimState: mine.length > 0 ? "ALREADY_IN_MY_LEADS" : claimedByOther ? "CLAIMED_BY_OTHER" : "AVAILABLE",
+  }
+}
+
+function toMyLeadRelation(row: {
+  relationType: string
+  status: string
+  claimedAt: Date | null
+  releasedAt: Date | null
+  updatedAt: Date
+  version: number
+}): MyLeadRelation {
+  return {
+    relationType: row.relationType as UserLeadRelationType,
+    status: row.status as MyLeadRelation["status"],
+    claimedAt: row.claimedAt?.toISOString(),
+    releasedAt: row.releasedAt?.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+    version: row.version,
   }
 }
 
@@ -615,17 +946,19 @@ async function saveJobKey(client: PrismaClient, tenantId: string, kind: "idempot
 }
 
 async function expandLead(client: PrismaClient, tenantId: string, row: NonNullable<LeadRow>) {
-  const [company, contact, evidenceRows] = await Promise.all([
+  const [company, contact, evidenceRows, verificationRows] = await Promise.all([
     client.company.findFirst({ where: { tenantId, id: row.companyId } }),
     row.contactId ? client.contact.findFirst({ where: { tenantId, id: row.contactId } }) : Promise.resolve(null),
     client.leadEvidence.findMany({
       where: { tenantId, id: { in: stringArray(row.evidenceIds).flatMap((id) => compatibleStorageIds(tenantId, id)) } },
     }),
+    client.verificationResult.findMany({ where: { tenantId, leadId: row.id }, orderBy: { capturedAt: "asc" } }),
   ])
   return {
     ...toLeadRecord(row),
     company: company ? toCompanyRecord(company) : emptyCompany(row.companyId),
     ...(contact ? { contact: toContactRecord(contact) } : {}),
+    verification: latestVerificationChannels(verificationRows),
     evidence: stringArray(row.evidenceIds).flatMap((id) => {
       const evidence = oneCompatibleStorageRow(evidenceRows.filter((item) => externalId(tenantId, item.id) === id))
       return evidence ? [toLeadEvidence(evidence, tenantId)] : []
@@ -641,13 +974,14 @@ async function expandLeadsBatch(client: PrismaClient, tenantId: string, rows: No
   const contactIds = [...new Set(rows.map((r) => r.contactId).filter((id): id is string => Boolean(id)))]
   const ownerMemberIds = [...new Set(rows.map((r) => r.ownerMemberId).filter((id): id is string => Boolean(id)))]
   const evidenceStorageIds = [...new Set(rows.flatMap((r) => stringArray(r.evidenceIds).flatMap((id) => compatibleStorageIds(tenantId, id))))]
-  const [companies, contacts, owners, evidenceRows] = await Promise.all([
+  const [companies, contacts, owners, evidenceRows, verificationRows] = await Promise.all([
     companyIds.length ? client.company.findMany({ where: { tenantId, id: { in: companyIds } } }) : Promise.resolve([]),
     contactIds.length ? client.contact.findMany({ where: { tenantId, id: { in: contactIds } } }) : Promise.resolve([]),
     ownerMemberIds.length
       ? client.workspaceMember.findMany({ where: { tenantId, id: { in: ownerMemberIds } }, select: { id: true, displayName: true, email: true } })
       : Promise.resolve([]),
     evidenceStorageIds.length ? client.leadEvidence.findMany({ where: { tenantId, id: { in: evidenceStorageIds } } }) : Promise.resolve([]),
+    client.verificationResult.findMany({ where: { tenantId, leadId: { in: rows.map((row) => row.id) } }, orderBy: { capturedAt: "asc" } }),
   ])
   const companyById = new Map(companies.map((c) => [c.id, c]))
   const contactById = new Map(contacts.map((c) => [c.id, c]))
@@ -662,6 +996,7 @@ async function expandLeadsBatch(client: PrismaClient, tenantId: string, rows: No
       ...(ownerName ? { ownerName } : {}),
       company: company ? toCompanyRecord(company) : emptyCompany(row.companyId),
       ...(contact ? { contact: toContactRecord(contact) } : {}),
+      verification: latestVerificationChannels(verificationRows.filter((item) => item.leadId === row.id)),
       evidence: stringArray(row.evidenceIds).flatMap((id) => {
         const evidence = evidenceByExternalId.get(id)
         return evidence ? [toLeadEvidence(evidence, tenantId)] : []
@@ -806,6 +1141,9 @@ function companyData(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt"
   return {
     name: input.name,
     normalizedName: input.normalizedName,
+    importYetiSlug: input.importYetiSlug ?? null,
+    tradeStats: input.tradeStats ? json(input.tradeStats) : Prisma.JsonNull,
+    tradeCapturedAt: input.tradeCapturedAt ? new Date(input.tradeCapturedAt) : null,
     domain: input.domain ?? null,
     website: input.website ?? null,
     phone: input.phone ?? null,
@@ -817,8 +1155,32 @@ function companyData(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt"
     rating: input.rating ?? null,
     reviewCount: input.reviewCount ?? null,
     socialLinks: input.socialLinks ? json(input.socialLinks) : Prisma.JsonNull,
+    socialEnrichmentStatus: input.socialEnrichmentStatus ?? null,
+    socialEnrichmentCheckedAt: input.socialEnrichmentCheckedAt ? new Date(input.socialEnrichmentCheckedAt) : null,
+    socialEnrichmentRetryAt: input.socialEnrichmentRetryAt ? new Date(input.socialEnrichmentRetryAt) : null,
     description: input.description ?? null,
     sourceIds: json(input.sourceIds),
+  }
+}
+
+function companyTradeDetailData(tenantId: string, companyId: string, detail: CompanyTradeDetail) {
+  return {
+    id: storageId(tenantId, `trade-detail:${detail.slug}`),
+    tenantId,
+    companyId,
+    importYetiSlug: detail.slug,
+    capturedAt: new Date(detail.capturedAt),
+    firstShipmentDate: detail.firstShipmentDate ?? null,
+    lastShipmentDate: detail.lastShipmentDate ?? null,
+    activeYears: detail.activeYears ?? null,
+    monthsSinceLastShipment: detail.monthsSinceLastShipment ?? null,
+    trend: detail.trend ?? null,
+    monthlyTeuRecent: detail.monthlyTeuRecent ?? null,
+    monthlyTeuPrior: detail.monthlyTeuPrior ?? null,
+    totalShipments: detail.totalShipments ?? null,
+    chinaShipmentSharePct: detail.chinaShipmentSharePct ?? null,
+    suppliers: detail.suppliers ? json(detail.suppliers) : Prisma.JsonNull,
+    newSupplierSignal: detail.newSupplierSignal ?? false,
   }
 }
 
@@ -831,6 +1193,11 @@ function mergedCompanyData(
   const next = companyData(input)
   return {
     ...next,
+    importYetiSlug: next.importYetiSlug ?? existing.importYetiSlug,
+    tradeStats: input.tradeStats
+      ? json(input.tradeStats)
+      : existing.tradeStats != null ? json(existing.tradeStats) : Prisma.JsonNull,
+    tradeCapturedAt: next.tradeCapturedAt ?? existing.tradeCapturedAt,
     domain: next.domain ?? existing.domain,
     website: next.website ?? existing.website,
     phone: next.phone ?? existing.phone,
@@ -847,6 +1214,9 @@ function mergedCompanyData(
     socialLinks: input.socialLinks
       ? json({ ...socialLinksFromRow(existing.socialLinks), ...input.socialLinks })
       : existing.socialLinks != null ? json(existing.socialLinks) : Prisma.JsonNull,
+    socialEnrichmentStatus: next.socialEnrichmentStatus ?? existing.socialEnrichmentStatus,
+    socialEnrichmentCheckedAt: next.socialEnrichmentCheckedAt ?? existing.socialEnrichmentCheckedAt,
+    socialEnrichmentRetryAt: next.socialEnrichmentRetryAt ?? existing.socialEnrichmentRetryAt,
   }
 }
 
@@ -859,6 +1229,7 @@ function contactData(input: Omit<ContactRecord, "id" | "createdAt" | "updatedAt"
     phone: input.phone ?? null,
     linkedinUrl: input.linkedinUrl ?? null,
     verificationStatus: input.verificationStatus,
+    enrichedAt: input.enrichedAt ? new Date(input.enrichedAt) : undefined,
     sourceIds: json(input.sourceIds),
   }
 }
@@ -873,6 +1244,7 @@ function leadData(input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">) {
     evidenceIds: json(input.evidenceIds),
     scores: json(input.scores),
     verificationStatus: input.verificationStatus,
+    squareStatus: input.squareStatus ?? "LISTED",
   }
 }
 
@@ -972,6 +1344,8 @@ function toCompanyRecord(row: Awaited<ReturnType<PrismaClient["company"]["findFi
     name: row.name,
     normalizedName: row.normalizedName,
     importYetiSlug: row.importYetiSlug ?? undefined,
+    tradeStats: tradeStatsFromRow(row.tradeStats),
+    tradeCapturedAt: row.tradeCapturedAt?.toISOString(),
     domain: row.domain ?? undefined,
     website: row.website ?? undefined,
     phone: row.phone ?? undefined,
@@ -983,11 +1357,58 @@ function toCompanyRecord(row: Awaited<ReturnType<PrismaClient["company"]["findFi
     rating: row.rating ?? undefined,
     reviewCount: row.reviewCount ?? undefined,
     socialLinks: row.socialLinks ? socialLinksFromRow(row.socialLinks) : undefined,
+    socialEnrichmentStatus: row.socialEnrichmentStatus === "found" || row.socialEnrichmentStatus === "no_match"
+      ? row.socialEnrichmentStatus
+      : undefined,
+    socialEnrichmentCheckedAt: row.socialEnrichmentCheckedAt?.toISOString(),
+    socialEnrichmentRetryAt: row.socialEnrichmentRetryAt?.toISOString(),
     description: row.description ?? undefined,
     sourceIds: stringArray(row.sourceIds),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
+}
+
+function toCompanyTradeDetail(
+  row: Awaited<ReturnType<PrismaClient["companyTradeDetailSnapshot"]["findFirst"]>>,
+): CompanyTradeDetail {
+  if (!row) throw new Error("Company trade detail row is required")
+  const trend = row.trend === "increasing" || row.trend === "declining" || row.trend === "steady"
+    ? row.trend
+    : undefined
+  return {
+    slug: row.importYetiSlug,
+    capturedAt: row.capturedAt.toISOString(),
+    firstShipmentDate: row.firstShipmentDate ?? undefined,
+    lastShipmentDate: row.lastShipmentDate ?? undefined,
+    activeYears: row.activeYears ?? undefined,
+    monthsSinceLastShipment: row.monthsSinceLastShipment ?? undefined,
+    trend,
+    monthlyTeuRecent: row.monthlyTeuRecent ?? undefined,
+    monthlyTeuPrior: row.monthlyTeuPrior ?? undefined,
+    totalShipments: row.totalShipments ?? undefined,
+    chinaShipmentSharePct: row.chinaShipmentSharePct ?? undefined,
+    suppliers: tradeSuppliersFromRow(row.suppliers),
+    newSupplierSignal: row.newSupplierSignal,
+  }
+}
+
+function tradeSuppliersFromRow(value: unknown): TradeSupplier[] | undefined {
+  const parsed = typeof value === "string" ? safeJsonParse(value) : value
+  if (!Array.isArray(parsed)) return undefined
+  const suppliers = parsed.flatMap((item) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return []
+    const row = item as Record<string, unknown>
+    if (typeof row.name !== "string" || !row.name.trim()) return []
+    return [{
+      name: row.name.trim(),
+      ...(typeof row.country === "string" && row.country.trim() ? { country: row.country.trim() } : {}),
+      ...(typeof row.shipments12m === "number" ? { shipments12m: row.shipments12m } : {}),
+      ...(typeof row.businessLength === "string" && row.businessLength.trim() ? { businessLength: row.businessLength.trim() } : {}),
+      ...(typeof row.isNew === "boolean" ? { isNew: row.isNew } : {}),
+    } satisfies TradeSupplier]
+  })
+  return suppliers.length > 0 ? suppliers : undefined
 }
 
 function socialLinksFromRow(value: unknown): CompanySocialLinks {
@@ -1000,6 +1421,13 @@ function socialLinksFromRow(value: unknown): CompanySocialLinks {
     if (typeof link === "string" && link.trim()) links[key] = link.trim()
   }
   return links
+}
+
+function tradeStatsFromRow(value: unknown): CompanyRecord["tradeStats"] {
+  const parsed = typeof value === "string" ? safeJsonParse(value) : value
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+    ? parsed as CompanyRecord["tradeStats"]
+    : undefined
 }
 
 function safeJsonParse(value: string): unknown {
@@ -1022,6 +1450,7 @@ function toContactRecord(row: Awaited<ReturnType<PrismaClient["contact"]["findFi
     linkedinUrl: row.linkedinUrl ?? undefined,
     verificationStatus: parseVerificationStatus(row.verificationStatus),
     sourceIds: stringArray(row.sourceIds),
+    enrichedAt: row.enrichedAt?.toISOString(),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
@@ -1037,6 +1466,7 @@ function toLeadRecord(row: NonNullable<LeadRow>): LeadRecord {
     evidenceIds: stringArray(row.evidenceIds),
     scores: parseLeadScores(row.scores),
     verificationStatus: parseVerificationStatus(row.verificationStatus),
+    squareStatus: row.squareStatus,
     createdByUserId: row.createdByUserId ?? undefined,
     ownerMemberId: row.ownerMemberId ?? undefined,
     createdAt: row.createdAt.toISOString(),
@@ -1099,6 +1529,15 @@ function parseLeadStage(value: string): LeadStage {
   throw new Error(`Invalid lead stage: ${value}`)
 }
 
+function latestVerificationChannels(rows: Array<{ channel: string; status: string }>) {
+  const latest = new Map(rows.map((row) => [row.channel, parseVerificationStatus(row.status)]))
+  return {
+    email: latest.get("email") ?? "unknown" as const,
+    phone: latest.get("phone") ?? "unknown" as const,
+    reverseEvidence: latest.get("reverse_evidence") ?? "unknown" as const,
+  }
+}
+
 function parseVerificationStatus(value: string): VerificationStatus {
   if (["verified", "risky", "undeliverable", "unknown"].includes(value)) return value as VerificationStatus
   throw new Error(`Invalid verification status: ${value}`)
@@ -1130,9 +1569,20 @@ function persistedLeadSourceCategory(sourceIds: readonly string[]): LeadPageResu
   return "搜索"
 }
 
-function leadPageWhere(tenantId: string, input: LeadPageQuery, ownership?: Prisma.Sql | null): Prisma.Sql {
-  const conditions: Prisma.Sql[] = [Prisma.sql`l."tenantId"=${tenantId}`]
-  if (ownership) conditions.push(ownership)
+function leadPageWhere(tenantId: string, input: LeadPageQuery, userId: string): Prisma.Sql {
+  const conditions: Prisma.Sql[] = [
+    Prisma.sql`l."tenantId"=${tenantId}`,
+  ]
+  if (input.view === "square") {
+    conditions.push(Prisma.sql`l."squareStatus"='LISTED'`)
+  } else {
+    conditions.push(Prisma.sql`EXISTS (
+      SELECT 1 FROM "UserLeadRelation" ulr
+      WHERE ulr."tenantId"=l."tenantId" AND ulr."leadId"=l.id
+        AND ulr."userId"=${userId} AND ulr.status='ACTIVE'
+        ${input.relation ? Prisma.sql`AND ulr."relationType"=${input.relation}::"UserLeadRelationType"` : Prisma.empty}
+    )`)
+  }
   if (input.tab === "pending") conditions.push(Prisma.sql`l."verificationStatus" <> 'verified'`)
   if (input.tab === "risk") conditions.push(Prisma.sql`(l."verificationStatus"='undeliverable' OR l.stage='disqualified')`)
   if (input.q) {

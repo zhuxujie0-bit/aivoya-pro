@@ -13,7 +13,7 @@ const request = {
   sourceProfileFingerprint: '1'.repeat(64),
   prompt: 'runtime-only R9 prompt',
   promptProfileVersion: 'r9/1',
-  references: Array.from({ length: 5 }, (_, index) => ({
+  references: Array.from({ length: 9 }, (_, index) => ({
     artifactId: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
     mimeType: 'image/png' as const,
     sha256: String(index + 1).repeat(64),
@@ -21,7 +21,7 @@ const request = {
   })),
 }
 
-test('Aivo internal adapter freezes the R9 five-reference gpt-image-2 edit contract', async () => {
+test('Aivo internal adapter forwards every gpt-image-2 edit reference', async () => {
   const submit = vi.fn(async () => ({ status: 'ACCEPTED' as const, operationId: 'aivo-internal-op-1' }))
   const client = clientFixture({ submit })
   const port = createAivoInternalImageGenerationPort({
@@ -59,7 +59,7 @@ test('Aivo internal adapter freezes the R9 five-reference gpt-image-2 edit contr
   expect(JSON.stringify(result)).not.toContain(request.prompt)
 })
 
-test.each([1, 3, 5])('Aivo internal adapter accepts %i canonical references', async (count) => {
+test.each([1, 3, 5, 9])('Aivo internal adapter accepts %i canonical references', async (count) => {
   const port = createAivoInternalImageGenerationPort({
     client: clientFixture(),
     identity: {

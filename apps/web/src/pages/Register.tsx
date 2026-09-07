@@ -70,7 +70,7 @@ export default function Register() {
             <input
               value={company}
               onChange={(e) => setCompany(e.target.value)}
-              placeholder="宁波精成汽车部件有限公司"
+              placeholder="请输入企业全称"
               aria-label="公司名称"
               className={inputClass(false)}
             />
@@ -80,7 +80,7 @@ export default function Register() {
             <input
               value={displayName}
               onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="张睿"
+              placeholder="请输入姓名"
               aria-label="姓名"
               className={inputClass(false)}
             />

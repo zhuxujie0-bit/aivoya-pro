@@ -28,15 +28,48 @@ export const contentAssetWorkflowObjectKeySchema = z.string().min(1).max(2_048).
 
 export const contentAssetWorkflowLocaleSchema = z.enum(['zh-CN', 'en-US'])
 
-export const contentAssetWorkflowRequestSchema = z.object({
-  sourceUploadIds: z.array(z.string().uuid()).min(1).max(8),
-}).strict().superRefine(({ sourceUploadIds }, context) => {
-  if (new Set(sourceUploadIds).size !== sourceUploadIds.length) {
+export const contentAssetGenerationTypeSchema = z.enum([
+  'POSTER',
+  'PRODUCT_MANUAL',
+  'FACTORY_TOUR',
+  'DIGITAL_HUMAN',
+])
+
+export const contentAssetGenerationParametersSchema = z.object({
+  locale: z.string().trim().min(2).max(35),
+  targetMarket: z.string().trim().min(1).max(64),
+  aspectRatio: z.string().trim().min(3).max(11).regex(/^[1-9]\d{0,3}:[1-9]\d{0,3}$/u),
+  durationSeconds: z.number().int().min(1).max(600),
+}).strict().partial()
+
+export const contentAssetGenerationRequestSchema = z.object({
+  productId: z.string().uuid(),
+  sourceFileIds: z.array(z.string().uuid()).max(2).optional(),
+  generationType: contentAssetGenerationTypeSchema,
+  parameters: contentAssetGenerationParametersSchema.optional(),
+}).strict().superRefine(({ sourceFileIds }, context) => {
+  if (sourceFileIds && new Set(sourceFileIds).size !== sourceFileIds.length) {
     context.addIssue({
       code: 'custom',
-      path: ['sourceUploadIds'],
-      message: 'duplicate source upload id',
+      path: ['sourceFileIds'],
+      message: 'duplicate source file id',
     })
+  }
+})
+
+/** Internal request retained by the existing image-to-brochure workflow. */
+export const contentAssetWorkflowRequestSchema = z.object({
+  sourceUploadIds: z.array(z.string().uuid()),
+  evidenceAssetSha256s: z.array(sha256Schema).max(8).optional(),
+}).strict().superRefine(({ sourceUploadIds, evidenceAssetSha256s = [] }, context) => {
+  if (sourceUploadIds.length === 0 && evidenceAssetSha256s.length === 0) {
+    context.addIssue({ code: 'custom', message: 'at least one reference image is required' })
+  }
+  if (new Set(sourceUploadIds).size !== sourceUploadIds.length) {
+    context.addIssue({ code: 'custom', path: ['sourceUploadIds'], message: 'duplicate source upload id' })
+  }
+  if (new Set(evidenceAssetSha256s).size !== evidenceAssetSha256s.length) {
+    context.addIssue({ code: 'custom', path: ['evidenceAssetSha256s'], message: 'duplicate evidence asset sha256' })
   }
 })
 
@@ -72,12 +105,37 @@ const contentAssetWorkflowPdfResultSchema = z.object({
   contentFingerprint: sha256Schema,
 }).strict()
 
+// The poster (text-over-photo composite of the same GENERATED_IMAGE artifact + regional copy every
+// brochure run already produces) is written straight to object storage by the pipeline — see
+// ContentAssetPosterComposerPort in apps/worker/src/content-assets/orchestration/types.ts — and is
+// deliberately NOT a ContentAssetWorkflowArtifact row: it has no checkpoint step of its own and is
+// not part of the 7-slot canonical manifest, so it carries its own storage descriptor (objectKey/
+// sha256/byteSize) here instead of an artifactId a caller could look up via getArtifact. Optional on
+// the result as a whole (unlike pdfArtifacts) only because this field did not exist on already-
+// materialized historical results; every current pipeline run always includes it, for both POSTER and
+// PRODUCT_MANUAL requests (this schema, like generatedImageArtifactId/pdfArtifacts, is deliberately
+// generation-type-blind — see pipeline.ts).
+const contentAssetWorkflowPosterResultSchema = z.object({
+  locale: contentAssetWorkflowLocaleSchema,
+  objectKey: contentAssetWorkflowObjectKeySchema,
+  sha256: sha256Schema,
+  byteSize: z.string().regex(/^[1-9]\d*$/u),
+  mimeType: z.literal('image/png'),
+  filename: z.string().trim().min(1).max(255),
+}).strict()
+
 export const contentAssetWorkflowJobResultSchema = z.object({
   manifestArtifactId: z.string().uuid(),
   manifestFingerprint: sha256Schema,
   generatedImageArtifactId: z.string().uuid(),
   pdfArtifacts: z.array(contentAssetWorkflowPdfResultSchema).length(2),
-}).strict().superRefine(({ pdfArtifacts }, context) => {
+  posterArtifacts: z.array(contentAssetWorkflowPosterResultSchema).length(2).optional(),
+  contentAssetId: z.string().uuid().optional(),
+  contentAssetVersionId: z.string().uuid().optional(),
+}).strict().superRefine(({ pdfArtifacts, posterArtifacts, contentAssetId, contentAssetVersionId }, context) => {
+  if ((contentAssetId === undefined) !== (contentAssetVersionId === undefined)) {
+    context.addIssue({ code: 'custom', path: ['contentAssetId'], message: 'materialized asset identity must be complete' })
+  }
   const locales = pdfArtifacts.map(({ locale }) => locale).sort()
   if (locales[0] !== 'en-US' || locales[1] !== 'zh-CN') {
     context.addIssue({
@@ -85,6 +143,16 @@ export const contentAssetWorkflowJobResultSchema = z.object({
       path: ['pdfArtifacts'],
       message: 'result requires exactly one zh-CN and one en-US PDF',
     })
+  }
+  if (posterArtifacts) {
+    const posterLocales = posterArtifacts.map(({ locale }) => locale).sort()
+    if (posterLocales[0] !== 'en-US' || posterLocales[1] !== 'zh-CN') {
+      context.addIssue({
+        code: 'custom',
+        path: ['posterArtifacts'],
+        message: 'result requires exactly one zh-CN and one en-US poster',
+      })
+    }
   }
 })
 
@@ -221,7 +289,7 @@ export const contentAssetWorkflowArtifactSchema = z.object({
   objectKey: contentAssetWorkflowObjectKeySchema,
   uploadId: z.string().uuid().nullable(),
   provenance: contentAssetWorkflowArtifactProvenanceSchema,
-  sources: z.array(contentAssetWorkflowArtifactSourceSchema).max(64),
+  sources: z.array(contentAssetWorkflowArtifactSourceSchema),
   createdAt: dateTimeSchema,
 }).strict().superRefine((artifact, context) => {
   const localeRequired = new Set<ContentAssetWorkflowArtifactKind>([
@@ -246,11 +314,17 @@ export const contentAssetWorkflowArtifactSchema = z.object({
       message: `artifact checkpoint must be ${expectedStep ?? 'null'}`,
     })
   }
-  if ((artifact.kind === 'INPUT_IMAGE') !== (artifact.uploadId !== null)) {
+  // Mirrors the content_asset_workflow_artifacts_upload_check DB constraint: uploaded input
+  // images bind a completed upload, evidence-derived input images (input-evidence-image:*)
+  // read their bytes from the product-evidence object key and bind none.
+  const evidenceDerivedInput = artifact.kind === 'INPUT_IMAGE'
+    && artifact.artifactKey.startsWith('input-evidence-image:')
+  const uploadRequired = artifact.kind === 'INPUT_IMAGE' && !evidenceDerivedInput
+  if (uploadRequired !== (artifact.uploadId !== null)) {
     context.addIssue({
       code: 'custom',
       path: ['uploadId'],
-      message: 'only input image artifacts bind a completed upload',
+      message: 'only uploaded input image artifacts bind a completed upload',
     })
   }
   if (artifact.kind === 'EVIDENCE_BUNDLE'
@@ -352,10 +426,14 @@ export const contentAssetWorkflowInternalJobViewSchema = z.object({
   updatedAt: dateTimeSchema,
 }).strict()
 
+export type ContentAssetGenerationType = z.infer<typeof contentAssetGenerationTypeSchema>
+export type ContentAssetGenerationParameters = z.infer<typeof contentAssetGenerationParametersSchema>
+export type ContentAssetGenerationRequest = z.infer<typeof contentAssetGenerationRequestSchema>
 export type ContentAssetWorkflowRequest = z.infer<typeof contentAssetWorkflowRequestSchema>
 export type ContentAssetWorkflowJobStatus = z.infer<typeof contentAssetWorkflowJobStatusSchema>
 export type ContentAssetWorkflowJobInput = z.infer<typeof contentAssetWorkflowJobInputSchema>
 export type ContentAssetWorkflowJobResult = z.infer<typeof contentAssetWorkflowJobResultSchema>
+export type ContentAssetWorkflowPosterResult = z.infer<typeof contentAssetWorkflowPosterResultSchema>
 export type ContentAssetWorkflowCheckpointStep = z.infer<typeof contentAssetWorkflowCheckpointStepSchema>
 export type ContentAssetWorkflowCheckpointStatus = z.infer<typeof contentAssetWorkflowCheckpointStatusSchema>
 export type ContentAssetWorkflowCheckpoint = z.infer<typeof contentAssetWorkflowCheckpointSchema>
@@ -429,18 +507,26 @@ export function validateContentAssetWorkflowTopology(input: {
   if (artifacts.some(({ jobId: artifactJobId }) => artifactJobId !== manifest.jobId)) topologyFail()
 
   const inputs = artifacts.filter(({ kind }) => kind === 'INPUT_IMAGE')
-  if (inputs.length < 1 || inputs.length > 8) topologyFail()
+  if (inputs.length < 1) topologyFail()
   const byId = new Map(artifacts.map((artifact) => [artifact.artifactId, artifact]))
   if (byId.size !== artifacts.length) topologyFail()
   const evidence = topologyArtifact(artifacts, 'EVIDENCE_BUNDLE', null)
   const profile = topologyArtifact(artifacts, 'PRODUCT_PROFILE', null)
-  const image = topologyArtifact(artifacts, 'GENERATED_IMAGE', null)
+  // The IMAGE_GENERATION stage may persist optional angle companions alongside the primary
+  // generated image. Exactly one primary; every companion must use the generated-image: key
+  // prefix, and each generated image (primary or angle) carries the same source set.
+  const generatedImages = artifacts.filter((artifact) => artifact.kind === 'GENERATED_IMAGE')
+  const primaryImages = generatedImages.filter(({ artifactKey }) => artifactKey === 'generated-image')
+  if (primaryImages.length !== 1) topologyFail()
+  const image = primaryImages[0]!
+  const angleImages = generatedImages.filter((artifact) => artifact !== image)
+  if (angleImages.some(({ artifactKey }) => !artifactKey.startsWith('generated-image:'))) topologyFail()
   const manifestArtifact = artifacts.filter((artifact) => artifact.kind === 'MANIFEST'
     && artifact.locale === null
     && artifact.contentFingerprint === manifest.manifestFingerprint)
   if (manifestArtifact.length !== 1) topologyFail()
 
-  if (evidence.sources.length < 1 || evidence.sources.length > 8) topologyFail()
+  if (evidence.sources.length < 1) topologyFail()
   const admitted = evidence.sources.map((link) => {
     const artifact = byId.get(link.sourceArtifactId)
     if (!artifact || artifact.kind !== 'INPUT_IMAGE' || link.role !== 'INPUT'
@@ -450,11 +536,13 @@ export function validateContentAssetWorkflowTopology(input: {
   topologyExactSources(evidence, admitted.map((artifact) => topologySource(artifact, 'INPUT')))
   topologyExactSources(profile, [topologySource(evidence, 'EVIDENCE')])
 
-  const selected = admitted.slice(0, 5)
-  topologyExactSources(image, [
-    ...selected.map((artifact) => topologySource(artifact, 'INPUT')),
-    topologySource(profile, 'EVIDENCE'),
-  ])
+  const selected = admitted
+  for (const generated of [image, ...angleImages]) {
+    topologyExactSources(generated, [
+      ...selected.map((artifact) => topologySource(artifact, 'INPUT')),
+      topologySource(profile, 'EVIDENCE'),
+    ])
+  }
 
   for (const locale of ['zh-CN', 'en-US'] as const) {
     const copy = topologyArtifact(artifacts, 'REGIONAL_COPY', locale)
@@ -462,14 +550,17 @@ export function validateContentAssetWorkflowTopology(input: {
     const html = topologyArtifact(artifacts, 'HTML', locale)
     const pdf = topologyArtifact(artifacts, 'PDF', locale)
     topologyExactSources(copy, [topologySource(profile, 'EVIDENCE')])
+    // The brochure pipeline cites the admitted input images its spec actually placed
+    // (additionalImages) alongside the mandatory copy+image pair, so those are allowed here —
+    // but only ones that were admitted through the EVIDENCE bundle, with matching fingerprints.
     topologyExactSources(spec, [
       topologySource(copy, 'DERIVED_FROM'),
       topologySource(image, 'DERIVED_FROM'),
-    ])
+    ], [...admitted, ...angleImages].map((artifact) => topologySource(artifact, 'DERIVED_FROM')))
     topologyExactSources(html, [
       topologySource(spec, 'RENDERED_FROM'),
       topologySource(image, 'RENDERED_FROM'),
-    ])
+    ], [...admitted, ...angleImages].map((artifact) => topologySource(artifact, 'RENDERED_FROM')))
     topologyExactSources(pdf, [topologySource(html, 'RENDERED_FROM')])
     topologyReachable(pdf, [...admitted, evidence, profile, image], byId)
   }
@@ -546,12 +637,33 @@ function topologySource(
 function topologyExactSources(
   artifact: ContentAssetWorkflowArtifact,
   expected: readonly ReturnType<typeof topologySource>[],
+  optional: readonly ReturnType<typeof topologySource>[] = [],
 ): void {
   const identity = (source: ReturnType<typeof topologySource>) =>
     `${source.sourceArtifactId}:${source.role}:${source.sourceFingerprint}`
   const actualIdentity = artifact.sources.map(identity).sort()
   const expectedIdentity = expected.map(identity).sort()
-  if (JSON.stringify(actualIdentity) !== JSON.stringify(expectedIdentity)) topologyFail()
+  if (optional.length === 0) {
+    if (JSON.stringify(actualIdentity) !== JSON.stringify(expectedIdentity)) topologyFail()
+    return
+  }
+  // Every expected source must appear exactly once; anything further must come from `optional`
+  // (each at most once). Unknown or duplicated sources still fail.
+  const remaining = new Map<string, number>()
+  for (const id of expectedIdentity) remaining.set(id, (remaining.get(id) ?? 0) + 1)
+  const allowedOptional = new Map<string, number>()
+  for (const id of optional.map(identity)) allowedOptional.set(id, 1)
+  for (const id of actualIdentity) {
+    const required = remaining.get(id) ?? 0
+    if (required > 0) {
+      remaining.set(id, required - 1)
+      continue
+    }
+    const allowance = allowedOptional.get(id) ?? 0
+    if (allowance < 1) topologyFail()
+    allowedOptional.set(id, allowance - 1)
+  }
+  if ([...remaining.values()].some((count) => count > 0)) topologyFail()
 }
 
 function topologyReachable(

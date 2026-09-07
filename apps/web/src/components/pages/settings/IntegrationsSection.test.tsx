@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { IntegrationsSection } from './IntegrationsSection'
 
 vi.mock('framer-motion', async () => {
@@ -25,6 +25,17 @@ afterEach(() => {
 })
 
 describe('IntegrationsSection', () => {
+  it('does not claim unsupported provider connections or show mock usage metrics', async () => {
+    stubEmailFetch({ connections: [] })
+
+    render(<IntegrationsSection />)
+
+    expect((await screen.findAllByText('连接状态接口暂未接入')).length).toBe(3)
+    expect(screen.queryByText('4,218')).toBeNull()
+    expect(screen.queryByText('12,040')).toBeNull()
+    expect(screen.queryByText('38 国')).toBeNull()
+  })
+
   it('loads persisted WhatsApp account state on mount before its dialog is opened', async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input)
@@ -40,7 +51,78 @@ describe('IntegrationsSection', () => {
     await screen.findByText('真实 WhatsApp 商务账号')
     expect(screen.queryByText('Sales WhatsApp · connected · 今日 4/100')).not.toBeNull()
   })
+
+  it('shows an authentication failure for an errored mailbox record', async () => {
+    stubEmailFetch({ connections: [emailConnection({ status: 'error', lastError: 'EMAIL_AUTHENTICATION_FAILED' })] })
+
+    render(<IntegrationsSection />)
+
+    expect(await screen.findByText('认证失败，请重新配置')).not.toBeNull()
+    expect(within(emailCard()).queryByText('已连接')).toBeNull()
+  })
+
+  it('shows connected only for a connected mailbox record', async () => {
+    stubEmailFetch({ connections: [emailConnection({ status: 'connected', lastError: null })] })
+
+    render(<IntegrationsSection />)
+
+    await waitFor(() => expect(within(emailCard()).queryByText('已连接')).not.toBeNull())
+    expect(within(emailCard()).queryByText('认证失败，请重新配置')).toBeNull()
+  })
+
+  it('still surfaces a failed mailbox when a working one is listed ahead of it', async () => {
+    // 这正是生产上的形态：两个账号，能用的排在前面，认证失败的排在后面。
+    // 上面两个用例各自只给一个账号，所以谁也碰不到「只读第一个」这条路径。
+    stubEmailFetch({ connections: [
+      emailConnection({ id: 'ok', email: 'ok@example.com', status: 'connected', lastError: null }),
+      emailConnection({ id: 'bad', email: 'bad@example.com', status: 'error', lastError: 'EMAIL_AUTHENTICATION_FAILED' }),
+    ] })
+
+    render(<IntegrationsSection />)
+
+    await screen.findByText('企业邮箱（SMTP / IMAP）')
+    const card = within(emailCard())
+    // 有能用的账号，所以整体仍是「已连接」——
+    await waitFor(() => expect(card.queryByText('已连接')).not.toBeNull())
+    // 但坏掉的那个必须看得见，否则界面上它等于不存在。
+    // 这里不用 emailCard()：它取的是徽章所在的那一行小 div，明细在它外面。
+    expect((await screen.findByText(/bad@example\.com/)).textContent).toContain('认证失败')
+    expect(screen.getByText(/ok@example\.com/).textContent).toContain('已连接')
+  })
+
+  it('shows an unconnected mailbox when there is no account record', async () => {
+    stubEmailFetch({ connections: [] })
+
+    render(<IntegrationsSection />)
+
+    expect((await screen.findAllByText('未连接')).length).toBeGreaterThan(0)
+  })
 })
+
+function emailCard() {
+  return screen.getByText('企业邮箱（SMTP / IMAP）').closest('div.flex') as HTMLElement
+}
+
+function stubEmailFetch(input: { connections: unknown[] }) {
+  const fetch = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(request)
+    if (path === '/api/v1/channel-accounts' && init?.method === 'GET') return json({ ok: true, connections: input.connections })
+    if (path === '/api/v1/linkedin/status' && init?.method === 'GET') return json({ ok: true, status: { configured: false, health: 'not_configured' } })
+    if (path === '/api/v1/whatsapp/accounts' && init?.method === 'GET') return json({ ok: true, accounts: [] })
+    throw new Error(`Unexpected request: ${path}`)
+  })
+  vi.stubGlobal('fetch', fetch)
+  return fetch
+}
+
+function emailConnection(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'email-account-1', providerId: 'custom-smtp', email: 'sales@example.com', displayName: 'Sales',
+    status: 'connected', smtpHost: 'smtp.example.com', smtpPort: 465, imapHost: '', imapPort: null,
+    security: 'ssl', dailyLimit: 40, minDelayMinutes: 6, sentToday: 0, lastTestAt: null,
+    replySyncEnabled: false, lastError: null, ...overrides,
+  }
+}
 
 function account() {
   return {

@@ -42,7 +42,7 @@ function campaign(overrides: Partial<CampaignDto>): CampaignDto {
 }
 
 describe("buildNotifications", () => {
-  it("counts only unread conversations and titles them as new inquiries", () => {
+  it("counts unread inbound messages and titles their conversations as new inquiries", () => {
     const { items, unreadCount } = buildNotifications({
       conversations: [
         conv({ id: "a", unread: 2, customerCompany: "Bayern GmbH", intent: "询盘", lastMessageAt: "2026-08-31T09:00:00.000Z" }),
@@ -51,7 +51,7 @@ describe("buildNotifications", () => {
       leads: [],
       campaigns: [],
     })
-    expect(unreadCount).toBe(1)
+    expect(unreadCount).toBe(2)
     expect(items).toHaveLength(1)
     expect(items[0]).toMatchObject({ kind: "inquiry", route: "/inbox" })
     expect(items[0].title).toBe("收到来自 Bayern GmbH 的新询盘 · 询盘")

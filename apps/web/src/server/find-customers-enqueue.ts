@@ -290,7 +290,7 @@ export function adaptAgents(
       summary:
         `猎影发现 ${buyerCount} 家候选买家` +
         (result.lieying?.source === "apollo-live"
-          ? "（Apollo 实时数据）。"
+          ? "（企业实时数据）。"
           : result.lieying?.source === "openai-fallback"
             ? "（OpenAI 回退）。"
             : "。"),

@@ -22,7 +22,7 @@ describe("conversation reply service", () => {
     const result = await service.reply(salesActor(), "conversation-1", {
       subject: "Re: Catalog",
       body: "Attached.",
-      recipients: [{ email: "buyer@example.com", fullName: "Buyer", company: "Buyer Co" }],
+      recipients: [{ leadId: "forged-lead", email: "attacker@example.com", fullName: "Attacker", company: "Forged Co" }],
       attachments: [],
       idempotencyKey: "reply-1",
       ...({ channel: "whatsapp", channelAccountId: "forged-account" } as Record<string, unknown>),
@@ -31,8 +31,28 @@ describe("conversation reply service", () => {
     expect(result).toMatchObject({ status: "sent", channel: "email" })
     expect(email.reply).toHaveBeenCalledWith(expect.objectContaining({
       conversation: expect.objectContaining({ channel: "email", channelAccountId: "email-account" }),
+      request: expect.objectContaining({
+        recipients: [{ leadId: "lead-1", email: "buyer@example.com", fullName: "Buyer", company: "Buyer Co" }],
+      }),
     }))
     expect(whatsapp.reply).not.toHaveBeenCalled()
+  })
+
+  it("rejects an email conversation whose persisted recipient is missing", async () => {
+    const email = transport("email")
+    const service = new ConversationService(
+      repository({ ...conversation("email"), customerHandle: "not-an-email" }),
+      new ConversationTransportRegistry([email]),
+    )
+
+    const result = await service.reply(salesActor(), "conversation-1", replyInput())
+
+    expect(result).toEqual({
+      status: "invalid",
+      code: "conversation_recipient_missing",
+      message: "该会话没有可用邮箱",
+    })
+    expect(email.reply).not.toHaveBeenCalled()
   })
 
   it("allows a tenant admin to reply to a replyable email conversation", async () => {
@@ -135,6 +155,7 @@ function transport(channel: "email" | "whatsapp"): ConversationTransport {
 function conversation(channel: "email" | "whatsapp") {
   return {
     id: "conversation-1",
+    leadId: "lead-1",
     channel,
     channelAccountId: channel === "email" ? "email-account" : "wa-account",
     externalThreadId: channel === "email" ? "imap:thread-1" : "15551234567@c.us",

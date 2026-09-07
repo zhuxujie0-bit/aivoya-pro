@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Globe2, Minus, Plus, RotateCcw } from 'lucide-react'
 import type { Customer } from '@/data/mock'
-import { ORIGIN_NINGBO } from '@/data/mock'
 import { WORLD_DOTS } from '@/data/worldDots'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -11,7 +10,6 @@ import {
   clusterCustomersByMarket,
   defaultZoomIndexForMarketCount,
   gridToMapPoint,
-  mapPointForCustomer,
   mapPointForSearchRegion,
   positionClustersForSearchRegion,
   WORLD_MAP_HEIGHT,
@@ -55,10 +53,8 @@ export function ResultMap({ results, marketLabel }: ResultMapProps) {
     [marketLabel, positionedClusters],
   )
   const viewBox = zoomedViewBox({ center: focusPoint, zoom })
-  const origin = gridToMapPoint(ORIGIN_NINGBO.grid)
   const hoveredCluster = positionedClusters.find((cluster) => cluster.countryIso === hover)
   const focusedMarket = defaultZoomIndex > 0 && !globalOverview
-  const showOrigin = !focusedMarket
 
   const updateMapView = (update: (current: MapViewState) => MapViewState) => {
     setMapView((current) => update(current.marketKey === marketKey
@@ -87,33 +83,10 @@ export function ResultMap({ results, marketLabel }: ResultMapProps) {
             return <circle key={`${c}-${r}`} cx={point.x} cy={point.y} r={2.2} fill="#D6CFC0" />
           })}
 
-          {showOrigin && activeCountries.map((iso) => {
-            const target = mapPointForCustomer({ countryIso: iso })
-            if (!target) return null
-            return (
-              <path
-                key={`arc-${iso}`}
-                d={arcPath(origin.x, origin.y, target.x, target.y)}
-                fill="none"
-                stroke="#7AAE97"
-                strokeWidth={1}
-                strokeDasharray="6 6"
-                opacity={0.72}
-              />
-            )
-          })}
-
-          {showOrigin && (
-            <path
-              d={starPath(origin.x, origin.y, 7)}
-              fill="#265947"
-              stroke="#fff"
-              strokeWidth={1.2}
-            />
-          )}
-
           {positionedClusters.map((cluster, index) => {
-            const radius = Math.min(22, 10 + Math.sqrt(cluster.count) * 1.8)
+            // sqrt 缩放让气泡面积≈线索数，封顶 20 避免密集国家吞掉整张图；
+            // 起始半径压到 7，让相邻国家（如欧洲多国同时命中）不至于严重重叠。
+            const radius = Math.min(20, 7 + Math.sqrt(cluster.count) * 1.8)
             return (
             <motion.g
               key={cluster.countryIso}
@@ -192,9 +165,6 @@ export function ResultMap({ results, marketLabel }: ResultMapProps) {
           <span className="inline-flex items-center gap-1.5">
             <span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> 命中买家
           </span>
-          {showOrigin && <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-2 w-2 rounded-[2px] bg-pine-600" /> 宁波 · 出发点
-          </span>}
           {defaultZoomIndex > 0 && <button type="button" onClick={() => globalOverview ? showMarketFocus() : updateMapView((current) => ({ ...current, globalOverview: true }))} className="inline-flex cursor-pointer items-center gap-1 text-pine-700 hover:text-pine-900">
             <Globe2 size={12} /> {globalOverview ? '聚焦目标市场' : '查看全球覆盖'}
           </button>}
@@ -233,20 +203,4 @@ function MapControl({
       {children}
     </Button>
   )
-}
-
-function starPath(cx: number, cy: number, r: number): string {
-  const points: string[] = []
-  for (let i = 0; i < 10; i++) {
-    const radius = i % 2 === 0 ? r : r * 0.45
-    const angle = (Math.PI / 5) * i - Math.PI / 2
-    points.push(`${(cx + radius * Math.cos(angle)).toFixed(1)},${(cy + radius * Math.sin(angle)).toFixed(1)}`)
-  }
-  return `M${points.join('L')}Z`
-}
-
-function arcPath(x1: number, y1: number, x2: number, y2: number): string {
-  const mx = (x1 + x2) / 2
-  const my = Math.min(y1, y2) - Math.abs(x2 - x1) * 0.22 - 16
-  return `M${x1},${y1} Q${mx},${my} ${x2},${y2}`
 }

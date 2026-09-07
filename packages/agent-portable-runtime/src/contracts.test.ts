@@ -137,7 +137,7 @@ describe('portable runtime contract surface', () => {
     expect(PORTABLE_CASE_SCHEMA_VERSION).toBe('agent-portable-case/1')
     expect(PORTABLE_RUN_SCHEMA_VERSION).toBe('agent-portable-run/1')
     expect(AGENT_IDS).toHaveLength(8)
-    expect(AGENT_SKILL_IDS).toHaveLength(24)
+    expect(AGENT_SKILL_IDS).toHaveLength(25)
   })
 
   it('exposes a provider-neutral module boundary', () => {

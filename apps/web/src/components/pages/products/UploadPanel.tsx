@@ -1,540 +1,867 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, DragEvent, MutableRefObject } from 'react'
 import { motion } from 'framer-motion'
-import { Check, CloudUpload, FileSearch, FileText, Film, Gem, Grid3x3, Link2, Sparkles } from 'lucide-react'
-import type { LucideIcon } from 'lucide-react'
+import { AlertCircle, Check, CheckCircle2, Clipboard, CloudUpload, FileSearch, FileText, Gem, Loader2, Play, X } from 'lucide-react'
 import { toast } from 'sonner'
+import type { KnowledgeEntryView } from '@aivoya/contracts/products'
+
 import { AgentAvatar, SectionCard } from '@/components/shared'
 import { cn } from '@/lib/utils'
-import { addAnalyzedProduct, makeThumbnailDataUrl, newAnalyzedId } from '@/lib/products/analyzed-store'
-import { createProductWithFile } from '@/lib/products/client'
+import {
+  archiveProduct,
+  attachProductFile,
+  createProduct,
+  getGrowthRun,
+  getProduct,
+  getProductJob,
+  listProductKnowledge,
+  parseProductFile,
+  ProductsApiError,
+  ProductUploadError,
+  startGrowthRun,
+  type GrowthRunProductInput,
+  type GrowthRunView,
+  type ProductParseFailureReason,
+  type ProductView,
+  type ProductsClientOptions,
+  uploadProductMaterial,
+} from '@/lib/products/client'
 import { setGrowthRunRef } from '@/lib/products/growth-run-store'
-import { GrowthRunPanel } from './GrowthRunPanel'
+import { ProductEvidencePanel } from './ProductEvidencePanel'
+import { productEvidenceFromJob, type ProductEvidenceViewModel } from './product-evidence'
 
-/* ============================== 类型 ============================== */
+const ACCEPTED_EXTENSIONS = ['doc', 'docx', 'xls', 'xlsx', 'pdf', 'png', 'jpg', 'jpeg', 'webp', 'zip'] as const
+const FILE_ACCEPT = ACCEPTED_EXTENSIONS.map((extension) => `.${extension}`).join(',')
 
-type StepState = 'done' | 'active' | 'pending'
-type JobStage = 'text_extraction' | 'structuring' | 'value_extraction' | 'evidence_binding' | 'done'
-type JobStatus = 'parsing' | 'done' | 'failed'
+/**
+ * 文件之间并行，分片仍然串行。上限取 3 是因为再往上只是把排队从这一层挪到浏览器
+ * 对同一 host 的连接数限制里，进度反而更难读；而分片没有片级的失败重传恢复，
+ * 一片失败就整个文件重来，所以先并行文件、后并行分片。
+ */
+const UPLOAD_FILE_CONCURRENCY = 3
+const POLL_INTERVAL_MS = 1_500
+const EVIDENCE_JOB_TYPE = 'product.prepare-evidence.v2'
+/** Products 页监听此事件刷新真实产品列表。 */
+const PRODUCT_CREATED_EVENT = 'aivoya:product-created'
+/** 后端错误码只用于排查，不直接展示给用户。 */
+const UPLOAD_FAILURE_MESSAGE = '这份资料没有读取成功，换一份再试'
 
-interface ParseStep {
-  key: JobStage
-  label: string
-  icon: LucideIcon
-  state: StepState
+class ParseJobIntegrityError extends Error {
+  constructor() {
+    super('解析任务返回了不匹配的产品资料')
+    this.name = 'ParseJobIntegrityError'
+  }
 }
 
-interface XiweiKnowledge {
-  facts: string[]
-  advantages: string[]
-  benefits: string[]
-  roles: string[]
-  scenarios: string[]
-  limits: string[]
-  credibility: string[]
-}
+type QueueStage = 'uploading' | 'creating' | 'attaching' | 'parsing' | 'done' | 'failed'
+type AssignmentMode = 'merge' | 'separate' | 'append'
+type ParseJobStatus = 'ACCEPTED' | 'QUEUED' | 'RUNNING'
+type GrowthRunQueueStatus = 'idle' | 'starting' | 'running' | 'done' | 'failed'
 
-interface AnalysisResult {
-  productName: string
-  confidence: number
-  summary: string
-  knowledge: XiweiKnowledge
-  knowledgeCount: number
+interface GrowthRunQueueState {
+  readonly status: GrowthRunQueueStatus
+  readonly runId?: string
+  readonly error?: string
 }
 
 interface QueueItem {
-  id: string
-  jobId: string
-  file: string
-  kind: 'pdf' | 'video' | 'image'
-  /** 0-100 */
-  progress: number
-  status: JobStatus
-  stage: JobStage
-  error?: string
-}
-
-const ACCEPT_EXT = ['png', 'jpg', 'jpeg', 'webp', 'mp4', 'mov', 'pdf', 'zip', 'rar', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx']
-const MAX_UPLOAD_BYTES = 15 * 1024 * 1024
-
-/** 四个 UI 步骤对应的作业阶段顺序 */
-const STEP_DEFS: readonly { key: JobStage; label: string; icon: LucideIcon }[] = [
-  { key: 'text_extraction', label: '文本提取', icon: FileSearch },
-  { key: 'structuring', label: '结构化', icon: Grid3x3 },
-  { key: 'value_extraction', label: '价值提炼', icon: Gem },
-  { key: 'evidence_binding', label: '证据绑定', icon: Link2 },
-]
-
-const STAGE_ORDER: Record<JobStage, number> = {
-  text_extraction: 0,
-  structuring: 1,
-  value_extraction: 2,
-  evidence_binding: 3,
-  done: 4,
-}
-
-function stepsForStage(stage: JobStage, status: JobStatus): readonly ParseStep[] {
-  const current = STAGE_ORDER[stage]
-  return STEP_DEFS.map((def) => {
-    const idx = STAGE_ORDER[def.key]
-    let state: StepState
-    if (status === 'done' || idx < current) state = 'done'
-    else if (idx === current && status === 'parsing') state = 'active'
-    else state = 'pending'
-    return { ...def, state }
-  })
-}
-
-/* ============================== 文件 → base64 ============================== */
-
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const result = reader.result
-      if (typeof result !== 'string') return reject(new Error('读取文件失败'))
-      const comma = result.indexOf(',')
-      resolve(comma >= 0 ? result.slice(comma + 1) : result)
-    }
-    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
-    reader.readAsDataURL(file)
-  })
-}
-
-function kindOf(name: string): QueueItem['kind'] {
-  if (/\.(mp4|mov)$/i.test(name)) return 'video'
-  if (/\.(png|jpe?g|webp|gif)$/i.test(name)) return 'image'
-  return 'pdf'
-}
-
-/* ============================== 上传区 ============================== */
-
-interface UploadZoneProps {
-  onFiles: (files: File[]) => void
-  /** Lets a parent (e.g. the page's upload buttons) open the native file picker. */
-  openPickerRef?: MutableRefObject<() => void>
-}
-
-function UploadZone({ onFiles, openPickerRef }: UploadZoneProps) {
-  const [dragActive, setDragActive] = useState(false)
-  const inputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    if (openPickerRef) openPickerRef.current = () => inputRef.current?.click()
-  }, [openPickerRef])
-
-  const handleFiles = (files: FileList | null) => {
-    if (!files || files.length === 0) return
-    const ok: File[] = []
-    let rejected = 0
-    let tooLarge = 0
-    Array.from(files).forEach((f) => {
-      const ext = f.name.split('.').pop()?.toLowerCase() ?? ''
-      if (!ACCEPT_EXT.includes(ext)) rejected += 1
-      else if (f.size > MAX_UPLOAD_BYTES) tooLarge += 1
-      else ok.push(f)
-    })
-    if (ok.length > 0) onFiles(ok)
-    if (rejected > 0) {
-      toast.warning('部分文件格式不支持', {
-        description: `已忽略 ${rejected} 个文件，支持 图片 / 视频 / PDF / Office / ZIP 资料包`,
-      })
-    }
-    if (tooLarge > 0) {
-      toast.warning('部分文件过大', { description: `已忽略 ${tooLarge} 个文件，单个文件请控制在 15MB 以内` })
-    }
-  }
-
-  const onDrop = (e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    setDragActive(false)
-    handleFiles(e.dataTransfer.files)
-  }
-  const onPick = (e: ChangeEvent<HTMLInputElement>) => {
-    handleFiles(e.target.files)
-    e.target.value = ''
-  }
-
-  return (
-    <motion.div
-      role="button"
-      tabIndex={0}
-      aria-label="上传产品资料"
-      onClick={() => inputRef.current?.click()}
-      onKeyDown={(e) => e.key === 'Enter' && inputRef.current?.click()}
-      onDragOver={(e) => {
-        e.preventDefault()
-        setDragActive(true)
-      }}
-      onDragLeave={() => setDragActive(false)}
-      onDrop={onDrop}
-      animate={{ scale: dragActive ? 1.01 : 1 }}
-      transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-      className={cn(
-        'flex h-[160px] cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed px-6 text-center transition-colors duration-fast',
-        dragActive ? 'border-amber-500 bg-amber-50' : 'border-sand-300 hover:border-pine-600 hover:bg-pine-50',
-      )}
-    >
-      <input ref={inputRef} type="file" multiple className="hidden" onChange={onPick} />
-      <CloudUpload size={32} className={cn('transition-colors duration-fast', dragActive ? 'text-amber-500' : 'text-sand-400')} />
-      <p className="mt-3 text-body-sm font-semibold text-sand-800">
-        拖拽图片 / 视频 / PDF / 产品手册 / ZIP 资料包到此处
-      </p>
-      <p className="mt-1 text-caption text-sand-500">支持多模态资料，析微 Agent 将自动构建知识档案</p>
-      <span className="mt-2.5 cursor-pointer text-body-sm font-medium text-pine-700 hover:text-pine-600">
-        选择文件
-      </span>
-    </motion.div>
-  )
-}
-
-/* ============================== 解析队列项 ============================== */
-
-function StepNode({ step, index }: { step: ParseStep; index: number }) {
-  const Icon = step.icon
-  return (
-    <span className="flex items-center gap-1.5">
-      {index > 0 && <span className="mr-1.5 h-px w-4 bg-sand-300" />}
-      <motion.span
-        initial={step.state === 'done' ? { scale: 0.8 } : false}
-        animate={step.state === 'done' ? { scale: 1 } : undefined}
-        transition={{ duration: 0.3, ease: [0.34, 1.56, 0.64, 1], delay: 0.15 * index }}
-        className={cn(
-          'relative flex h-5 w-5 items-center justify-center rounded-full',
-          step.state === 'done' && 'bg-success text-white',
-          step.state === 'active' && 'bg-amber-100 text-amber-600',
-          step.state === 'pending' && 'bg-sand-100 text-sand-400',
-        )}
-      >
-        {step.state === 'active' && (
-          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-500 opacity-30" />
-        )}
-        {step.state === 'done' ? <Check size={11} strokeWidth={3} /> : <Icon size={11} />}
-      </motion.span>
-      <span
-        className={cn(
-          'text-caption',
-          step.state === 'done' && 'text-sand-600',
-          step.state === 'active' && 'font-medium text-amber-600',
-          step.state === 'pending' && 'text-sand-400',
-        )}
-      >
-        {step.label}
-        {step.state === 'active' && ' · 进行中'}
-        {step.state === 'pending' && ' · 待执行'}
-      </span>
-    </span>
-  )
-}
-
-function QueueRow({ item, index }: { item: QueueItem; index: number }) {
-  const FileIcon = item.kind === 'video' ? Film : FileText
-  const steps = stepsForStage(item.stage, item.status)
-  const failed = item.status === 'failed'
-  return (
-    <motion.li
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: 0.08 * index }}
-      className={cn('rounded-md border p-3', failed ? 'border-danger/40 bg-danger/5' : 'border-sand-200')}
-    >
-      <div className="flex items-center gap-2">
-        <span className={cn('flex h-7 w-7 shrink-0 items-center justify-center rounded-md', item.status === 'parsing' ? 'bg-info-bg text-info' : failed ? 'bg-danger/10 text-danger' : 'bg-success/10 text-success')}>
-          <FileIcon size={14} />
-        </span>
-        <p className="min-w-0 flex-1 truncate text-body-sm font-medium text-sand-800">{item.file}</p>
-        <span className="flex shrink-0 items-center gap-1.5 text-caption text-sand-500">
-          <AgentAvatar agent="xiwei" size={20} />
-          析微 · 产品分析 Agent
-        </span>
-      </div>
-
-      {/* 进度条 */}
-      <div className="mt-2.5 flex items-center gap-2">
-        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-sand-200">
-          {item.status === 'parsing' ? (
-            <motion.div
-              className="h-full rounded-full"
-              style={{
-                backgroundImage:
-                  'repeating-linear-gradient(45deg, #265947 0px, #265947 6px, #327058 6px, #327058 12px)',
-                backgroundSize: '17px 100%',
-              }}
-              initial={{ width: 0 }}
-              animate={{ width: `${item.progress}%`, backgroundPosition: ['0px 0px', '17px 0px'] }}
-              transition={{
-                width: { duration: 0.8, ease: [0.16, 1, 0.3, 1] },
-                backgroundPosition: { duration: 1.2, ease: 'linear', repeat: Infinity },
-              }}
-            />
-          ) : (
-            <div className={cn('h-full rounded-full', failed ? 'bg-danger' : 'bg-success')} style={{ width: `${item.progress}%` }} />
-          )}
-        </div>
-        <span className="w-10 shrink-0 text-right font-mono text-caption text-sand-600">{item.progress}%</span>
-      </div>
-
-      {failed ? (
-        <p className="mt-2 text-caption text-danger">{item.error ?? '解析失败，请重试'}</p>
-      ) : (
-        <div className="mt-2.5 flex flex-wrap items-center gap-y-1">
-          {steps.map((s, i) => (
-            <StepNode key={s.key} step={s} index={i} />
-          ))}
-        </div>
-      )}
-    </motion.li>
-  )
-}
-
-/* ============================== 已完成分析卡片 ============================== */
-
-const DIMENSION_LABELS: readonly { key: keyof XiweiKnowledge; label: string }[] = [
-  { key: 'facts', label: '事实证据' },
-  { key: 'advantages', label: '能力优势' },
-  { key: 'benefits', label: '客户收益' },
-  { key: 'roles', label: '适用角色' },
-  { key: 'scenarios', label: '应用场景' },
-  { key: 'limits', label: '限制条件' },
-  { key: 'credibility', label: '可信度依据' },
-]
-
-function ResultCard({ result, index }: { result: AnalysisResult; index: number }) {
-  return (
-    <motion.li
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: 0.06 * index }}
-      className="rounded-md border border-pine-200 bg-pine-50/40 p-3"
-    >
-      <div className="flex items-center gap-2">
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-pine-100 text-pine-700">
-          <Sparkles size={14} />
-        </span>
-        <p className="min-w-0 flex-1 truncate text-body-sm font-semibold text-sand-800">{result.productName}</p>
-        <span className="shrink-0 rounded-full bg-pine-600/10 px-2 py-0.5 font-mono text-caption text-pine-700">
-          可信度 {result.confidence}%
-        </span>
-      </div>
-      {result.summary && <p className="mt-2 line-clamp-2 text-caption text-sand-600">{result.summary}</p>}
-      <div className="mt-2.5 flex flex-wrap gap-1.5">
-        {DIMENSION_LABELS.map((d) => {
-          const n = result.knowledge[d.key]?.length ?? 0
-          return (
-            <span
-              key={d.key}
-              className={cn(
-                'rounded-full px-2 py-0.5 text-caption',
-                n > 0 ? 'bg-sand-100 text-sand-700' : 'bg-sand-50 text-sand-400',
-              )}
-            >
-              {d.label} · {n}
-            </span>
-          )
-        })}
-      </div>
-      <p className="mt-2 text-caption text-sand-500">
-        共 <span className="font-mono text-pine-700">{result.knowledgeCount}</span> 条七维知识
-      </p>
-    </motion.li>
-  )
-}
-
-/* ============================== Section A1 ============================== */
-
-/* ============================== 自动触发 8-Agent 增长工作流 ============================== */
-
-async function triggerGrowthRun(productId: string, result: AnalysisResult): Promise<string | undefined> {
-  try {
-    const res = await fetch('/api/v1/growth-run/jobs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        product: {
-          productName: result.productName,
-          confidence: result.confidence,
-          summary: result.summary,
-          knowledge: result.knowledge,
-        },
-      }),
-    })
-    const body = (await res.json()) as { ok?: boolean; runId?: string; error?: { message?: string } }
-    if (!res.ok || !body.runId) {
-      toast.error('增长工作流启动失败', { description: body.error?.message ?? '无法启动 8-Agent 链路' })
-      return undefined
-    }
-    setGrowthRunRef({ productId, runId: body.runId, startedAt: new Date().toISOString() })
-    return body.runId
-  } catch (error) {
-    toast.error('增长工作流启动失败', { description: error instanceof Error ? error.message : '网络错误' })
-    return undefined
-  }
+  readonly id: string
+  readonly fileName: string
+  readonly fileSize: number
+  readonly fileType: string
+  readonly occurredAt: string
+  readonly stage: QueueStage
+  readonly progress: number
+  readonly parseStatus?: ParseJobStatus
+  readonly uploadId?: string
+  readonly productId?: string
+  readonly productFileId?: string
+  readonly jobId?: string
+  readonly errorCode?: string
+  readonly evidence?: ProductEvidenceViewModel
+  readonly error?: string
+  readonly growthRun?: GrowthRunQueueState
 }
 
 interface UploadPanelProps {
-  /** Lets the page's upload buttons open the native file picker. */
   openPickerRef?: MutableRefObject<() => void>
+  onCanonicalProductChanged?: () => void
+  clientOptions?: ProductsClientOptions
+  products?: readonly ProductView[]
+  /** Product-detail uploads already have a destination and skip assignment confirmation. */
+  targetProductId?: string
+  compact?: boolean
 }
 
-export function UploadPanel({ openPickerRef }: UploadPanelProps = {}) {
+export function UploadPanel({
+  openPickerRef, onCanonicalProductChanged, clientOptions, products = [], targetProductId, compact = false,
+}: UploadPanelProps = {}) {
   const [queue, setQueue] = useState<readonly QueueItem[]>([])
-  const [results, setResults] = useState<readonly AnalysisResult[]>([])
-  const [runId, setRunId] = useState<string | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
+  const [pendingFiles, setPendingFiles] = useState<readonly File[] | null>(null)
+  const [assignmentMode, setAssignmentMode] = useState<AssignmentMode>('merge')
+  const [pendingProductName, setPendingProductName] = useState('')
+  const [appendSearch, setAppendSearch] = useState('')
+  const [appendProductId, setAppendProductId] = useState('')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const mounted = useRef(true)
+  const growthRunLocks = useRef(new Set<string>())
+
+  useEffect(() => {
+    mounted.current = true
+    if (openPickerRef) openPickerRef.current = () => inputRef.current?.click()
+    return () => { mounted.current = false }
+  }, [openPickerRef])
 
   const patchItem = (id: string, patch: Partial<QueueItem>) => {
-    setQueue((q) => q.map((it) => (it.id === id ? { ...it, ...patch } : it)))
+    if (!mounted.current) return
+    setQueue((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item))
   }
 
-  const pollJob = (localId: string, jobId: string, file: File) => {
-    const fileName = file.name
-    const tick = async () => {
-      let data: {
-        status?: JobStatus
-        progress?: number
-        stage?: JobStage
-        result?: AnalysisResult
-        error?: string
-        ok?: boolean
-      }
-      try {
-        const res = await fetch(`/api/v1/product-analysis/jobs/${jobId}`)
-        data = await res.json()
-      } catch {
-        window.setTimeout(tick, 1500)
+  const notifyProductChanged = () => {
+    onCanonicalProductChanged?.()
+    window.dispatchEvent(new Event(PRODUCT_CREATED_EVENT))
+  }
+
+  const poll = async (
+    itemId: string, productId: string, productFileId: string, jobId: string, fileName: string, transientFailures = 0,
+  ): Promise<void> => {
+    if (!mounted.current) return
+    try {
+      const job = await getProductJob(jobId, clientOptions, productId)
+      if (job.errorCode === 'PRODUCT_PARSE_QUEUE_STALLED' || job.errorCode === 'PRODUCT_PARSE_FAILED') {
+        patchItem(itemId, {
+          stage: 'failed', progress: 0,
+          error: parseFailureMessage(job.errorCode, parseFailureReason(job.result)),
+          errorCode: job.errorCode ?? '未知', occurredAt: new Date().toISOString(),
+        })
         return
       }
-      const status = (data.status ?? 'parsing') as JobStatus
-      patchItem(localId, {
-        status,
-        ...(typeof data.progress === 'number' ? { progress: data.progress } : {}),
-        ...(data.stage ? { stage: data.stage } : {}),
-        ...(data.error ? { error: data.error } : {}),
+      if (job.status === 'SUCCEEDED') {
+        const result = job.result as { productId?: unknown; productFileId?: unknown } | null
+        if (job.type !== EVIDENCE_JOB_TYPE || result?.productId !== productId || result?.productFileId !== productFileId) {
+          throw new ParseJobIntegrityError()
+        }
+        patchItem(itemId, {
+          stage: 'done', progress: 100,
+          evidence: productEvidenceFromJob(job, fileName, { productId, jobId }),
+          growthRun: { status: 'idle' },
+          error: undefined,
+        })
+        notifyProductChanged()
+        toast.success('资料已读取', { description: fileName })
+        return
+      }
+      if (job.status === 'DEAD' || job.status === 'CANCELLED' || job.status === 'BLOCKED') {
+        patchItem(itemId, {
+          stage: 'failed', progress: 0,
+          error: parseFailureMessage(job.errorCode ?? 'PRODUCT_PARSE_FAILED', parseFailureReason(job.result)),
+          errorCode: job.errorCode ?? parseFailureReason(job.result) ?? '未知', occurredAt: new Date().toISOString(),
+        })
+        return
+      }
+      patchItem(itemId, {
+        stage: 'parsing', progress: job.progress,
+        parseStatus: isParseJobStatus(job.status) ? job.status : undefined,
+        error: undefined,
       })
-      if (status === 'done' && data.result) {
-        const r = data.result
-        setResults((prev) => [r, ...prev])
-        // 落库：分析产品成为产品资料库网格中的真实卡片（含降采样缩略图）
-        const thumbnailDataUrl = await makeThumbnailDataUrl(file)
-        let analyzedId = newAnalyzedId()
+    } catch (error) {
+      if (!mounted.current) return
+      if (error instanceof ParseJobIntegrityError || isDeterministicClientError(error)) {
+        patchItem(itemId, {
+          stage: 'failed', progress: 0, error: friendlyError(error, 'parse'),
+          errorCode: errorCodeOf(error), occurredAt: new Date().toISOString(),
+        })
+        return
+      }
+      patchItem(itemId, { stage: 'parsing', error: '状态读取暂时失败，正在自动重试…' })
+      const delay = Math.min(POLL_INTERVAL_MS * 2 ** Math.min(transientFailures, 3), 12_000)
+      window.setTimeout(() => void poll(itemId, productId, productFileId, jobId, fileName, transientFailures + 1), delay)
+      return
+    }
+    window.setTimeout(() => void poll(itemId, productId, productFileId, jobId, fileName), POLL_INTERVAL_MS)
+  }
+
+  const pollGrowthRun = async (itemId: string, runId: string): Promise<void> => {
+    if (!mounted.current) return
+    try {
+      const run = await getGrowthRun(runId, clientOptions)
+      if (run.status === 'failed') {
+        patchItem(itemId, {
+          growthRun: { status: 'failed', runId, error: growthRunFailureMessage(run) },
+        })
+        return
+      }
+      if (run.status === 'done') {
+        patchItem(itemId, { growthRun: { status: 'done', runId } })
+        return
+      }
+      patchItem(itemId, { growthRun: { status: 'running', runId } })
+    } catch {
+      // Keep the last known running state visible while transient status reads retry.
+    }
+    window.setTimeout(() => void pollGrowthRun(itemId, runId), POLL_INTERVAL_MS)
+  }
+
+  const launchGrowthRun = async (item: QueueItem) => {
+    const currentStatus = item.growthRun?.status
+    if (!item.productId || !item.growthRun || (currentStatus !== 'idle' && currentStatus !== 'failed')) return
+    if (growthRunLocks.current.has(item.id)) return
+    growthRunLocks.current.add(item.id)
+    patchItem(item.id, { growthRun: { status: 'starting' } })
+    try {
+      const product = await getProduct(item.productId, clientOptions)
+      const knowledge = await listProductKnowledge(item.productId, clientOptions)
+      const created = await startGrowthRun(
+        toGrowthRunProduct(product, knowledge.items, item.productId),
+        clientOptions,
+        `${item.id}:growth-run`,
+      )
+      setGrowthRunRef({ productId: item.productId, runId: created.runId, startedAt: new Date().toISOString() })
+      patchItem(item.id, { growthRun: { status: 'running', runId: created.runId } })
+      void pollGrowthRun(item.id, created.runId)
+    } catch (error) {
+      const message = growthRunStartFailureMessage(error)
+      patchItem(item.id, { growthRun: { status: 'failed', error: message } })
+      toast.error('增长工作流启动失败', { description: message })
+    } finally {
+      growthRunLocks.current.delete(item.id)
+    }
+  }
+
+  const processFiles = async (
+    files: readonly File[],
+    assignment: { mode: AssignmentMode; productId?: string; productName?: string },
+  ) => {
+    if (busy) return
+    setBusy(true)
+    const items = files.map((file) => ({
+      id: crypto.randomUUID(), file, operationKey: crypto.randomUUID(),
+    }))
+    setQueue((current) => [
+      ...items.map(({ id, file }) => ({
+        id, fileName: file.name, fileSize: file.size, fileType: file.type || '未知',
+        occurredAt: new Date().toISOString(), stage: 'uploading' as const, progress: 0,
+      })),
+      ...current,
+    ])
+
+    let sharedProductId = assignment.productId
+    try {
+      if (assignment.mode === 'merge') {
+        const product = await retryTransientCommand(
+          () => createProduct({ name: assignment.productName || '未命名产品' }, clientOptions, `merge:${items[0]?.operationKey}:product`),
+        )
+        sharedProductId = product.id
+        for (const { id } of items) patchItem(id, { productId: product.id, stage: 'uploading' })
+      }
+      let boundCount = 0
+      await runWithConcurrency(items, UPLOAD_FILE_CONCURRENCY, async ({ id, file, operationKey }) => {
+        let phase: UploadPhase = 'upload'
+        let productId = sharedProductId
         try {
-          const canonical = await createProductWithFile({ name: r.productName, description: r.summary, file })
-          analyzedId = canonical.id
+          const uploadId = await retryTransientCommand(
+            () => uploadProductMaterial(file, {
+              ...clientOptions,
+              onUploadProgress: (progress) => patchItem(id, { stage: 'uploading', progress: Math.round(progress * 45) }),
+            }, `${operationKey}:upload`),
+          )
+          patchItem(id, { uploadId, stage: 'attaching', progress: 48 })
+          if (!productId && assignment.mode === 'separate') {
+            phase = 'create'
+            const product = await retryTransientCommand(
+              () => createProduct({ name: productName(file.name) }, clientOptions, `${operationKey}:product`),
+            )
+            productId = product.id
+            patchItem(id, { productId, stage: 'attaching', progress: 48 })
+          }
+          if (!productId) throw new Error('未选择目标产品')
+          phase = 'attach'
+          const productFile = await retryTransientCommand(
+            () => attachProductFile(productId!, uploadId, clientOptions, `${operationKey}:attach`),
+          )
+          boundCount += 1
+          patchItem(id, { productFileId: productFile.id, stage: 'parsing', progress: 0 })
+          phase = 'parse'
+          const parseJob = await retryTransientCommand(
+            () => parseProductFile(productId!, productFile.id, {}, { ...clientOptions, idempotencyKey: `${operationKey}:parse` }),
+          )
+          patchItem(id, {
+            stage: 'parsing', progress: 0, parseStatus: parseJob.status, jobId: parseJob.jobId,
+          })
+          notifyProductChanged()
+          void poll(id, productId!, productFile.id, parseJob.jobId, file.name)
         } catch (error) {
-          toast.warning('产品分析已完成，但原始资料未持久化', {
-            description: error instanceof Error ? error.message : '可稍后重新上传到产品资料库。',
+          const appendTargetDeleted = assignment.mode === 'append' && isNotFoundError(error)
+          patchItem(id, {
+            stage: 'failed', progress: 0,
+            error: appendTargetDeleted ? '所选产品已被删除，资料没有上传到其他产品，请重新选择。' : friendlyError(error, phase),
+            errorCode: errorCodeOf(error), occurredAt: new Date().toISOString(), productId,
           })
         }
-        addAnalyzedProduct({
-          id: analyzedId,
-          productName: r.productName,
-          confidence: r.confidence,
-          summary: r.summary,
-          knowledge: r.knowledge,
-          knowledgeCount: r.knowledgeCount,
-          thumbnailDataUrl,
-          fileName,
-          analyzedAt: new Date().toISOString(),
-        })
-        toast.success('析微分析完成', {
-          description: `${r.productName} · ${r.knowledgeCount} 条七维知识 · 可信度 ${r.confidence}%`,
-        })
-        // 析微完成即自动接力：启动 8-Agent 增长工作流并在下方展示实时链路
-        const newRunId = await triggerGrowthRun(analyzedId, r)
-        if (newRunId) {
-          setRunId(newRunId)
-          toast.info('增长工作流已启动', { description: '观澜→猎影→知音→执笔→守衡→拾节→复盘 自动接力中' })
+      })
+      if (assignment.mode === 'merge' && sharedProductId && boundCount === 0) {
+        try {
+          await retryTransientCommand(() => archiveProduct(sharedProductId!, clientOptions))
+        } catch {
+          // Keep the original row failures visible; the product cleanup is best effort.
         }
-        return
       }
-      if (status === 'failed') {
-        toast.error('析微分析失败', { description: data.error ?? `${fileName} 解析失败` })
-        return
-      }
-      window.setTimeout(tick, 1500)
+    } catch (error) {
+      const code = errorCodeOf(error)
+      for (const { id } of items) patchItem(id, {
+        stage: 'failed', progress: 0, error: friendlyError(error, 'create'), errorCode: code,
+        occurredAt: new Date().toISOString(), productId: sharedProductId,
+      })
+    } finally {
+      if (mounted.current) setBusy(false)
     }
-    window.setTimeout(tick, 1500)
   }
 
-  const onFiles = async (files: File[]) => {
-    for (const file of files) {
-      const localId = `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-      const kind = kindOf(file.name)
-      // 先占位入队
-      setQueue((q) => [
-        ...q,
-        { id: localId, jobId: '', file: file.name, kind, progress: 3, status: 'parsing', stage: 'text_extraction' },
-      ])
-      try {
-        const dataBase64 = await fileToBase64(file)
-        const res = await fetch('/api/v1/product-analysis/jobs', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fileName: file.name, mimeType: file.type || '', dataBase64 }),
-        })
-        const body = (await res.json()) as { ok?: boolean; jobId?: string; error?: { message?: string } }
-        if (!res.ok || !body.jobId) {
-          patchItem(localId, { status: 'failed', progress: 0, error: body.error?.message ?? '上传失败' })
-          toast.error('上传失败', { description: body.error?.message ?? `${file.name} 无法上传` })
-          continue
-        }
-        patchItem(localId, { jobId: body.jobId })
-        pollJob(localId, body.jobId, file)
-      } catch (error) {
-        patchItem(localId, { status: 'failed', progress: 0, error: '上传失败' })
-        toast.error('上传失败', { description: error instanceof Error ? error.message : `${file.name} 无法上传` })
+  const confirmAssignment = () => {
+    if (!pendingFiles || busy) return
+    if (assignmentMode === 'append' && !appendProductId) return
+    if (assignmentMode === 'merge' && !pendingProductName.trim()) return
+    const files = pendingFiles
+    setPendingFiles(null)
+    void processFiles(files, {
+      mode: assignmentMode,
+      productId: assignmentMode === 'append' ? appendProductId : undefined,
+      productName: assignmentMode === 'merge' ? pendingProductName.trim() : undefined,
+    })
+  }
+
+  const handleFiles = (files: FileList | null) => {
+    if (!files || files.length === 0 || busy) return
+    const accepted: File[] = []
+    let rejected = 0
+    for (const file of Array.from(files)) {
+      const extension = file.name.split('.').pop()?.toLowerCase()
+      if (!extension || !ACCEPTED_EXTENSIONS.includes(extension as typeof ACCEPTED_EXTENSIONS[number]) || file.size === 0) rejected += 1
+      else accepted.push(file)
+    }
+    if (rejected > 0) toast.warning('部分文件未上传', { description: '仅支持 DOC / DOCX / XLS / XLSX / PDF / PNG / JPEG / WebP / ZIP，且文件不能为空。' })
+    if (accepted.length > 0) {
+      if (targetProductId) {
+        void processFiles(accepted, { mode: 'append', productId: targetProductId })
+      } else {
+        setPendingFiles(accepted)
+        // 单文件下 merge 就是「新建一个产品」，和多文件合并走的是同一条路径。
+        setAssignmentMode('merge')
+        setPendingProductName(suggestProductName(accepted))
+        setAppendSearch('')
+        setAppendProductId('')
       }
     }
   }
 
-  const parsingCount = queue.filter((q) => q.status === 'parsing').length
+  const onPick = (event: ChangeEvent<HTMLInputElement>) => {
+    handleFiles(event.target.files)
+    event.target.value = ''
+  }
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    handleFiles(event.dataTransfer.files)
+  }
+
+  const activeCount = queue.filter((item) => !['done', 'failed'].includes(item.stage)).length
+  const doneCount = queue.filter((item) => item.stage === 'done').length
+
+  const filteredProducts = products.filter((product) => product.name.toLocaleLowerCase().includes(appendSearch.trim().toLocaleLowerCase()))
 
   return (
     <SectionCard
-      title="上传与解析"
-      description="多模态资料 → 析微 Agent 自动构建七维知识档案"
+      title={compact ? '添加资料' : '上传与解析'}
+      description={compact ? '资料会直接归入当前产品' : '先确认资料归属，再上传并构建产品知识档案'}
       contentClassName="p-5"
     >
-      <div className="grid gap-5 lg:grid-cols-2">
-        <UploadZone onFiles={onFiles} openPickerRef={openPickerRef} />
-        <div>
-          <div className="mb-2 flex items-center justify-between">
-            <p className="text-caption font-medium text-sand-600">解析队列</p>
-            <span className="text-caption text-sand-500">
-              <span className="font-mono text-info">{parsingCount}</span> 解析中 ·{' '}
-              <span className="font-mono">{results.length}</span> 已完成
-            </span>
-          </div>
-          {queue.length === 0 && results.length === 0 ? (
-            <div className="flex h-[160px] items-center justify-center rounded-md border border-dashed border-sand-200 text-caption text-sand-400">
-              上传产品资料后，析微 Agent 将在此实时展示解析进度
-            </div>
-          ) : (
-            <ul className="flex flex-col gap-2.5">
-              {queue.map((item, i) => (
-                <QueueRow key={item.id} item={item} index={i} />
-              ))}
-            </ul>
+      {!compact && (
+        <motion.div
+          role="button" tabIndex={busy ? -1 : 0} aria-label="上传产品资料" aria-disabled={busy}
+          onClick={() => !busy && inputRef.current?.click()}
+          onKeyDown={(event) => event.key === 'Enter' && !busy && inputRef.current?.click()}
+          onDragOver={(event) => event.preventDefault()} onDrop={onDrop}
+          whileHover={busy ? undefined : { scale: 1.005 }}
+          className={cn(
+            'flex h-[180px] flex-col items-center justify-center rounded-lg border-2 border-dashed px-6 text-center',
+            busy ? 'cursor-not-allowed border-sand-200 bg-sand-50 opacity-70' : 'cursor-pointer border-sand-300 hover:border-pine-600 hover:bg-pine-50',
           )}
-        </div>
-      </div>
+        >
+          <input ref={inputRef} type="file" multiple accept={FILE_ACCEPT} className="hidden" disabled={busy} onChange={onPick} />
+          {busy ? <Loader2 size={30} className="animate-spin text-pine-600" /> : <CloudUpload size={30} className="text-sand-400" />}
+          <p className="mt-3 text-body-sm font-semibold text-sand-800">拖拽或选择产品资料</p>
+          <p className="mt-1 text-caption text-sand-500">DOC / DOCX / XLS / XLSX / PDF / PNG / JPEG / WebP / ZIP</p>
+        </motion.div>
+      )}
+      {compact && <input ref={inputRef} type="file" multiple accept={FILE_ACCEPT} className="hidden" disabled={busy} onChange={onPick} />}
 
-      {results.length > 0 && (
-        <div className="mt-5">
-          <p className="mb-2 text-caption font-medium text-sand-600">析微知识档案（本次分析）</p>
-          <ul className="grid gap-2.5 md:grid-cols-2">
-            {results.map((r, i) => (
-              <ResultCard key={`${r.productName}-${i}`} result={r} index={i} />
-            ))}
-          </ul>
-        </div>
+      {pendingFiles && !targetProductId && (
+        <AssignmentConfirmation
+          files={pendingFiles}
+          mode={assignmentMode}
+          productName={pendingProductName}
+          onModeChange={(mode) => setAssignmentMode(mode)}
+          onProductNameChange={setPendingProductName}
+          search={appendSearch}
+          onSearchChange={(value) => { setAppendSearch(value); setAppendProductId('') }}
+          products={filteredProducts}
+          selectedProductId={appendProductId}
+          onProductSelect={setAppendProductId}
+          onConfirm={confirmAssignment}
+          busy={busy}
+        />
       )}
 
-      {runId && (
+      <div className={cn(!compact && 'mt-5')}>
+        <div className="mb-2 flex items-center justify-between text-caption text-sand-500">
+          <span className="font-medium text-sand-600">解析队列</span>
+          <span><span className="font-mono text-info">{activeCount}</span> 处理中 · <span className="font-mono text-success">{doneCount}</span> 已完成</span>
+        </div>
+        {queue.length === 0 ? (
+          <div className="flex min-h-[72px] items-center justify-center rounded-md border border-dashed border-sand-200 px-4 text-caption text-sand-400">上传产品资料后，将在此实时展示读取进度</div>
+        ) : (
+          <ul className="flex max-h-[420px] flex-col gap-2 overflow-y-auto">{queue.map((item) => <QueueRow key={item.id} item={item} onLaunchGrowthRun={launchGrowthRun} />)}</ul>
+        )}
+      </div>
+
+      {queue.some((item) => item.evidence) && (
         <div className="mt-5">
-          <p className="mb-2 text-caption font-medium text-sand-600">8-Agent 自主增长工作流（实时）</p>
-          <GrowthRunPanel runId={runId} />
+          <p className="mb-2 text-caption font-medium text-sand-600">本次上传的读取结果</p>
+          <div className="flex flex-col gap-3">
+            {queue.map((item) => item.evidence && (
+              <ProductEvidencePanel key={item.id} evidence={item.evidence} />
+            ))}
+          </div>
         </div>
       )}
     </SectionCard>
   )
+}
+
+function AssignmentConfirmation({
+  files, mode, productName, onModeChange, onProductNameChange, search, onSearchChange,
+  products, selectedProductId, onProductSelect, onConfirm, busy,
+}: {
+  files: readonly File[]
+  mode: AssignmentMode
+  productName: string
+  onModeChange: (mode: AssignmentMode) => void
+  onProductNameChange: (name: string) => void
+  search: string
+  onSearchChange: (value: string) => void
+  products: readonly ProductView[]
+  selectedProductId: string
+  onProductSelect: (id: string) => void
+  onConfirm: () => void
+  busy: boolean
+}) {
+  const single = files.length === 1
+  return (
+    <section className="mt-5 rounded-lg border border-pine-200 bg-pine-50/60 p-4" data-testid="assignment-confirmation">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="text-body-sm font-semibold text-sand-900">先确认资料归属</h3>
+          <p className="mt-1 text-caption text-sand-600">已选择 {files.length} 份资料，确认后才会开始上传。</p>
+        </div>
+        <span className="rounded-full bg-white px-2 py-1 text-caption text-pine-800">{single ? '新建产品' : '默认合并'}</span>
+      </div>
+      <div className="mt-4 grid gap-2 md:grid-cols-3">
+        <AssignmentOption
+          checked={mode === 'merge'}
+          value="merge"
+          label={single ? '新建一个产品' : '合并成一个产品'}
+          description={single ? '这份资料建立一个新产品' : `${files.length} 份资料归入同一产品`}
+          onChange={() => onModeChange('merge')}
+        />
+        <AssignmentOption
+          checked={mode === 'separate'}
+          value="separate"
+          label="各自独立"
+          description={single ? '与新建一个产品相同' : `建立 ${files.length} 个产品`}
+          onChange={() => onModeChange('separate')}
+        />
+        <AssignmentOption
+          checked={mode === 'append'}
+          value="append"
+          label="追加到已有产品"
+          description="资料挂到已选产品下"
+          onChange={() => onModeChange('append')}
+        />
+      </div>
+      {mode === 'merge' && (
+        <label className="mt-4 block text-caption font-medium text-sand-700">
+          产品名称
+          <input
+            aria-label="产品名称"
+            value={productName}
+            onChange={(event) => onProductNameChange(event.target.value)}
+            className="mt-1 h-9 w-full rounded-md border border-sand-300 bg-white px-3 text-body-sm font-normal outline-none focus:border-pine-600 focus:ring-2 focus:ring-pine-200"
+            maxLength={160}
+          />
+        </label>
+      )}
+      {mode === 'append' && (
+        <div className="mt-4">
+          <label className="block text-caption font-medium text-sand-700">
+            搜索已有产品
+            <input
+              aria-label="搜索已有产品"
+              value={search}
+              onChange={(event) => onSearchChange(event.target.value)}
+              placeholder="按产品名称搜索"
+              className="mt-1 h-9 w-full rounded-md border border-sand-300 bg-white px-3 text-body-sm font-normal outline-none focus:border-pine-600 focus:ring-2 focus:ring-pine-200"
+            />
+          </label>
+          <div className="mt-2 max-h-32 space-y-1 overflow-y-auto">
+            {products.length === 0 && <p className="px-2 py-1 text-caption text-sand-500">没有找到匹配的产品</p>}
+            {products.map((product) => (
+              <button
+                type="button"
+                key={product.id}
+                onClick={() => onProductSelect(product.id)}
+                className={cn(
+                  'flex w-full items-center justify-between rounded-md border px-3 py-2 text-left text-body-sm transition-colors',
+                  selectedProductId === product.id ? 'border-pine-500 bg-white text-pine-800' : 'border-transparent bg-white/70 text-sand-700 hover:border-pine-200',
+                )}
+              >
+                <span className="truncate">{product.name}</span>
+                {selectedProductId === product.id && <Check size={14} />}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="mt-4 flex items-center justify-between gap-3">
+        <p className="text-caption text-sand-500">{mode === 'append' && selectedProductId ? `将追加到：${products.find(({ id }) => id === selectedProductId)?.name ?? '已选产品'}` : '归属确认后可随时查看每份资料的进度。'}</p>
+        <button
+          type="button"
+          onClick={onConfirm}
+          disabled={busy || (mode === 'append' && !selectedProductId) || (mode === 'merge' && productName.trim().length === 0)}
+          className="shrink-0 rounded-md bg-pine-800 px-3 py-2 text-body-sm font-medium text-white transition-colors hover:bg-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          开始上传
+        </button>
+      </div>
+    </section>
+  )
+}
+
+function AssignmentOption({ checked, value, label, description, onChange }: {
+  checked: boolean
+  value: AssignmentMode
+  label: string
+  description: string
+  onChange: () => void
+}) {
+  return (
+    <label className={cn('cursor-pointer rounded-md border bg-white p-3 transition-colors', checked ? 'border-pine-500 ring-1 ring-pine-200' : 'border-sand-200 hover:border-pine-300')}>
+      <span className="flex items-start gap-2">
+        <input aria-label={label} type="radio" name="product-material-assignment" value={value} checked={checked} onChange={onChange} className="mt-0.5 accent-pine-700" />
+        <span>
+          <span className="block text-body-sm font-medium text-sand-800">{label}</span>
+          <span className="mt-0.5 block text-caption text-sand-500">{description}</span>
+        </span>
+      </span>
+    </label>
+  )
+}
+
+function QueueRow({ item, onLaunchGrowthRun }: { item: QueueItem; onLaunchGrowthRun: (item: QueueItem) => void }) {
+  const Icon = item.stage === 'done' ? Check : item.stage === 'failed' ? X : item.stage === 'parsing' ? Gem : FileText
+  return (
+    <li className={cn('rounded-md border p-3', item.stage === 'failed' ? 'border-danger/30 bg-danger/5' : 'border-sand-200 bg-white')}>
+      <div className="flex items-center gap-2">
+        <span className={cn('flex h-7 w-7 items-center justify-center rounded-md', item.stage === 'done' ? 'bg-success/10 text-success' : item.stage === 'failed' ? 'bg-danger/10 text-danger' : 'bg-info-bg text-info')}><Icon size={14} /></span>
+        <span className="min-w-0 flex-1 truncate text-body-sm font-medium text-sand-800">{item.fileName}</span>
+        <span className="flex items-center gap-1 text-caption text-sand-500"><AgentAvatar agent="xiwei" size={20} /> 析微</span>
+      </div>
+      <div className="mt-2 flex items-center gap-2">
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-sand-200"><div className={cn('h-full', item.stage === 'failed' ? 'bg-danger' : item.stage === 'done' ? 'bg-success' : 'bg-pine-600')} style={{ width: `${item.progress}%` }} /></div>
+        <span className="w-9 text-right font-mono text-caption text-sand-500">{item.progress}%</span>
+      </div>
+      {item.error ? (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-caption text-danger">{item.error}</p>
+          <button type="button" onClick={() => void copyDiagnosticInfo(item)} className="inline-flex items-center gap-1 text-caption font-medium text-sand-600 hover:text-pine-700">
+            <Clipboard size={12} />复制诊断信息
+          </button>
+        </div>
+      ) : (
+        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-caption text-sand-500">
+          <span className="inline-flex items-center gap-1"><CloudUpload size={11} />{queueStageLabel(item)}</span>
+          {item.stage === 'parsing' && <span className="inline-flex items-center gap-1"><FileSearch size={11} />{parseStatusLabel(item.parseStatus)}</span>}
+        </div>
+      )}
+      {item.growthRun && <GrowthRunStatus item={item} onLaunch={() => onLaunchGrowthRun(item)} />}
+    </li>
+  )
+}
+
+function queueStageLabel(item: QueueItem): string {
+  if (item.stage === 'uploading') return '上传中'
+  if (item.stage === 'creating' || item.stage === 'attaching') return '已上传，正在归属'
+  if (item.stage === 'parsing') {
+    if (item.parseStatus === 'RUNNING') return '解析中'
+    return '已上传，排队中'
+  }
+  return item.stage === 'done' ? '完成' : '读取失败'
+}
+
+async function copyDiagnosticInfo(item: QueueItem): Promise<void> {
+  const diagnostic = [
+    `uploadId: ${item.uploadId ?? '未知'}`,
+    `productId: ${item.productId ?? '未知'}`,
+    `productFileId: ${item.productFileId ?? '未知'}`,
+    `jobId: ${item.jobId ?? '未知'}`,
+    `errorCode: ${item.errorCode ?? '未知'}`,
+    `fileName: ${item.fileName || '未知'}`,
+    `fileSize: ${Number.isFinite(item.fileSize) ? `${item.fileSize} bytes` : '未知'}`,
+    `fileType: ${item.fileType || '未知'}`,
+    `occurredAt: ${item.occurredAt || '未知'}`,
+  ].join('\n')
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(diagnostic)
+    } else {
+      const textarea = document.createElement('textarea')
+      textarea.value = diagnostic
+      textarea.setAttribute('readonly', '')
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
+      document.body.appendChild(textarea)
+      textarea.select()
+      document.execCommand('copy')
+      textarea.remove()
+    }
+    toast.success('诊断信息已复制')
+  } catch {
+    toast.error('复制失败，请稍后重试')
+  }
+}
+
+function GrowthRunStatus({ item, onLaunch }: { item: QueueItem; onLaunch: () => void }) {
+  const growthRun = item.growthRun
+  if (!growthRun) return null
+  const canLaunch = growthRun.status === 'idle' || growthRun.status === 'failed'
+  const label = growthRun.status === 'starting'
+    ? '正在发起…'
+    : growthRun.status === 'running'
+      ? '进行中'
+      : growthRun.status === 'done'
+        ? '已完成'
+        : growthRun.status === 'failed'
+          ? '启动失败'
+          : '待用户启动'
+  return (
+    <div className="mt-3 border-t border-sand-200 pt-3" data-testid="growth-run-status">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-caption font-medium text-sand-700">
+          {growthRun.status === 'failed' ? <AlertCircle size={13} className="text-danger" /> : growthRun.status === 'done' ? <CheckCircle2 size={13} className="text-success" /> : growthRun.status === 'running' || growthRun.status === 'starting' ? <Loader2 size={13} className="animate-spin text-amber-600" /> : <Play size={13} className="text-pine-700" />}
+          增长工作流 · {label}
+        </span>
+        {canLaunch && (
+          <button
+            type="button"
+            onClick={onLaunch}
+            className="rounded-md border border-pine-200 bg-pine-50 px-2.5 py-1 text-caption font-medium text-pine-800 transition-colors hover:border-pine-300 hover:bg-pine-100"
+          >
+            {growthRun.status === 'failed' ? '再次启动' : '启动增长工作流'}
+          </button>
+        )}
+      </div>
+      {growthRun.status === 'idle' && <p className="mt-1 text-caption text-sand-500">资料已解析。该操作会调用增长工作流的外部服务，请确认后启动。</p>}
+      {growthRun.status === 'running' && <p className="mt-1 text-caption text-sand-500">工作流正在执行，重复启动已禁用。</p>}
+      {growthRun.error && <p className="mt-1 text-caption text-danger" role="alert">{growthRun.error}</p>}
+    </div>
+  )
+}
+
+function productName(fileName: string): string {
+  return fileName.replace(/\.[^.]+$/u, '').trim().slice(0, 160) || '未命名产品'
+}
+
+function suggestProductName(files: readonly File[]): string {
+  const names = files.map(({ name }) => productName(name))
+  if (names.length === 0) return '未命名产品'
+  if (names.length === 1) return names[0]!
+  let prefix = names[0]!
+  for (const name of names.slice(1)) {
+    let length = 0
+    while (length < prefix.length && length < name.length && prefix[length] === name[length]) length += 1
+    prefix = prefix.slice(0, length)
+  }
+  const trimmedPrefix = prefix.replace(/[\s._-]+$/u, '').trim()
+  if (trimmedPrefix.length >= 2) return trimmedPrefix.slice(0, 160)
+  const largest = files.reduce((current, file) => file.size > current.size ? file : current, files[0]!)
+  return productName(largest.name)
+}
+
+function toGrowthRunProduct(
+  product: { name: string; description: string | null },
+  entries: readonly KnowledgeEntryView[],
+  productId?: string,
+): GrowthRunProductInput {
+  const knowledge = {
+    facts: [], advantages: [], benefits: [], roles: [], scenarios: [], limits: [], credibility: [],
+  }
+  const dimensionMap: Record<KnowledgeEntryView['dimension'], keyof GrowthRunProductInput['knowledge']> = {
+    FACTS: 'facts', ADVANTAGES: 'advantages', BENEFITS: 'benefits', ROLES: 'roles',
+    SCENARIOS: 'scenarios', LIMITS: 'limits', CREDIBILITY: 'credibility',
+  }
+  let confidenceTotal = 0
+  let confidenceCount = 0
+  for (const entry of entries) {
+    const body = entry.currentVersion.body.trim()
+    if (body) {
+      const dimension = dimensionMap[entry.dimension]
+      const values = knowledge[dimension] as string[]
+      values.push(body)
+    }
+    if (Number.isFinite(entry.currentVersion.confidence)) {
+      confidenceTotal += entry.currentVersion.confidence
+      confidenceCount += 1
+    }
+  }
+  return {
+    ...(productId ? { productId } : {}),
+    productName: product.name,
+    confidence: confidenceCount > 0 ? Math.round(confidenceTotal / confidenceCount) : 0,
+    summary: product.description ?? '',
+    knowledge,
+  }
+}
+
+function growthRunStartFailureMessage(value: unknown): string {
+  if (value instanceof ProductsApiError && isRecord(value.body)) {
+    const detail = isRecord(value.body.error) && typeof value.body.error.message === 'string'
+      ? value.body.error.message
+      : typeof value.body.message === 'string' ? value.body.message : undefined
+    if (detail) return detail
+  }
+  return '增长工作流未能启动，请稍后重试；本次没有报告为已启动。'
+}
+
+function growthRunFailureMessage(run: GrowthRunView): string {
+  const detail = run.error?.message ?? run.agents.find((agent) => agent.status === 'failed')?.error
+  return detail || '增长工作流执行失败，请检查失败步骤后重试。'
+}
+
+function isParseJobStatus(value: string): value is ParseJobStatus {
+  return value === 'ACCEPTED' || value === 'QUEUED' || value === 'RUNNING'
+}
+
+function parseStatusLabel(status: ParseJobStatus | undefined): string {
+  return status === 'ACCEPTED' ? '排队中' : status === 'QUEUED' ? '已入队' : '正在读取内容'
+}
+
+type UploadPhase = 'upload' | 'create' | 'attach' | 'parse'
+
+function errorCodeOf(value: unknown): string {
+  const responseCode = value instanceof ProductsApiError && isRecord(value.body) && typeof value.body.code === 'string'
+    ? value.body.code
+    : undefined
+  return responseCode ?? (value instanceof ProductUploadError ? value.code : undefined)
+    ?? (value instanceof ParseJobIntegrityError ? 'PARSE_JOB_INTEGRITY_FAILED' : undefined) ?? '未知'
+}
+
+function friendlyError(value: unknown, phase: UploadPhase = 'parse'): string {
+  const code = errorCodeOf(value)
+  const messages: Record<string, string> = {
+    UPLOAD_STORAGE_UNREACHABLE: '存储服务不可达，请联系管理员检查对象存储公网地址。',
+    UPLOAD_COMPLETE_FAILED: '文件上传确认失败，请重试；若持续失败，请联系管理员检查 CORS 与 ETag 配置。',
+    FILE_TOO_LARGE: '文件超过可上传上限，请压缩或拆分后再试。',
+    PRODUCT_PARSE_NOT_ENTITLED: '当前租户未开通产品资料解析额度，请联系管理员开通相关权限。',
+    PRODUCT_PARSE_QUEUE_STALLED: '资料已上传，但解析队列长时间未处理，请联系管理员检查 worker 进程。',
+    PRODUCT_PARSE_FAILED: '资料已上传，但解析失败，请重试；若持续失败，请联系管理员检查解析服务。',
+    PRODUCT_PARSE_TIMEOUT: '资料已上传，但解析超时，请重试；若持续失败，请联系管理员检查解析服务。',
+    PARSE_TIMEOUT: '资料已上传，但解析超时，请重试；若持续失败，请联系管理员检查解析服务。',
+    PARSE_NO_USABLE_CONTENT: '资料已上传，但解析完成后没有读到可用内容，请确认文件内容后重试。',
+    PARSE_CONTENT_EMPTY: '资料已上传，但解析完成后没有读到可用内容，请确认文件内容后重试。',
+    PARSE_INVALID_EVIDENCE: '资料已上传，但解析完成后没有读到可用内容，请确认文件内容后重试。',
+    FILE_TYPE_UNSUPPORTED: '该文件格式不受支持，请上传 DOC / DOCX / XLS / XLSX / PDF / ZIP 或常见图片。',
+    FILE_TYPE_MISMATCH: '文件扩展名与实际内容不一致。',
+    PARSE_DOCUMENT_ENCRYPTED: '文件已加密或受密码保护，无法读取。',
+    PARSE_INVALID_DOCUMENT: '文件为空、损坏或不是有效的 Office / PDF / 图片资料。',
+    PARSE_MIME_MISMATCH: '文件内容与声明格式不一致。',
+  }
+  // 未收录的内部码不透传到界面，统一回落为通用文案。
+  if (phase === 'attach' && value instanceof ProductsApiError && value.status >= 500) {
+    return '文件已上传，但未能绑定到目标产品，请稍后重试。'
+  }
+  if (phase === 'parse' && code === 'PRODUCT_PARSE_SOURCE_INVALID') {
+    return '资料已上传，但解析时找不到原始文件，请重新上传。'
+  }
+  return messages[code] ?? (value instanceof ParseJobIntegrityError ? value.message : UPLOAD_FAILURE_MESSAGE)
+}
+
+function parseFailureMessage(code: string, reason: ProductParseFailureReason | undefined): string {
+  if (code === 'PRODUCT_PARSE_QUEUE_STALLED') {
+    return '资料已上传，但解析队列长时间未处理，请联系管理员检查 worker 进程。'
+  }
+  if (code === 'PRODUCT_PARSE_TIMEOUT' || code === 'PARSE_TIMEOUT') {
+    return '资料已上传，但解析超时，请重试；若持续失败，请联系管理员检查解析服务。'
+  }
+  if (code === 'PARSE_NO_USABLE_CONTENT' || code === 'PARSE_CONTENT_EMPTY' || code === 'PARSE_INVALID_EVIDENCE') {
+    return '资料已上传，但解析完成后没有读到可用内容，请确认文件内容后重试。'
+  }
+  const messages: Partial<Record<ProductParseFailureReason, string>> = {
+    TIMEOUT: '资料已上传，但解析超时，请重试；若持续失败，请联系管理员检查解析 worker。',
+    INPUT_INVALID: '资料已上传，但内容无法解析，请确认文件未损坏或加密后重试。',
+    PROVIDER_UNAVAILABLE: '资料已上传，但解析服务暂时不可用，请稍后重试；若持续失败，请联系管理员。',
+    OUTPUT_INVALID: '资料已上传，但解析完成后没有读到可用内容，请确认文件内容后重试。',
+    WORKER_UNAVAILABLE: '资料已上传，但解析服务未正常处理任务，请联系管理员检查处理服务。',
+    CANCELLED: '资料已上传，但解析任务已取消，请重新上传或重试。',
+    UNKNOWN: '资料已上传，但解析失败，请重试；若持续失败，请联系管理员检查解析服务。',
+  }
+  return (reason && messages[reason]) ?? '资料已上传，但解析失败，请重试；若持续失败，请联系管理员检查解析服务。'
+}
+
+function isNotFoundError(value: unknown): boolean {
+  return value instanceof ProductsApiError && value.status === 404
+}
+
+async function runWithConcurrency<T>(
+  items: readonly T[], limit: number, worker: (item: T) => Promise<void>,
+): Promise<void> {
+  let nextIndex = 0
+  const run = async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex
+      nextIndex += 1
+      const item = items[index]
+      if (item !== undefined) await worker(item)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => run()))
+}
+
+function parseFailureReason(value: unknown): ProductParseFailureReason | undefined {
+  if (!isRecord(value) || typeof value.failureReason !== 'string') return undefined
+  return [
+    'TIMEOUT', 'INPUT_INVALID', 'PROVIDER_UNAVAILABLE', 'OUTPUT_INVALID',
+    'WORKER_UNAVAILABLE', 'CANCELLED', 'UNKNOWN',
+  ].includes(value.failureReason) ? value.failureReason as ProductParseFailureReason : undefined
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isDeterministicClientError(value: unknown): boolean {
+  return value instanceof ProductsApiError && value.status >= 400 && value.status < 500
+    && value.status !== 408 && value.status !== 429
+}
+
+async function retryTransientCommand<T>(operation: () => Promise<T>): Promise<T> {
+  let lastError: unknown
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await operation()
+    } catch (error) {
+      if (isDeterministicClientError(error)) throw error
+      lastError = error
+      if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 100 * 2 ** attempt))
+    }
+  }
+  throw lastError
 }

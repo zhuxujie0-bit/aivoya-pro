@@ -116,6 +116,15 @@ enum ProductFileStatus {
   DELETED
 }
 
+enum ProductEvidenceBusinessOutcome {
+  COMPLETE
+  PARTIAL
+  NEEDS_REVIEW
+  NEEDS_OCR
+  NEEDS_VISION
+  UNUSABLE
+}
+
 enum KnowledgeDimension {
   FACTS
   ADVANTAGES
@@ -140,6 +149,8 @@ enum KnowledgeOrigin {
 
 enum EvidenceLocatorType {
   PAGE
+  PARAGRAPH
+  TABLE
   TEXT_RANGE
   TIME_RANGE
   SHEET_CELL
@@ -429,6 +440,8 @@ model Tenant {
   id                String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   slug              String               @unique @db.VarChar(63)
   name              String               @db.VarChar(160)
+  accountManagerName  String?            @map("account_manager_name") @db.VarChar(160)
+  accountManagerEmail String?            @map("account_manager_email") @db.VarChar(320)
   status            TenantStatus         @default(ACTIVE)
   timezone          String               @default("Asia/Shanghai") @db.VarChar(64)
   locale            String               @default("zh-CN") @db.VarChar(16)
@@ -491,6 +504,7 @@ model Tenant {
   contentAssetWorkflowArtifacts ContentAssetWorkflowArtifact[]
   contentAssetWorkflowCheckpoints ContentAssetWorkflowCheckpoint[]
   contentAssetWorkflowArtifactSources ContentAssetWorkflowArtifactSource[]
+  digitalHumanRecoveries DigitalHumanRecovery[]
   leads             Lead[]
   leadImportBatches LeadImportBatch[]
 
@@ -1136,6 +1150,7 @@ model BackgroundJob {
   outboxEvents     OutboxEvent[]
   agentWorkflowExecution AgentWorkflowExecution?
   contentAssetWorkflowRun ContentAssetWorkflowRun?
+  digitalHumanRecoveries DigitalHumanRecovery[]
 
   @@unique([tenantId, type, businessKey])
   @@unique([tenantId, id])
@@ -1357,6 +1372,11 @@ model ParseJob {
   backgroundJobId   String             @map("background_job_id") @db.Uuid
   pipelineVersion   String             @map("pipeline_version") @db.VarChar(64)
   requestedById     String             @map("requested_by_id") @db.Uuid
+  requestFingerprint String?           @map("request_fingerprint") @db.Char(64)
+  requestSnapshot   Json?              @map("request_snapshot")
+  resultSnapshot    Json?              @map("result_snapshot")
+  resultFingerprint String?            @map("result_fingerprint") @db.Char(64)
+  businessOutcome   ProductEvidenceBusinessOutcome? @map("business_outcome")
   createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
   product           Product            @relation(fields: [tenantId, productId], references: [tenantId, id], onDelete: Restrict)
   productFile       ProductFile        @relation(fields: [tenantId, productFileId], references: [tenantId, id], onDelete: Restrict)
@@ -1365,7 +1385,8 @@ model ParseJob {
 
   @@unique([tenantId, id])
   @@unique([tenantId, backgroundJobId])
-  @@unique([tenantId, productFileId, pipelineVersion])
+  @@index([tenantId, productFileId, pipelineVersion])
+  @@index([tenantId, productFileId, requestFingerprint])
   @@index([tenantId, productId, createdAt(sort: Desc)])
   @@map("parse_jobs")
 }
@@ -1427,7 +1448,10 @@ model KnowledgeEvidence {
   knowledgeVersionId String              @map("knowledge_version_id") @db.Uuid
   productFileId      String              @map("product_file_id") @db.Uuid
   locatorType        EvidenceLocatorType @map("locator_type")
+  archiveEntryPath   String?             @map("archive_entry_path") @db.VarChar(512)
   pageNumber         Int?                @map("page_number")
+  paragraphNumber    Int?                @map("paragraph_number")
+  tableNumber        Int?                @map("table_number")
   slideNumber        Int?                @map("slide_number")
   sheetName          String?             @map("sheet_name") @db.VarChar(160)
   cellRange          String?             @map("cell_range") @db.VarChar(64)
@@ -2197,6 +2221,9 @@ model ContentAsset {
   kind                 AssetKind
   status               AssetStatus           @default(DRAFT)
   currentVersionNumber Int                   @default(0) @map("current_version_number")
+  archivedAt           DateTime?             @map("archived_at") @db.Timestamptz(6)
+  archivedById         String?               @map("archived_by_id") @db.Uuid
+  archivedFromStatus   AssetStatus?          @map("archived_from_status")
   createdById          String                @map("created_by_id") @db.Uuid
   updatedById          String                @map("updated_by_id") @db.Uuid
   createdAt            DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -2255,6 +2282,10 @@ model GenerationRecord {
   status                GenerationStatus     @default(PENDING)
   providerKey           String?              @map("provider_key") @db.VarChar(64)
   model                 String?              @db.VarChar(160)
+  providerOperationId   String?              @map("provider_operation_id") @db.VarChar(512)
+  providerRequestKeyHash String?              @map("provider_request_key_hash") @db.Char(64)
+  providerRequestFingerprint String?          @map("provider_request_fingerprint") @db.Char(64)
+  providerProfileVersion String?              @map("provider_profile_version") @db.VarChar(128)
   promptTemplateKey     String               @map("prompt_template_key") @db.VarChar(120)
   promptTemplateVersion String               @map("prompt_template_version") @db.VarChar(64)
   requestHash           String               @map("request_hash") @db.Char(64)
@@ -2274,11 +2305,39 @@ model GenerationRecord {
   backgroundJob         BackgroundJob        @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict)
   inputs                GenerationInput[]
   assetVersion          ContentAssetVersion?
+  digitalHumanRecoveries DigitalHumanRecovery[]
 
   @@unique([tenantId, id])
+  @@unique([tenantId, id, backgroundJobId])
   @@unique([tenantId, backgroundJobId])
+  @@unique([tenantId, providerKey, providerOperationId], map: "generation_records_provider_operation_key")
   @@index([tenantId, status, createdAt(sort: Desc)])
   @@map("generation_records")
+}
+
+model DigitalHumanRecovery {
+  id                     String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId               String           @map("tenant_id") @db.Uuid
+  generationRecordId     String           @map("generation_record_id") @db.Uuid
+  backgroundJobId        String           @map("background_job_id") @db.Uuid
+  jobGeneration          Int              @map("job_generation")
+  submittedAttemptNumber Int              @map("submitted_attempt_number")
+  providerId             String           @map("provider_id") @db.VarChar(64)
+  providerOperationId    String           @map("provider_operation_id") @db.VarChar(256)
+  schemaVersion          String           @map("schema_version") @db.VarChar(64)
+  recoveryState          Json             @map("recovery_state")
+  recoveryStateHash      String           @map("recovery_state_hash") @db.Char(64)
+  createdAt              DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant                 Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict, map: "digital_human_recoveries_tenant_fkey")
+  generationRecord       GenerationRecord @relation(fields: [tenantId, generationRecordId, backgroundJobId], references: [tenantId, id, backgroundJobId], onDelete: Restrict, map: "digital_human_recoveries_generation_fkey")
+  backgroundJob          BackgroundJob    @relation(fields: [tenantId, backgroundJobId], references: [tenantId, id], onDelete: Restrict, map: "digital_human_recoveries_job_fkey")
+
+  @@unique([tenantId, id], map: "digital_human_recoveries_tenant_id_id_key")
+  @@unique([tenantId, generationRecordId, jobGeneration], map: "digital_human_recoveries_generation_key")
+  @@unique([tenantId, backgroundJobId, jobGeneration], map: "digital_human_recoveries_job_key")
+  @@unique([tenantId, providerId, providerOperationId], map: "digital_human_recoveries_provider_operation_key")
+  @@index([tenantId, backgroundJobId, jobGeneration, submittedAttemptNumber], map: "digital_human_recoveries_attempt_idx")
+  @@map("digital_human_recoveries")
 }
 
 model GenerationInput {

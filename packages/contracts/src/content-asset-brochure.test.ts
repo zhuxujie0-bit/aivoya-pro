@@ -128,6 +128,12 @@ function specWithoutFingerprint(locale: 'zh-CN' | 'en-US', overrides: Record<str
         imageSlots: [],
       },
     ],
+    pageCoverage: {
+      additionalImagesObserved: 1,
+      additionalImagesShown: 1,
+      visibleFeaturesObserved: 2,
+      visibleFeaturesShown: 2,
+    },
     ...overrides,
   }
 }
@@ -184,7 +190,12 @@ describe('contentAssetBrochureSpecSchema', () => {
     expect(() => contentAssetBrochureSpecSchema.parse(spec)).toThrow(/hard claim requires evidence/u)
   })
 
-  it('rejects fewer than 2 pages and more than 4 pages', () => {
+  it('rejects fewer than 2 pages and more than 5 pages', () => {
+    // Before this change the ceiling was 4 pages and this test asserted exactly that. The manual
+    // now grows a PRODUCT_OVERVIEW gallery page and an ADDITIONAL_FEATURES continuation page when
+    // evidence supports them (see composeContentAssetBrochureSpec), so the ceiling moved to 5 —
+    // still enforced, just one page higher, and still rejecting a spec that piles on more than the
+    // structural rules (unique middle kinds, ADDITIONAL_FEATURES following VISIBLE_FEATURES) allow.
     const tooFew = specWithoutFingerprint('zh-CN') as { pages: unknown[] }
     tooFew.pages = tooFew.pages.slice(0, 1)
     expect(() => contentAssetBrochureSpecSchema.parse({
@@ -194,11 +205,87 @@ describe('contentAssetBrochureSpecSchema', () => {
 
     const tooMany = specWithoutFingerprint('zh-CN') as { pages: unknown[] }
     const middle = tooMany.pages[1]
-    tooMany.pages = [tooMany.pages[0], middle, middle, middle, tooMany.pages[3]]
+    tooMany.pages = [tooMany.pages[0], middle, middle, middle, middle, middle, tooMany.pages[3]]
     expect(() => contentAssetBrochureSpecSchema.parse({
       ...tooMany,
       specFingerprint: computeContentAssetBrochureSpecFingerprint(tooMany as never),
     })).toThrow()
+  })
+
+  it('accepts exactly 5 pages when ADDITIONAL_FEATURES immediately follows VISIBLE_FEATURES', () => {
+    const rest = specWithoutFingerprint('zh-CN') as {
+      pages: { pageId: string; kind: string; heading: string; blocks: unknown[]; imageSlots: unknown[] }[]
+    }
+    const evidenceIndex = rest.pages.findIndex(({ kind }) => kind === 'EVIDENCE_BOUNDARY')
+    rest.pages.splice(evidenceIndex, 0, {
+      pageId: 'page-additional-features',
+      kind: 'ADDITIONAL_FEATURES',
+      heading: '更多特性',
+      blocks: [{
+        blockId: 'additional-feature-1',
+        type: 'FEATURE',
+        claimStrength: 'HARD',
+        text: '快充协议',
+        evidenceBlockIds: [EVIDENCE_A],
+      }],
+      imageSlots: [],
+    })
+    const spec = {
+      ...rest,
+      pageCoverage: { additionalImagesObserved: 1, additionalImagesShown: 1, visibleFeaturesObserved: 3, visibleFeaturesShown: 3 },
+    }
+    expect(() => contentAssetBrochureSpecSchema.parse({
+      ...spec,
+      specFingerprint: computeContentAssetBrochureSpecFingerprint(spec as never),
+    })).not.toThrow()
+  })
+
+  it('rejects ADDITIONAL_FEATURES that does not immediately follow VISIBLE_FEATURES', () => {
+    const rest = specWithoutFingerprint('zh-CN') as {
+      pages: { pageId: string; kind: string; heading: string; blocks: unknown[]; imageSlots: unknown[] }[]
+    }
+    const coverIndex = rest.pages.findIndex(({ kind }) => kind === 'COVER')
+    rest.pages.splice(coverIndex + 1, 0, {
+      pageId: 'page-additional-features',
+      kind: 'ADDITIONAL_FEATURES',
+      heading: '更多特性',
+      blocks: [{
+        blockId: 'additional-feature-1',
+        type: 'FEATURE',
+        claimStrength: 'HARD',
+        text: '快充协议',
+        evidenceBlockIds: [EVIDENCE_A],
+      }],
+      imageSlots: [],
+    })
+    const spec = {
+      ...rest,
+      pageCoverage: { additionalImagesObserved: 1, additionalImagesShown: 1, visibleFeaturesObserved: 3, visibleFeaturesShown: 3 },
+    }
+    expect(() => contentAssetBrochureSpecSchema.parse({
+      ...spec,
+      specFingerprint: computeContentAssetBrochureSpecFingerprint(spec as never),
+    })).toThrow(/ADDITIONAL_FEATURES must immediately follow VISIBLE_FEATURES/u)
+  })
+
+  it('rejects pageCoverage that drifts from the actual page content', () => {
+    const rest = specWithoutFingerprint('zh-CN', {
+      pageCoverage: { additionalImagesObserved: 1, additionalImagesShown: 1, visibleFeaturesObserved: 5, visibleFeaturesShown: 5 },
+    })
+    expect(() => contentAssetBrochureSpecSchema.parse({
+      ...rest,
+      specFingerprint: computeContentAssetBrochureSpecFingerprint(rest as never),
+    })).toThrow(/does not match rendered FEATURE block count/u)
+  })
+
+  it('rejects pageCoverage where shown exceeds observed', () => {
+    const rest = specWithoutFingerprint('zh-CN', {
+      pageCoverage: { additionalImagesObserved: 0, additionalImagesShown: 1, visibleFeaturesObserved: 2, visibleFeaturesShown: 2 },
+    })
+    expect(() => contentAssetBrochureSpecSchema.parse({
+      ...rest,
+      specFingerprint: computeContentAssetBrochureSpecFingerprint(rest as never),
+    })).toThrow(/shown cannot exceed observed/u)
   })
 
   it('requires the first page to be COVER and the last page to be EVIDENCE_BOUNDARY', () => {

@@ -265,6 +265,35 @@ describe("WhatsApp Prisma repository", () => {
     })).resolves.toBe(2)
   })
 
+  it("does not overwrite an existing WhatsApp customer name with a later empty sender name", async () => {
+    const repository = createPrismaWhatsAppRepository(primaryClient)
+    const account = await repository.createAccount(salesActor("tenant-a", "sales-name"), {
+      sessionKey: "opaque-session-customer-name",
+      credentialStorageKey: "credentials/customer-name",
+    })
+    const first = await repository.persistInboundMessage({
+      accountId: account.id,
+      externalChatId: "15551234567@c.us",
+      providerMessageId: "provider-name-1",
+      senderHandle: "+15551234567",
+      senderName: "Known Buyer",
+      text: "Initial message",
+      occurredAt: new Date("2026-07-30T01:00:00.000Z"),
+    })
+    await repository.persistInboundMessage({
+      accountId: account.id,
+      externalChatId: "15551234567@c.us",
+      providerMessageId: "provider-name-2",
+      senderHandle: "+15551234567",
+      senderName: "   ",
+      text: "Follow-up without a sender name",
+      occurredAt: new Date("2026-07-30T01:01:00.000Z"),
+    })
+
+    await expect(primaryClient.conversation.findUnique({ where: { id: first.conversationId } }))
+      .resolves.toMatchObject({ customerName: "Known Buyer" })
+  })
+
   it("deduplicates provider events within an account but not across accounts", async () => {
     const repository = createPrismaWhatsAppRepository(primaryClient)
     const firstAccount = await repository.createAccount(salesActor("tenant-a", "sales-a"), {

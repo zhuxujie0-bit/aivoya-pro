@@ -26,30 +26,6 @@ const input = {
 }
 
 describe('OpenAiCompatibleLlmProvider', () => {
-  it('sends mixed text and image content in a strict structured-completion request', async () => {
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
-      choices: [{ finish_reason: 'stop', message: { content: '{"entries":[]}', refusal: null } }],
-      usage: { prompt_tokens: 12, completion_tokens: 4 },
-    }), { status: 200, headers: { 'content-type': 'application/json' } }))
-    const provider = createProvider(fetcher)
-    const multimodal = {
-      ...input,
-      messages: [{
-        role: 'user' as const,
-        content: [
-          { type: 'text' as const, text: 'Identify the manufactured product.' },
-          { type: 'image_url' as const, image_url: { url: 'data:image/webp;base64,UklGRg==', detail: 'low' as const } },
-        ],
-      }],
-    }
-
-    await provider.completeStructured(multimodal, context())
-
-    const body = String(fetcher.mock.calls[0]?.[1]?.body)
-    expect(body).toContain('data:image/webp;base64,UklGRg==')
-    expect(JSON.parse(body)).toMatchObject({ messages: multimodal.messages })
-  })
-
   it('sends strict JSON Schema and returns validated value with typed token usage', async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
       choices: [{ finish_reason: 'stop', message: { content: '{"entries":[]}', refusal: null } }],
@@ -78,6 +54,52 @@ describe('OpenAiCompatibleLlmProvider', () => {
     })
   })
 
+  it('budgets image transport separately and preserves multimodal wire fields', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ finish_reason: 'stop', message: { content: '{"entries":[]}', refusal: null } }],
+      usage: { prompt_tokens: 20, completion_tokens: 4 },
+    }), { status: 200 }))
+    const provider = createProvider(fetcher, { maxInputCharacters: 5_000 })
+    const imageUrl = `data:image/jpeg;base64,${'A'.repeat(20_000)}`
+
+    await provider.completeStructured({
+      ...input,
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'text', text: 'visual evidence' },
+          { type: 'image_url', imageUrl: { url: imageUrl, detail: 'high' } },
+        ],
+      }],
+    }, context())
+
+    const sent = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))
+    expect(sent.messages).toEqual([{
+      role: 'user',
+      content: [
+        { type: 'text', text: 'visual evidence' },
+        { type: 'image_url', image_url: { url: imageUrl, detail: 'high' } },
+      ],
+    }])
+  })
+
+  it('rejects an unbounded image payload before fetch', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+    const provider = createProvider(fetcher, { maxInputCharacters: 5_000 })
+
+    await expect(provider.completeStructured({
+      ...input,
+      messages: [{
+        role: 'user',
+        content: [{
+          type: 'image_url',
+          imageUrl: { url: `data:image/jpeg;base64,${'A'.repeat(160_001)}` },
+        }],
+      }],
+    }, context())).rejects.toMatchObject({ code: 'LLM_INPUT_TOO_LARGE', retryable: false })
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
   it.each([
     [401, 'LLM_AUTHENTICATION_FAILED', false],
     [408, 'LLM_TIMEOUT', true],
@@ -88,6 +110,25 @@ describe('OpenAiCompatibleLlmProvider', () => {
     const error = await provider.completeStructured(input, context()).catch((caught: unknown) => caught)
     expect(error).toMatchObject({ code, retryable })
     expect(JSON.stringify(error)).not.toMatch(/test-secret|segments|grounded/i)
+  })
+
+  it('tells quota exhaustion apart from a rejected credential on 403', async () => {
+    // Kimi answers 403 with a monthly-usage-limit message when the pool is spent. Reporting that as
+    // authentication sends the operator to re-login when the remedy is waiting or buying capacity —
+    // and marks retryable=false on a condition that a later billing cycle resolves by itself.
+    const quota = createProvider(vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      '{"error":{"message":"You\'ve reached your monthly usage limit for this billing cycle."}}',
+      { status: 403 },
+    )))
+    await expect(quota.completeStructured(input, context()))
+      .rejects.toMatchObject({ code: 'LLM_THROTTLED', retryable: true })
+
+    const denied = createProvider(vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      '{"error":{"message":"invalid api key"}}',
+      { status: 403 },
+    )))
+    await expect(denied.completeStructured(input, context()))
+      .rejects.toMatchObject({ code: 'LLM_AUTHENTICATION_FAILED', retryable: false })
   })
 
   it('maps caller abort and provider timeout separately', async () => {

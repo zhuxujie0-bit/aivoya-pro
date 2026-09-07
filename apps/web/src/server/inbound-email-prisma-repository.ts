@@ -4,7 +4,7 @@ import { Prisma, type PrismaClient } from "@prisma/client"
 
 import { prisma as defaultPrisma } from "./db"
 import { ownershipPrismaWhere } from "./lead-ownership"
-import type { ChannelAccountRecord } from "./email-service"
+import type { ChannelAccountRecord, EmailErrorCode } from "./email-service"
 import type { ConversationEvidenceContext } from "./inbound-email-ai"
 import {
   normalizeEmailSubject,
@@ -73,6 +73,8 @@ export interface LiveConversationCounts {
   customer_buyer: number
   qualified_prospect: number
   uncertain: number
+  unreadCount: number
+  averageFirstResponseMinutes: number | null
 }
 
 export interface ReclassifiedConversationRecord {
@@ -81,6 +83,27 @@ export interface ReclassifiedConversationRecord {
   leadId: string | null
   classificationConfidence: number | null
   override: EmailClassificationOverrideRecord
+}
+
+export interface ConversationUserStatePatch {
+  starred?: boolean
+  read?: boolean
+  archived?: boolean
+}
+
+export interface ConversationUserStateResult {
+  starred: boolean
+  read: boolean
+  archived: boolean
+}
+
+export interface MessageTranslationRecord {
+  id: string
+  originalText: string
+  translatedText: string | null
+  translatedLanguage: string | null
+  translationSourceHash: string | null
+  translatedAt: Date | null
 }
 
 export type InboundEmailRepositoryErrorCode =
@@ -100,6 +123,7 @@ export class InboundEmailRepositoryError extends Error {
 
 export interface InboundEmailRepository {
   listSyncableAccounts(tenantId: string): Promise<ChannelAccountRecord[]>
+  markChannelAccountError(tenantId: string, accountId: string, errorCode: EmailErrorCode): Promise<void>
   getSyncState(tenantId: string, channelAccountId: string, mailboxName: "INBOX"): Promise<EmailSyncStateRecord | null>
   saveSyncState(state: Omit<EmailSyncStateRecord, "updatedAt">): Promise<void>
   commitSyncProgress(input: {
@@ -207,6 +231,26 @@ export interface InboundEmailRepository {
     actorMemberId: string | null
     idempotencyKey: string
   }): Promise<ReclassifiedConversationRecord>
+  updateConversationUserState(
+    actor: RequestActor,
+    conversationId: string,
+    patch: ConversationUserStatePatch,
+  ): Promise<ConversationUserStateResult | null>
+  findMessageForTranslation(
+    actor: RequestActor,
+    conversationId: string,
+    messageId: string,
+  ): Promise<MessageTranslationRecord | null>
+  saveMessageTranslation(input: {
+    actor: RequestActor
+    conversationId: string
+    messageId: string
+    originalText: string
+    translatedText: string
+    translatedLanguage: string
+    translationSourceHash: string
+    translatedAt: Date
+  }): Promise<MessageTranslationRecord | null>
 }
 
 export type ConversationDraftRepository = InboundEmailRepository
@@ -221,7 +265,7 @@ export interface LiveConversationRecord {
   canReply: boolean
   subject: string
   customerName: string
-  customerCompany?: string
+  customerCompany?: string | null
   customerHandle: string
   intent: InboxIntent
   language: string
@@ -240,6 +284,9 @@ export interface LiveConversationRecord {
   conversionEstimate?: ConversionEstimate
   scoreUpdatedAt?: string | null
   lastMessageAt: string
+  starred?: boolean
+  read?: boolean
+  archived?: boolean
   draft?: { paragraphs: string[]; evidence: ConversationEvidenceContext["evidence"] } | null
   messages: Array<{
     id: string
@@ -247,11 +294,14 @@ export interface LiveConversationRecord {
     text: string
     status: string
     createdAt: string
+    translatedText?: string | null
+    translatedLanguage?: string | null
+    translatedAt?: string | null
     attachment?: { name: string; mimeType?: string; size: number; url?: string }
     attachments?: Array<{ name: string; mimeType: string; size: number; url?: string }>
   }>
   customer?: {
-    company: string
+    company: string | null
     country: string
     city: string
     contactName: string
@@ -263,6 +313,59 @@ export interface LiveConversationRecord {
 
 const AI_DRAFT_CLAIM_PREFIX = "draft-generating/v1/"
 const AI_DRAFT_CLAIM_LEASE_MS = 60_000
+// Keep the inbox response bounded: the UI loads complete message histories and
+// enrichment for every returned conversation, so an unbounded tenant query can
+// otherwise make the endpoint grow linearly without a response-time ceiling.
+const LIVE_CONVERSATION_LIST_LIMIT = 200
+
+interface LiveConversationMessageRow {
+  id: string
+  conversationId: string
+  direction: string
+  originalText: string
+  status: string
+  readAt: Date | null
+  createdAt: Date
+  receivedAt: Date | null
+  sentAt: Date | null
+  translatedText: string | null
+  translatedLanguage: string | null
+  translatedAt: Date | null
+}
+
+interface LiveConversationAttachmentRow {
+  id: string
+  messageId: string
+  fileName: string
+  mimeType: string
+  size: number
+  createdAt: Date
+}
+
+interface LiveConversationLeadRow {
+  id: string
+  companyId: string
+  contactId: string | null
+  currentCredibilityScore: number | null
+  currentMaturityScore: number | null
+  currentPriorityScore: number | null
+  stage: string
+  verificationStatus: string
+  conversionProbability: number | null
+  conversionState: string
+  scoreUpdatedAt: Date | null
+  scores: Prisma.JsonValue
+}
+
+interface LiveConversationIdentity {
+  company: { name: string; country: string | null; city: string | null } | null
+  contact: { fullName: string; title: string | null } | null
+}
+
+interface BatchedConversationRelations {
+  messagesByConversation: Map<string, LiveConversationMessageRow[]>
+  attachmentsByMessage: Map<string, LiveConversationAttachmentRow[]>
+}
 
 export function createPrismaInboundEmailRepository(
   client: PrismaClient = defaultPrisma,
@@ -282,6 +385,12 @@ export function createPrismaInboundEmailRepository(
         orderBy: { updatedAt: "desc" },
       })
       return rows
+    },
+    async markChannelAccountError(tenantId, accountId, errorCode) {
+      await client.channelAccount.updateMany({
+        where: { tenantId, id: accountId },
+        data: { status: "error", lastError: errorCode },
+      })
     },
 
     async getSyncState(tenantId, channelAccountId, mailboxName) {
@@ -1205,45 +1314,35 @@ export function createPrismaInboundEmailRepository(
           AND: [categoryWhere, scopeWhere],
         },
         orderBy: { lastMessageAt: "desc" },
+        take: LIVE_CONVERSATION_LIST_LIMIT,
       })
+      const relations = await loadConversationRelations(client, tenantId, rows)
+      const visibleRows = rows.filter((row) => {
+        const visibleCategory = visibleSalesCategory(row.salesCategory)
+        return visibleCategory !== null && visibleCategory !== "uncertain"
+      })
+      const [evidenceBySender, linkedLeads] = await Promise.all([
+        loadEvidenceBatch(client, tenantId, visibleRows),
+        loadConversationLeads(client, tenantId, visibleRows),
+      ])
+      const linkedIdentities = await loadLeadIdentitiesBatch(client, tenantId, linkedLeads)
       const result: LiveConversationRecord[] = []
       for (const row of rows) {
-        const messages = await client.message.findMany({
-          where: { tenantId, conversationId: row.id },
-          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        })
-        const attachments = messages.length
-          ? await client.attachment.findMany({
-              where: { messageId: { in: messages.map((message) => message.id) } },
-              orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-            })
-          : []
-        const attachmentsByMessage = new Map<string, typeof attachments>()
-        for (const attachment of attachments) {
-          const items = attachmentsByMessage.get(attachment.messageId) ?? []
-          items.push(attachment)
-          attachmentsByMessage.set(attachment.messageId, items)
-        }
+        const messages = relations.messagesByConversation.get(row.id) ?? []
         const visibleCategory = visibleSalesCategory(row.salesCategory)
         if (!visibleCategory) continue
         const uncertain = visibleCategory === "uncertain"
-        const context = uncertain ? null : await loadEvidence(client, tenantId, row.customerHandle)
-        const linkedLead = !uncertain && row.leadId
-          ? await client.lead.findFirst({
-              where: { tenantId, id: row.leadId },
-              select: {
-                id: true,
-                currentCredibilityScore: true,
-                currentMaturityScore: true,
-                currentPriorityScore: true,
-                stage: true,
-                verificationStatus: true,
-                conversionProbability: true,
-                conversionState: true,
-                scoreUpdatedAt: true,
-              },
-            })
+        const context = uncertain ? null : evidenceBySender.get(normalizeIdentityEmail(row.customerHandle)) ?? { evidence: [] }
+        const linkedLead = !uncertain && row.leadId ? linkedLeads.get(row.leadId) ?? null : null
+        const linkedIdentity = linkedLead
+          ? linkedIdentities.get(leadIdentityKey(linkedLead.companyId, linkedLead.contactId)) ?? null
           : null
+        const customerName = normalizedIdentityText(linkedIdentity?.contact?.fullName)
+          ?? normalizedIdentityText(context?.contact?.fullName)
+          ?? normalizedIdentityText(row.customerName)
+        const customerCompany = normalizedIdentityText(linkedIdentity?.company?.name)
+          ?? normalizedIdentityText(context?.company?.name)
+          ?? normalizedIdentityText(row.customerCompany)
         const draft = uncertain ? undefined : readDraft(row.aiDraft)
         const conversionState = linkedLead?.conversionState === "calibrated"
           ? "calibrated"
@@ -1270,7 +1369,7 @@ export function createPrismaInboundEmailRepository(
           ownerUserId: row.ownerUserId,
           canReply: true,
           subject: row.subject,
-          customerName: row.customerName,
+          customerName: customerName ?? "",
           customerHandle: row.customerHandle,
           intent: inboxIntent(row.intent),
           language: row.language,
@@ -1286,7 +1385,10 @@ export function createPrismaInboundEmailRepository(
             text: message.originalText,
             status: message.status,
             createdAt: (message.receivedAt ?? message.sentAt ?? message.createdAt).toISOString(),
-            attachments: (attachmentsByMessage.get(message.id) ?? []).map((attachment) => ({
+            translatedText: message.translatedText,
+            translatedLanguage: message.translatedLanguage,
+            translatedAt: message.translatedAt?.toISOString() ?? null,
+            attachments: (relations.attachmentsByMessage.get(message.id) ?? []).map((attachment) => ({
               name: attachment.fileName,
               mimeType: attachment.mimeType,
               size: attachment.size,
@@ -1294,7 +1396,7 @@ export function createPrismaInboundEmailRepository(
             })),
           })),
           ...(!uncertain ? {
-            customerCompany: context?.company?.name ?? row.customerCompany,
+            customerCompany,
             aiNote: row.aiNote,
             leadId: linkedLead?.id ?? null,
             credibilityScore: linkedLead?.currentCredibilityScore ?? null,
@@ -1307,15 +1409,15 @@ export function createPrismaInboundEmailRepository(
             conversionEstimate,
             scoreUpdatedAt: linkedLead?.scoreUpdatedAt?.toISOString() ?? null,
             draft,
-            ...(context?.contact ? {
+            ...(linkedIdentity?.contact || context?.contact ? {
               customer: {
-                company: context.company?.name ?? row.customerCompany,
-                country: context.company?.country ?? "",
-                city: context.company?.city ?? "",
-                contactName: context.contact.fullName,
-                contactTitle: context.contact.title,
-                stage: context.lead?.stage ?? "new",
-                scores: context.lead?.scores ?? {},
+                company: customerCompany,
+                country: linkedIdentity?.company?.country ?? context?.company?.country ?? "",
+                city: linkedIdentity?.company?.city ?? context?.company?.city ?? "",
+                contactName: customerName ?? "",
+                contactTitle: linkedIdentity?.contact?.title ?? context?.contact?.title ?? "",
+                stage: linkedLead?.stage ?? context?.lead?.stage ?? "new",
+                scores: context?.lead?.scores ?? {},
               },
             } : {}),
           } : {}),
@@ -1324,7 +1426,26 @@ export function createPrismaInboundEmailRepository(
       if (!category || category === "all_valid") {
         result.push(...await listNonEmailConversations(client, actor, _options.legacyActor))
       }
-      return result.sort((left, right) => right.lastMessageAt.localeCompare(left.lastMessageAt))
+      const ordered = result.sort((left, right) => right.lastMessageAt.localeCompare(left.lastMessageAt))
+      if (typeof actor === "string" || ordered.length === 0) {
+        return applyConversationUserStates(ordered, actor, [])
+      }
+      const states = await client.conversationUserState.findMany({
+        where: {
+          tenantId: actor.tenantId,
+          userId: actor.userId,
+          conversationId: { in: ordered.map((conversation) => conversation.id) },
+        },
+        select: {
+          tenantId: true,
+          conversationId: true,
+          userId: true,
+          starred: true,
+          readAt: true,
+          archivedAt: true,
+        },
+      })
+      return applyConversationUserStates(ordered, actor, states)
     },
 
     async findLiveConversation(actor, conversationId) {
@@ -1355,6 +1476,8 @@ export function createPrismaInboundEmailRepository(
         customer_buyer: 0,
         qualified_prospect: 0,
         uncertain: 0,
+        unreadCount: 0,
+        averageFirstResponseMinutes: null,
       }
       for (const row of rows) {
         const category = visibleSalesCategory(row.salesCategory)
@@ -1362,6 +1485,61 @@ export function createPrismaInboundEmailRepository(
         counts[category] = row._count._all
         counts.all_valid += row._count._all
       }
+
+      const visibleConversations = await client.conversation.findMany({
+        where: {
+          tenantId,
+          OR: [
+            {
+              channel: "email",
+              AND: [
+                { OR: [
+                  { salesCategory: { in: ["customer_buyer", "qualified_prospect", "uncertain"] } },
+                  { salesCategory: null },
+                ] },
+                scopeWhere,
+              ],
+            },
+            {
+              channel: { in: ["linkedin", "whatsapp"] },
+              ...nonEmailConversationWhere(actor),
+            },
+          ],
+        },
+        select: { id: true },
+      })
+      const conversationIds = visibleConversations.map((conversation) => conversation.id)
+      if (conversationIds.length === 0) return counts
+
+      const [unreadCount, responseMessages] = await Promise.all([
+        client.message.count({
+          where: {
+            tenantId,
+            conversationId: { in: conversationIds },
+            direction: "incoming",
+            readAt: null,
+          },
+        }),
+        // Only the columns used by the historical pairing scan are selected;
+        // the direction predicate prevents unrelated message rows entering it.
+        client.message.findMany({
+          where: {
+            tenantId,
+            conversationId: { in: conversationIds },
+            direction: { in: ["incoming", "outgoing"] },
+          },
+          orderBy: [{ conversationId: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+          select: {
+            conversationId: true,
+            direction: true,
+            createdAt: true,
+            receivedAt: true,
+            sentAt: true,
+          },
+        }),
+      ])
+      counts.unreadCount = unreadCount
+      counts.averageFirstResponseMinutes = averageFirstResponseMinutes(responseMessages)
       return counts
     },
 
@@ -1534,7 +1712,147 @@ export function createPrismaInboundEmailRepository(
         throw error
       }
     },
+
+    async updateConversationUserState(actor, conversationId, patch) {
+      const scopeWhere = await memberConversationWhere(client, actor)
+      return client.$transaction(async (transaction) => {
+        const conversation = await transaction.conversation.findFirst({
+          where: {
+            tenantId: actor.tenantId,
+            id: conversationId,
+            AND: [scopeWhere],
+          },
+          select: { id: true },
+        })
+        if (!conversation) return null
+        const changedAt = new Date()
+        const state = await transaction.conversationUserState.upsert({
+          where: {
+            conversationId_userId: {
+              conversationId: conversation.id,
+              userId: actor.userId,
+            },
+          },
+          create: {
+            tenantId: actor.tenantId,
+            conversationId: conversation.id,
+            userId: actor.userId,
+            starred: patch.starred ?? false,
+            readAt: patch.read ? changedAt : null,
+            archivedAt: patch.archived ? changedAt : null,
+          },
+          update: {
+            ...(patch.starred !== undefined ? { starred: patch.starred } : {}),
+            ...(patch.read !== undefined ? { readAt: patch.read ? changedAt : null } : {}),
+            ...(patch.archived !== undefined ? { archivedAt: patch.archived ? changedAt : null } : {}),
+          },
+          select: { starred: true, readAt: true, archivedAt: true },
+        })
+        return {
+          starred: state.starred,
+          read: state.readAt !== null,
+          archived: state.archivedAt !== null,
+        }
+      })
+    },
+
+    async findMessageForTranslation(actor, conversationId, messageId) {
+      const scopeWhere = await memberConversationWhere(client, actor)
+      const conversation = await client.conversation.findFirst({
+        where: { tenantId: actor.tenantId, id: conversationId, AND: [scopeWhere] },
+        select: { id: true },
+      })
+      if (!conversation) return null
+      return client.message.findFirst({
+        where: { tenantId: actor.tenantId, conversationId: conversation.id, id: messageId },
+        select: {
+          id: true,
+          originalText: true,
+          translatedText: true,
+          translatedLanguage: true,
+          translationSourceHash: true,
+          translatedAt: true,
+        },
+      })
+    },
+
+    async saveMessageTranslation(input) {
+      const scopeWhere = await memberConversationWhere(client, input.actor)
+      return client.$transaction(async (transaction) => {
+        const conversation = await transaction.conversation.findFirst({
+          where: {
+            tenantId: input.actor.tenantId,
+            id: input.conversationId,
+            AND: [scopeWhere],
+          },
+          select: { id: true },
+        })
+        if (!conversation) return null
+        const updated = await transaction.message.updateMany({
+          where: {
+            tenantId: input.actor.tenantId,
+            conversationId: conversation.id,
+            id: input.messageId,
+            originalText: input.originalText,
+          },
+          data: {
+            translatedText: input.translatedText,
+            translatedLanguage: input.translatedLanguage,
+            translationSourceHash: input.translationSourceHash,
+            translatedAt: input.translatedAt,
+          },
+        })
+        if (updated.count !== 1) return null
+        return transaction.message.findFirst({
+          where: {
+            tenantId: input.actor.tenantId,
+            conversationId: conversation.id,
+            id: input.messageId,
+          },
+          select: {
+            id: true,
+            originalText: true,
+            translatedText: true,
+            translatedLanguage: true,
+            translationSourceHash: true,
+            translatedAt: true,
+          },
+        })
+      })
+    },
   }
+}
+
+export function applyConversationUserStates(
+  conversations: readonly LiveConversationRecord[],
+  actor: RequestActor | string,
+  states: ReadonlyArray<{
+    tenantId: string
+    conversationId: string
+    userId: string
+    starred: boolean
+    readAt: Date | null
+    archivedAt: Date | null
+  }>,
+): LiveConversationRecord[] {
+  const actorTenantId = typeof actor === "string" ? actor : actor.tenantId
+  const actorUserId = typeof actor === "string" ? null : actor.userId
+  const byConversation = new Map(
+    states
+      .filter((state) => state.tenantId === actorTenantId && state.userId === actorUserId)
+      .map((state) => [state.conversationId, state]),
+  )
+  return conversations
+    .map((conversation) => {
+      const state = byConversation.get(conversation.id)
+      return {
+        ...conversation,
+        starred: state?.starred ?? false,
+        read: Boolean(state?.readAt),
+        archived: Boolean(state?.archivedAt),
+      }
+    })
+    .sort((left, right) => Number(Boolean(right.starred)) - Number(Boolean(left.starred)))
 }
 
 /**
@@ -1570,39 +1888,31 @@ async function listNonEmailConversations(
   legacyActor?: RequestActor,
 ): Promise<LiveConversationRecord[]> {
   const tenantId = typeof actor === "string" ? actor : actor.tenantId
-  const actorFilter = typeof actor === "string" || actor.role === "admin"
-    ? {}
-    : {
-        OR: [
-          { ownerUserId: actor.userId },
-          ...(legacyActor?.tenantId === actor.tenantId && legacyActor.userId === actor.userId
-            ? [{ ownerUserId: null }]
-            : []),
-        ],
-      }
+  const actorFilter = nonEmailConversationWhere(actor, legacyActor)
   const rows = await client.conversation.findMany({
     where: { tenantId, channel: { in: ["linkedin", "whatsapp"] }, ...actorFilter },
     orderBy: { lastMessageAt: "desc" },
   })
+  const relations = await loadConversationRelations(client, tenantId, rows)
+  const [evidenceBySender, linkedLeads] = await Promise.all([
+    loadEvidenceBatch(client, tenantId, rows),
+    loadConversationLeads(client, tenantId, rows),
+  ])
+  const linkedIdentities = await loadLeadIdentitiesBatch(client, tenantId, linkedLeads)
   const result: LiveConversationRecord[] = []
   for (const row of rows) {
-    const messages = await client.message.findMany({
-      where: { tenantId, conversationId: row.id },
-      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    })
-    const attachments = messages.length
-      ? await client.attachment.findMany({
-          where: { messageId: { in: messages.map((message) => message.id) } },
-          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        })
-      : []
-    const attachmentsByMessage = new Map<string, typeof attachments>()
-    for (const attachment of attachments) {
-      const items = attachmentsByMessage.get(attachment.messageId) ?? []
-      items.push(attachment)
-      attachmentsByMessage.set(attachment.messageId, items)
-    }
-    const context = await loadEvidence(client, tenantId, row.customerHandle)
+    const messages = relations.messagesByConversation.get(row.id) ?? []
+    const context = evidenceBySender.get(normalizeIdentityEmail(row.customerHandle)) ?? { evidence: [] }
+    const linkedLead = row.leadId ? linkedLeads.get(row.leadId) ?? null : null
+    const linkedIdentity = linkedLead
+      ? linkedIdentities.get(leadIdentityKey(linkedLead.companyId, linkedLead.contactId)) ?? null
+      : null
+    const customerName = normalizedIdentityText(linkedIdentity?.contact?.fullName)
+      ?? normalizedIdentityText(context.contact?.fullName)
+      ?? normalizedIdentityText(row.customerName)
+    const customerCompany = normalizedIdentityText(linkedIdentity?.company?.name)
+      ?? normalizedIdentityText(context.company?.name)
+      ?? normalizedIdentityText(row.customerCompany)
     result.push({
       id: row.id,
       externalThreadId: row.externalThreadId,
@@ -1612,8 +1922,8 @@ async function listNonEmailConversations(
       ownerUserId: row.ownerUserId,
       canReply: typeof actor === "string" || actor.role === "sales",
       subject: row.subject,
-      customerName: row.customerName,
-      customerCompany: context.company?.name ?? row.customerCompany,
+      customerName: customerName ?? "",
+      customerCompany,
       customerHandle: row.customerHandle,
       intent: inboxIntent(row.intent),
       language: row.language,
@@ -1623,6 +1933,7 @@ async function listNonEmailConversations(
       confidence: row.classificationConfidence,
       salesCategory: "customer_buyer",
       salesClassificationConfidence: row.salesCategoryConfidence,
+      leadId: linkedLead?.id ?? null,
       lastMessageAt: row.lastMessageAt.toISOString(),
       draft: readDraft(row.aiDraft),
       messages: messages.map((message) => ({
@@ -1631,35 +1942,321 @@ async function listNonEmailConversations(
         text: message.originalText,
         status: message.status,
         createdAt: (message.receivedAt ?? message.sentAt ?? message.createdAt).toISOString(),
-        ...((attachmentsByMessage.get(message.id) ?? [])[0] ? {
+        translatedText: message.translatedText,
+        translatedLanguage: message.translatedLanguage,
+        translatedAt: message.translatedAt?.toISOString() ?? null,
+        ...((relations.attachmentsByMessage.get(message.id) ?? [])[0] ? {
           attachment: {
-            name: (attachmentsByMessage.get(message.id) ?? [])[0]!.fileName,
-            mimeType: (attachmentsByMessage.get(message.id) ?? [])[0]!.mimeType,
-            size: (attachmentsByMessage.get(message.id) ?? [])[0]!.size,
-            url: `/api/v1/attachments/${encodeURIComponent((attachmentsByMessage.get(message.id) ?? [])[0]!.id)}/content`,
+            name: (relations.attachmentsByMessage.get(message.id) ?? [])[0]!.fileName,
+            mimeType: (relations.attachmentsByMessage.get(message.id) ?? [])[0]!.mimeType,
+            size: (relations.attachmentsByMessage.get(message.id) ?? [])[0]!.size,
+            url: `/api/v1/attachments/${encodeURIComponent((relations.attachmentsByMessage.get(message.id) ?? [])[0]!.id)}/content`,
           },
         } : {}),
-        attachments: (attachmentsByMessage.get(message.id) ?? []).map((attachment) => ({
+        attachments: (relations.attachmentsByMessage.get(message.id) ?? []).map((attachment) => ({
           name: attachment.fileName,
           mimeType: attachment.mimeType,
           size: attachment.size,
           url: `/api/v1/attachments/${encodeURIComponent(attachment.id)}/content`,
         })),
       })),
-      ...(context.contact ? {
+      ...(linkedIdentity?.contact || context.contact ? {
         customer: {
-          company: context.company?.name ?? row.customerCompany,
-          country: context.company?.country ?? "",
-          city: context.company?.city ?? "",
-          contactName: context.contact.fullName,
-          contactTitle: context.contact.title,
-          stage: context.lead?.stage ?? "new",
-          scores: context.lead?.scores ?? {},
+          company: customerCompany,
+          country: linkedIdentity?.company?.country ?? context.company?.country ?? "",
+          city: linkedIdentity?.company?.city ?? context.company?.city ?? "",
+          contactName: customerName ?? "",
+          contactTitle: linkedIdentity?.contact?.title ?? context.contact?.title ?? "",
+          stage: linkedLead?.stage ?? context.lead?.stage ?? "new",
+          scores: linkedLead?.scores ?? context.lead?.scores ?? {},
         },
       } : {}),
     })
   }
   return result
+}
+
+function nonEmailConversationWhere(
+  actor: RequestActor | string,
+  legacyActor?: RequestActor,
+): Prisma.ConversationWhereInput {
+  if (typeof actor === "string" || actor.role === "admin") return {}
+  return {
+    OR: [
+      { ownerUserId: actor.userId },
+      ...(legacyActor?.tenantId === actor.tenantId && legacyActor.userId === actor.userId
+        ? [{ ownerUserId: null }]
+        : []),
+    ],
+  }
+}
+
+async function loadConversationRelations(
+  client: PrismaClient,
+  tenantId: string,
+  rows: ReadonlyArray<{ id: string }>,
+): Promise<BatchedConversationRelations> {
+  const conversationIds = rows.map((row) => row.id)
+  if (!conversationIds.length) {
+    return {
+      messagesByConversation: new Map(),
+      attachmentsByMessage: new Map(),
+    }
+  }
+
+  const messages = await client.message.findMany({
+    where: { tenantId, conversationId: { in: conversationIds } },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: {
+      id: true,
+      conversationId: true,
+      direction: true,
+      originalText: true,
+      status: true,
+      readAt: true,
+      createdAt: true,
+      receivedAt: true,
+      sentAt: true,
+      translatedText: true,
+      translatedLanguage: true,
+      translatedAt: true,
+    },
+  })
+  const messagesByConversation = new Map<string, LiveConversationMessageRow[]>()
+  for (const message of messages) {
+    const items = messagesByConversation.get(message.conversationId) ?? []
+    items.push(message)
+    messagesByConversation.set(message.conversationId, items)
+  }
+
+  const messageIds = messages.map((message) => message.id)
+  if (!messageIds.length) {
+    return { messagesByConversation, attachmentsByMessage: new Map() }
+  }
+  const attachments = await client.attachment.findMany({
+    where: { messageId: { in: messageIds } },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: {
+      id: true,
+      messageId: true,
+      fileName: true,
+      mimeType: true,
+      size: true,
+      createdAt: true,
+    },
+  })
+  const attachmentsByMessage = new Map<string, LiveConversationAttachmentRow[]>()
+  for (const attachment of attachments) {
+    const items = attachmentsByMessage.get(attachment.messageId) ?? []
+    items.push(attachment)
+    attachmentsByMessage.set(attachment.messageId, items)
+  }
+  return { messagesByConversation, attachmentsByMessage }
+}
+
+async function loadConversationLeads(
+  client: PrismaClient,
+  tenantId: string,
+  rows: ReadonlyArray<{ leadId: string | null }>,
+): Promise<Map<string, LiveConversationLeadRow>> {
+  const leadIds = [...new Set(rows.flatMap((row) => row.leadId ? [row.leadId] : []))]
+  if (!leadIds.length) return new Map()
+  const leads = await client.lead.findMany({
+    where: { tenantId, id: { in: leadIds } },
+    select: {
+      id: true,
+      companyId: true,
+      contactId: true,
+      currentCredibilityScore: true,
+      currentMaturityScore: true,
+      currentPriorityScore: true,
+      stage: true,
+      verificationStatus: true,
+      conversionProbability: true,
+      conversionState: true,
+      scoreUpdatedAt: true,
+      scores: true,
+    },
+  })
+  return new Map(leads.map((lead) => [lead.id, lead]))
+}
+
+function leadIdentityKey(companyId: string, contactId: string | null): string {
+  return JSON.stringify([companyId, contactId])
+}
+
+async function loadLeadIdentitiesBatch(
+  client: PrismaClient,
+  tenantId: string,
+  leads: ReadonlyMap<string, LiveConversationLeadRow>,
+): Promise<Map<string, LiveConversationIdentity>> {
+  const uniqueLeads = [...new Map(
+    [...leads.values()].map((lead) => [leadIdentityKey(lead.companyId, lead.contactId), lead]),
+  ).values()]
+  if (!uniqueLeads.length) return new Map()
+  const companyIds = [...new Set(uniqueLeads.map((lead) => lead.companyId))]
+  const contactIds = [...new Set(uniqueLeads.flatMap((lead) => lead.contactId ? [lead.contactId] : []))]
+  const [companies, contacts] = await Promise.all([
+    client.company.findMany({
+      where: { tenantId, id: { in: companyIds } },
+      select: { id: true, name: true, country: true, city: true },
+    }),
+    contactIds.length
+      ? client.contact.findMany({
+          where: { tenantId, id: { in: contactIds } },
+          select: { id: true, companyId: true, fullName: true, title: true },
+        })
+      : Promise.resolve([]),
+  ])
+  const companyById = new Map(companies.map((company) => [company.id, company]))
+  const contactById = new Map(contacts.map((contact) => [contact.id, contact]))
+  return new Map(uniqueLeads.map((lead) => {
+    const contact = contactById.get(lead.contactId ?? "")
+    return [leadIdentityKey(lead.companyId, lead.contactId), {
+      company: companyById.get(lead.companyId) ?? null,
+      contact: contact?.companyId === lead.companyId ? contact : null,
+    }]
+  }))
+}
+
+async function loadEvidenceBatch(
+  client: PrismaClient,
+  tenantId: string,
+  rows: ReadonlyArray<{ customerHandle: string }>,
+): Promise<Map<string, ConversationEvidenceContext>> {
+  const senders = [...new Set(rows.map((row) => normalizeIdentityEmail(row.customerHandle)).filter(Boolean))]
+  if (!senders.length) return new Map()
+
+  const contacts = (await client.contact.findMany({
+    where: { tenantId, email: { not: null } },
+    orderBy: { id: "asc" },
+    select: { id: true, companyId: true, fullName: true, title: true, email: true },
+  }))
+  const contactsBySender = new Map<string, typeof contacts>()
+  for (const sender of senders) {
+    contactsBySender.set(
+      sender,
+      contacts.filter((contact) => normalizeIdentityEmail(contact.email ?? "") === sender),
+    )
+  }
+  const matchedContacts = senders
+    .map((sender) => contactsBySender.get(sender) ?? [])
+    .filter((matches) => matches.length === 1)
+    .map((matches) => matches[0]!)
+  if (!matchedContacts.length) return new Map(senders.map((sender) => [sender, { evidence: [] }]))
+
+  const companyIds = [...new Set(matchedContacts.map((contact) => contact.companyId))]
+  const contactIds = matchedContacts.map((contact) => contact.id)
+  const [companies, leads] = await Promise.all([
+    client.company.findMany({
+      where: { tenantId, id: { in: companyIds } },
+      select: { id: true, name: true, country: true, city: true },
+    }),
+    client.lead.findMany({
+      where: { tenantId, contactId: { in: contactIds } },
+      orderBy: { id: "asc" },
+      select: { id: true, companyId: true, contactId: true, stage: true, scores: true },
+    }),
+  ])
+  const companyById = new Map(companies.map((company) => [company.id, company]))
+  const leadsByContact = new Map<string, typeof leads>()
+  for (const lead of leads) {
+    if (!lead.contactId) continue
+    const items = leadsByContact.get(lead.contactId) ?? []
+    items.push(lead)
+    leadsByContact.set(lead.contactId, items)
+  }
+  const validContacts = matchedContacts.flatMap((contact) => {
+    const company = companyById.get(contact.companyId)
+    const contactLeads = leadsByContact.get(contact.id) ?? []
+    const lead = contactLeads.length === 1 ? contactLeads[0]! : undefined
+    return company && contactLeads.length <= 1 && (!lead || lead.companyId === contact.companyId)
+      ? [{ contact, company, lead }]
+      : []
+  })
+  if (!validContacts.length) return new Map(senders.map((sender) => [sender, { evidence: [] }]))
+
+  const evidence = await client.leadEvidence.findMany({
+    where: {
+      tenantId,
+      OR: [
+        { contactId: { in: validContacts.map(({ contact }) => contact.id) } },
+        { companyId: { in: [...new Set(validContacts.map(({ company }) => company.id))] } },
+        ...validContacts.flatMap(({ lead }) => lead ? [{ leadId: lead.id }] : []),
+      ],
+    },
+    orderBy: [{ confidence: "desc" }, { capturedAt: "desc" }],
+    select: { contactId: true, companyId: true, leadId: true, claim: true, confidence: true, providerId: true },
+  })
+  const result = new Map<string, ConversationEvidenceContext>()
+  for (const sender of senders) {
+    const contact = contactsBySender.get(sender)?.[0]
+    const valid = validContacts.find((candidate) => candidate.contact.id === contact?.id)
+    if (!valid) {
+      result.set(sender, { evidence: [] })
+      continue
+    }
+    const matchingEvidence = evidence
+      .filter((item) => item.contactId === valid.contact.id
+        || item.companyId === valid.company.id
+        || (valid.lead ? item.leadId === valid.lead.id : false))
+      .slice(0, 12)
+    result.set(sender, {
+      contact: {
+        id: valid.contact.id,
+        fullName: valid.contact.fullName,
+        title: valid.contact.title ?? "",
+        email: valid.contact.email ?? sender,
+      },
+      company: {
+        id: valid.company.id,
+        name: valid.company.name,
+        country: valid.company.country ?? "",
+        city: valid.company.city ?? "",
+      },
+      ...(valid.lead ? { lead: { id: valid.lead.id, stage: valid.lead.stage, scores: valid.lead.scores } } : {}),
+      evidence: matchingEvidence.map((item) => ({
+        claim: item.claim,
+        confidence: item.confidence,
+        providerId: item.providerId,
+      })),
+    })
+  }
+  return result
+}
+
+function averageFirstResponseMinutes(
+  messages: ReadonlyArray<{
+    conversationId: string
+    direction: string
+    createdAt: Date
+    receivedAt: Date | null
+    sentAt: Date | null
+  }>,
+): number | null {
+  const responseMinutes: number[] = []
+  let currentConversationId: string | null = null
+  let firstIncomingAt: number | null = null
+  let hasResponseForConversation = false
+  for (const message of messages) {
+    if (message.conversationId !== currentConversationId) {
+      currentConversationId = message.conversationId
+      firstIncomingAt = null
+      hasResponseForConversation = false
+    }
+    const timestamp = (message.direction === "incoming" ? message.receivedAt : message.sentAt)?.getTime()
+      ?? message.createdAt.getTime()
+    if (message.direction === "incoming" && firstIncomingAt === null && !hasResponseForConversation) {
+      firstIncomingAt = timestamp
+    } else if (message.direction === "outgoing" && firstIncomingAt !== null && timestamp >= firstIncomingAt) {
+      responseMinutes.push((timestamp - firstIncomingAt) / 60_000)
+      firstIncomingAt = null
+      hasResponseForConversation = true
+    }
+  }
+  if (!responseMinutes.length) return null
+  const average = responseMinutes.reduce((sum, value) => sum + value, 0) / responseMinutes.length
+  return Math.round(average * 10) / 10
 }
 
 async function findInboundConversation(
@@ -1963,6 +2560,11 @@ async function loadEvidence(
       providerId: item.providerId,
     })),
   }
+}
+
+function normalizedIdentityText(value: string | null | undefined): string | null {
+  const normalized = value?.trim() ?? ""
+  return normalized && normalized !== "待补全联系人" ? normalized : null
 }
 
 function inboxIntent(value: string): InboxIntent {

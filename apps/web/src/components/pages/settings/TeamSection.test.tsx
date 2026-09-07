@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TeamSection } from './TeamSection'
@@ -137,5 +137,48 @@ describe('TeamSection management view', () => {
     expect(screen.getByRole('button', { name: '新增账号' })).toBeTruthy()
     // Function labels are rendered for a scoped member.
     await waitFor(() => expect(screen.getByText('线索池、统一回复')).toBeTruthy())
+  })
+
+  it('surfaces a manual retry when the lead-assignment mirror fails, and never claims it will self-heal', async () => {
+    setSession(ADMIN_SESSION)
+    let mirrorAttempts = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = typeof input === 'string' ? input : input.toString()
+      const method = init?.method ?? 'GET'
+      const reply = (ok: boolean, status: number, body: unknown) =>
+        ({ ok, status, json: async () => body }) as Response
+
+      if (path.endsWith('/api/v1/workspace-members')) {
+        mirrorAttempts += 1
+        // First attempt fails; the retry the admin triggers succeeds.
+        return mirrorAttempts === 1
+          ? reply(false, 503, { ok: false, error: { message: '分配名单暂时不可用' } })
+          : reply(true, 201, { ok: true, member: { id: 'crm-1' } })
+      }
+      if (path.endsWith('/api/v1/members')) {
+        if (method === 'POST') return reply(true, 201, memberRow({ email: 'anna@aivoya.test', displayName: 'Anna Sales' }))
+        return reply(true, 200, { members: [memberRow()] })
+      }
+      return reply(false, 404, {})
+    }))
+    render(<TeamSection />)
+
+    fireEvent.click(await screen.findByRole('button', { name: '新增账号' }))
+    fireEvent.change(screen.getByPlaceholderText('sales@example.com'), { target: { value: 'anna@aivoya.test' } })
+    fireEvent.change(screen.getByPlaceholderText('张三'), { target: { value: 'Anna Sales' } })
+    fireEvent.change(screen.getByPlaceholderText('至少 12 位，交付给该销售登录'), { target: { value: 'correct-horse-battery' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建账号' }))
+
+    // The account exists, so the message must not read as a failure — but it must also
+    // not promise a background sync, because nothing in the system performs one.
+    expect(await screen.findByText('账号已创建，但未进入线索分配名单')).toBeTruthy()
+    expect(screen.queryByText(/稍后自动完成/u)).toBeNull()
+
+    const retry = screen.getByRole('button', { name: '重试同步' })
+    fireEvent.click(retry)
+
+    await waitFor(() => expect(screen.getByText('Anna Sales 已进入线索分配名单')).toBeTruthy())
+    expect(screen.queryByRole('button', { name: '重试同步' })).toBeNull()
+    expect(mirrorAttempts).toBe(2)
   })
 })

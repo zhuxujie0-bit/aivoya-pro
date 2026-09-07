@@ -5,6 +5,9 @@ import {
   type GrowthRunContext,
   type GrowthRunEnv,
 } from "./growth-run-api"
+import type { PrismaClient } from "@prisma/client"
+import type { ActorResolver } from "./request-actor"
+import type { GrowthRunQuota } from "./growth-run-quota"
 
 export type GrowthRunRuntimeEnv = GrowthRunEnv
 
@@ -12,6 +15,9 @@ export interface GrowthRunRuntimeOptions {
   env?: GrowthRunRuntimeEnv
   fetch?: typeof fetch
   now?: () => string
+  actorResolver: ActorResolver
+  quota: GrowthRunQuota
+  prisma?: PrismaClient
 }
 
 export interface GrowthRunRuntime {
@@ -20,7 +26,7 @@ export interface GrowthRunRuntime {
 
 export { isGrowthRunApiPath }
 
-export function createGrowthRunRuntime(options: GrowthRunRuntimeOptions = {}): GrowthRunRuntime {
+export function createGrowthRunRuntime(options: GrowthRunRuntimeOptions): GrowthRunRuntime {
   const env = options.env ?? {}
   const context: GrowthRunContext = createGrowthRunContext({
     env: {
@@ -32,6 +38,9 @@ export function createGrowthRunRuntime(options: GrowthRunRuntimeOptions = {}): G
     },
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.now ? { now: options.now } : {}),
+    actorResolver: options.actorResolver,
+    quota: options.quota,
+    ...(options.prisma ? { prisma: options.prisma } : {}),
   })
   return {
     handle(request) {

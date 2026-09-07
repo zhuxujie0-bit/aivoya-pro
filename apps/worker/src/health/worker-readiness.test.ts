@@ -53,19 +53,62 @@ describe('createWorkerDependencyProbe', () => {
     const unavailable = dependencies({
       redis: vi.fn(async () => { throw new Error('redis://secret@internal') }),
     })
-    await expect(createWorkerDependencyProbe(unavailable).start())
-      .rejects.toThrow('WORKER_DEPENDENCIES_UNAVAILABLE')
-    await expect(createWorkerDependencyProbe(unavailable).start())
+    await expect(createWorkerDependencyProbe(unavailable, { attempts: 1 }).start())
+      .rejects.toThrow('WORKER_REDIS_UNAVAILABLE')
+    await expect(createWorkerDependencyProbe(unavailable, { attempts: 1 }).start())
       .rejects.not.toThrow('redis://secret@internal')
+  })
+
+  it('retries startup readiness five times at one-second intervals before succeeding', async () => {
+    vi.useFakeTimers()
+    try {
+      const input = dependencies({
+        postgresql: vi.fn()
+          .mockRejectedValueOnce(new Error('cold start'))
+          .mockRejectedValueOnce(new Error('cold start'))
+          .mockResolvedValue(undefined),
+      })
+      const starting = createWorkerDependencyProbe(input).start()
+
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(input.postgresql).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(starting).resolves.toBeUndefined()
+      expect(input.postgresql).toHaveBeenCalledTimes(3)
+      expect(input.redis).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports the failed dependency stage with a fixed safe code after five attempts', async () => {
+    vi.useFakeTimers()
+    try {
+      const input = dependencies({
+        postgresql: vi.fn(async () => { throw new Error('postgresql://secret@internal') }),
+      })
+      const starting = createWorkerDependencyProbe(input).start()
+      const rejected = expect(starting).rejects.toMatchObject({
+        stage: 'postgres',
+        safeCode: 'WORKER_POSTGRES_UNAVAILABLE',
+      })
+      await vi.runAllTimersAsync()
+
+      await rejected
+      expect(input.postgresql).toHaveBeenCalledTimes(5)
+      expect(input.closePostgresql).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('closes owned resources after a readiness startup failure', async () => {
     const input = dependencies({
       postgresql: vi.fn(async () => { throw new Error('postgresql://secret@internal') }),
     })
-    const probe = createWorkerDependencyProbe(input)
+    const probe = createWorkerDependencyProbe(input, { attempts: 1 })
 
-    await expect(probe.start()).rejects.toThrow('WORKER_DEPENDENCIES_UNAVAILABLE')
+    await expect(probe.start()).rejects.toThrow('WORKER_POSTGRES_UNAVAILABLE')
 
     expect(input.closePostgresql).toHaveBeenCalledOnce()
     expect(input.closeRedis).toHaveBeenCalledOnce()
@@ -94,6 +137,28 @@ describe('createWorkerDependencyProbe', () => {
 })
 
 describe('createWorkerHealthRuntime', () => {
+  it('reconnects an ended Redis client before retrying ping', async () => {
+    let status = 'end'
+    const redis = {
+      get status() { return status },
+      connect: vi.fn(async () => { status = 'ready' }),
+      ping: vi.fn(async () => 'PONG'),
+      quit: vi.fn(async () => 'OK'),
+      disconnect: vi.fn(),
+    }
+    const probe = createWorkerHealthRuntime({
+      database: {
+        $queryRawUnsafe: vi.fn(async () => [{ value: 1 }]),
+        $disconnect: vi.fn(async () => undefined),
+      },
+      redis,
+    }, { attempts: 1 })
+
+    await expect(probe.start()).resolves.toBeUndefined()
+    expect(redis.connect).toHaveBeenCalledOnce()
+    expect(redis.ping).toHaveBeenCalledOnce()
+  })
+
   it('probes owned PostgreSQL and Redis clients and closes both', async () => {
     const database = {
       $queryRawUnsafe: vi.fn(async () => [{ value: 1 }]),
@@ -128,9 +193,9 @@ describe('createWorkerHealthRuntime', () => {
         quit: vi.fn(async () => 'OK'),
         disconnect: vi.fn(),
       },
-    })
+    }, { attempts: 1 })
 
-    await expect(probe.start()).rejects.toThrow('WORKER_DEPENDENCIES_UNAVAILABLE')
+    await expect(probe.start()).rejects.toThrow('WORKER_REDIS_UNAVAILABLE')
     await expect(probe.start()).rejects.not.toThrow('redis://secret@internal')
   })
 

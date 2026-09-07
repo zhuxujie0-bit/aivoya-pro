@@ -3,12 +3,10 @@ import { beforeEach, describe, expect, it } from "vitest"
 import { createSubAccount, type TeamStorage } from "./sub-account-store"
 import { registerAccount } from "./account-registry"
 import {
-  OWNER_EMAIL,
   clearSession,
-  enterpriseSession,
   getSession,
   isAdminSession,
-  ownerSession,
+  registeredAccountSession,
   resolveLogin,
   sessionHasFunction,
   setSession,
@@ -32,14 +30,6 @@ beforeEach(() => {
 })
 
 describe("resolveLogin", () => {
-  it("resolves the owner email to a full admin session", () => {
-    const session = resolveLogin(OWNER_EMAIL.toUpperCase(), storage)
-    expect(session).not.toBeNull()
-    expect(session?.role).toBe("admin")
-    expect(session?.functions).toEqual(allFunctionIds())
-    expect(isAdminSession(session)).toBe(true)
-  })
-
   it("resolves an active sub-account to a scoped member session", () => {
     createSubAccount({ email: "rep@example.com", displayName: "Rep", functions: ["leads", "campaigns"] }, storage)
     const session = resolveLogin("rep@example.com", storage)
@@ -85,32 +75,41 @@ describe("session persistence", () => {
   })
 
   it("clears the persisted workspace session", () => {
-    setSession(ownerSession(), storage)
+    setSession({
+      userId: "admin-1",
+      email: "admin@example.com",
+      displayName: "Admin",
+      role: "admin",
+      functions: allFunctionIds(),
+      tenantName: "Stored Tenant",
+    }, storage)
     clearSession(storage)
     expect(getSession(storage)).toBeNull()
   })
-})
 
-describe("enterpriseSession", () => {
-  it("signs in as the owner admin tagged with the SSO provider", () => {
-    const wecom = enterpriseSession("wecom")
-    expect(wecom.role).toBe("admin")
-    expect(wecom.authMethod).toBe("wecom")
-    expect(wecom.functions).toEqual(allFunctionIds())
-    expect(enterpriseSession("dingtalk").authMethod).toBe("dingtalk")
-  })
-
-  it("persists and reads back the auth method", () => {
-    setSession(enterpriseSession("dingtalk"), storage)
-    const restored = getSession(storage)
-    expect(restored?.authMethod).toBe("dingtalk")
-    expect(isAdminSession(restored)).toBe(true)
+  it("persists the tenant name supplied by the real /me session", () => {
+    setSession({
+      userId: "admin-1",
+      email: "admin@example.com",
+      displayName: "Admin",
+      role: "admin",
+      functions: [],
+      tenantName: "Stored Tenant",
+    }, storage)
+    expect(getSession(storage)?.tenantName).toBe("Stored Tenant")
   })
 })
 
 describe("sessionHasFunction", () => {
   it("grants everything to admins and only granted ids to members", () => {
-    const admin = resolveLogin(OWNER_EMAIL, storage)
+    const admin = registeredAccountSession({
+      id: "admin-1",
+      company: "Stored Tenant",
+      displayName: "Admin",
+      email: "admin@example.com",
+      passwordHash: "hash",
+      createdAt: "2026-09-01T00:00:00.000Z",
+    })
     expect(sessionHasFunction(admin, "billing")).toBe(true)
 
     createSubAccount({ email: "rep@example.com", displayName: "Rep", functions: ["leads"] }, storage)

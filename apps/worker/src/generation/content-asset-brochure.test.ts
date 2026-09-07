@@ -93,6 +93,12 @@ function specWithoutFingerprint(locale: 'zh-CN' | 'en-US', heading = '便携储�
         imageSlots: [],
       },
     ],
+    pageCoverage: {
+      additionalImagesObserved: 0,
+      additionalImagesShown: 0,
+      visibleFeaturesObserved: 1,
+      visibleFeaturesShown: 1,
+    },
   }
 }
 

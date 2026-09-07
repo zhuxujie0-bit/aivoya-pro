@@ -6,7 +6,13 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AppLayout from './AppLayout'
+import { useNotifications } from './useNotifications'
 import { getSession, setSession, type WorkspaceSession } from '@/lib/team/session'
+
+vi.mock('@/lib/products/client', () => ({ getGrowthRunAgentStats: vi.fn() }))
+import { getGrowthRunAgentStats } from '@/lib/products/client'
+
+vi.mock('./useNotifications', () => ({ useNotifications: vi.fn() }))
 
 const WORKSPACE_ADMIN: WorkspaceSession = {
   userId: '10000000-0000-4000-8000-000000000001',
@@ -18,6 +24,7 @@ const WORKSPACE_ADMIN: WorkspaceSession = {
 }
 
 beforeEach(() => {
+  vi.mocked(getGrowthRunAgentStats).mockReset()
   const values = new Map<string, string>()
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
@@ -38,6 +45,9 @@ beforeEach(() => {
     removeEventListener: vi.fn(),
     dispatchEvent: vi.fn(),
   }))
+  vi.mocked(useNotifications).mockReturnValue({
+    loading: false, items: [], unreadCount: 0, inboxUnreadCount: 0, pendingReviewCount: 0, error: false,
+  })
 })
 
 afterEach(() => {
@@ -51,6 +61,8 @@ function renderLayout() {
       <Routes>
         <Route element={<AppLayout />}>
           <Route path="settings" element={<div>Settings body</div>} />
+          <Route path="campaigns" element={<div>Campaigns body</div>} />
+          <Route path="agents" element={<div>Agents body</div>} />
         </Route>
         <Route path="login" element={<div>Login destination</div>} />
       </Routes>
@@ -88,6 +100,49 @@ describe('authenticated application shell', () => {
 
     expect(screen.getByRole('menuitem', { name: '账号与团队设置' })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: '退出登录' })).toBeTruthy()
+  })
+
+  it('names the review badge after what it actually counts and lands where those live', async () => {
+    // pendingReviewCount 数的是草稿活动，不是待审内容项。它曾经写成「N 条内容待人工审核」
+    // 并跳到 /agents，而 /agents 的「待人工审核」数的是内容项——生产上出现过
+    // 侧栏 11、点进去 0。两个数不同源，就不能共用一个词，也不能指向同一个页面。
+    setSession(WORKSPACE_ADMIN)
+    vi.mocked(useNotifications).mockReturnValue({
+      loading: false, items: [], unreadCount: 0, inboxUnreadCount: 0, pendingReviewCount: 11, error: false,
+    })
+    const user = userEvent.setup()
+    renderLayout()
+
+    // 桌面与移动端各渲染一份侧栏，所以这里是复数。
+    const badges = screen.getAllByRole('button', { name: /11\s*个活动待审核/ })
+    expect(badges.length).toBeGreaterThan(0)
+    expect(screen.queryByText(/条内容待人工审核/)).toBeNull()
+
+    await user.click(badges[0]!)
+    expect(screen.getByText('Campaigns body')).toBeTruthy()
+    expect(screen.queryByText('Agents body')).toBeNull()
+  })
+
+  it('shows the running Agent count from growth-run stats', async () => {
+    setSession(WORKSPACE_ADMIN)
+    vi.mocked(getGrowthRunAgentStats).mockResolvedValue({
+      agents: [],
+      today: { executionCount: 0, successRate: null, averageDurationMs: null },
+      running: 1,
+    })
+    renderLayout()
+
+    expect(await screen.findByRole('button', { name: '1 Agent 运行中' })).toBeTruthy()
+    expect(getGrowthRunAgentStats).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows an unavailable marker when growth-run stats fail', async () => {
+    setSession(WORKSPACE_ADMIN)
+    vi.mocked(getGrowthRunAgentStats).mockRejectedValue(new Error('stats unavailable'))
+    renderLayout()
+
+    expect(await screen.findByText('— Agent 运行中')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '0 Agent 运行中' })).toBeNull()
   })
 
   it('revokes the server session, clears the workspace session, and enters login', async () => {

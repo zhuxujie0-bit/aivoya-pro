@@ -1,422 +1,361 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
+import type { AssetView, AssetFolderView } from '@aivoya/contracts/assets'
+import { toast } from 'sonner'
 
 import Content from './Content'
-import { PRODUCTS } from '@/data/mock'
-import type { MediaAssetDto, MediaFolderDto } from '@/lib/media/client'
-import {
-  addAnalyzedProduct, removeAnalyzedProduct, EMPTY_KNOWLEDGE, type AnalyzedProduct,
-} from '@/lib/products/analyzed-store'
-import { toast } from 'sonner'
 
 vi.mock('framer-motion', async () => {
   const React = await import('react')
   const Motion = new Proxy({}, {
-    get: (_t, tag) => ({ children, ...props }: Record<string, unknown>) => {
-      for (const k of ['initial', 'animate', 'exit', 'transition', 'whileInView', 'viewport', 'layout', 'layoutId']) delete props[k]
+    get: (_target, tag) => ({ children, ...props }: Record<string, unknown>) => {
+      for (const key of ['initial', 'animate', 'exit', 'transition', 'layout', 'layoutId']) delete props[key]
       return React.createElement(String(tag), props, children as React.ReactNode)
     },
   })
-  return { AnimatePresence: ({ children }: { children: React.ReactNode }) => children, motion: Motion, useInView: () => false }
+  return { AnimatePresence: ({ children }: { children: React.ReactNode }) => children, motion: Motion }
 })
-
 vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
   Toaster: () => null,
 }))
 
-const json = (data: unknown) => ({ ok: true, json: async () => data }) as unknown as Response
+const now = '2026-09-01T08:00:00.000Z'
+const actorId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+const assetIds = {
+  poster: '11111111-1111-4111-8111-111111111111',
+  manual: '22222222-2222-4222-8222-222222222222',
+  video: '33333333-3333-4333-8333-333333333333',
+  human: '44444444-4444-4444-8444-444444444444',
+}
+const folderId = '55555555-5555-4555-8555-555555555555'
 
-/** 服务器 DTO：type/copy 便于渲染，productId 决定归组 */
-function dto(id: string, productId: string | null): MediaAssetDto {
+function canonicalAsset(id: string, kind: AssetView['kind'], title: string): AssetView {
   return {
-    id,
-    type: 'copy',
-    title: `资产标题-${id}`,
-    prompt: '',
-    productId,
-    market: '德国',
-    channel: 'email',
-    role: '采购',
-    status: 'done',
-    textContent: null,
-    mimeType: null,
-    demo: false,
-    createdAt: '2025-01-10T00:00:00.000Z',
+    id, folderId: null, productId: null, kind, status: 'APPROVED', version: 1,
+    archivedAt: null, archivedById: null, archivedFromStatus: null,
+    currentVersion: {
+      id: id.replace(/^./u, '9'), versionNumber: 1, title, body: kind === 'COPY' ? '正文' : null,
+      language: 'zh', channel: 'GENERAL', market: '中国', targetRole: null,
+      mimeType: kind === 'DOCUMENT' ? 'application/pdf' : kind === 'VIDEO' || kind === 'DIGITAL_HUMAN' ? 'video/mp4' : 'image/png',
+      size: kind === 'COPY' ? null : '100', sha256: kind === 'COPY' ? null : 'a'.repeat(64),
+      durationMs: kind === 'VIDEO' || kind === 'DIGITAL_HUMAN' ? 1000 : null,
+      width: null, height: null, generationRecordId: null, generationTruth: null, createdAt: now,
+    },
+    createdAt: now, updatedAt: now,
   }
 }
 
-/** gear×2, busbar×1（client 的 demo 注入只在空列表时发生，这里不会触发） */
-const SERVER_ASSETS: MediaAssetDto[] = [
-  dto('g1', 'gear'),
-  dto('g2', 'gear'),
-  dto('bb1', 'busbar'),
-]
-
-const seededAnalyzed: string[] = []
-
-/** 向析微分析产品仓库塞一条记录（afterEach 统一清理） */
-function seedAnalyzed(id: string, productName: string) {
-  const record: AnalyzedProduct = {
-    id,
-    productName,
-    confidence: 90,
-    summary: '',
-    knowledge: EMPTY_KNOWLEDGE,
-    knowledgeCount: 0,
-    fileName: 'seed.png',
-    analyzedAt: '2025-01-01T00:00:00.000Z',
-  }
-  addAnalyzedProduct(record)
-  seededAnalyzed.push(id)
+function folder(version = 1, name = '德国活动'): AssetFolderView {
+  return { id: folderId, parentId: null, name, status: 'ACTIVE', version, createdAt: now, updatedAt: now }
 }
 
-beforeEach(() => {
-  vi.stubEnv('VITE_API_BASE_URL', '')
-  vi.stubGlobal('fetch', vi.fn(async () => json({ ok: true, assets: SERVER_ASSETS })))
-})
+function json(value: unknown, status = 200): Response {
+  return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+}
+
+function createCanonicalFetch() {
+  let assets: AssetView[] = [
+    canonicalAsset(assetIds.poster, 'POSTER', '海报资产'),
+    canonicalAsset(assetIds.manual, 'DOCUMENT', '手册资产'),
+    canonicalAsset(assetIds.video, 'VIDEO', '工厂视频'),
+    canonicalAsset(assetIds.human, 'DIGITAL_HUMAN', '数字人视频'),
+  ]
+  let folders: AssetFolderView[] = []
+  let failedMoves = new Set<string>()
+  let failRestore = false
+  const calls: Array<{ path: string; method: string; body?: Record<string, unknown> }> = []
+
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input), 'http://localhost')
+    const method = (init.method ?? 'GET').toUpperCase()
+    const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined
+    calls.push({ path: url.pathname + url.search, method, body })
+
+    if (url.pathname === '/api/v1/asset-folders' && method === 'GET') {
+      return json({ items: folders.filter(({ status }) => status === 'ACTIVE'), nextCursor: null })
+    }
+    if (url.pathname === '/api/v1/asset-folders' && method === 'POST') {
+      const created = folder(1, String(body?.name))
+      folders = [created, ...folders]
+      return json(created, 201)
+    }
+    if (url.pathname === `/api/v1/asset-folders/${folderId}` && method === 'PATCH') {
+      const updated = folder(Number(body?.version) + 1, String(body?.name))
+      folders = [updated]
+      return json(updated)
+    }
+    if (url.pathname === `/api/v1/asset-folders/${folderId}` && method === 'DELETE') {
+      folders = []
+      return json({ ...folder(3), status: 'ARCHIVED' })
+    }
+    const restoreMatch = /^\/api\/v1\/assets\/([^/]+)\/restore$/u.exec(url.pathname)
+    if (restoreMatch && method === 'POST') {
+      if (failRestore) return json({ code: 'RESTORE_FAILED' }, 503)
+      const current = assets.find(({ id }) => id === restoreMatch[1])!
+      const restored: AssetView = {
+        ...current, status: current.archivedFromStatus ?? 'APPROVED', version: current.version + 1,
+        archivedAt: null, archivedById: null, archivedFromStatus: null,
+      }
+      assets = assets.map((asset) => asset.id === restored.id ? restored : asset)
+      return json(restored)
+    }
+    const assetMatch = /^\/api\/v1\/assets\/([^/]+)$/u.exec(url.pathname)
+    if (assetMatch && method === 'DELETE') {
+      const current = assets.find(({ id }) => id === assetMatch[1])!
+      const archived: AssetView = {
+        ...current, status: 'ARCHIVED', version: current.version + 1,
+        archivedAt: now, archivedById: actorId, archivedFromStatus: current.status,
+      }
+      assets = assets.map((asset) => asset.id === archived.id ? archived : asset)
+      return json(archived)
+    }
+    if (assetMatch && method === 'PATCH') {
+      if (failedMoves.has(assetMatch[1]!)) return json({ code: 'ASSET_VERSION_CONFLICT' }, 409)
+      const current = assets.find(({ id }) => id === assetMatch[1])!
+      const moved = { ...current, folderId: String(body?.folderId), version: current.version + 1 }
+      assets = assets.map((asset) => asset.id === moved.id ? moved : asset)
+      return json(moved)
+    }
+    if (url.pathname === '/api/v1/assets' && method === 'GET') {
+      const status = url.searchParams.get('status')
+      return json({
+        items: status === 'ARCHIVED'
+          ? assets.filter((asset) => asset.status === 'ARCHIVED')
+          : assets.filter((asset) => asset.status !== 'ARCHIVED'),
+        nextCursor: null,
+      })
+    }
+    if (url.pathname === '/api/v1/products' && method === 'GET') return json({ items: [], nextCursor: null })
+    return json({ code: 'NOT_FOUND' }, 404)
+  })
+
+  return {
+    fetchImpl, calls,
+    setFolders: (next: AssetFolderView[]) => { folders = next },
+    failMoves: (...ids: string[]) => { failedMoves = new Set(ids) },
+    failNextRestore: () => { failRestore = true },
+  }
+}
+
+function Location() {
+  return <div data-testid="location">{useLocation().pathname}</div>
+}
+
+async function renderContent(fetchImpl: typeof fetch, expectedTitle: string | null = '海报资产') {
+  vi.stubGlobal('fetch', fetchImpl)
+  render(
+    <MemoryRouter initialEntries={['/content']}>
+      <Routes>
+        <Route path="*" element={<><Location /><Content /></>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+  if (expectedTitle) await waitFor(() => expect(screen.getByText(expectedTitle)).toBeTruthy())
+}
 
 afterEach(() => {
   cleanup()
-  while (seededAnalyzed.length > 0) removeAnalyzedProduct(seededAnalyzed.pop()!)
   vi.unstubAllGlobals()
-  vi.unstubAllEnvs()
   vi.clearAllMocks()
 })
 
-const busbarName = PRODUCTS.find((p) => p.id === 'busbar')!.name
-const gearName = PRODUCTS.find((p) => p.id === 'gear')!.name
-
-async function renderContent() {
-  render(<MemoryRouter><Content /></MemoryRouter>)
-  await waitFor(() => expect(screen.getByTitle(busbarName)).toBeTruthy())
-}
-
-function folderCount(name: string): number {
-  const btn = screen.getByTitle(name)
-  const txt = within(btn).getByText(/份资产/).textContent ?? ''
-  return Number(txt.replace(/[^\d]/g, ''))
-}
-
-describe('Content 产品文件夹视图（集成）', () => {
-  it('文件夹计数 = 真实 productId 聚合（gear=2, busbar=1）', async () => {
-    await renderContent()
-    expect(folderCount(gearName)).toBe(2)
-    expect(folderCount(busbarName)).toBe(1)
-  })
-
-  it('点击 busbar 文件夹 -> 资产网格只剩 busbar 资产（gear 卡片消失）', async () => {
-    await renderContent()
-    // 初始：gear 与 busbar 资产都在
-    expect(screen.getByText('资产标题-g1')).toBeTruthy()
-    expect(screen.getByText('资产标题-bb1')).toBeTruthy()
-
-    fireEvent.click(screen.getByTitle(busbarName))
-
-    await waitFor(() => expect(screen.queryByText('资产标题-g1')).toBeNull())
-    expect(screen.queryByText('资产标题-g2')).toBeNull()
-    expect(screen.getByText('资产标题-bb1')).toBeTruthy()
-  })
-
-  it('文件夹选中与 FilterBar 下拉联动（选中态高亮）', async () => {
-    await renderContent()
-    fireEvent.click(screen.getByTitle(busbarName))
-    await waitFor(() => {
-      const btn = screen.getByTitle(busbarName)
-      expect(btn.getAttribute('aria-selected')).toBe('true')
-      expect(btn.className).toContain('border-pine-600')
-    })
-    // 共享同一 product state：产品筛选 chip 出现
-    expect(screen.getAllByText(busbarName).length).toBeGreaterThanOrEqual(1)
-  })
-
-  it('再次点击选中的文件夹 -> 恢复显示所有资产', async () => {
-    await renderContent()
-    fireEvent.click(screen.getByTitle(busbarName))
-    await waitFor(() => expect(screen.queryByText('资产标题-g1')).toBeNull())
-
-    fireEvent.click(screen.getByTitle(busbarName)) // 取消
-    await waitFor(() => expect(screen.getByText('资产标题-g1')).toBeTruthy())
-    expect(screen.getByText('资产标题-bb1')).toBeTruthy()
-  })
-
-  it('点「全部资产」-> 恢复显示所有资产', async () => {
-    await renderContent()
-    fireEvent.click(screen.getByTitle(busbarName))
-    await waitFor(() => expect(screen.queryByText('资产标题-g1')).toBeNull())
-
-    fireEvent.click(screen.getByTitle('全部资产'))
-    await waitFor(() => expect(screen.getByText('资产标题-g1')).toBeTruthy())
-  })
-
-  it('0 条资产的产品（mold）文件夹仍显示，点进去是空状态不报错', async () => {
-    await renderContent()
-    const moldName = PRODUCTS.find((p) => p.id === 'mold')!.name
-    expect(folderCount(moldName)).toBe(0)
-
-    fireEvent.click(screen.getByTitle(moldName))
-    await waitFor(() => expect(screen.getByText('没有匹配的内容资产')).toBeTruthy())
-  })
-
-  it('未知 productId -> 生成自己的动态文件夹（原始 id 作标签），不再归入未归类', async () => {
-    // 直接在服务端数据里放一条未知 productId 的资产（不依赖 client 的演示注入，
-    // 注入只在空列表时发生）
-    vi.mocked(fetch).mockImplementation(async () =>
-      json({ ok: true, assets: [...SERVER_ASSETS, dto('x1', 'unknown-product')] }))
-    await renderContent()
-    expect(screen.queryByTitle('未归类')).toBeNull()
-    expect(screen.getByTitle('unknown-product')).toBeTruthy()
-    expect(folderCount('unknown-product')).toBe(1)
-
-    // 点击后网格只剩该资产，chip 标签回退为原始 id（文件夹 + chip 至少 2 处出现）
-    fireEvent.click(screen.getByTitle('unknown-product'))
-    await waitFor(() => expect(screen.queryByText('资产标题-g1')).toBeNull())
-    expect(screen.getByText('资产标题-x1')).toBeTruthy()
-    expect(screen.getAllByText('unknown-product').length).toBeGreaterThanOrEqual(2)
-  })
-
-  it('productId 为空 -> 归入未归类文件夹，点击后网格只剩未归类资产，chip 显示「未归类」', async () => {
-    vi.mocked(fetch).mockImplementation(async () =>
-      json({ ok: true, assets: [...SERVER_ASSETS, dto('n1', null)] }))
-    await renderContent()
-    expect(screen.getByTitle('未归类')).toBeTruthy()
-    expect(folderCount('未归类')).toBe(1)
-
-    fireEvent.click(screen.getByTitle('未归类'))
-    await waitFor(() => expect(screen.queryByText('资产标题-g1')).toBeNull())
-    expect(screen.queryByText('资产标题-bb1')).toBeNull()
-    expect(screen.getByText('资产标题-n1')).toBeTruthy()
-    // chip 也显示「未归类」（文件夹 + chip 至少 2 处）
-    expect(screen.getAllByText('未归类').length).toBeGreaterThanOrEqual(2)
-
-    // 再次点击取消筛选
-    fireEvent.click(screen.getByTitle('未归类'))
-    await waitFor(() => expect(screen.getByText('资产标题-g1')).toBeTruthy())
-  })
-
-  it('回归：同一析微分析 productId 多张资产聚成一个文件夹，标签用 productName 且计数正确', async () => {
-    seedAnalyzed('analyzed-battery', '析微-电池铜排')
-    vi.mocked(fetch).mockImplementation(async () =>
-      json({ ok: true, assets: [dto('a1', 'analyzed-battery'), dto('a2', 'analyzed-battery'), dto('g1', 'gear')] }))
-    render(<MemoryRouter><Content /></MemoryRouter>)
-    await waitFor(() => expect(screen.getByTitle('析微-电池铜排')).toBeTruthy())
-
-    // 聚成一个文件夹，计数 = 2，不落入未归类
-    expect(screen.getAllByTitle('析微-电池铜排')).toHaveLength(1)
-    expect(folderCount('析微-电池铜排')).toBe(2)
-    expect(screen.queryByTitle('未归类')).toBeNull()
-
-    // 点击后网格只剩该产品资产；chip 标签解析为 productName（文件夹 + chip 至少 2 处）
-    fireEvent.click(screen.getByTitle('析微-电池铜排'))
-    await waitFor(() => expect(screen.queryByText('资产标题-g1')).toBeNull())
-    expect(screen.getByText('资产标题-a1')).toBeTruthy()
-    expect(screen.getByText('资产标题-a2')).toBeTruthy()
-    expect(screen.getAllByText('析微-电池铜排').length).toBeGreaterThanOrEqual(2)
-  })
-
-  it('chip 标签优先级：mock PRODUCTS 名称优先于析微分析产品', async () => {
-    // 析微分析仓库里存在与 mock id 冲突的记录时，仍显示 PRODUCTS 名称
-    seedAnalyzed('busbar', '假铜排名称')
-    await renderContent()
-    fireEvent.click(screen.getByTitle(busbarName))
-    await waitFor(() => expect(screen.queryByText('资产标题-g1')).toBeNull())
-    expect(screen.getAllByText(busbarName).length).toBeGreaterThanOrEqual(1)
-    expect(screen.queryByText('假铜排名称')).toBeNull()
-  })
-
-  it('快速连续点击不同文件夹 -> 最终筛选到最后点的那个', async () => {
-    await renderContent()
-    fireEvent.click(screen.getByTitle(gearName))
-    fireEvent.click(screen.getByTitle(busbarName))
-    await waitFor(() => {
-      expect(screen.getByText('资产标题-bb1')).toBeTruthy()
-      expect(screen.queryByText('资产标题-g1')).toBeNull()
-    })
-    expect(screen.getByTitle(busbarName).getAttribute('aria-selected')).toBe('true')
-    expect(screen.getByTitle(gearName).getAttribute('aria-selected')).toBe('false')
-  })
-
-  it('不破坏现有 Tabs：切到「图片」Tab 仍工作', async () => {
-    await renderContent()
-    expect(screen.getByRole('heading', { name: '内容资产' })).toBeTruthy()
-    const imageTab = screen.getByRole('button', { name: /图片/ })
-    fireEvent.click(imageTab)
-    // copy 资产在图片 Tab 下应消失
-    await waitFor(() => expect(screen.queryByText('资产标题-g1')).toBeNull())
-  })
-
-  it('从 AI 生成菜单打开 canonical 产品内容套装流程', async () => {
-    await renderContent()
-
-    fireEvent.pointerDown(screen.getByRole('button', { name: /AI 生成内容/u }), {
-      button: 0,
-      ctrlKey: false,
-    })
-    fireEvent.click(await screen.findByRole('menuitem', { name: '产品内容套装' }))
-
-    expect(await screen.findByRole('dialog')).toBeTruthy()
-    expect(screen.getByRole('heading', { name: '产品内容套装' })).toBeTruthy()
-    expect(screen.getByLabelText('上传产品图片')).toBeTruthy()
-    expect(screen.queryByText(/prompt|模型|参数/iu)).toBeNull()
-  })
+beforeEach(() => {
+  vi.stubEnv('VITE_API_BASE_URL', '')
 })
 
-/**
- * 自定义文件夹（小类归档，独立于产品大类）持久化：一个路由感知的 stateful fetch，
- * 模拟真实后端对 /api/v1/media/folders 与 PATCH /api/v1/media/assets/:id 的行为
- * （含重名 409），验证 Content.tsx 从本地 state 换成后端后交互仍然工作。
- */
-function createFolderAwareFetch(seed: { folders?: MediaFolderDto[]; assets?: MediaAssetDto[] } = {}) {
-  let folders: MediaFolderDto[] = seed.folders ? [...seed.folders] : []
-  let assets: MediaAssetDto[] = seed.assets ? [...seed.assets] : [...SERVER_ASSETS]
-  let counter = 0
-  const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const url = new URL(String(input), 'http://localhost')
-    const method = (init?.method ?? 'GET').toUpperCase()
-    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {}
-
-    if (url.pathname === '/api/v1/media/assets' && method === 'GET') return json({ ok: true, assets })
-    if (url.pathname === '/api/v1/media/folders' && method === 'GET') return json({ ok: true, folders })
-
-    if (url.pathname === '/api/v1/media/folders' && method === 'POST') {
-      const name = String(body.name ?? '').trim()
-      if (folders.some((f) => f.name === name)) {
-        return json({ ok: false, error: { message: `文件夹「${name}」已存在。` } })
+describe('Content canonical asset library', () => {
+  it('follows more than 20 asset pages and fails closed on a repeated cursor', async () => {
+    let page = 0
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/v1/assets') {
+        page += 1
+        const id = `77777777-7777-4777-8777-${String(page).padStart(12, '0')}`
+        return json({ items: [canonicalAsset(id, 'POSTER', `分页资产-${page}`)], nextCursor: page < 22 ? `page-${page}` : null })
       }
-      counter += 1
-      const folder: MediaFolderDto = { id: `folder-${counter}`, name, createdAt: '2025-01-01T00:00:00.000Z' }
-      folders = [...folders, folder]
-      return json({ ok: true, folder })
-    }
+      if (url.pathname === '/api/v1/asset-folders' || url.pathname === '/api/v1/products') return json({ items: [], nextCursor: null })
+      return json({ code: 'NOT_FOUND' }, 404)
+    })
+    await renderContent(fetchImpl, '分页资产-1')
+    await waitFor(() => expect(screen.getByText('共 22 份资产')).toBeTruthy())
+    expect(fetchImpl.mock.calls.filter(([input]) => String(input).includes('/assets?')).length).toBe(22)
 
-    const folderMatch = url.pathname.match(/^\/api\/v1\/media\/folders\/([^/]+)$/)
-    if (folderMatch && method === 'PATCH') {
-      const id = folderMatch[1]!
-      const name = String(body.name ?? '').trim()
-      if (folders.some((f) => f.id !== id && f.name === name)) {
-        return json({ ok: false, error: { message: `文件夹「${name}」已存在。` } })
-      }
-      folders = folders.map((f) => (f.id === id ? { ...f, name } : f))
-      return json({ ok: true, folder: folders.find((f) => f.id === id) })
-    }
-    if (folderMatch && method === 'DELETE') {
-      const id = folderMatch[1]!
-      folders = folders.filter((f) => f.id !== id)
-      assets = assets.map((a) => (a.folderId === id ? { ...a, folderId: null } : a))
-      return json({ ok: true })
-    }
-
-    const assetMatch = url.pathname.match(/^\/api\/v1\/media\/assets\/([^/]+)$/)
-    if (assetMatch && method === 'PATCH') {
-      const id = assetMatch[1]!
-      assets = assets.map((a) => (a.id === id ? { ...a, ...body } : a))
-      return json({ ok: true, asset: assets.find((a) => a.id === id) })
-    }
-
-    return json({ ok: true, assets })
-  }
-  return {
-    fetch: vi.fn(fetchImpl) as unknown as typeof fetch,
-    getFolders: () => folders,
-    getAssets: () => assets,
-  }
-}
-
-describe('自定义文件夹（持久化，独立于产品大类）', () => {
-  it('新建文件夹 → 调 POST，出现在「我的文件夹」里且可点击筛选', async () => {
-    const mock = createFolderAwareFetch()
-    vi.stubGlobal('fetch', mock.fetch)
-    await renderContent()
-
-    fireEvent.click(screen.getByRole('button', { name: /新建文件夹/ }))
-    const input = await screen.findByPlaceholderText('如:Q1 德国活动素材')
-    fireEvent.change(input, { target: { value: 'Q1 德国活动素材' } })
-    fireEvent.click(screen.getByRole('button', { name: '创建' }))
-
-    await waitFor(() => expect(screen.getByText(/Q1 德国活动素材/)).toBeTruthy())
-    expect(mock.getFolders()).toHaveLength(1)
-    expect(mock.getFolders()[0]!.name).toBe('Q1 德国活动素材')
+    page = 0
+    cleanup()
+    const repeated = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname === '/api/v1/assets') return json({ items: [], nextCursor: 'same' })
+      return json({ items: [], nextCursor: null })
+    })
+    await renderContent(repeated, null)
+    expect(await screen.findByText('资产加载失败')).toBeTruthy()
   })
 
-  it('新建重名文件夹 → 409 被翻译成中文提示，不新增第二条记录', async () => {
-    const mock = createFolderAwareFetch({
-      folders: [{ id: 'f1', name: '已存在的文件夹', createdAt: '2025-01-01T00:00:00.000Z' }],
-    })
-    vi.stubGlobal('fetch', mock.fetch)
-    await renderContent()
-    await waitFor(() => expect(screen.getByText(/已存在的文件夹/)).toBeTruthy())
+  it('shows the frozen tabs and merges VIDEO + DIGITAL_HUMAN while 手册 maps DOCUMENT', async () => {
+    const api = createCanonicalFetch()
+    await renderContent(api.fetchImpl)
 
-    fireEvent.click(screen.getByRole('button', { name: /新建文件夹/ }))
-    const input = await screen.findByPlaceholderText('如:Q1 德国活动素材')
-    fireEvent.change(input, { target: { value: '已存在的文件夹' } })
-    fireEvent.click(screen.getByRole('button', { name: '创建' }))
+    expect(screen.getAllByRole('button').filter((button) => ['全部', '海报', '手册', '视频'].some((label) => button.textContent?.startsWith(label))).map((button) => button.textContent?.replace(/\d+$/u, '')))
+      .toEqual(expect.arrayContaining(['全部', '海报', '手册', '视频']))
 
-    await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalled())
-    // 用户看到的是中文错误文案，不是裸的 409 状态码。
-    const [, options] = vi.mocked(toast.error).mock.calls[0]!
-    expect((options as { description?: string })?.description).toContain('已存在')
-    expect(mock.getFolders()).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: /^手册\d+$/u }))
+    expect(screen.getByText('手册资产')).toBeTruthy()
+    expect(screen.queryByText('海报资产')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /^视频\d+$/u }))
+    expect(screen.getByText('工厂视频')).toBeTruthy()
+    expect(screen.getByText('数字人视频')).toBeTruthy()
   })
 
-  it('重命名文件夹 → 复用新建弹窗，标签更新为新名称', async () => {
-    const mock = createFolderAwareFetch({
-      folders: [{ id: 'f1', name: '旧名字', createdAt: '2025-01-01T00:00:00.000Z' }],
-    })
-    vi.stubGlobal('fetch', mock.fetch)
-    await renderContent()
-    await waitFor(() => expect(screen.getByText(/旧名字/)).toBeTruthy())
+  it('exposes the three real actions and routes generation to products', async () => {
+    const api = createCanonicalFetch()
+    await renderContent(api.fetchImpl)
 
-    fireEvent.click(screen.getByRole('button', { name: '重命名「旧名字」' }))
-    const input = await screen.findByPlaceholderText('如:Q1 德国活动素材')
-    expect((input as HTMLInputElement).value).toBe('旧名字')
-    fireEvent.change(input, { target: { value: '新名字' } })
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-
-    await waitFor(() => expect(screen.getByText(/新名字/)).toBeTruthy())
-    expect(screen.queryByText(/旧名字/)).toBeNull()
-    expect(mock.getFolders()[0]!.name).toBe('新名字')
+    expect(screen.getByRole('button', { name: '已归档' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '新建文件夹' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '去产品页生成内容' }))
+    expect(screen.getByTestId('location').textContent).toBe('/products')
   })
 
-  it('删除文件夹 → 从「我的文件夹」消失，toast 说明资产已回到未分类；资产不被删除', async () => {
-    const mock = createFolderAwareFetch({
-      folders: [{ id: 'f1', name: '待删除', createdAt: '2025-01-01T00:00:00.000Z' }],
-      assets: [{ ...dto('g1', 'gear'), folderId: 'f1' }, dto('g2', 'gear'), dto('bb1', 'busbar')],
-    })
-    vi.stubGlobal('fetch', mock.fetch)
-    await renderContent()
-    await waitFor(() => expect(screen.getByText(/待删除/)).toBeTruthy())
+  it('loads archived assets by status and restores with the current optimistic version', async () => {
+    const api = createCanonicalFetch()
+    await renderContent(api.fetchImpl)
+    const poster = screen.getByText('海报资产').closest('article')!
+    fireEvent.click(poster)
+    fireEvent.click(await screen.findByRole('button', { name: '归档' }))
+    await waitFor(() => expect(screen.queryByText('海报资产')).toBeNull())
 
-    fireEvent.click(screen.getByRole('button', { name: '删除「待删除」' }))
+    fireEvent.click(screen.getByRole('button', { name: '已归档' }))
+    expect(await screen.findByText('海报资产')).toBeTruthy()
+    fireEvent.click(screen.getByText('海报资产').closest('article')!)
+    fireEvent.click(await screen.findByRole('button', { name: '恢复' }))
+    await waitFor(() => expect(screen.queryByText('海报资产')).toBeNull())
 
-    await waitFor(() => expect(screen.queryByText(/待删除/)).toBeNull())
-    expect(mock.getFolders()).toHaveLength(0)
-    // 服务端真的把该文件夹删了，资产还在（只是 folderId 清空）——不是级联删除。
-    expect(mock.getAssets().find((a) => a.id === 'g1')).toBeDefined()
-    expect(mock.getAssets().find((a) => a.id === 'g1')?.folderId).toBeNull()
-    expect(vi.mocked(toast.success)).toHaveBeenCalledWith(expect.stringContaining('已移至未分类'))
+    expect(api.calls).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: `/api/v1/assets/${assetIds.poster}`, method: 'DELETE', body: { version: 1 } }),
+      expect.objectContaining({ path: expect.stringContaining('status=ARCHIVED'), method: 'GET' }),
+      expect.objectContaining({ path: `/api/v1/assets/${assetIds.poster}/restore`, method: 'POST', body: { version: 2 } }),
+    ]))
   })
 
-  it('批量选中 → 移动到自定义文件夹 → 持久化且视图切到该文件夹', async () => {
-    const mock = createFolderAwareFetch({
-      folders: [{ id: 'f1', name: '待归类', createdAt: '2025-01-01T00:00:00.000Z' }],
-    })
-    vi.stubGlobal('fetch', mock.fetch)
-    await renderContent()
-    await waitFor(() => expect(screen.getByText(/待归类/)).toBeTruthy())
-    expect(screen.getByText('资产标题-g1')).toBeTruthy()
+  it('confirms and deletes an asset from the visible list through the canonical API', async () => {
+    const api = createCanonicalFetch()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await renderContent(api.fetchImpl)
 
-    fireEvent.click(screen.getByLabelText('选择 资产标题-g1'))
-    fireEvent.pointerDown(screen.getByRole('button', { name: /移动/ }), { button: 0, ctrlKey: false })
-    fireEvent.click(await screen.findByRole('menuitem', { name: '待归类' }))
+    fireEvent.click(screen.getByRole('button', { name: '删除「海报资产」' }))
 
-    // 移动后视图自动切到该文件夹：刚移入的资产还在，没移入的从视图消失。
-    await waitFor(() => {
-      expect(screen.getByText('资产标题-g1')).toBeTruthy()
-      expect(screen.queryByText('资产标题-g2')).toBeNull()
-      expect(screen.queryByText('资产标题-bb1')).toBeNull()
-    })
-    await waitFor(() => expect(mock.getAssets().find((a) => a.id === 'g1')?.folderId).toBe('f1'))
+    await waitFor(() => expect(screen.queryByText('海报资产')).toBeNull())
+    expect(confirm).toHaveBeenCalledWith('确定删除「海报资产」吗？删除后资产将移入已归档。')
+    expect(api.calls).toContainEqual(expect.objectContaining({
+      path: `/api/v1/assets/${assetIds.poster}`, method: 'DELETE', body: { version: 1 },
+    }))
+    expect(toast.success).toHaveBeenCalledWith('已删除「海报资产」')
+    confirm.mockRestore()
+  })
+
+  it('keeps an asset when deletion confirmation is cancelled', async () => {
+    const api = createCanonicalFetch()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await renderContent(api.fetchImpl)
+
+    fireEvent.click(screen.getByRole('button', { name: '删除「海报资产」' }))
+
+    expect(screen.getByText('海报资产')).toBeTruthy()
+    expect(api.calls).not.toContainEqual(expect.objectContaining({
+      path: `/api/v1/assets/${assetIds.poster}`, method: 'DELETE',
+    }))
+    confirm.mockRestore()
+  })
+
+  it('creates and renames a canonical folder with returned optimistic versions', async () => {
+    const api = createCanonicalFetch()
+    await renderContent(api.fetchImpl)
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: '新建文件夹' }))
+    await user.type(screen.getByPlaceholderText('如:Q1 德国活动素材'), '德国活动')
+    await user.click(screen.getByRole('button', { name: '创建' }))
+    expect(await screen.findByText(/德国活动 · 0/u)).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: '重命名「德国活动」' }))
+    const input = screen.getByDisplayValue('德国活动')
+    await user.clear(input)
+    await user.type(input, '欧洲活动')
+    await user.click(screen.getByRole('button', { name: '保存' }))
+    expect(await screen.findByText(/欧洲活动 · 0/u)).toBeTruthy()
+
+    expect(api.calls).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: '/api/v1/asset-folders', method: 'POST', body: { name: '德国活动', parentId: null } }),
+      expect.objectContaining({ path: `/api/v1/asset-folders/${folderId}`, method: 'PATCH', body: { version: 1, name: '欧洲活动' } }),
+    ]))
+  })
+
+  it('moves selected assets through PATCH /assets/:id with each current version', async () => {
+    const api = createCanonicalFetch()
+    api.setFolders([folder()])
+    await renderContent(api.fetchImpl)
+    const user = userEvent.setup()
+
+    await user.click(screen.getByLabelText('选择 海报资产'))
+    await user.click(screen.getByRole('button', { name: '移动' }))
+    await user.click(await screen.findByRole('menuitem', { name: '德国活动' }))
+
+    await waitFor(() => expect(api.calls).toContainEqual(expect.objectContaining({
+      path: `/api/v1/assets/${assetIds.poster}`, method: 'PATCH', body: { version: 1, folderId },
+    })))
+    const movedCard = (await screen.findByText('海报资产')).closest('article')!
+    fireEvent.click(movedCard)
+    fireEvent.click(await screen.findByRole('button', { name: '归档' }))
+    await waitFor(() => expect(api.calls).toContainEqual(expect.objectContaining({
+      path: `/api/v1/assets/${assetIds.poster}`, method: 'DELETE', body: { version: 2 },
+    })))
+  })
+
+  it('keeps the previous folder view when every batch move fails, but switches on partial success', async () => {
+    const api = createCanonicalFetch(); api.setFolders([folder()]); api.failMoves(assetIds.poster, assetIds.manual)
+    await renderContent(api.fetchImpl)
+    const user = userEvent.setup()
+    await user.click(screen.getByLabelText('选择 海报资产'))
+    await user.click(screen.getByLabelText('选择 手册资产'))
+    await user.click(screen.getByRole('button', { name: '移动' }))
+    await user.click(await screen.findByRole('menuitem', { name: '德国活动' }))
+    await waitFor(() => expect(screen.getByText('海报资产')).toBeTruthy())
+    expect(screen.getByText('手册资产')).toBeTruthy()
+
+    api.failMoves(assetIds.manual)
+    await user.click(screen.getByLabelText('选择 海报资产'))
+    await user.click(screen.getByLabelText('选择 手册资产'))
+    await user.click(screen.getByRole('button', { name: '移动' }))
+    await user.click(await screen.findByRole('menuitem', { name: '德国活动' }))
+    await waitFor(() => expect(screen.getByText('海报资产')).toBeTruthy())
+    expect(screen.queryByText('手册资产')).toBeNull()
+  })
+
+  it('reports a failed toast undo restore instead of faking success', async () => {
+    const api = createCanonicalFetch(); await renderContent(api.fetchImpl)
+    fireEvent.click(screen.getByText('海报资产').closest('article')!)
+    fireEvent.click(await screen.findByRole('button', { name: '归档' }))
+    await waitFor(() => expect(vi.mocked(toast.success)).toHaveBeenCalled())
+    api.failNextRestore()
+    const options = vi.mocked(toast.success).mock.calls.at(-1)?.[1] as { action?: { onClick?: () => void } }
+    options.action?.onClick?.()
+    await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledWith('恢复失败', expect.any(Object)))
+  })
+
+  it('archives an empty canonical folder and removes it only after server success', async () => {
+    const api = createCanonicalFetch()
+    api.setFolders([folder(2)])
+    await renderContent(api.fetchImpl)
+
+    fireEvent.click(screen.getByRole('button', { name: '归档「德国活动」' }))
+    await waitFor(() => expect(screen.queryByText(/德国活动 · 0/u)).toBeNull())
+    expect(api.calls).toContainEqual(expect.objectContaining({
+      path: `/api/v1/asset-folders/${folderId}`, method: 'DELETE', body: { version: 2 },
+    }))
   })
 })

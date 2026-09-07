@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { maybeAutonomousReply } from "./inbound-autonomous-reply"
 import type { ParsedInboundEmail } from "./inbound-email-message"
+import type { PrismaClient } from "@prisma/client"
 
 const originalFetch = globalThis.fetch
 
@@ -30,12 +31,45 @@ function message(text: string): ParsedInboundEmail {
   }
 }
 
-function harness(text = "Could you introduce this product to me?", attachmentResolver?: NonNullable<Parameters<typeof maybeAutonomousReply>[0]["attachmentResolver"]>) {
+function harness(
+  text = "Could you introduce this product to me?",
+  attachmentResolver?: NonNullable<Parameters<typeof maybeAutonomousReply>[0]["attachmentResolver"]>,
+  options: {
+    conversation?: Record<string, unknown> | null
+    outgoingCount?: number
+    recordCreateThrows?: boolean
+  } = {},
+) {
   const reply = vi.fn(async () => ({ status: "sent" }))
   const logs: string[] = []
+  const records: Array<Record<string, unknown>> = []
+  const conversation = options.conversation === null ? null : {
+    channel: "email",
+    canReply: true,
+    subject: "Re: Product introduction",
+    customerHandle: "customer@example.com",
+    customerName: "Customer",
+    customerCompany: "Example Co",
+    language: "en",
+    ...options.conversation,
+  }
+  const prisma = {
+    message: {
+      count: vi.fn(async () => options.outgoingCount ?? 0),
+    },
+    autonomousReplyRun: {
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        if (options.recordCreateThrows) throw new Error("recording is unavailable")
+        records.push(data)
+        return data
+      }),
+    },
+  } as unknown as PrismaClient
   return {
     reply,
     logs,
+    records,
+    prisma,
     run: () => maybeAutonomousReply({
       tenantId: "tenant-production",
       conversationId: "conversation-1",
@@ -43,19 +77,12 @@ function harness(text = "Could you introduce this product to me?", attachmentRes
       inboundRepository: {
         findLiveConversation: async (actor) => {
           expect(actor).toEqual({ tenantId: "tenant-production", userId: "system:inbox-automation", role: "sales", permissions: ["inbox.read", "inbox.manage"] })
-          return {
-            channel: "email",
-            canReply: true,
-            subject: "Re: Product introduction",
-            customerHandle: "customer@example.com",
-            customerName: "Customer",
-            customerCompany: "Example Co",
-            language: "en",
-          }
+          return conversation
         },
       },
       conversationService: { reply },
       ...(attachmentResolver ? { attachmentResolver } : {}),
+      prisma,
       env: {
         NODE_ENV: "production",
         OPENAI_API_KEY: "test-key",
@@ -76,6 +103,8 @@ describe("production autonomous inbox reply", () => {
     const h = harness()
     await expect(h.run()).resolves.toMatchObject({ status: "sent" })
     expect(h.reply).toHaveBeenCalledOnce()
+    expect(h.records).toHaveLength(1)
+    expect(h.records[0]).toMatchObject({ status: "sent", reason: null, leadId: null, draftChars: expect.any(Number) })
     expect(h.reply.mock.calls[0]?.[2]).toMatchObject({
       idempotencyKey: "auto:conversation-1:73",
       recipients: [{ email: "customer@example.com" }],
@@ -123,5 +152,61 @@ describe("production autonomous inbox reply", () => {
     expect(fetchSpy).not.toHaveBeenCalled()
     expect(h.reply).not.toHaveBeenCalled()
     expect(h.logs.some((line) => line.includes("[守衡] HELD"))).toBe(true)
+    expect(h.records).toHaveLength(1)
+    expect(h.records[0]).toMatchObject({ status: "held", reason: "key-node:pricing(报价/价格)", inboundVerdict: "hold", inboundReason: "key-node:pricing(报价/价格)" })
+  })
+
+  it("records not-repliable conversations even without a lead", async () => {
+    const h = harness("Hello", undefined, { conversation: null })
+    await expect(h.run()).resolves.toEqual({ status: "skipped", reason: "not-repliable" })
+    expect(h.records).toHaveLength(1)
+    expect(h.records[0]).toMatchObject({ status: "skipped", reason: "not-repliable", leadId: null })
+  })
+
+  it("records a 拾节 preflight hold before calling 执笔", async () => {
+    const fetchSpy = vi.fn()
+    globalThis.fetch = fetchSpy as typeof fetch
+    const h = harness("Please introduce the product.", undefined, { outgoingCount: 20 })
+    await expect(h.run()).resolves.toMatchObject({ status: "held" })
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(h.records[0]).toMatchObject({
+      status: "held",
+      reason: "cap-conversation:20>=20",
+      inboundVerdict: "allow",
+      sendPreflightOk: false,
+      sendPreflightReason: "cap-conversation:20>=20",
+    })
+  })
+
+  it("records a 执笔 reply-unavailable outcome", async () => {
+    globalThis.fetch = vi.fn(async () => new Response("unavailable", { status: 503 })) as typeof fetch
+    const h = harness()
+    await expect(h.run()).resolves.toEqual({ status: "skipped", reason: "reply-unavailable" })
+    expect(h.records[0]).toMatchObject({ status: "skipped", reason: "reply-unavailable", sendPreflightOk: true, draftLanguage: "en" })
+  })
+
+  it("keeps the blocked draft body in the run record", async () => {
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: "We guarantee a 50% improvement for every customer." } }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch
+    const h = harness()
+    const outcome = await h.run()
+    expect(outcome).toMatchObject({ status: "held" })
+    expect(h.records[0]).toMatchObject({
+      status: "held",
+      draftVerdict: "hold",
+      draftBody: "We guarantee a 50% improvement for every customer.",
+      draftChars: 50,
+      draftReason: expect.stringContaining("draft-leak"),
+    })
+  })
+
+  it("does not change the reply result when run recording fails", async () => {
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
+      choices: [{ message: { content: "Thank you for your interest." } }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch
+    const h = harness("Hello", undefined, { recordCreateThrows: true })
+    await expect(h.run()).resolves.toMatchObject({ status: "sent" })
+    expect(h.reply).toHaveBeenCalledOnce()
   })
 })

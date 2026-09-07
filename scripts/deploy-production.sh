@@ -6,6 +6,8 @@ STAGE=preflight
 SWITCHED=0
 OLD_BACKEND=
 OLD_WEBSITE=
+CANONICAL_MIGRATION_REQUIRED=0
+WEB_MIGRATION_REQUIRED=0
 
 fail() {
   printf '%s\n' "$1" >&2
@@ -29,7 +31,8 @@ atomic_link() {
 rollback_links() {
   local rollback_failed=0
 
-  printf 'deployment rollback stage=%s\n' "$STAGE" >&2
+  printf 'deployment rollback stage=%s canonicalMigration=%s webMigration=%s sha=%s\n' \
+    "$STAGE" "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "${SHA:-unknown}" >&2
   if [[ -n "$OLD_BACKEND" ]]; then
     atomic_link "$OLD_BACKEND" "$BACKEND_CURRENT" || rollback_failed=1
   fi
@@ -45,9 +48,11 @@ on_error() {
   trap - ERR
 
   if [[ "$SWITCHED" == 1 ]]; then
-    rollback_links || printf 'deployment rollback failed; operator action required\n' >&2
+    rollback_links || printf 'deployment rollback failed; operator action required canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
+      "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "${SHA:-unknown}" >&2
   fi
-  printf 'deployment failed stage=%s code=%s\n' "$STAGE" "$code" >&2
+  printf 'deployment failed canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
+    "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "${SHA:-unknown}" >&2
   exit "$code"
 }
 
@@ -88,7 +93,7 @@ ENV_FILE="$SHARED_DIR/.env"
 BACKUP_ROOT="$DEPLOY_ROOT/backups"
 INCOMING_DIR="$DEPLOY_ROOT/incoming"
 
-for command in tar realpath node npm pg_dump pg_dumpall pg_restore systemctl nginx curl install; do
+for command in tar realpath node npm diff pg_dump pg_dumpall pg_restore psql sudo systemctl nginx curl install; do
   command -v "$command" >/dev/null || fail "required command unavailable: $command"
 done
 
@@ -138,26 +143,35 @@ run_as_application() {
   if [[ "$TEST_MODE" == 1 ]]; then
     "$@"
   else
-    sudo -u aivoya -- "$@"
+    sudo -u aivoya --preserve-env=DATABASE_URL,DATABASE_DIRECT_URL -- "$@"
   fi
+}
+
+BUILD_DATABASE_URL=postgresql://build:build@127.0.0.1:5432/aivoya_build_offline
+run_build() {
+  run_as_application env \
+    PUPPETEER_SKIP_DOWNLOAD=1 \
+    DATABASE_URL="$BUILD_DATABASE_URL" \
+    DATABASE_DIRECT_URL="$BUILD_DATABASE_URL" \
+    "$@"
 }
 
 STAGE=build
 (
   cd "$BACKEND_RELEASE"
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm ci --include=dev
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:runtime
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:web
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:memory-boundary
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/contracts
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/agent-portable-runtime
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/outreach-execution-core
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build --workspace @aivoya/buyer-qualification
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run db:validate
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run build
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm run verify:phase-one:production
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm --prefix website ci --include=dev
-  run_as_application env PUPPETEER_SKIP_DOWNLOAD=1 npm --prefix website run build
+  run_build npm ci --include=dev
+  run_build npm run verify:runtime
+  run_build npm run verify:web
+  run_build npm run verify:memory-boundary
+  run_build npm run build --workspace @aivoya/contracts
+  run_build npm run build --workspace @aivoya/agent-portable-runtime
+  run_build npm run build --workspace @aivoya/outreach-execution-core
+  run_build npm run build --workspace @aivoya/buyer-qualification
+  run_build npm run db:validate
+  run_build npm run build
+  run_build npm run verify:phase-one:production
+  run_build npm --prefix website ci --include=dev
+  run_build npm --prefix website run build
 )
 
 [[ -d "$BACKEND_RELEASE/apps/web/dist" ]] || fail 'application build output is missing'
@@ -168,6 +182,18 @@ printf '%s\n' "$SHA" >"$WEBSITE_RELEASE/.release-commit"
 if [[ "$TEST_MODE" != 1 ]]; then
   chown -R www-data:www-data "$WEBSITE_RELEASE"
 fi
+
+CANONICAL_MIGRATIONS=packages/database/prisma/migrations
+WEB_MIGRATIONS=apps/web/prisma/migrations
+if [[ ! -d "$OLD_BACKEND/$CANONICAL_MIGRATIONS" ]] || ! diff -qr "$OLD_BACKEND/$CANONICAL_MIGRATIONS" "$BACKEND_RELEASE/$CANONICAL_MIGRATIONS" >/dev/null; then
+  CANONICAL_MIGRATION_REQUIRED=1
+fi
+if [[ ! -d "$OLD_BACKEND/$WEB_MIGRATIONS" ]] || ! diff -qr "$OLD_BACKEND/$WEB_MIGRATIONS" "$BACKEND_RELEASE/$WEB_MIGRATIONS" >/dev/null; then
+  WEB_MIGRATION_REQUIRED=1
+fi
+
+printf 'deployment canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
+  "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "build" "$SHA"
 
 STAGE=backup
 install -d -m 700 "$BACKUP_DIR"
@@ -200,35 +226,126 @@ set -a
 # shellcheck disable=SC1090
 source "$ENV_FILE"
 set +a
-: "${DATABASE_DIRECT_URL:?DATABASE_DIRECT_URL is required}"
-if [[ "$TEST_MODE" == 1 ]]; then
-  pg_dump --format=custom --file="$BACKUP_DIR/database.dump" "$DATABASE_DIRECT_URL"
-  pg_dumpall --roles-only --database="$DATABASE_DIRECT_URL" >"$BACKUP_DIR/roles.sql"
-else
-  DATABASE_NAME="$(node -e '
-    const url = new URL(process.env.DATABASE_DIRECT_URL)
+
+DATABASE_NAME=
+if [[ -n "${DATABASE_DIRECT_URL:-}" ]]; then
+  if DATABASE_NAME="$(node -e '
+    const url = new URL(process.argv[1])
     const name = decodeURIComponent(url.pathname.replace(/^\/+/, ""))
     if (!/^[A-Za-z0-9_-]+$/.test(name)) process.exit(1)
     process.stdout.write(name)
-  ')" || fail 'invalid production database name'
-  sudo -u postgres -- pg_dump --format=custom --dbname="$DATABASE_NAME" >"$BACKUP_DIR/database.dump"
-  sudo -u postgres -- pg_dumpall --roles-only >"$BACKUP_DIR/roles.sql"
-fi
-pg_restore --list "$BACKUP_DIR/database.dump" >/dev/null
-chmod 600 "$BACKUP_DIR/database.dump" "$BACKUP_DIR/roles.sql"
-
-STAGE=migrate
-export DATABASE_DIRECT_URL
-DATABASE_URL="$DATABASE_DIRECT_URL"
-export DATABASE_URL
-(
-  cd "$BACKEND_RELEASE"
-  if [[ "$TEST_MODE" == 1 ]]; then
-    npm run db:deploy
+  ' "$DATABASE_DIRECT_URL")"; then
+    :
   else
-    sudo -u aivoya --preserve-env=DATABASE_URL,DATABASE_DIRECT_URL -- npm run db:deploy
+    DATABASE_NAME=
   fi
+fi
+
+if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 || "$WEB_MIGRATION_REQUIRED" == 1 ]]; then
+  : "${DATABASE_DIRECT_URL:?DATABASE_DIRECT_URL is required}"
+  [[ -n "$DATABASE_NAME" ]] || fail 'invalid production database name'
+
+  run_database_command() {
+    local database_kind="$1" database_url="$2"
+    shift 2
+    if [[ "$database_kind" == web ]]; then
+      # apps/web 的 prisma 配置只读 DATABASE_URL，留着 DATABASE_DIRECT_URL 会让它连错目标。
+      (cd "$BACKEND_RELEASE" && unset DATABASE_DIRECT_URL && DATABASE_URL="$database_url" run_as_application npm "$@")
+    else
+      (cd "$BACKEND_RELEASE" && DATABASE_URL="$database_url" run_as_application npm "$@")
+    fi
+  }
+
+  # 迁移前备份一次。Web 与 canonical 用的是同一个库，dump 一次就够。
+  # 只传库名让 pg_dump 走 peer 认证以 postgres 身份连接 —— 连接串里的迁移角色
+  # 没有全库 SELECT，用它备份会在第一张读不到的表上中止。
+  if [[ "$TEST_MODE" == 1 ]]; then
+    pg_dump --format=custom --file="$BACKUP_DIR/database.dump" "$DATABASE_DIRECT_URL"
+  else
+    sudo -u postgres -- pg_dump --format=custom --dbname="$DATABASE_NAME" >"$BACKUP_DIR/database.dump"
+  fi
+  pg_restore --list "$BACKUP_DIR/database.dump" >/dev/null \
+    || fail 'database backup verification failed'
+  chmod 600 "$BACKUP_DIR/database.dump"
+
+  if [[ "$CANONICAL_MIGRATION_REQUIRED" == 1 ]]; then
+    STAGE=migrate-canonical
+    run_database_command canonical "$DATABASE_DIRECT_URL" run db:deploy:canonical
+  fi
+
+  if [[ "$WEB_MIGRATION_REQUIRED" == 1 ]]; then
+    STAGE=migrate-web
+    run_database_command web "$DATABASE_DIRECT_URL" run db:deploy:web
+  fi
+fi
+
+STAGE=grant-runtime
+printf 'deployment canonicalMigration=%s webMigration=%s stage=%s sha=%s\n' \
+  "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$STAGE" "$SHA"
+
+database_role() {
+  node -e '
+    const url = new URL(process.argv[1])
+    const role = decodeURIComponent(url.username)
+    if (!/^[A-Za-z0-9_]+$/.test(role)) process.exit(1)
+    process.stdout.write(role)
+  ' "$1"
+}
+
+if [[ -n "$DATABASE_NAME" ]]; then
+  runtime_roles=()
+  for runtime_url in "${DATABASE_URL:-}" "${WEB_DATABASE_URL:-}" "${WORKER_DATABASE_URL:-}"; do
+    [[ -n "$runtime_url" ]] || continue
+    if runtime_role="$(database_role "$runtime_url")"; then
+      already_present=0
+      for existing_role in "${runtime_roles[@]:-}"; do
+        if [[ "$existing_role" == "$runtime_role" ]]; then
+          already_present=1
+          break
+        fi
+      done
+      (( already_present == 0 )) && runtime_roles+=("$runtime_role")
+    fi
+  done
+
+  migrator_role=
+  if [[ -n "${DATABASE_DIRECT_URL:-}" ]]; then
+    migrator_role="$(database_role "$DATABASE_DIRECT_URL" 2>/dev/null || true)"
+  fi
+
+  for runtime_role in "${runtime_roles[@]:-}"; do
+    [[ -n "$runtime_role" ]] || continue
+    grant_sql=$(cat <<'SQL'
+DO $grant_runtime$
+DECLARE
+  runtime_role text := '__RUNTIME_ROLE__';
+  migrator_role text := '__MIGRATOR_ROLE__';
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = runtime_role) THEN
+    EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', runtime_role);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I', runtime_role);
+    EXECUTE format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', runtime_role);
+    IF to_regclass('public._prisma_migrations') IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON TABLE public._prisma_migrations FROM %I', runtime_role);
+    END IF;
+    IF migrator_role <> '' AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = migrator_role) THEN
+      EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I', migrator_role, runtime_role);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO %I', migrator_role, runtime_role);
+    END IF;
+  END IF;
+END
+$grant_runtime$;
+SQL
 )
+    grant_sql=${grant_sql//__RUNTIME_ROLE__/$runtime_role}
+    grant_sql=${grant_sql//__MIGRATOR_ROLE__/$migrator_role}
+    if [[ "$TEST_MODE" == 1 ]]; then
+      psql "$DATABASE_DIRECT_URL" --command "$grant_sql"
+    else
+      sudo -u postgres -- psql --dbname="$DATABASE_NAME" --command "$grant_sql"
+    fi
+  done
+fi
 
 STAGE=switch
 SWITCHED=1
@@ -261,4 +378,5 @@ done
 
 SWITCHED=0
 STAGE=complete
-printf 'deployment succeeded sha=%s release=%s\n' "$SHA" "$RELEASE_ID"
+printf 'deployment succeeded canonicalMigration=%s webMigration=%s stage=complete sha=%s\n' \
+  "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "$SHA"

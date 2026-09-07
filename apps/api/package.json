@@ -19,6 +19,7 @@
     "@aivoya/observability": "0.0.0",
     "@aivoya/provider-sdk": "^0.0.0",
     "@aws-sdk/client-s3": "^3.1092.0",
+    "@mdgate/containers": "^0.6.25",
     "@nestjs/common": "^11.1.0",
     "@nestjs/core": "^11.1.0",
     "@nestjs/platform-express": "^11.1.0",

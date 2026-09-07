@@ -14,6 +14,7 @@
     "db:bootstrap-roles": "tsx src/admin/bootstrap-runtime-roles.ts",
     "db:migrate-legacy-roles": "tsx src/admin/migrate-legacy-runtime-roles.ts",
     "db:preset-accounts": "tsx src/admin/preset-account-cli.ts",
+    "db:provision-integration-content-quota": "tsx src/admin/integration-content-quota-cli.ts",
     "db:seed": "tsx prisma/seed.ts",
     "db:validate": "prisma validate --config ../../prisma.config.ts",
     "build": "npm run db:generate && tsc -p tsconfig.json",

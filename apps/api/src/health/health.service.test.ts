@@ -17,6 +17,35 @@ describe('HealthService', () => {
     expect(new HealthService([]).live()).toEqual({ status: 'ok' })
   })
 
+  it('reports bucket reachability and the safe public-endpoint category without endpoint values', async () => {
+    const storage = {
+      publicEndpoint: 'configured-https' as const,
+      check: vi.fn(async () => undefined),
+    }
+    const result = await new HealthService([], storage).ready()
+
+    expect(result).toEqual({
+      status: 'ok',
+      dependencies: [],
+      storage: { internalEndpoint: 'available', publicEndpoint: 'configured-https' },
+    })
+    expect(JSON.stringify(result)).not.toContain('https://')
+  })
+
+  it('degrades readiness when the configured bucket is unreachable without leaking the error', async () => {
+    const result = await new HealthService([], {
+      publicEndpoint: 'configured-http-loopback',
+      check: vi.fn(async () => { throw new Error('http://secret-storage:9000/aivoya') }),
+    }).ready()
+
+    expect(result).toEqual({
+      status: 'degraded',
+      dependencies: [],
+      storage: { internalEndpoint: 'unavailable', publicEndpoint: 'configured-http-loopback' },
+    })
+    expect(JSON.stringify(result)).not.toContain('secret-storage')
+  })
+
   it('fails ready when PostgreSQL fails without exposing the error', async () => {
     const result = await new HealthService([
       { ...failed('postgresql'), requiredForApi: true },
@@ -51,6 +80,7 @@ describe('HealthService', () => {
       expect(result).toEqual({
         status: 'unavailable',
         dependencies: [{ name: 'postgresql', status: 'unavailable', latencyMs: 750 }],
+        storage: { internalEndpoint: 'not-configured', publicEndpoint: 'not-configured' },
       })
     } finally {
       vi.useRealTimers()

@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter } from "react-router"
 import { toast } from "sonner"
 
 import Leads from "./Leads"
-import { ALL_COUNTRIES } from "@/components/pages/leads/leads-data"
 
 vi.mock("framer-motion", async () => {
   const React = await import("react")
@@ -39,6 +38,41 @@ afterEach(() => {
 })
 
 describe("Leads", () => {
+  it("opens and highlights the tenant-visible lead from a refreshable leadId deep link", async () => {
+    const target = persistedManualLead({ id: "lead-visible-360", company: { name: "Deep Link Manufacturing", country: "Germany" } })
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path === "/api/v1/leads/lead-visible-360") return json({ ok: true, lead: target })
+      if (path.startsWith("/api/v1/leads/page?")) return json({ ok: true, leads: [target] })
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    render(<MemoryRouter initialEntries={["/leads?leadId=lead-visible-360"]}><Leads /></MemoryRouter>)
+
+    expect(await screen.findAllByText("Deep Link Manufacturing")).not.toHaveLength(0)
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "选择 Deep Link Manufacturing", hidden: true }).getAttribute("data-state")).toBe("checked"))
+    expect(screen.getByRole("dialog")).toBeTruthy()
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it("shows one non-disclosing toast when a deep-linked lead is absent from the actor scope", async () => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const path = String(input)
+      if (path === "/api/v1/leads/foreign-or-deleted") {
+        return json({ ok: false, error: { code: "LEAD_NOT_FOUND" } }, 404)
+      }
+      if (path.startsWith("/api/v1/leads/page?")) {
+        return json(pageResponse([]))
+      }
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    render(<MemoryRouter initialEntries={["/leads?leadId=foreign-or-deleted"]}><Leads /></MemoryRouter>)
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("该会话尚未关联线索或线索不可见"))
+    expect(toast.error).toHaveBeenCalledTimes(1)
+  })
+
   it("keeps the existing lead pool layout and opens one manual-customer dialog before CSV import", () => {
     vi.stubGlobal("fetch", async () => json({ ok: true, leads: [] }))
 
@@ -47,7 +81,9 @@ describe("Leads", () => {
     const addCustomer = screen.getByRole("button", { name: "添加客户" })
     const importCsv = screen.getByRole("button", { name: "导入 CSV" })
     expect(addCustomer.compareDocumentPosition(importCsv) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.getByRole("heading", { name: "线索池" })).toBeTruthy()
+    expect(screen.getByRole("heading", { name: "线索" })).toBeTruthy()
+    expect(screen.getByRole("tab", { name: /线索广场/ })).toBeTruthy()
+    expect(screen.getByRole("tab", { name: /我的线索/ })).toBeTruthy()
     expect(screen.getByPlaceholderText("搜索公司 / 联系人")).toBeTruthy()
     expect(screen.getByRole("button", { name: "同步真实数据" })).toBeTruthy()
 
@@ -56,20 +92,101 @@ describe("Leads", () => {
     expect(screen.getByRole("dialog", { name: "添加客户" })).toBeTruthy()
   }, 15_000)
 
-  it("loads persisted leads once on mount", async () => {
+  it("loads the persisted server page on mount and refetches a debounced search", async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toBe("/api/v1/leads")
+      expect(String(input)).toMatch(/^\/api\/v1\/leads\/page\?/)
       expect(init?.method).toBe("GET")
-      return json({ ok: true, leads: [persistedManualLead()] })
+      return json(pageResponse([persistedManualLead()]))
     })
     vi.stubGlobal("fetch", fetch)
 
     render(<MemoryRouter><Leads /></MemoryRouter>)
 
     await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
-    fireEvent.change(screen.getByPlaceholderText("搜索公司 / 联系人"), { target: { value: "Nordwind" } })
+    expect(String(fetch.mock.calls[0][0])).toContain("view=square")
     await screen.findByText("Nordwind Automotive GmbH")
-    expect(fetch).toHaveBeenCalledOnce()
+    fireEvent.change(screen.getByPlaceholderText("搜索公司 / 联系人"), { target: { value: "Nordwind" } })
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+    expect(String(fetch.mock.calls[1][0])).toContain("q=Nordwind")
+  })
+
+  it("keeps imported leads without email visible and labels the missing address", async () => {
+    vi.stubGlobal("fetch", async () => json(pageResponse([
+      persistedManualLead({
+        id: "lead-email-pending",
+        company: { name: "Email Pending Co", country: "Germany" },
+        contact: { fullName: "Jan Becker", title: "采购经理" },
+      }),
+    ])))
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    expect(await screen.findByText("Email Pending Co")).toBeTruthy()
+    expect(screen.getByText(/暂无邮箱/)).toBeTruthy()
+  })
+
+  it("keeps square source metadata and the AI insight in the expandable row", async () => {
+    const target = persistedManualLead({
+      sourceCategory: "海外展会",
+      updatedAt: "2026-09-03T12:34:56.000Z",
+      evidence: [{ providerId: "manual", claim: "Evidence-backed buyer signal", capturedAt: "2026-08-04T10:01:00.000Z" }],
+    })
+    vi.stubGlobal("fetch", async () => json(pageResponse([target])))
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    expect(await screen.findByText("海外展会")).toBeTruthy()
+    expect(screen.getByText("发现于 2026-09-03")).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "展开验证详情" }))
+    expect(screen.getByText("建议先复核联系人，再基于证据切入：Evidence-backed buyer signal")).toBeTruthy()
+  })
+
+  it("preserves the square empty-state copy after switching from cards to the list", async () => {
+    vi.stubGlobal("fetch", async () => json(pageResponse([])))
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    expect(await screen.findByText("广场还没有线索")).toBeTruthy()
+    expect(screen.getByText("运行一次客户搜索，搜索结果会自动出现在这里。")).toBeTruthy()
+  })
+
+  it("preserves available and disabled claim states in square list rows", async () => {
+    const leads = [
+      persistedManualLead({ id: "claim-available", company: { name: "Available Buyer", country: "Germany" }, claimState: "AVAILABLE" }),
+      persistedManualLead({ id: "claim-mine", company: { name: "Mine Buyer", country: "Germany" }, claimState: "ALREADY_IN_MY_LEADS" }),
+      persistedManualLead({ id: "claim-other", company: { name: "Other Buyer", country: "Germany" }, claimState: "CLAIMED_BY_OTHER" }),
+    ]
+    vi.stubGlobal("fetch", async () => json(pageResponse(leads)))
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    expect(await screen.findByRole("button", { name: "认领" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "已在我的线索" })).toHaveProperty("disabled", true)
+    expect(screen.getByRole("button", { name: "已被认领" })).toHaveProperty("disabled", true)
+  })
+
+  it("shows the disabled claiming state while a square claim is pending", async () => {
+    let resolveClaim: ((response: Response) => void) | undefined
+    const claimResponse = new Promise<Response>((resolve) => { resolveClaim = resolve })
+    const target = persistedManualLead({
+      id: "claim-pending",
+      company: { name: "Pending Buyer", country: "Germany" },
+      claimState: "AVAILABLE",
+    })
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      if (path.endsWith("/api/v1/leads/claim-pending/claim") && init?.method === "POST") return claimResponse
+      if (path.startsWith("/api/v1/leads/page?")) return json(pageResponse([target]))
+      throw new Error(`Unexpected request: ${path}`)
+    })
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    fireEvent.click(await screen.findByRole("button", { name: "认领" }))
+    expect(await screen.findByRole("button", { name: "认领中…" })).toHaveProperty("disabled", true)
+
+    resolveClaim?.(json({ ok: true, lead: target }))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("认领成功", { description: "Pending Buyer 已加入「我的线索」" }))
   })
 
   it("reports feedback when mount loading fails", async () => {
@@ -85,107 +202,88 @@ describe("Leads", () => {
     }))
   })
 
-  it("keeps a successful manual save when an older mount response resolves with the same lead", async () => {
-    const mount = deferred<Response>()
+  it("rolls a concurrent 409 claim back to the server claim state", async () => {
+    let claimedByOther = false
+    const target = persistedManualLead({
+      id: "lead-claim-race",
+      claimState: "AVAILABLE",
+      company: { name: "Claim Race Buyer", country: "Germany" },
+    })
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input) !== "/api/v1/leads") throw new Error(`Unexpected request: ${String(input)}`)
-      if (init?.method === "GET") return mount.promise
-      if (init?.method === "POST") return json({ ok: true, lead: savedManualLead(), duplicate: false })
-      throw new Error(`Unexpected method: ${init?.method}`)
+      const path = String(input)
+      if (path.endsWith("/api/v1/leads/lead-claim-race/claim") && init?.method === "POST") {
+        claimedByOther = true
+        return json({ ok: false, error: { code: "LEAD_ALREADY_CLAIMED" } }, 409)
+      }
+      if (path.startsWith("/api/v1/leads/page?")) {
+        return json(pageResponse([{ ...target, claimState: claimedByOther ? "CLAIMED_BY_OTHER" : "AVAILABLE" }]))
+      }
+      throw new Error(`Unexpected request: ${path}`)
     })
     vi.stubGlobal("fetch", fetch)
 
     render(<MemoryRouter><Leads /></MemoryRouter>)
-    fireEvent.click(screen.getByRole("button", { name: "添加客户" }))
-    fireEvent.change(screen.getByLabelText(/^公司名称/), { target: { value: "Saved Northwind" } })
-    fireEvent.change(screen.getByLabelText(/^联系人姓名/), { target: { value: "Jan Becker" } })
-    fireEvent.click(screen.getByRole("button", { name: "保存客户" }))
+    fireEvent.click(await screen.findByRole("button", { name: "认领" }))
 
-    await waitFor(() => expect(fetch.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === "POST")).toBe(true))
-    fireEvent.change(screen.getByPlaceholderText("搜索公司 / 联系人"), { target: { value: "Saved Northwind" } })
-    expect(await screen.findByText("Saved Northwind")).toBeTruthy()
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith("该线索已被认领"))
+    expect(await screen.findByRole("button", { name: "已被认领" })).toBeTruthy()
+  })
 
-    await act(async () => mount.resolve(json({ ok: true, leads: [staleMountLead()] })))
-
-    await waitFor(() => expect(screen.queryByText("Stale Northwind")).toBeNull())
-    expect(screen.getByText("Saved Northwind")).toBeTruthy()
-  }, 15_000)
-
-  it("pins the latest manual save above the default sort until an explicit sort change", async () => {
-    const saved = savedManualLead({
-      id: "manual-visible-1",
-      company: { name: "Aardvark Manual Customer", country: "Iceland" },
-      scores: { credibility: 58, maturity: 45, priority: 1 },
+  it("refreshes the persisted server page after a successful manual save", async () => {
+    let saved = false
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      if (path === "/api/v1/leads" && init?.method === "POST") {
+        saved = true
+        return json({ ok: true, lead: savedManualLead(), duplicate: false })
+      }
+      if (path.startsWith("/api/v1/leads/page?") && init?.method === "GET") {
+        return json(pageResponse(saved ? [savedManualLead()] : []))
+      }
+      throw new Error(`Unexpected request: ${path}`)
     })
-    vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) =>
-      init?.method === "POST" ? json({ ok: true, lead: saved, duplicate: false }) : json({ ok: true, leads: fillerLeads(25) }))
-
-    const { container } = render(<MemoryRouter><Leads /></MemoryRouter>)
-    saveCustomer("Aardvark Manual Customer", "Iceland")
-
-    await screen.findByText("Aardvark Manual Customer")
-    expect(within(firstLeadRow(container)).getByText("Aardvark Manual Customer")).toBeTruthy()
-
-    fireEvent.click(screen.getByRole("button", { name: "客户" }))
-    await waitFor(() => expect(screen.queryByText("Aardvark Manual Customer")).toBeNull())
-
-    fireEvent.click(screen.getByRole("button", { name: "国家" }))
-    fireEvent.click(await screen.findByRole("button", { name: "Iceland" }))
-    expect(await screen.findByText("Aardvark Manual Customer")).toBeTruthy()
-  }, 15_000)
-
-  it("returns to page one on save and replaces the previous latest-save pin", async () => {
-    const saves = [
-      savedManualLead({ id: "manual-page-1", company: { name: "First Page Save", country: "Iceland" }, scores: { credibility: 58, maturity: 45, priority: 1 } }),
-      savedManualLead({ id: "manual-page-2", company: { name: "Second Page Save", country: "Iceland" }, scores: { credibility: 58, maturity: 45, priority: 2 } }),
-    ]
-    let postIndex = 0
-    vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) =>
-      init?.method === "POST"
-        ? json({ ok: true, lead: saves[postIndex++], duplicate: false })
-        : json({ ok: true, leads: fillerLeads(25) }))
-
-    const { container } = render(<MemoryRouter><Leads /></MemoryRouter>)
-    await screen.findByRole("button", { name: "第 2 页" })
-    fireEvent.click(screen.getByRole("button", { name: "第 2 页" }))
-    expect(screen.getByRole("button", { name: "第 2 页" }).getAttribute("aria-current")).toBe("page")
-
-    saveCustomer("First Page Save", "Iceland")
-    await screen.findByText("First Page Save")
-    expect(screen.getByRole("button", { name: "第 1 页" }).getAttribute("aria-current")).toBe("page")
-    expect(within(firstLeadRow(container)).getByText("First Page Save")).toBeTruthy()
-
-    fireEvent.click(screen.getByRole("button", { name: "第 2 页" }))
-    saveCustomer("Second Page Save", "Iceland")
-    await screen.findByText("Second Page Save")
-    expect(screen.getByRole("button", { name: "第 1 页" }).getAttribute("aria-current")).toBe("page")
-    expect(within(firstLeadRow(container)).getByText("Second Page Save")).toBeTruthy()
-    expect(screen.queryByText("First Page Save")).toBeNull()
-  }, 30_000)
-
-  it("offers arbitrary countries from persisted leads and filters by them", async () => {
-    const staticCountries = [...ALL_COUNTRIES]
-    vi.stubGlobal("fetch", async () => json({
-      ok: true,
-      leads: [persistedManualLead({
-        id: "persisted-faroe-1",
-        company: { name: "Faroe Marine Systems", country: "Faroe Islands" },
-      })],
-    }))
+    vi.stubGlobal("fetch", fetch)
 
     render(<MemoryRouter><Leads /></MemoryRouter>)
-    const search = screen.getByPlaceholderText("搜索公司 / 联系人")
-    fireEvent.change(search, { target: { value: "Faroe Marine" } })
+    saveCustomer("Saved Northwind", "Germany")
+
+    await screen.findByText("Saved Northwind")
+    expect(fetch.mock.calls.some(([path, init]) => path === "/api/v1/leads" && (init as RequestInit | undefined)?.method === "POST")).toBe(true)
+  }, 15_000)
+
+  it("uses server pagination when navigating to the second page", async () => {
+    const allLeads = fillerLeads(25)
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://aivoya.test")
+      const requestedPage = Number(url.searchParams.get("page") ?? "1")
+      const start = (requestedPage - 1) * 20
+      return json(pageResponse(allLeads.slice(start, start + 20), { page: requestedPage, total: allLeads.length }))
+    })
+    vi.stubGlobal("fetch", fetch)
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+    await screen.findByRole("button", { name: "第 2 页" })
+    fireEvent.click(screen.getByRole("button", { name: "第 2 页" }))
+
+    await screen.findByText("Filler Company 20")
+    expect(fetch.mock.calls.some(([path]) => String(path).includes("page=2"))).toBe(true)
+  })
+
+  it("offers arbitrary countries from persisted leads and filters by them", async () => {
+    const faroeLead = persistedManualLead({
+        id: "persisted-faroe-1",
+        company: { name: "Faroe Marine Systems", country: "Faroe Islands" },
+      })
+    const fetch = vi.fn(async () => json(pageResponse([faroeLead], { countries: ["Faroe Islands"] })))
+    vi.stubGlobal("fetch", fetch)
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
     await screen.findByText("Faroe Marine Systems")
-    fireEvent.change(search, { target: { value: "" } })
 
     fireEvent.click(screen.getByRole("button", { name: "国家" }))
     const liveCountry = await screen.findByRole("button", { name: "Faroe Islands" })
-    expect(ALL_COUNTRIES).toEqual(staticCountries)
-    expect(screen.getByRole("button", { name: staticCountries[0] }).compareDocumentPosition(liveCountry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(liveCountry)
-    expect(await screen.findByText("Faroe Marine Systems")).toBeTruthy()
-    expect(screen.queryByText("Bayern Sitzsysteme GmbH")).toBeNull()
+    await waitFor(() => expect(fetch.mock.calls.some(([path]) => String(path).includes("country=Faroe+Islands"))).toBe(true))
   })
 })
 
@@ -215,13 +313,6 @@ function savedManualLead(overrides: Record<string, unknown> = {}) {
   return { ...base, ...overrides }
 }
 
-function staleMountLead() {
-  return {
-    ...savedManualLead(),
-    company: { name: "Stale Northwind", country: "Germany" },
-  }
-}
-
 /** Enough persisted leads to span multiple pages (the demo seed used to do this). */
 function fillerLeads(count: number) {
   return Array.from({ length: count }, (_, i) => persistedManualLead({
@@ -232,14 +323,6 @@ function fillerLeads(count: number) {
   }))
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  return {
-    promise: new Promise<T>((nextResolve) => { resolve = nextResolve }),
-    resolve: (value: T) => resolve(value),
-  }
-}
-
 function saveCustomer(company: string, country: string) {
   fireEvent.click(screen.getByRole("button", { name: "添加客户" }))
   fireEvent.change(screen.getByLabelText(/^公司名称/), { target: { value: company } })
@@ -248,12 +331,39 @@ function saveCustomer(company: string, country: string) {
   fireEvent.click(screen.getByRole("button", { name: "保存客户" }))
 }
 
-function firstLeadRow(container: HTMLElement): HTMLElement {
-  const row = container.querySelector("tbody tr")
-  if (!(row instanceof HTMLElement)) throw new Error("Expected the lead table to render a first row")
-  return row
+function pageResponse(
+  leads: unknown[],
+  options: { page?: number; total?: number; countries?: string[] } = {},
+) {
+  const page = options.page ?? 1
+  const total = options.total ?? leads.length
+  return {
+    ok: true,
+    leads,
+    page: {
+      page,
+      pageSize: 20,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / 20)),
+      startItem: total === 0 ? 0 : ((page - 1) * 20) + 1,
+      endItem: total === 0 ? 0 : Math.min(total, page * 20),
+    },
+    summary: {
+      leadCount: total,
+      companyCount: total,
+      pendingCount: 0,
+      highRiskCount: 0,
+      fullyVerifiedCount: 0,
+      fullyVerifiedRate: 0,
+      verificationPassRate: 0,
+      averageCredibility: 0,
+      averagePriority: 0,
+      highPriorityCount: 0,
+    },
+    facets: { countries: options.countries ?? [] },
+  }
 }
 
-function json(body: unknown): Response {
-  return new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } })
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } })
 }

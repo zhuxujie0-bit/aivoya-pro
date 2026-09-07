@@ -92,6 +92,14 @@ describe('the locator is a discriminated union, and the wrong members must not s
     expect(result.response.segments[0]!.locator).toEqual({ type: 'PAGE', pageNumber: 4 })
   })
 
+  it.each([
+    ['PARAGRAPH', { paragraphNumber: 3 }, { type: 'PARAGRAPH', paragraphNumber: 3 }],
+    ['TABLE', { tableNumber: 2 }, { type: 'TABLE', tableNumber: 2 }],
+  ])('reads a %s locator without flattening its coordinate', async (locatorType, coordinates, expected) => {
+    const result = await read([segment({ locatorType, pageNumber: undefined, ...coordinates })])
+    expect(result.response.segments[0]!.locator).toEqual(expected)
+  })
+
   it('reads a TEXT_RANGE locator', async () => {
     const result = await read([segment({
       locatorType: 'TEXT_RANGE', pageNumber: undefined, startOffset: 120, endOffset: 190,
@@ -111,6 +119,41 @@ describe('the locator is a discriminated union, and the wrong members must not s
     expect(result.response.segments[0]!.locator).toEqual({ type: 'WHOLE_FILE' })
   })
 
+  it.each([
+    ['PAGE', { pageNumber: 9 }, { type: 'PAGE', pageNumber: 9 }],
+    ['PARAGRAPH', { paragraphNumber: 3 }, { type: 'PARAGRAPH', paragraphNumber: 3 }],
+    ['TABLE', { tableNumber: 2 }, { type: 'TABLE', tableNumber: 2 }],
+    [
+      'SHEET_CELL',
+      { sheetName: 'Specs', cellRange: 'B2:B9' },
+      { type: 'SHEET_CELL', sheetName: 'Specs', cellRange: 'B2:B9' },
+    ],
+  ])('wraps an archived %s locator without downgrading its inner coordinates', async (
+    locatorType,
+    coordinates,
+    locator,
+  ) => {
+    const result = await read([segment({
+      locatorType,
+      pageNumber: undefined,
+      archiveEntryPath: 'nested/source.bin',
+      ...coordinates,
+    })])
+    expect(result.response.segments[0]!.locator).toEqual({
+      type: 'ARCHIVE_ENTRY',
+      path: 'nested/source.bin',
+      locator,
+    })
+  })
+
+  it.each(['../escape.pdf', 'nested\\source.pdf', 'nested//source.pdf', 'x'.repeat(513)])(
+    'refuses unsafe archive member path %j',
+    async (archiveEntryPath) => {
+      await expect(read([segment({ archiveEntryPath })]))
+        .rejects.toMatchObject({ code: 'PORT_INVALID_RESPONSE' })
+    },
+  )
+
   it('refuses a PAGE locator with no page number instead of defaulting to 1', async () => {
     await expect(read([segment({ pageNumber: undefined })]))
       .rejects.toMatchObject({ code: 'PORT_INVALID_RESPONSE' })
@@ -124,7 +167,7 @@ describe('the locator is a discriminated union, and the wrong members must not s
   })
 
   it('refuses a locator type the store does not define', async () => {
-    await expect(read([segment({ locatorType: 'PARAGRAPH' })]))
+    await expect(read([segment({ locatorType: 'SHEET_ROW' })]))
       .rejects.toMatchObject({ code: 'PORT_INVALID_RESPONSE' })
   })
 })

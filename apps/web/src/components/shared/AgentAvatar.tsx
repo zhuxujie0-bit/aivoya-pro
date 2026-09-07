@@ -27,10 +27,12 @@ export function AgentAvatar({ agent, size = 32, showName = false, status, classN
           {def.char}
         </span>
         {status && (
+          /*
+           * 运行态不再用 animate-ping 角标——同一条"在跑"信息已经由画布节点的
+           * 辉光和卡片边框承担，这里再闪一次只是噪音。保留纯色静态点，
+           * 作为背景层的弱提示即可（动效音量表：主角=运行节点，其余安静）。
+           */
           <span className="absolute -bottom-0.5 -right-0.5 flex h-2.5 w-2.5">
-            {status === 'running' && (
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-75" />
-            )}
             <span
               className={cn(
                 'relative inline-flex h-2.5 w-2.5 rounded-full ring-2 ring-white',

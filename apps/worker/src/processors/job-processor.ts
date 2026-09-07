@@ -1,7 +1,10 @@
 import {
   CONTENT_ASSET_WORKFLOW_JOB_TYPE,
+  FIXED_CONTENT_ASSET_JOB_TYPE,
   type ContentAssetWorkflowJobResult,
+  type FixedContentAssetJobResult,
 } from '@aivoya/contracts'
+import type { ProductEvidenceProcessorResult } from './product-evidence.processor.js'
 
 export type ProcessorContext = Readonly<{
   tenantId: string
@@ -10,7 +13,14 @@ export type ProcessorContext = Readonly<{
   attemptNumber: number
   maxAttempts: number
   signal: AbortSignal
-  reportProgress(progress: number): Promise<void>
+  /**
+   * `checkpoint`, when passed, is recorded on the `job.progress` system event alongside the
+   * progress number (see JobRunner.progress()) — NOT written into `background_jobs.result`, whose
+   * shape is validated end-to-end against each job type's full result schema. It exists so a job
+   * that stalls mid-execution still leaves machine-readable evidence of the last stage it reached.
+   * Optional and unused by most processors.
+   */
+  reportProgress(progress: number, checkpoint?: Record<string, unknown>): Promise<void>
 }>
 
 export type EchoJobProcessorResult = Readonly<{
@@ -27,6 +37,17 @@ export type ProductParseJobProcessorResult = Readonly<{
     productId: string
     productFileId: string
     knowledgeVersionCount: number
+    providerProvenance?: Readonly<{
+      providerKey: string
+      model: string
+      adapterVersion: string
+    }>
+    visionProvenance?: Readonly<{
+      providerKey: string
+      model: string
+      profileVersion: string
+      adapterVersion: string
+    }>
   }>
   decisionTrace?: readonly Readonly<{
     kind: 'TOLERANCE_EVIDENCE_CONFIRMATION'
@@ -59,7 +80,12 @@ export type ContentAssetWorkflowJobProcessorResult = Readonly<{
   payload: ContentAssetWorkflowJobResult
 }>
 
-export type JobProcessorResult = EchoJobProcessorResult | ProductParseJobProcessorResult | TextGenerationJobProcessorResult | BuyerDiscoveryJobProcessorResult | ContentAssetWorkflowJobProcessorResult
+export type FixedContentAssetJobProcessorResult = Readonly<{
+  type: typeof FIXED_CONTENT_ASSET_JOB_TYPE
+  payload: FixedContentAssetJobResult
+}>
+
+export type JobProcessorResult = EchoJobProcessorResult | ProductParseJobProcessorResult | ProductEvidenceProcessorResult | TextGenerationJobProcessorResult | BuyerDiscoveryJobProcessorResult | ContentAssetWorkflowJobProcessorResult | FixedContentAssetJobProcessorResult
 
 export interface JobProcessor {
   execute(input: unknown, context: ProcessorContext): Promise<JobProcessorResult>

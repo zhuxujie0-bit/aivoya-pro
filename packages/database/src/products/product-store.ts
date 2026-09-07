@@ -10,6 +10,7 @@ export type ProductStoreErrorCode =
   | 'UPLOAD_NOT_FOUND'
   | 'UPLOAD_STATE_CONFLICT'
   | 'PRODUCT_FILE_ALREADY_CONSUMED'
+  | 'PRODUCT_FILE_NOT_FOUND'
 
 export class ProductStoreError extends Error {
   constructor(readonly code: ProductStoreErrorCode) {
@@ -52,7 +53,8 @@ export class ProductStore {
       }
     }
     const rows = await tx.product.findMany({
-      where: {},
+      // 已删除（归档）的产品不进列表；单查 get 仍可读，供详情页展示"已删除"兜底。
+      where: { status: 'ACTIVE' },
       ...(cursor ? { cursor: { id: cursor.id }, skip: 1 } : {}),
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: input.limit + 1,
@@ -135,7 +137,7 @@ export class ProductStore {
       mimeType: upload.detectedMimeType,
       size: upload.verifiedSize,
       sha256: upload.sha256,
-      kind: fileKind(upload.detectedMimeType),
+      kind: productFileKindForMimeType(upload.detectedMimeType),
       createdById: input.actorId,
     } })
   }
@@ -167,6 +169,36 @@ export class ProductStore {
     return { items, nextCursor: hasMore && last ? encodeCursor(last.createdAt, last.id) : null }
   }
 
+  async removeFile(tx: Prisma.TransactionClient, input: { productId: string; productFileId: string }) {
+    const [product] = await tx.$queryRaw<Array<{ id: string; status: 'ACTIVE' | 'ARCHIVED' }>>`
+      SELECT id, status::text AS status
+      FROM products
+      WHERE id = ${input.productId}::uuid
+      FOR UPDATE
+    `
+    // Source association lookups deliberately do not disclose whether the product exists.
+    if (!product) throw new ProductStoreError('PRODUCT_FILE_NOT_FOUND')
+    if (product.status !== 'ACTIVE') throw new ProductStoreError('PRODUCT_ARCHIVED')
+
+    const [file] = await tx.$queryRaw<Array<{ id: string; status: 'READY' | 'PROCESSING' | 'PARSED' | 'FAILED' | 'DELETED' }>>`
+      SELECT id, status::text AS status
+      FROM product_files
+      WHERE id = ${input.productFileId}::uuid
+        AND product_id = ${input.productId}::uuid
+      FOR UPDATE
+    `
+    if (!file) throw new ProductStoreError('PRODUCT_FILE_NOT_FOUND')
+
+    if (file.status === 'DELETED') {
+      return { file: await tx.productFile.findUniqueOrThrow({ where: { id: file.id } }), changed: false as const, previousStatus: 'DELETED' as const }
+    }
+    const removed = await tx.productFile.update({
+      where: { id: file.id },
+      data: { status: 'DELETED', deletedAt: new Date() },
+    })
+    return { file: removed, changed: true as const, previousStatus: file.status }
+  }
+
   private async throwProductConflict(tx: Prisma.TransactionClient, id: string): Promise<never> {
     const current = await tx.product.findUnique({ where: { id }, select: { status: true } })
     if (!current) throw new ProductStoreError('PRODUCT_NOT_FOUND')
@@ -175,11 +207,12 @@ export class ProductStore {
   }
 }
 
-function fileKind(mimeType: string): 'DOCUMENT' | 'IMAGE' | 'VIDEO' | 'ARCHIVE' | 'OTHER' {
+export function productFileKindForMimeType(mimeType: string): 'DOCUMENT' | 'IMAGE' | 'VIDEO' | 'ARCHIVE' | 'OTHER' {
   if (mimeType.startsWith('image/')) return 'IMAGE'
   if (mimeType.startsWith('video/')) return 'VIDEO'
   if (mimeType === 'application/zip') return 'ARCHIVE'
   if (mimeType.startsWith('text/') || mimeType === 'application/pdf'
+    || mimeType === 'application/msword' || mimeType === 'application/vnd.ms-excel'
     || mimeType.startsWith('application/vnd.openxmlformats-officedocument')) return 'DOCUMENT'
   return 'OTHER'
 }

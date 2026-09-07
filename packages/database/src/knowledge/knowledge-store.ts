@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 
+import { isSafeArchiveEntryPath } from '@aivoya/contracts'
+
 import type { Prisma } from '../generated/prisma/client.js'
 import { AuditService } from '../audit/audit.service.js'
 import { EventStore } from '../events/event-store.js'
@@ -14,13 +16,19 @@ export type KnowledgeDimension =
   | 'LIMITS'
   | 'CREDIBILITY'
 
-export type KnowledgeEvidenceLocator =
+export type DirectKnowledgeEvidenceLocator =
   | { type: 'PAGE'; pageNumber: number }
+  | { type: 'PARAGRAPH'; paragraphNumber: number }
+  | { type: 'TABLE'; tableNumber: number }
   | { type: 'TEXT_RANGE'; startOffset: number; endOffset: number }
   | { type: 'TIME_RANGE'; startMs: number; endMs: number }
   | { type: 'SHEET_CELL'; sheetName: string; cellRange: string }
   | { type: 'SLIDE'; slideNumber: number }
   | { type: 'WHOLE_FILE' }
+
+export type KnowledgeEvidenceLocator =
+  | DirectKnowledgeEvidenceLocator
+  | { type: 'ARCHIVE_ENTRY'; path: string; locator: DirectKnowledgeEvidenceLocator }
 
 export type ExtractionEvidenceInput = Readonly<{
   locator: KnowledgeEvidenceLocator
@@ -244,7 +252,10 @@ export class KnowledgeStore {
             id: true,
             productFileId: true,
             locatorType: true,
+            archiveEntryPath: true,
             pageNumber: true,
+            paragraphNumber: true,
+            tableNumber: true,
             slideNumber: true,
             sheetName: true,
             cellRange: true,
@@ -867,12 +878,14 @@ function extractedVersionData(
 }
 
 function evidenceData(tenantId: string, productFileId: string, input: ExtractionEvidenceInput) {
+  const locator = input.locator.type === 'ARCHIVE_ENTRY' ? input.locator.locator : input.locator
   return {
     id: randomUUID(),
     tenantId,
     productFileId,
-    locatorType: input.locator.type,
-    ...locatorColumns(input.locator),
+    locatorType: locator.type,
+    ...(input.locator.type === 'ARCHIVE_ENTRY' ? { archiveEntryPath: input.locator.path } : {}),
+    ...locatorColumns(locator),
     excerpt: input.excerpt,
     excerptSha256: createHash('sha256').update(input.excerpt, 'utf8').digest('hex'),
     confidence: input.confidence,
@@ -881,8 +894,11 @@ function evidenceData(tenantId: string, productFileId: string, input: Extraction
 
 function copyEvidence(tenantId: string, evidence: {
   productFileId: string
-  locatorType: 'PAGE' | 'TEXT_RANGE' | 'TIME_RANGE' | 'SHEET_CELL' | 'SLIDE' | 'WHOLE_FILE'
+  locatorType: 'PAGE' | 'PARAGRAPH' | 'TABLE' | 'TEXT_RANGE' | 'TIME_RANGE' | 'SHEET_CELL' | 'SLIDE' | 'WHOLE_FILE'
+  archiveEntryPath: string | null
   pageNumber: number | null
+  paragraphNumber: number | null
+  tableNumber: number | null
   slideNumber: number | null
   sheetName: string | null
   cellRange: string | null
@@ -899,7 +915,10 @@ function copyEvidence(tenantId: string, evidence: {
     tenantId,
     productFileId: evidence.productFileId,
     locatorType: evidence.locatorType,
+    archiveEntryPath: evidence.archiveEntryPath,
     pageNumber: evidence.pageNumber,
+    paragraphNumber: evidence.paragraphNumber,
+    tableNumber: evidence.tableNumber,
     slideNumber: evidence.slideNumber,
     sheetName: evidence.sheetName,
     cellRange: evidence.cellRange,
@@ -913,9 +932,11 @@ function copyEvidence(tenantId: string, evidence: {
   }
 }
 
-function locatorColumns(locator: KnowledgeEvidenceLocator) {
+function locatorColumns(locator: DirectKnowledgeEvidenceLocator) {
   switch (locator.type) {
     case 'PAGE': return { pageNumber: locator.pageNumber }
+    case 'PARAGRAPH': return { paragraphNumber: locator.paragraphNumber }
+    case 'TABLE': return { tableNumber: locator.tableNumber }
     case 'TEXT_RANGE': return { startOffset: locator.startOffset, endOffset: locator.endOffset }
     case 'TIME_RANGE': return { startMs: locator.startMs, endMs: locator.endMs }
     case 'SHEET_CELL': return { sheetName: locator.sheetName, cellRange: locator.cellRange }
@@ -928,8 +949,11 @@ function mapVersion<T extends {
   evidence: Array<{
     id: string
     productFileId: string
-    locatorType: 'PAGE' | 'TEXT_RANGE' | 'TIME_RANGE' | 'SHEET_CELL' | 'SLIDE' | 'WHOLE_FILE'
+    locatorType: 'PAGE' | 'PARAGRAPH' | 'TABLE' | 'TEXT_RANGE' | 'TIME_RANGE' | 'SHEET_CELL' | 'SLIDE' | 'WHOLE_FILE'
+    archiveEntryPath: string | null
     pageNumber: number | null
+    paragraphNumber: number | null
+    tableNumber: number | null
     slideNumber: number | null
     sheetName: string | null
     cellRange: string | null
@@ -956,8 +980,11 @@ function mapVersion<T extends {
 }
 
 function evidenceLocator(evidence: {
-  locatorType: 'PAGE' | 'TEXT_RANGE' | 'TIME_RANGE' | 'SHEET_CELL' | 'SLIDE' | 'WHOLE_FILE'
+  locatorType: 'PAGE' | 'PARAGRAPH' | 'TABLE' | 'TEXT_RANGE' | 'TIME_RANGE' | 'SHEET_CELL' | 'SLIDE' | 'WHOLE_FILE'
+  archiveEntryPath: string | null
   pageNumber: number | null
+  paragraphNumber: number | null
+  tableNumber: number | null
   slideNumber: number | null
   sheetName: string | null
   cellRange: string | null
@@ -966,8 +993,29 @@ function evidenceLocator(evidence: {
   startMs: number | null
   endMs: number | null
 }): KnowledgeEvidenceLocator {
+  const locator = directEvidenceLocator(evidence)
+  return evidence.archiveEntryPath === null || evidence.archiveEntryPath === undefined
+    ? locator
+    : { type: 'ARCHIVE_ENTRY', path: evidence.archiveEntryPath, locator }
+}
+
+function directEvidenceLocator(evidence: {
+  locatorType: 'PAGE' | 'PARAGRAPH' | 'TABLE' | 'TEXT_RANGE' | 'TIME_RANGE' | 'SHEET_CELL' | 'SLIDE' | 'WHOLE_FILE'
+  pageNumber: number | null
+  paragraphNumber: number | null
+  tableNumber: number | null
+  slideNumber: number | null
+  sheetName: string | null
+  cellRange: string | null
+  startOffset: number | null
+  endOffset: number | null
+  startMs: number | null
+  endMs: number | null
+}): DirectKnowledgeEvidenceLocator {
   switch (evidence.locatorType) {
     case 'PAGE': return { type: 'PAGE', pageNumber: evidence.pageNumber! }
+    case 'PARAGRAPH': return { type: 'PARAGRAPH', paragraphNumber: evidence.paragraphNumber! }
+    case 'TABLE': return { type: 'TABLE', tableNumber: evidence.tableNumber! }
     case 'TEXT_RANGE': return { type: 'TEXT_RANGE', startOffset: evidence.startOffset!, endOffset: evidence.endOffset! }
     case 'TIME_RANGE': return { type: 'TIME_RANGE', startMs: evidence.startMs!, endMs: evidence.endMs! }
     case 'SHEET_CELL': return { type: 'SHEET_CELL', sheetName: evidence.sheetName!, cellRange: evidence.cellRange! }
@@ -1004,9 +1052,24 @@ function validateConfidence(value: number) {
 }
 
 function validateLocator(locator: KnowledgeEvidenceLocator) {
+  if (locator.type === 'ARCHIVE_ENTRY') {
+    if (!isSafeArchiveEntryPath(locator.path)) invalidExtraction()
+    validateDirectLocator(locator.locator)
+    return
+  }
+  validateDirectLocator(locator)
+}
+
+function validateDirectLocator(locator: DirectKnowledgeEvidenceLocator) {
   switch (locator.type) {
     case 'PAGE':
       if (!positiveInteger(locator.pageNumber)) invalidExtraction()
+      break
+    case 'PARAGRAPH':
+      if (!positiveInteger(locator.paragraphNumber)) invalidExtraction()
+      break
+    case 'TABLE':
+      if (!positiveInteger(locator.tableNumber)) invalidExtraction()
       break
     case 'SLIDE':
       if (!positiveInteger(locator.slideNumber)) invalidExtraction()

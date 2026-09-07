@@ -1,4 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto"
+import { lookup } from "node:dns/promises"
+import { BlockList, isIP } from "node:net"
 
 export type EmailProviderId = "alibaba-mail" | "tencent-exmail" | "netease-mail" | "gmail" | "outlook" | "custom-smtp"
 export type EmailSecurityMode = "ssl" | "starttls"
@@ -6,11 +8,11 @@ export type EmailSecurityMode = "ssl" | "starttls"
 export interface EmailProviderPreset {
   id: EmailProviderId
   label: string
-  smtpHost: string
-  smtpPort: number
-  imapHost: string
-  imapPort: number
-  security: EmailSecurityMode
+  smtp: { host: string; port: number; security: EmailSecurityMode }
+  imap: { host: string; port: number | null }
+  authMode: "app-password"
+  status: "supported" | "unsupported"
+  instructions: string
   dailyLimit: number
   minDelayMinutes: number
 }
@@ -20,10 +22,11 @@ export interface NormalizedEmailConnectionInput {
   email: string
   username: string
   authSecret: string
+  authMode: "app-password"
   smtpHost: string
   smtpPort: number
   imapHost: string
-  imapPort: number
+  imapPort: number | null
   security: EmailSecurityMode
   dailyLimit: number
   minDelayMinutes: number
@@ -58,6 +61,63 @@ export interface ChannelAccountRecord {
   updatedAt: Date
 }
 
+export type EmailServerProtocol = "smtp" | "imap"
+export type EmailHostResolver = (hostname: string) => Promise<readonly { address: string; family: number }[]>
+
+export const EMAIL_ERROR_CODES = [
+  "EMAIL_AUTHENTICATION_FAILED",
+  "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE",
+  "EMAIL_ACCOUNT_NOT_CONNECTED",
+] as const
+
+export type EmailErrorCode = typeof EMAIL_ERROR_CODES[number]
+
+export function isEmailErrorCode(value: string | null): value is EmailErrorCode {
+  return value !== null && EMAIL_ERROR_CODES.includes(value as EmailErrorCode)
+}
+
+export function classifyEmailError(error: unknown): EmailErrorCode | null {
+  const record = error && typeof error === "object" ? error as Record<string, unknown> : {}
+  const code = typeof record.code === "string" ? record.code.toUpperCase() : ""
+  if (
+    code === "EAUTH"
+    || code === "AUTHENTICATIONFAILED"
+    || record.responseCode === 535
+    || record.authenticationFailed === true
+  ) return "EMAIL_AUTHENTICATION_FAILED"
+  if (
+    ["ETIMEDOUT", "ESOCKETTIMEDOUT", "ECONNECTION", "ESOCKET", "ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "EPIPE", "ENETUNREACH", "EHOSTUNREACH"].includes(code)
+    || record.name === "TimeoutError"
+    || (typeof record.message === "string" && /timed? ?out|connection reset/i.test(record.message))
+  ) return "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE"
+  return null
+}
+
+export function emailErrorMessage(code: EmailErrorCode, protocol: EmailServerProtocol = "smtp"): string {
+  if (code === "EMAIL_AUTHENTICATION_FAILED") {
+    return protocol === "imap"
+      ? "邮箱收信认证失败，请重新配置邮箱授权码。"
+      : "邮箱服务器拒绝登录。请确认邮箱地址、第三方客户端安全密码和 SMTP 权限。"
+  }
+  if (code === "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE") {
+    return protocol === "imap" ? "收信服务暂时不可用，请稍后重试。" : "邮件服务暂时不可用，请稍后重试。"
+  }
+  return "请先配置并连接一个可用的发信邮箱。"
+}
+
+export class EmailConfigurationError extends Error {
+  readonly code: "email_provider_unsupported" | "email_port_not_allowed" | "email_endpoint_not_allowed" | "email_endpoint_unreachable"
+
+  constructor(
+    code: "email_provider_unsupported" | "email_port_not_allowed" | "email_endpoint_not_allowed" | "email_endpoint_unreachable",
+    message: string,
+  ) {
+    super(message)
+    this.name = "EmailConfigurationError"
+    this.code = code
+  }
+}
+
 export interface EmailRecipient {
   leadId?: string
   email: string
@@ -88,71 +148,72 @@ export interface EmailReadinessInput {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const ENCRYPTION_ALGORITHM = "aes-256-gcm"
 const ENCRYPTION_VERSION = "v1"
+let developmentCredentialWarningWritten = false
 
 export const EMAIL_PROVIDER_PRESETS: readonly EmailProviderPreset[] = [
   {
     id: "alibaba-mail",
     label: "阿里企业邮箱",
-    smtpHost: "smtp.qiye.aliyun.com",
-    smtpPort: 465,
-    imapHost: "imap.qiye.aliyun.com",
-    imapPort: 993,
-    security: "ssl",
+    smtp: { host: "smtp.qiye.aliyun.com", port: 465, security: "ssl" },
+    imap: { host: "imap.qiye.aliyun.com", port: 993 },
+    authMode: "app-password",
+    status: "supported",
+    instructions: "需在阿里企业邮箱后台开启 SMTP/IMAP，并生成客户端授权码。",
     dailyLimit: 40,
     minDelayMinutes: 6,
   },
   {
     id: "tencent-exmail",
     label: "腾讯企业邮",
-    smtpHost: "smtp.exmail.qq.com",
-    smtpPort: 465,
-    imapHost: "imap.exmail.qq.com",
-    imapPort: 993,
-    security: "ssl",
+    smtp: { host: "smtp.exmail.qq.com", port: 465, security: "ssl" },
+    imap: { host: "imap.exmail.qq.com", port: 993 },
+    authMode: "app-password",
+    status: "supported",
+    instructions: "需在腾讯企业邮后台开启 SMTP/IMAP，并生成客户端专用密码。",
     dailyLimit: 40,
     minDelayMinutes: 6,
   },
   {
     id: "netease-mail",
     label: "网易企业邮箱",
-    smtpHost: "smtp.qiye.163.com",
-    smtpPort: 465,
-    imapHost: "imap.qiye.163.com",
-    imapPort: 993,
-    security: "ssl",
+    smtp: { host: "smtp.qiye.163.com", port: 465, security: "ssl" },
+    imap: { host: "imap.qiye.163.com", port: 993 },
+    authMode: "app-password",
+    status: "supported",
+    instructions: "需在网易企业邮箱后台开启 SMTP/IMAP，并生成客户端授权密码。",
     dailyLimit: 40,
     minDelayMinutes: 6,
   },
   {
     id: "gmail",
     label: "Gmail SMTP",
-    smtpHost: "smtp.gmail.com",
-    smtpPort: 465,
-    imapHost: "imap.gmail.com",
-    imapPort: 993,
-    security: "ssl",
+    smtp: { host: "smtp.gmail.com", port: 465, security: "ssl" },
+    imap: { host: "imap.gmail.com", port: 993 },
+    authMode: "app-password",
+    status: "supported",
+    instructions: "需先开启 Google 两步验证，再创建应用专用密码；普通账户密码不可用。",
     dailyLimit: 40,
     minDelayMinutes: 6,
   },
   {
     id: "outlook",
     label: "Outlook / Microsoft 365",
-    smtpHost: "smtp.office365.com",
-    smtpPort: 587,
-    imapHost: "outlook.office365.com",
-    imapPort: 993,
-    security: "starttls",
+    smtp: { host: "smtp.office365.com", port: 587, security: "starttls" },
+    imap: { host: "outlook.office365.com", port: 993 },
+    authMode: "app-password",
+    status: "unsupported",
+    instructions: "暂不支持，需 OAuth；当前版本不提供 Microsoft 365 OAuth 接入。",
     dailyLimit: 40,
     minDelayMinutes: 6,
   },
   {
     id: "custom-smtp",
     label: "自定义 SMTP",
-    smtpHost: "",
-    smtpPort: 465,
-    imapHost: "",
-    imapPort: 993,
-    security: "ssl",
+    smtp: { host: "", port: 465, security: "ssl" },
+    imap: { host: "", port: null },
+    authMode: "app-password",
+    status: "supported",
+    instructions: "填写服务商提供的 SMTP 参数；IMAP 可留空以关闭收信同步。",
     dailyLimit: 40,
     minDelayMinutes: 6,
   },
@@ -167,8 +228,23 @@ export function normalizeEmailConnectionInput(value: Record<string, unknown>): N
   const defaults = providerById(providerId)
   const email = stringValue(value.email).toLowerCase()
   const authSecret = stringValue(value.authSecret)
-  const smtpHost = stringValue(value.smtpHost) || defaults.smtpHost
-  const imapHost = stringValue(value.imapHost) || defaults.imapHost
+  if (defaults.status === "unsupported") {
+    throw new EmailConfigurationError("email_provider_unsupported", defaults.instructions)
+  }
+  const custom = providerId === "custom-smtp"
+  const smtpHost = normalizeHostname(custom ? stringValue(value.smtpHost) : defaults.smtp.host)
+  const imapHost = normalizeHostname(custom ? stringValue(value.imapHost) : defaults.imap.host)
+  const smtpPort = custom
+    ? allowedPort(value.smtpPort, [25, 465, 587], defaults.smtp.port, "SMTP")
+    : defaults.smtp.port
+  const imapPort = imapHost
+    ? custom
+      ? allowedPort(value.imapPort, [143, 993], 993, "IMAP")
+      : defaults.imap.port
+    : null
+  const security = custom
+    ? smtpPort === 465 ? "ssl" : "starttls"
+    : defaults.smtp.security
 
   if (!EMAIL_RE.test(email)) {
     throw new Error("请输入有效邮箱地址")
@@ -185,15 +261,64 @@ export function normalizeEmailConnectionInput(value: Record<string, unknown>): N
     email,
     username: stringValue(value.username) || email,
     authSecret,
+    authMode: defaults.authMode,
     smtpHost,
-    smtpPort: intInRange(value.smtpPort, 1, 65535, defaults.smtpPort),
+    smtpPort,
     imapHost,
-    imapPort: intInRange(value.imapPort, 1, 65535, defaults.imapPort),
-    security: value.security === "starttls" ? "starttls" : "ssl",
+    imapPort,
+    security,
     dailyLimit: intInRange(value.dailyLimit, 1, 300, defaults.dailyLimit),
     minDelayMinutes: intInRange(value.minDelayMinutes, 1, 120, defaults.minDelayMinutes),
-    replySyncEnabled: typeof value.replySyncEnabled === "boolean" ? value.replySyncEnabled : true,
+    replySyncEnabled: Boolean(imapHost && imapPort) && (typeof value.replySyncEnabled === "boolean" ? value.replySyncEnabled : true),
   }
+}
+
+export async function validateEmailServerEndpoint(
+  host: string,
+  port: number,
+  protocol: EmailServerProtocol,
+  resolver: EmailHostResolver = resolveHost,
+): Promise<{ host: string; servername?: string }> {
+  const normalizedHost = normalizeHostname(host)
+  allowedPort(port, protocol === "smtp" ? [25, 465, 587] : [143, 993], port, protocol.toUpperCase())
+  if (!normalizedHost || isForbiddenHostname(normalizedHost)) throw endpointNotAllowed()
+
+  const literalFamily = isIP(normalizedHost)
+  if (literalFamily) {
+    if (isForbiddenIp(normalizedHost, literalFamily)) throw endpointNotAllowed()
+    return { host: normalizedHost }
+  }
+
+  let addresses: readonly { address: string; family: number }[]
+  try {
+    addresses = await resolver(normalizedHost)
+  } catch {
+    throw new EmailConfigurationError("email_endpoint_unreachable", "无法解析邮件服务器地址。")
+  }
+  if (!addresses.length || addresses.some(({ address, family }) => !isIP(address) || isForbiddenIp(address, family))) {
+    throw endpointNotAllowed()
+  }
+  return { host: addresses[0]!.address, servername: normalizedHost }
+}
+
+export function resolveEmailCredentialKey(
+  keyMaterial: string | undefined,
+  env: { NODE_ENV?: string; APP_ENV?: string } = {
+    NODE_ENV: process.env.NODE_ENV,
+    APP_ENV: process.env.APP_ENV,
+  },
+  warn: (message: string) => void = console.warn,
+): string {
+  const configured = keyMaterial?.trim() || process.env.EMAIL_CREDENTIAL_KEY?.trim()
+  if (configured) return configured
+  if (env.NODE_ENV === "production" || env.APP_ENV === "production") {
+    throw new Error("EMAIL_CREDENTIAL_KEY must be configured in production")
+  }
+  if (!developmentCredentialWarningWritten) {
+    warn("[email] EMAIL_CREDENTIAL_KEY is missing; using the development-only fallback key.")
+    developmentCredentialWarningWritten = true
+  }
+  return "development-email-credential-key"
 }
 
 export function publicChannelAccount(record: ChannelAccountRecord) {
@@ -207,7 +332,7 @@ export function publicChannelAccount(record: ChannelAccountRecord) {
     smtpHost: record.smtpHost ?? "",
     smtpPort: record.smtpPort ?? 465,
     imapHost: record.imapHost ?? "",
-    imapPort: record.imapPort ?? 993,
+    imapPort: record.imapPort,
     security: record.security,
     dailyLimit: record.dailyLimit,
     minDelayMinutes: record.minDelayMinutes,
@@ -216,7 +341,7 @@ export function publicChannelAccount(record: ChannelAccountRecord) {
     sentTodayDate: record.sentTodayDate,
     lastSentAt: record.lastSentAt?.toISOString() ?? null,
     timezone: record.timezone,
-    lastError: record.lastError,
+    lastError: isEmailErrorCode(record.lastError) ? record.lastError : null,
     lastTestAt: record.lastTestAt?.toISOString() ?? null,
     createdAt: record.createdAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
@@ -313,7 +438,7 @@ function escapeHtml(value: string): string {
 }
 
 function keyFromMaterial(material?: string): Buffer {
-  const source = material || process.env.EMAIL_CREDENTIAL_KEY || "development-email-credential-key"
+  const source = resolveEmailCredentialKey(material)
   return createHash("sha256").update(source).digest()
 }
 
@@ -324,6 +449,49 @@ function parseProviderId(value: unknown): EmailProviderId {
 
 function stringValue(value: unknown): string {
   return typeof value === "string" ? value.trim() : ""
+}
+
+function normalizeHostname(value: string): string {
+  const trimmed = value.trim().toLowerCase().replace(/\.$/, "")
+  return trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed
+}
+
+function allowedPort(value: unknown, allowed: readonly number[], fallback: number, label: string): number {
+  const parsed = value === "" || value === null || value === undefined ? fallback : Number(value)
+  if (!Number.isInteger(parsed) || !allowed.includes(parsed)) {
+    const choices = allowed.length === 2 ? `${allowed[0]} 或 ${allowed[1]}` : `${allowed.slice(0, -1).join("、")} 或 ${allowed.at(-1)}`
+    throw new EmailConfigurationError("email_port_not_allowed", `${label} 端口仅支持 ${choices}。`)
+  }
+  return parsed
+}
+
+async function resolveHost(hostname: string) {
+  return lookup(hostname, { all: true, verbatim: true })
+}
+
+function isForbiddenHostname(hostname: string): boolean {
+  return hostname === "localhost"
+    || [".localhost", ".local", ".internal", ".invalid"].some((suffix) => hostname.endsWith(suffix))
+}
+
+const FORBIDDEN_IPS = new BlockList()
+for (const [network, prefix] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
+  ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24], ["203.0.113.0", 24],
+  ["224.0.0.0", 4], ["240.0.0.0", 4],
+] as const) FORBIDDEN_IPS.addSubnet(network, prefix, "ipv4")
+for (const [network, prefix] of [
+  ["::", 128], ["::1", 128], ["fc00::", 7], ["fe80::", 10], ["ff00::", 8], ["2001:db8::", 32],
+] as const) FORBIDDEN_IPS.addSubnet(network, prefix, "ipv6")
+
+function isForbiddenIp(address: string, family: number): boolean {
+  if (family === 6 && address.toLowerCase().startsWith("::")) return true
+  return FORBIDDEN_IPS.check(address, family === 6 ? "ipv6" : "ipv4")
+}
+
+function endpointNotAllowed(): EmailConfigurationError {
+  return new EmailConfigurationError("email_endpoint_not_allowed", "邮件服务器地址不允许连接本机、内网或保留网络。")
 }
 
 function intInRange(value: unknown, min: number, max: number, fallback: number): number {

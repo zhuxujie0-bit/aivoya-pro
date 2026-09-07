@@ -7,8 +7,8 @@ import { createContentAssetInputSource } from './input-source.js'
 import { createContentAssetObjectStore } from './object-store.js'
 import { createContentAssetPersistence } from './persistence.js'
 import { createPuppeteerPdfRenderer, type PuppeteerPdfRenderer } from './pdf-renderer.js'
+import { createPosterCompositor } from './poster-compositor.js'
 import {
-  createContentAssetImageConsistencyProvider,
   createContentAssetImageGenerationPort,
   createContentAssetRegionalCopyPort,
   createContentAssetVisionProvider,
@@ -37,15 +37,19 @@ export function createContentAssetWorkflowProcessor(
     rejected: [],
   }))
 
+  // Routed through packages/config (not read from process.env directly here) so a real end-to-end
+  // run can be forced to fail closed, rather than silently produce local-placeholder output, by
+  // setting CONTENT_ASSET_REQUIRE_PROVIDER=true. Default false keeps offline/test flows unchanged.
+  const providerOptions = { requireProvider: config.contentAssets.requireProvider }
   const pipeline = createContentAssetPipeline({
     admission,
-    vision: createContentAssetVisionProvider(),
-    imageGeneration: createContentAssetImageGenerationPort(),
-    imageConsistency: createContentAssetImageConsistencyProvider(),
-    regionalCopy: createContentAssetRegionalCopyPort('content-asset-runtime'),
+    vision: createContentAssetVisionProvider(providerOptions),
+    imageGeneration: createContentAssetImageGenerationPort(providerOptions),
+    regionalCopy: createContentAssetRegionalCopyPort('content-asset-runtime', providerOptions),
     persistence,
     objects,
     pdfRenderer,
+    posterComposer: createPosterCompositor(),
   })
 
   const processor = new ContentAssetToPdfProcessor({

@@ -1,31 +1,23 @@
 import type { ReactNode } from 'react'
-import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import { ShieldCheck } from 'lucide-react'
-import { KPI, fmtNum } from '@/data/mock'
-import { useCountUp } from '@/components/shared'
-import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 interface MiniStatProps {
   label: string
-  value: number
-  decimals?: number
-  suffix?: string
+  value: string
   /** amber 强调（待审核） */
   accent?: boolean
   extra?: ReactNode
 }
 
 /** 迷你统计（data-md count-up + caption label） */
-function MiniStat({ label, value, decimals = 0, suffix = '', accent = false, extra }: MiniStatProps) {
-  const { ref, value: current } = useCountUp<HTMLDivElement>(value, { duration: 800, decimals })
-  const display = `${fmtNum(Math.round(current * 10 ** decimals) / 10 ** decimals)}${suffix}`
+function MiniStat({ label, value, accent = false, extra }: MiniStatProps) {
   return (
-    <div ref={ref} className="rounded-lg bg-sand-100/70 p-3.5">
+    <div className="rounded-lg bg-sand-100/70 p-3.5">
       <p className="text-caption text-sand-600">{label}</p>
       <p className={cn('mt-1 font-display text-data-md', accent ? 'text-amber-600' : 'text-sand-900')}>
-        {display}
+        {value}
         {extra}
       </p>
     </div>
@@ -34,15 +26,13 @@ function MiniStat({ label, value, decimals = 0, suffix = '', accent = false, ext
 
 /** 今日任务概况（dashboard.md §4 右卡：2×2 迷你统计 + 等待人工授权提示条） */
 export function TaskOverview() {
-  const navigate = useNavigate()
-  const a = KPI.agent
   return (
     <div className="flex h-full flex-col gap-3">
       <div className="grid grid-cols-2 gap-3">
-        <MiniStat label="今日执行任务" value={a.tasksToday} suffix=" 次" />
-        <MiniStat label="任务成功率" value={a.successRate} decimals={1} suffix="%" />
-        <MiniStat label="平均任务耗时" value={a.avgDuration} decimals={1} suffix="s" />
-        <MiniStat label="待人工审核" value={a.pendingReview} accent />
+        <MiniStat label="今日执行任务" value="—" />
+        <MiniStat label="任务成功率" value="—" />
+        <MiniStat label="平均任务耗时" value="—" />
+        <MiniStat label="待人工审核" value="—" accent />
       </div>
 
       {/* 等待人工授权提示条 */}
@@ -58,17 +48,10 @@ export function TaskOverview() {
         </span>
         <div className="min-w-0 flex-1">
           <p className="text-body-sm font-semibold text-sand-900">
-            {a.pendingReview} 条外发内容待审核
+            暂无审核统计数据
           </p>
-          <p className="text-caption text-sand-600">AI 生成 · 等待人工授权</p>
+          <p className="text-caption text-sand-600">当前摘要接口未提供待审核数量</p>
         </div>
-        <Button
-          size="sm"
-          className="shrink-0 bg-pine-800 text-white hover:bg-pine-700"
-          onClick={() => navigate('/agents')}
-        >
-          前往审核
-        </Button>
       </motion.div>
     </div>
   )

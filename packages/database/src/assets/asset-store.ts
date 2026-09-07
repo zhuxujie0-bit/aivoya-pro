@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
+import { deriveAssetGenerationTruth } from '@aivoya/contracts/content-asset-generation-truth'
 import { Prisma } from '../generated/prisma/client.js'
 import { UploadStore, UploadStoreError } from '../uploads/upload-store.js'
 
@@ -18,6 +19,8 @@ export type AssetStoreErrorCode =
   | 'ASSET_UPLOAD_ALREADY_CONSUMED'
   | 'ASSET_VERSION_CONFLICT'
   | 'ASSET_NOT_APPROVABLE'
+  | 'ASSET_NOT_ARCHIVED'
+  | 'ASSET_RESTORE_STATUS_UNKNOWN'
   | 'ASSET_INVALID'
 
 export class AssetStoreError extends Error {
@@ -461,9 +464,37 @@ export class AssetStore {
         assetId: asset.id,
         versionNumber: asset.currentVersionNumber,
       } },
+      include: {
+        generationRecord: {
+          select: {
+            responseSnapshot: true,
+            backgroundJob: {
+              select: {
+                contentAssetWorkflowRun: {
+                  select: {
+                    artifacts: {
+                      where: { kind: 'GENERATED_IMAGE' },
+                      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                      take: 1,
+                      select: { id: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
     })
     if (!currentVersion) throw new AssetStoreError('ASSET_INVALID')
-    return { ...asset, currentVersion }
+    return {
+      ...asset,
+      currentVersion: {
+        ...currentVersion,
+        generatedImageArtifactId: currentVersion.generationRecord?.backgroundJob.contentAssetWorkflowRun?.artifacts[0]?.id ?? null,
+        generationTruth: deriveAssetGenerationTruth(currentVersion.generationRecord?.responseSnapshot),
+      },
+    }
   }
 
   async listAssets(tx: Prisma.TransactionClient, input: {
@@ -610,15 +641,45 @@ export class AssetStore {
   }
 
   async archiveAsset(tx: Prisma.TransactionClient, input: { id: string; version: number; actorId: string }) {
-    const result = await tx.contentAsset.updateMany({
-      where: { id: input.id, version: input.version, status: { not: 'ARCHIVED' } },
-      data: { status: 'ARCHIVED', updatedById: input.actorId, version: { increment: 1 } },
-    })
-    if (result.count !== 1) {
-      const asset = await tx.contentAsset.findUnique({ where: { id: input.id } })
-      if (!asset) throw new AssetStoreError('ASSET_NOT_FOUND')
+    const asset = await this.lockAsset(tx, input.id)
+    if (!asset) throw new AssetStoreError('ASSET_NOT_FOUND')
+    if (asset.status === 'ARCHIVED' || asset.version !== input.version) {
       throw new AssetStoreError('ASSET_VERSION_CONFLICT')
     }
+    const result = await tx.contentAsset.updateMany({
+      where: { id: input.id, version: input.version, status: { not: 'ARCHIVED' } },
+      data: {
+        status: 'ARCHIVED',
+        archivedAt: new Date(),
+        archivedById: input.actorId,
+        archivedFromStatus: asset.status,
+        updatedById: input.actorId,
+        version: { increment: 1 },
+      },
+    })
+    if (result.count !== 1) throw new AssetStoreError('ASSET_VERSION_CONFLICT')
+    return this.get(tx, input.id).then((value) => value ?? invalidAsset())
+  }
+
+  async restoreAsset(tx: Prisma.TransactionClient, input: { id: string; version: number; actorId: string }) {
+    const asset = await this.lockAsset(tx, input.id)
+    if (!asset) throw new AssetStoreError('ASSET_NOT_FOUND')
+    if (asset.status !== 'ARCHIVED') throw new AssetStoreError('ASSET_NOT_ARCHIVED')
+    if (asset.version !== input.version) throw new AssetStoreError('ASSET_VERSION_CONFLICT')
+    if (asset.archivedFromStatus === null) throw new AssetStoreError('ASSET_RESTORE_STATUS_UNKNOWN')
+    const restoredStatus = asset.archivedFromStatus
+    const result = await tx.contentAsset.updateMany({
+      where: { id: input.id, version: input.version, status: 'ARCHIVED' },
+      data: {
+        status: restoredStatus,
+        archivedAt: null,
+        archivedById: null,
+        archivedFromStatus: null,
+        updatedById: input.actorId,
+        version: { increment: 1 },
+      },
+    })
+    if (result.count !== 1) throw new AssetStoreError('ASSET_VERSION_CONFLICT')
     return this.get(tx, input.id).then((value) => value ?? invalidAsset())
   }
 
@@ -645,9 +706,35 @@ export class AssetStore {
       },
       orderBy: [{ versionNumber: 'desc' }, { id: 'desc' }],
       take: input.limit + 1,
+      include: {
+        generationRecord: {
+          select: {
+            responseSnapshot: true,
+            backgroundJob: {
+              select: {
+                contentAssetWorkflowRun: {
+                  select: {
+                    artifacts: {
+                      where: { kind: 'GENERATED_IMAGE' },
+                      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                      take: 1,
+                      select: { id: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
     })
     const hasMore = rows.length > input.limit
-    const items = hasMore ? rows.slice(0, input.limit) : rows
+    const selected = hasMore ? rows.slice(0, input.limit) : rows
+    const items = selected.map((version) => ({
+      ...version,
+      generatedImageArtifactId: version.generationRecord?.backgroundJob.contentAssetWorkflowRun?.artifacts[0]?.id ?? null,
+      generationTruth: deriveAssetGenerationTruth(version.generationRecord?.responseSnapshot),
+    }))
     const last = items.at(-1)
     return {
       items,
@@ -806,10 +893,12 @@ export class AssetStore {
       status: AssetStatus
       version: number
       currentVersionNumber: number
+      archivedFromStatus: AssetStatus | null
     }>>`
       SELECT id, tenant_id AS "tenantId", product_id AS "productId", kind::text AS kind,
              status::text AS status, version,
-             current_version_number AS "currentVersionNumber"
+             current_version_number AS "currentVersionNumber",
+             archived_from_status::text AS "archivedFromStatus"
       FROM content_assets WHERE id = ${id}::uuid FOR UPDATE
     `
     return asset
@@ -870,6 +959,7 @@ function assetListFilters(input: {
   if (input.productId !== undefined) filters.push(Prisma.sql`asset.product_id = ${input.productId}::uuid`)
   if (input.kind !== undefined) filters.push(Prisma.sql`asset.kind = ${input.kind}::"AssetKind"`)
   if (input.status !== undefined) filters.push(Prisma.sql`asset.status = ${input.status}::"AssetStatus"`)
+  else filters.push(Prisma.sql`asset.status <> 'ARCHIVED'`)
   if (input.channel !== undefined) {
     filters.push(Prisma.sql`current_version.channel = ${input.channel}::"AssetChannel"`)
   }

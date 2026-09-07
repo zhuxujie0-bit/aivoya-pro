@@ -1,4 +1,8 @@
 import { jobViewSchema, type JobView } from '@aivoya/contracts'
+import {
+  PRODUCT_PREPARE_EVIDENCE_JOB_TYPE,
+  type ProductEvidenceProfile,
+} from '@aivoya/contracts'
 import type { Prisma } from '../generated/prisma/client.js'
 import { EventStore } from '../events/event-store.js'
 import { OutboxStore } from '../outbox/outbox-store.js'
@@ -22,6 +26,22 @@ export type CreateProductParseJobInput = Readonly<{
   requestId: string
   correlationId: string
   businessKey: string
+  maxAttempts: number
+}>
+
+export type CreateProductEvidencePreparationJobInput = Readonly<{
+  jobId: string
+  parseJobId: string
+  tenantId: string
+  actorId: string
+  requestId: string
+  correlationId: string
+  businessKey: string
+  profiles: readonly ProductEvidenceProfile[]
+  parserVersion: string
+  preprocessVersion: string
+  modelVersion: string
+  promptVersion: string
   maxAttempts: number
 }>
 
@@ -54,7 +74,7 @@ type CreateJobInput = Readonly<{
   requestId: string
   correlationId: string
   businessKey: string
-  type: 'system.test.echo.v1' | 'product.parse.v1' | 'content.generate-text.v1' | 'buyer.discovery.v1'
+  type: 'system.test.echo.v1' | 'product.parse.v1' | typeof PRODUCT_PREPARE_EVIDENCE_JOB_TYPE | 'content.generate-text.v1' | 'buyer.discovery.v1'
   input: Prisma.InputJsonObject
   maxAttempts: number
 }>
@@ -78,6 +98,24 @@ export class JobStore {
       ...input,
       type: 'product.parse.v1',
       input: { parseJobId: input.parseJobId },
+    })
+  }
+
+  async createProductEvidencePreparationJob(
+    tx: Prisma.TransactionClient,
+    input: CreateProductEvidencePreparationJobInput,
+  ) {
+    return this.createJob(tx, {
+      ...input,
+      type: PRODUCT_PREPARE_EVIDENCE_JOB_TYPE,
+      input: {
+        parseJobId: input.parseJobId,
+        profiles: [...input.profiles],
+        parserVersion: input.parserVersion,
+        preprocessVersion: input.preprocessVersion,
+        modelVersion: input.modelVersion,
+        promptVersion: input.promptVersion,
+      },
     })
   }
 

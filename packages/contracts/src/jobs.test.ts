@@ -1,0 +1,59 @@
+import { describe, expect, it } from 'vitest'
+
+import { fixedContentAssetJobResultSchema } from './jobs.js'
+
+const base = {
+  generationRecordId: '11111111-1111-4111-8111-111111111111',
+  objectKey: 'content-assets/tenant/job/factory-tour.mp4',
+  mimeType: 'video/mp4',
+  sha256: 'a'.repeat(64),
+  byteSize: '24',
+  filename: 'factory-tour-aivo.mp4',
+}
+
+describe('fixedContentAssetJobResultSchema provider provenance', () => {
+  it('accepts a provider-generated FACTORY_TOUR only with normalized Aivo provenance', () => {
+    expect(fixedContentAssetJobResultSchema.parse({
+      ...base,
+      generationType: 'FACTORY_TOUR',
+      truthLabel: 'PROVIDER_GENERATED',
+      provenance: {
+        providerId: 'aivo-public-api',
+        operation: 'storyboard',
+        operationId: 'aivo-operation-1',
+        modelId: 'fal-ai/kling-video/v2.1/master/image-to-video',
+        profileVersion: 'factory-tour-aivo-storyboard/1',
+        requestFingerprint: 'b'.repeat(64),
+        requestKeyHash: 'c'.repeat(64),
+        generationParameters: { aspectRatio: '16:9', duration: 8 },
+      },
+      media: { durationMs: 8_040, width: 160, height: 90, codec: 'h264' },
+    })).toMatchObject({ truthLabel: 'PROVIDER_GENERATED' })
+  })
+
+  it('rejects a provider-generated label without its evidence and rejects provider provenance on DIGITAL_HUMAN', () => {
+    expect(fixedContentAssetJobResultSchema.safeParse({
+      ...base, generationType: 'FACTORY_TOUR', truthLabel: 'PROVIDER_GENERATED',
+    }).success).toBe(false)
+    expect(fixedContentAssetJobResultSchema.safeParse({
+      ...base,
+      generationType: 'DIGITAL_HUMAN',
+      truthLabel: 'OFFLINE_FIXTURE',
+      provenance: {
+        providerId: 'aivo-public-api', operation: 'storyboard', operationId: 'wrong', modelId: 'wrong',
+        profileVersion: 'wrong', requestFingerprint: 'b'.repeat(64), requestKeyHash: 'c'.repeat(64),
+        generationParameters: { aspectRatio: '16:9', duration: 8 },
+      },
+      media: { durationMs: 8_040, width: 160, height: 90, codec: 'h264' },
+    }).success).toBe(false)
+  })
+
+  it('keeps the accepted DIGITAL_HUMAN fixture result valid without provider provenance', () => {
+    expect(fixedContentAssetJobResultSchema.parse({
+      ...base,
+      generationType: 'DIGITAL_HUMAN',
+      truthLabel: 'OFFLINE_FIXTURE',
+      filename: 'spokesperson-360-argb-aio-v2.mp4',
+    })).not.toHaveProperty('provenance')
+  })
+})

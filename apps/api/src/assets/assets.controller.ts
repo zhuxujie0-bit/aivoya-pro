@@ -1,9 +1,11 @@
 import { BadRequestException, Body, Controller, Delete, Get, Headers, HttpCode, Inject, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common'
 import {
   approveAssetRequestSchema,
+  assetDownloadQuerySchema,
   assetListQuerySchema,
   createAssetRequestSchema,
   listQuerySchema,
+  restoreAssetRequestSchema,
   updateAssetRequestSchema,
 } from '@aivoya/contracts'
 import type { Request, Response } from 'express'
@@ -55,6 +57,14 @@ export class AssetsController {
     ))
   }
 
+  @Post(':id/restore') @requirePermission('content.manage') @HttpCode(200)
+  async restore(@Req() req: AuthRequest, @Res({ passthrough: true }) res: Response,
+    @Headers('idempotency-key') key: string | undefined, @Param('id') id: string, @Body() body: unknown) {
+    return respond(res, await this.service.restore(
+      req.auth, req.requestId, key, parseUuid(id), parse(restoreAssetRequestSchema, body),
+    ))
+  }
+
   @Get(':id/versions') @requirePermission('content.read')
   history(@Req() req: AuthRequest, @Param('id') id: string, @Query() query: unknown) {
     return this.service.history(req.auth, req.requestId, parseUuid(id), parse(listQuerySchema, query))
@@ -69,8 +79,9 @@ export class AssetsController {
   }
 
   @Get(':id/download') @requirePermission('content.manage')
-  download(@Req() req: AuthRequest, @Param('id') id: string) {
-    return this.service.download(req.auth, req.requestId, parseUuid(id), requestSignal(req))
+  download(@Req() req: AuthRequest, @Param('id') id: string, @Query() query: unknown) {
+    const { disposition } = parse(assetDownloadQuerySchema, query)
+    return this.service.download(req.auth, req.requestId, parseUuid(id), requestSignal(req), disposition)
   }
 }
 

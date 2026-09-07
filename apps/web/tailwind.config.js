@@ -150,6 +150,34 @@ module.exports = {
           from: { strokeDashoffset: '12' },
           to: { strokeDashoffset: '0' },
         },
+        /* 编排画布连线的持续数据流：负方向沿 SVG path 前进（仅用于当前活跃边） */
+        'growth-edge-flow': {
+          from: { strokeDashoffset: '0' },
+          to: { strokeDashoffset: '-20' },
+        },
+        'growth-edge-flow-dashed': {
+          from: { strokeDashoffset: '0' },
+          to: { strokeDashoffset: '-16' },
+        },
+        /*
+         * running 节点的呼吸：几何（模糊/扩散半径）在三个关键帧里完全不变，
+         * 只切换 --glow-*-lo / --glow-*-hi 两组颜色透明度——保证只有亮度在
+         * 动，不会读成"扩大"。周期 5s（12 次/分钟，静息呼吸区间，避开
+         * 0.4-0.8Hz 的医疗告警闪烁频段）：0%→40% 是亮起（约 2s），
+         * 40%→100% 是暗下去（约 3s，呼气更长），统一用 ease-in-out，
+         * 不用带 overshoot 的弹性曲线——那是"脉冲"语汇，不是"呼吸"语汇。
+         */
+        'growth-node-glow': {
+          '0%': {
+            boxShadow: '0 0 0 1.5px var(--glow-core-lo), 0 0 8px 2px var(--glow-mid-lo)',
+          },
+          '40%': {
+            boxShadow: '0 0 0 1.5px var(--glow-core-hi), 0 0 8px 2px var(--glow-mid-hi)',
+          },
+          '100%': {
+            boxShadow: '0 0 0 1.5px var(--glow-core-lo), 0 0 8px 2px var(--glow-mid-lo)',
+          },
+        },
       },
       animation: {
         "accordion-down": "accordion-down 0.2s ease-out",
@@ -157,6 +185,9 @@ module.exports = {
         "caret-blink": "caret-blink 1.25s ease-out infinite",
         shimmer: 'shimmer 1.6s linear infinite',
         dash: 'dash 1.2s linear infinite',
+        'growth-edge-flow': 'growth-edge-flow 1.8s linear infinite',
+        'growth-edge-flow-dashed': 'growth-edge-flow-dashed 1.8s linear infinite',
+        'growth-node-glow': 'growth-node-glow 5s ease-in-out infinite',
       },
     },
   },

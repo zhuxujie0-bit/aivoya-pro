@@ -62,6 +62,7 @@ export type AutonomousReplyOutcome =
 interface LiveConversationLike {
   channel?: string
   canReply?: boolean
+  leadId?: string | null
   subject?: string | null
   customerHandle?: string | null
   customerName?: string | null
@@ -102,98 +103,209 @@ export async function maybeAutonomousReply(input: {
 }): Promise<AutonomousReplyOutcome> {
   const log = input.log ?? (() => undefined)
   const prisma = input.prisma ?? defaultPrisma
+  const startedAt = Date.now()
   const now = (input.now ?? (() => new Date()))()
   const actor = tenantAutomationActor(input.tenantId)
+  let leadId: string | null = null
 
-  const conversation = await input.inboundRepository.findLiveConversation(actor, input.conversationId)
-  if (!conversation || conversation.channel !== "email" || conversation.canReply === false) {
-    log(`[拾节] skipped (not-repliable) conv=${input.conversationId}`)
-    return { status: "skipped", reason: "not-repliable" }
-  }
-
-  const policies = await loadInboxPolicies(input.env)
-
-  // 守衡 · pre-review the customer message for key nodes.
-  const customerText = (input.message.text ?? "").trim()
-  const inboundVerdict = reviewInbound({ subject: input.message.subject, text: customerText, policy: policies.review })
-  if (inboundVerdict.verdict === "hold") {
-    log(`[守衡] HELD ${inboundVerdict.reason} conv=${input.conversationId}`)
-    return { status: "held", reason: inboundVerdict.reason }
-  }
-
-  // 拾节 · draft-independent send checks first, to avoid spending an LLM call we can't send.
-  const counts = await countTodaysAutoSends(input.tenantId, input.conversationId, now, prisma)
-  const preflight = preflightSend({ channel: "email", policy: policies.send, now, counts })
-  if (!preflight.ok) {
-    log(`[拾节] HELD ${preflight.reason} conv=${input.conversationId}`)
-    return { status: "held", reason: preflight.reason }
-  }
-
-  // 执笔 · generate the reply body.
-  if (!policies.write.enabled) {
-    log(`[执笔] skipped (write-disabled) conv=${input.conversationId}`)
-    return { status: "skipped", reason: "write-disabled" }
-  }
-  const body = await draftInboxReply({
-    subject: conversation.subject ?? input.message.subject ?? "",
-    customerText,
-    customerName: conversation.customerName ?? undefined,
-    language: conversation.language,
-    policy: policies.write,
-    env: input.env,
-  })
-  if (!body) {
-    log(`[执笔] skipped (reply-unavailable) conv=${input.conversationId}`)
-    return { status: "skipped", reason: "reply-unavailable" }
-  }
-
-  // 守衡 · post-review the generated draft for claim leaks / overrun.
-  const draftVerdict = reviewDraft({ draftBody: body, policy: policies.review })
-  if (draftVerdict.verdict === "hold") {
-    log(`[守衡] HELD ${draftVerdict.reason} conv=${input.conversationId}`)
-    return { status: "held", reason: draftVerdict.reason }
-  }
-
-  // 守衡 · resolve and validate an immutable exact-product attachment plan. No product binding or
-  // no relevant match is safe: the text reply continues without arbitrary attachments.
-  const attachmentPlan = input.attachmentResolver
-    ? await input.attachmentResolver({
-        tenantId: input.tenantId,
-        conversationId: input.conversationId,
-        customerText,
-        language: conversation.language,
-      })
-    : { decision: { decision: "NO_MATCH", reasons: ["resolver_unavailable"] }, attachments: [] }
-  log(`[守衡] attachment ${attachmentPlan.decision.decision} (${attachmentPlan.decision.reasons.join(",")}) conv=${input.conversationId}`)
-
-  // 拾节 · send through the existing conversation transport (real SMTP).
-  const baseSubject = conversation.subject ?? input.message.subject ?? ""
-  const subject = /^re:/i.test(baseSubject) ? baseSubject : `Re: ${baseSubject}`
-  const to = conversation.customerHandle ?? input.message.fromAddress
-  const result = await sendReply({
-    actor,
-    conversationId: input.conversationId,
-    subject,
-    body,
-    recipient: to,
-    customerName: conversation.customerName,
-    customerCompany: conversation.customerCompany,
-    uid: input.message.uid ?? "0",
-    policy: policies.send,
-    attachments: attachmentPlan.attachments,
-    conversationService: input.conversationService,
-  })
-  log(`[拾节] ${result.status} conv=${input.conversationId} -> ${to}`)
-  return result.status === "sent"
-    ? {
-        status: "sent",
-        subject,
-        body,
-        attachmentDecision: {
-          decision: attachmentPlan.decision.decision,
-          reasons: attachmentPlan.decision.reasons,
-          attachmentCount: attachmentPlan.attachments.length,
+  const recordRun = async (patch: AutonomousReplyRunPatch): Promise<void> => {
+    try {
+      await prisma.autonomousReplyRun.create({
+        data: {
+          tenantId: input.tenantId,
+          conversationId: input.conversationId,
+          messageUid: input.message.uid,
+          leadId,
+          status: patch.status,
+          reason: patch.reason ?? null,
+          inboundVerdict: patch.inboundVerdict ?? null,
+          inboundReason: patch.inboundReason ?? null,
+          sendPreflightOk: patch.sendPreflightOk ?? null,
+          sendPreflightReason: patch.sendPreflightReason ?? null,
+          draftVerdict: patch.draftVerdict ?? null,
+          draftReason: patch.draftReason ?? null,
+          attachmentDecision: patch.attachmentDecision ?? null,
+          attachmentReasons: patch.attachmentReasons ?? undefined,
+          draftBody: patch.draftBody ?? null,
+          draftLanguage: patch.draftLanguage ?? null,
+          draftChars: patch.draftChars ?? null,
+          draftMs: patch.draftMs ?? null,
+          totalMs: Date.now() - startedAt,
         },
-      }
-    : { status: "skipped", reason: `send-${result.status}` }
+      })
+    } catch (error) {
+      console.error("[auto-reply] run record failed", error)
+    }
+  }
+
+  try {
+    const conversation = await input.inboundRepository.findLiveConversation(actor, input.conversationId)
+    leadId = conversation?.leadId ?? null
+    if (!conversation || conversation.channel !== "email" || conversation.canReply === false) {
+      log(`[拾节] skipped (not-repliable) conv=${input.conversationId}`)
+      await recordRun({ status: "skipped", reason: "not-repliable" })
+      return { status: "skipped", reason: "not-repliable" }
+    }
+
+    const policies = await loadInboxPolicies(input.env)
+
+    // 守衡 · pre-review the customer message for key nodes.
+    const customerText = (input.message.text ?? "").trim()
+    const inboundVerdict = reviewInbound({ subject: input.message.subject, text: customerText, policy: policies.review })
+    if (inboundVerdict.verdict === "hold") {
+      log(`[守衡] HELD ${inboundVerdict.reason} conv=${input.conversationId}`)
+      await recordRun({
+        status: "held",
+        reason: inboundVerdict.reason,
+        inboundVerdict: inboundVerdict.verdict,
+        inboundReason: inboundVerdict.reason,
+      })
+      return { status: "held", reason: inboundVerdict.reason }
+    }
+
+    // 拾节 · draft-independent send checks first, to avoid spending an LLM call we can't send.
+    const counts = await countTodaysAutoSends(input.tenantId, input.conversationId, now, prisma)
+    const preflight = preflightSend({ channel: "email", policy: policies.send, now, counts })
+    if (!preflight.ok) {
+      log(`[拾节] HELD ${preflight.reason} conv=${input.conversationId}`)
+      await recordRun({
+        status: "held",
+        reason: preflight.reason,
+        inboundVerdict: inboundVerdict.verdict,
+        sendPreflightOk: false,
+        sendPreflightReason: preflight.reason,
+      })
+      return { status: "held", reason: preflight.reason }
+    }
+
+    // 执笔 · generate the reply body.
+    if (!policies.write.enabled) {
+      log(`[执笔] skipped (write-disabled) conv=${input.conversationId}`)
+      await recordRun({
+        status: "skipped",
+        reason: "write-disabled",
+        inboundVerdict: inboundVerdict.verdict,
+        sendPreflightOk: true,
+      })
+      return { status: "skipped", reason: "write-disabled" }
+    }
+    const draftStartedAt = Date.now()
+    const body = await draftInboxReply({
+      subject: conversation.subject ?? input.message.subject ?? "",
+      customerText,
+      customerName: conversation.customerName ?? undefined,
+      language: conversation.language,
+      policy: policies.write,
+      env: input.env,
+    })
+    const draftMs = Date.now() - draftStartedAt
+    if (!body) {
+      log(`[执笔] skipped (reply-unavailable) conv=${input.conversationId}`)
+      await recordRun({
+        status: "skipped",
+        reason: "reply-unavailable",
+        inboundVerdict: inboundVerdict.verdict,
+        sendPreflightOk: true,
+        draftLanguage: conversation.language ?? null,
+        draftMs,
+      })
+      return { status: "skipped", reason: "reply-unavailable" }
+    }
+
+    // 守衡 · post-review the generated draft for claim leaks / overrun.
+    const draftVerdict = reviewDraft({ draftBody: body, policy: policies.review })
+    if (draftVerdict.verdict === "hold") {
+      log(`[守衡] HELD ${draftVerdict.reason} conv=${input.conversationId}`)
+      await recordRun({
+        status: "held",
+        reason: draftVerdict.reason,
+        inboundVerdict: inboundVerdict.verdict,
+        sendPreflightOk: true,
+        draftVerdict: draftVerdict.verdict,
+        draftReason: draftVerdict.reason,
+        draftBody: body,
+        draftLanguage: conversation.language ?? null,
+        draftChars: body.length,
+        draftMs,
+      })
+      return { status: "held", reason: draftVerdict.reason }
+    }
+
+    // 守衡 · resolve and validate an immutable exact-product attachment plan. No product binding or
+    // no relevant match is safe: the text reply continues without arbitrary attachments.
+    const attachmentPlan = input.attachmentResolver
+      ? await input.attachmentResolver({
+          tenantId: input.tenantId,
+          conversationId: input.conversationId,
+          customerText,
+          language: conversation.language,
+        })
+      : { decision: { decision: "NO_MATCH", reasons: ["resolver_unavailable"] }, attachments: [] }
+    log(`[守衡] attachment ${attachmentPlan.decision.decision} (${attachmentPlan.decision.reasons.join(",")}) conv=${input.conversationId}`)
+
+    // 拾节 · send through the existing conversation transport (real SMTP).
+    const baseSubject = conversation.subject ?? input.message.subject ?? ""
+    const subject = /^re:/i.test(baseSubject) ? baseSubject : `Re: ${baseSubject}`
+    const to = conversation.customerHandle ?? input.message.fromAddress
+    const result = await sendReply({
+      actor,
+      conversationId: input.conversationId,
+      subject,
+      body,
+      recipient: to,
+      customerName: conversation.customerName,
+      customerCompany: conversation.customerCompany,
+      uid: input.message.uid ?? "0",
+      policy: policies.send,
+      attachments: attachmentPlan.attachments,
+      conversationService: input.conversationService,
+    })
+    log(`[拾节] ${result.status} conv=${input.conversationId} -> ${to}`)
+    const outcome: AutonomousReplyOutcome = result.status === "sent"
+      ? {
+          status: "sent",
+          subject,
+          body,
+          attachmentDecision: {
+            decision: attachmentPlan.decision.decision,
+            reasons: attachmentPlan.decision.reasons,
+            attachmentCount: attachmentPlan.attachments.length,
+          },
+        }
+      : { status: "skipped", reason: `send-${result.status}` }
+    await recordRun({
+      status: outcome.status,
+      reason: "reason" in outcome ? outcome.reason : null,
+      inboundVerdict: inboundVerdict.verdict,
+      sendPreflightOk: true,
+      draftVerdict: draftVerdict.verdict,
+      draftBody: body,
+      draftLanguage: conversation.language ?? null,
+      draftChars: body.length,
+      draftMs,
+      attachmentDecision: attachmentPlan.decision.decision,
+      attachmentReasons: attachmentPlan.decision.reasons,
+    })
+    return outcome
+  } catch (error) {
+    await recordRun({ status: "error", reason: "runtime-error" })
+    throw error
+  }
+}
+
+type AutonomousReplyRunPatch = {
+  status: "sent" | "held" | "skipped" | "error"
+  reason?: string | null
+  inboundVerdict?: string | null
+  inboundReason?: string | null
+  sendPreflightOk?: boolean | null
+  sendPreflightReason?: string | null
+  draftVerdict?: string | null
+  draftReason?: string | null
+  attachmentDecision?: string | null
+  attachmentReasons?: string[] | null
+  draftBody?: string | null
+  draftLanguage?: string | null
+  draftChars?: number | null
+  draftMs?: number | null
 }

@@ -6,8 +6,8 @@ import {
   Target, TrendingUp, UserPlus,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { AGENT_RUNNING_COUNT } from '@/data/mock'
 import { cn } from '@/lib/utils'
+import { getGrowthRunAgentStats } from '@/lib/products/client'
 import { clearSession, setSession, type WorkspaceSession } from '@/lib/team/session'
 import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 import { canAccessPath, sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
@@ -29,7 +29,7 @@ interface NavItem {
   to: string
   label: string
   icon: LucideIcon
-  badge?: number
+  badge?: number | string
 }
 
 interface NavGroup {
@@ -37,9 +37,6 @@ interface NavGroup {
   en: string
   items: readonly NavItem[]
 }
-
-/** 统一回复未读数（design.md §5.1） */
-const INBOX_UNREAD = 23
 
 const NAV_GROUPS: readonly NavGroup[] = [
   { label: '总览', en: 'OVERVIEW', items: [{ to: '/', label: '增长工作台', icon: LayoutDashboard }] },
@@ -58,7 +55,7 @@ const NAV_GROUPS: readonly NavGroup[] = [
   {
     label: '执行', en: 'ENGAGE', items: [
       { to: '/campaigns', label: '多渠道触达', icon: Send },
-      { to: '/inbox', label: '统一回复', icon: Inbox, badge: INBOX_UNREAD },
+      { to: '/inbox', label: '统一回复', icon: Inbox },
     ],
   },
   {
@@ -97,8 +94,11 @@ function isItemActive(pathname: string, to: string): boolean {
 interface SidebarProps {
   collapsed: boolean
   session: WorkspaceSession
-  /** 真实的待人工审核数（草稿活动，已按 actor 隔离）；0 时隐藏审核卡片。 */
+  /** 草稿状态的活动数（已按 actor 隔离）；0 时隐藏卡片。
+   * 它数的是活动，不是待审内容项——Agent 中心那个「待人工审核」数的是内容项，
+   * 两者不同源，所以这里不能沿用同一个词，否则会出现侧栏 11 点进去是 0。 */
   pendingReviewCount: number
+  inboxUnreadCount: number | null
   onLogout: () => void
   onToggleCollapse?: () => void
   onNavigate?: () => void
@@ -112,7 +112,7 @@ function sessionAvatarChar(session: WorkspaceSession): string {
   return Array.from(session.displayName.trim())[0] ?? '?'
 }
 
-function Sidebar({ collapsed, session, pendingReviewCount, onLogout, onToggleCollapse, onNavigate }: SidebarProps) {
+function Sidebar({ collapsed, session, pendingReviewCount, inboxUnreadCount, onLogout, onToggleCollapse, onNavigate }: SidebarProps) {
   const location = useLocation()
   const navigate = useNavigate()
 
@@ -120,9 +120,14 @@ function Sidebar({ collapsed, session, pendingReviewCount, onLogout, onToggleCol
   const visibleGroups = useMemo(
     () =>
       NAV_GROUPS
-        .map((group) => ({ ...group, items: group.items.filter((item) => canAccessPath(session, item.to)) }))
+        .map((group) => ({
+          ...group,
+          items: group.items
+            .filter((item) => canAccessPath(session, item.to))
+            .map((item) => item.to === '/inbox' ? { ...item, badge: inboxUnreadCount === null ? '—' : inboxUnreadCount } : item),
+        }))
         .filter((group) => group.items.length > 0),
-    [session],
+    [inboxUnreadCount, session],
   )
 
   const go = (to: string) => {
@@ -210,7 +215,7 @@ function Sidebar({ collapsed, session, pendingReviewCount, onLogout, onToggleCol
           ))}
         </nav>
 
-        {/* 底部：额度余额（管理员）+ 待审核快捷卡 + 用户卡 + 折叠按钮 */}
+        {/* 底部：额度用量（管理员）+ 待审核快捷卡 + 用户卡 + 折叠按钮 */}
         <div className="shrink-0 border-t border-white/[0.06] p-3">
           <CreditBalanceBox collapsed={collapsed} />
           {pendingReviewCount > 0 && (collapsed ? (
@@ -218,7 +223,7 @@ function Sidebar({ collapsed, session, pendingReviewCount, onLogout, onToggleCol
               <TooltipTrigger asChild>
                 <button
                   type="button"
-                  onClick={() => go('/agents')}
+                  onClick={() => go('/campaigns')}
                   className="relative mb-2 flex h-9 w-full cursor-pointer items-center justify-center rounded-md text-amber-500 hover:bg-white/[0.05]"
                 >
                   <ShieldCheck size={16} />
@@ -226,18 +231,18 @@ function Sidebar({ collapsed, session, pendingReviewCount, onLogout, onToggleCol
                 </button>
               </TooltipTrigger>
               <TooltipContent side="right" className="bg-pine-950 text-caption text-white">
-                {pendingReviewCount} 条内容待人工审核
+                {pendingReviewCount} 个活动待审核
               </TooltipContent>
             </Tooltip>
           ) : (
             <button
               type="button"
-              onClick={() => go('/agents')}
+              onClick={() => go('/campaigns')}
               className="mb-2 flex w-full cursor-pointer items-center gap-2.5 rounded-lg bg-pine-900 p-3 text-left transition-colors duration-fast hover:bg-pine-800"
             >
               <ShieldCheck size={16} className="shrink-0 text-amber-500" />
               <span className="min-w-0 flex-1 text-caption leading-4 text-[#9DB3A6]">
-                <span className="font-semibold text-amber-400">{pendingReviewCount}</span> 条内容待人工审核
+                <span className="font-semibold text-amber-400">{pendingReviewCount}</span> 个活动待审核
               </span>
             </button>
           ))}
@@ -310,6 +315,8 @@ const NOTIFICATION_ICON: Record<NotificationKind, LucideIcon> = {
   campaign: Send,
 }
 
+const AGENT_STATS_POLL_INTERVAL_MS = 30_000
+
 interface TopbarProps {
   session: WorkspaceSession
   notifications: NotificationsState
@@ -323,6 +330,37 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const meta = pageMeta(location.pathname)
+  const [runningAgentCount, setRunningAgentCount] = useState<number | null>(null)
+
+  // 顶栏与 Agent 中心统一读取 growth-run 的实时统计；请求失败时明确显示 —，不伪装成 0。
+  useEffect(() => {
+    let cancelled = false
+    let timer: number | undefined
+
+    const loadStats = async () => {
+      try {
+        const result = await getGrowthRunAgentStats()
+        if (cancelled) return
+        setRunningAgentCount(result.running)
+      } catch {
+        if (cancelled) return
+        setRunningAgentCount(null)
+      } finally {
+        if (!cancelled) {
+          timer = window.setTimeout(() => {
+            timer = undefined
+            void loadStats()
+          }, AGENT_STATS_POLL_INTERVAL_MS)
+        }
+      }
+    }
+
+    void loadStats()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [])
 
   return (
     <header
@@ -367,19 +405,20 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
           type="button"
           onClick={() => navigate('/agents')}
           className="hidden h-9 cursor-pointer items-center gap-2 rounded-full bg-pine-100 px-3 text-body-sm font-medium text-pine-700 transition-colors duration-fast hover:bg-pine-200 md:flex"
+          aria-label={runningAgentCount === null ? 'Agent 运行状态不可用' : `${runningAgentCount} Agent 运行中`}
         >
-          <span className="relative flex h-2 w-2">
-            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-pine-600 opacity-60" />
-            <span className="relative inline-flex h-2 w-2 rounded-full bg-pine-600" />
-          </span>
-          {AGENT_RUNNING_COUNT} Agent 运行中
+          {/* 静态点，不再 ping：同一条"有 Agent 在跑"的信息已经由 /agents 画布的
+              节点辉光承担主音量，顶栏这里只需要一个安静的背景提示。 */}
+          <span className={cn('inline-flex h-2 w-2 rounded-full', runningAgentCount === null ? 'bg-sand-400' : 'bg-pine-600')} />
+
+          {runningAgentCount === null ? '— Agent 运行中' : `${runningAgentCount} Agent 运行中`}
         </button>
 
         <button
           type="button"
           onClick={() => navigate('/agents')}
           className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-sand-600 transition-colors duration-fast hover:bg-sand-100"
-          aria-label={notifications.pendingReviewCount > 0 ? `${notifications.pendingReviewCount} 条内容待人工审核` : 'AI Agent 审核队列'}
+          aria-label={notifications.pendingReviewCount > 0 ? `${notifications.pendingReviewCount} 个活动待审核` : 'AI Agent 审核队列'}
         >
           <ShieldCheck size={17} />
           {notifications.pendingReviewCount > 0 && (
@@ -573,14 +612,14 @@ export default function AppLayout() {
           collapsed ? 'md:w-[68px]' : 'md:w-[232px]',
         )}
       >
-        <Sidebar session={session} collapsed={collapsed} pendingReviewCount={notifications.pendingReviewCount} onLogout={() => void logout()} onToggleCollapse={() => setCollapsed((v) => !v)} />
+        <Sidebar session={session} collapsed={collapsed} pendingReviewCount={notifications.pendingReviewCount} inboxUnreadCount={notifications.inboxUnreadCount} onLogout={() => void logout()} onToggleCollapse={() => setCollapsed((v) => !v)} />
       </aside>
 
       {/* 移动端抽屉导航 */}
       <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
         <SheetContent side="left" className="w-[260px] gap-0 border-0 bg-pine-950 p-0 text-[#E9F0EA]">
           <SheetTitle className="sr-only">导航菜单</SheetTitle>
-          <Sidebar session={session} collapsed={false} pendingReviewCount={notifications.pendingReviewCount} onLogout={() => void logout()} onNavigate={() => setMobileNavOpen(false)} />
+          <Sidebar session={session} collapsed={false} pendingReviewCount={notifications.pendingReviewCount} inboxUnreadCount={notifications.inboxUnreadCount} onLogout={() => void logout()} onNavigate={() => setMobileNavOpen(false)} />
         </SheetContent>
       </Sheet>
 

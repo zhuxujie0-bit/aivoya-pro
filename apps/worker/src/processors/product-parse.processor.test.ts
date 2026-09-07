@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 
 import { LlmProviderError, type LlmProvider, type ObjectStorageProvider } from '@aivoya/provider-sdk'
 import type { ContextPack } from '@aivoya/memory'
@@ -8,6 +9,11 @@ import type { ExtractedDocument } from '../extractors/extractor.types.js'
 import { ProductParseProcessor } from './product-parse.processor.js'
 
 const encoder = new TextEncoder()
+
+function materialFixture(name: string): Uint8Array {
+  const encoded = readFileSync(new URL(`../../../../test/fixtures/product-materials/${name}.b64`, import.meta.url), 'utf8')
+  return Buffer.from(encoded.trim(), 'base64')
+}
 
 describe('ProductParseProcessor', () => {
   it('wraps Xiwei execution in Run Journal, captures Context, and records the final outcome', async () => {
@@ -159,6 +165,104 @@ describe('ProductParseProcessor', () => {
         }],
       }],
     })
+  })
+
+  it('persists configured server-side provider/model/adapter provenance in the parse result', async () => {
+    const fixture = createFixture()
+    const processor = new ProductParseProcessor({
+      ...fixture.dependencies,
+      providerProvenance: {
+        providerKey: 'openai-compatible', model: 'gpt-5.6-luna',
+        adapterVersion: 'openai-compatible/chat-completions-v1',
+      },
+    })
+
+    await expect(processor.execute({ parseJobId: fixture.parseJobId }, context(fixture))).resolves.toMatchObject({
+      payload: { providerProvenance: {
+        providerKey: 'openai-compatible', model: 'gpt-5.6-luna',
+        adapterVersion: 'openai-compatible/chat-completions-v1',
+      } },
+    })
+  })
+
+  it('turns raster bytes into visual evidence before committing image-backed Knowledge', async () => {
+    const fixture = createFixture({
+      fileMimeType: 'image/png',
+      extracted: {
+        mimeType: 'image/png', segments: [],
+        visuals: [{
+          id: 'visual-000001', mimeType: 'image/png', bytes: materialFixture('product.png'),
+          locator: { type: 'VISUAL', visualNumber: 1 },
+        }],
+      },
+      visualModelValue: { observations: [{ visualIndex: 0, text: 'Visible gear teeth and circular bore' }] },
+      modelValue: { entries: [modelEntry({
+        body: 'The image visibly shows an industrial gear.',
+        evidence: [{ segmentId: 'visual-segment-000001', confidence: 96 }],
+      })] },
+    })
+
+    const result = await new ProductParseProcessor(fixture.dependencies).execute(
+      { parseJobId: fixture.parseJobId }, context(fixture),
+    )
+
+    expect(result.payload.visionProvenance).toEqual({
+      providerKey: 'openai-compatible-vision', model: 'gpt-5.6-luna',
+      profileVersion: 'product-image-evidence/1', adapterVersion: 'openai-compatible/chat-completions-v1',
+    })
+    expect(fixture.visionLlm.completeStructured).toHaveBeenCalledOnce()
+    expect(fixture.llm.completeStructured).toHaveBeenCalledOnce()
+    expect(fixture.knowledgeStore.commitExtraction).toHaveBeenCalledWith(expect.anything(), expect.anything(),
+      expect.objectContaining({ entries: [expect.objectContaining({ evidence: [{
+        locator: { type: 'WHOLE_FILE' },
+        excerpt: 'Image visual evidence: Visible gear teeth and circular bore',
+        confidence: 96,
+      }] })] }))
+  })
+
+  it('fails closed for raster input when the dedicated Luna vision provider is absent', async () => {
+    const fixture = createFixture({
+      fileMimeType: 'image/png',
+      extracted: {
+        mimeType: 'image/png', segments: [],
+        visuals: [{ id: 'visual-000001', mimeType: 'image/png', bytes: Uint8Array.of(137, 80, 78, 71), locator: { type: 'VISUAL', visualNumber: 1 } }],
+      },
+    })
+    const { visionProvider, ...dependencies } = fixture.dependencies
+    expect(visionProvider).toBeDefined()
+    await expect(new ProductParseProcessor(dependencies).execute(
+      { parseJobId: fixture.parseJobId }, context(fixture),
+    )).rejects.toMatchObject({ code: 'PRODUCT_VISION_PROVIDER_REQUIRED' })
+    expect(fixture.llm.completeStructured).not.toHaveBeenCalled()
+  })
+
+  it('retains Word paragraph/table and Excel cell locators in canonical Knowledge evidence', async () => {
+    const fixture = createFixture({
+      extracted: {
+        mimeType: 'application/msword',
+        segments: [
+          { id: 'segment-000001', text: 'Paragraph fact', locator: { type: 'PARAGRAPH', paragraphNumber: 3 } },
+          { id: 'segment-000002', text: 'Table fact', locator: { type: 'TABLE', tableNumber: 2 } },
+          { id: 'segment-000003', text: '42', locator: { type: 'CELL', sheetName: 'Products', cell: 'B7' } },
+        ],
+      },
+      modelValue: { entries: [
+        modelEntry({ evidence: [{ segmentId: 'segment-000001', confidence: 90 }] }),
+        modelEntry({ title: 'Table', evidence: [{ segmentId: 'segment-000002', confidence: 91 }] }),
+        modelEntry({ title: 'Cell', evidence: [{ segmentId: 'segment-000003', confidence: 92 }] }),
+      ] },
+    })
+
+    await new ProductParseProcessor(fixture.dependencies).execute(
+      { parseJobId: fixture.parseJobId }, context(fixture),
+    )
+
+    const committed = fixture.knowledgeStore.commitExtraction.mock.calls[0]![2]
+    expect(committed.entries.map((entry: { evidence: Array<{ locator: unknown }> }) => entry.evidence[0]!.locator)).toEqual([
+      { type: 'PARAGRAPH', paragraphNumber: 3 },
+      { type: 'TABLE', tableNumber: 2 },
+      { type: 'SHEET_CELL', sheetName: 'Products', cellRange: 'B7' },
+    ])
   })
 
   it('uses recalled correction guidance to drive a current-evidence decision check', async () => {
@@ -347,7 +451,7 @@ describe('ProductParseProcessor', () => {
     expect(commit.entries[0].evidence[0].excerpt).toHaveLength(4000)
   })
 
-  it('maps only lossless source locators and conservatively grounds archive evidence to the whole file', async () => {
+  it('maps direct locators unchanged and preserves archive member provenance around the inner locator', async () => {
     const fixture = createFixture()
     fixture.extractors.extract.mockResolvedValue({
       mimeType: 'application/zip',
@@ -360,11 +464,38 @@ describe('ProductParseProcessor', () => {
           text: 'archived page',
           locator: { type: 'ARCHIVE_ENTRY', path: 'nested/source.pdf', locator: { type: 'PAGE', pageNumber: 9 } },
         },
+        {
+          id: 'segment-000005',
+          text: 'archived cell',
+          locator: {
+            type: 'ARCHIVE_ENTRY',
+            path: 'nested/specs.xlsx',
+            locator: { type: 'CELL', sheetName: 'Data', cell: 'C7' },
+          },
+        },
+        {
+          id: 'segment-000006',
+          text: 'archived paragraph',
+          locator: {
+            type: 'ARCHIVE_ENTRY',
+            path: 'nested/manual.docx',
+            locator: { type: 'PARAGRAPH', paragraphNumber: 4 },
+          },
+        },
+        {
+          id: 'segment-000007',
+          text: 'archived table',
+          locator: {
+            type: 'ARCHIVE_ENTRY',
+            path: 'nested/manual.docx',
+            locator: { type: 'TABLE', tableNumber: 2 },
+          },
+        },
       ],
     })
     fixture.llm.completeStructured.mockResolvedValue({
       value: { entries: [modelEntry({
-        evidence: [1, 2, 3, 4].map((number) => ({
+        evidence: [1, 2, 3, 4, 5, 6, 7].map((number) => ({
           segmentId: `segment-${String(number).padStart(6, '0')}`,
           confidence: 90,
         })),
@@ -381,7 +512,26 @@ describe('ProductParseProcessor', () => {
       { type: 'PAGE', pageNumber: 2 },
       { type: 'SLIDE', slideNumber: 3 },
       { type: 'SHEET_CELL', sheetName: 'Specs', cellRange: 'B4' },
-      { type: 'WHOLE_FILE' },
+      {
+        type: 'ARCHIVE_ENTRY',
+        path: 'nested/source.pdf',
+        locator: { type: 'PAGE', pageNumber: 9 },
+      },
+      {
+        type: 'ARCHIVE_ENTRY',
+        path: 'nested/specs.xlsx',
+        locator: { type: 'SHEET_CELL', sheetName: 'Data', cellRange: 'C7' },
+      },
+      {
+        type: 'ARCHIVE_ENTRY',
+        path: 'nested/manual.docx',
+        locator: { type: 'PARAGRAPH', paragraphNumber: 4 },
+      },
+      {
+        type: 'ARCHIVE_ENTRY',
+        path: 'nested/manual.docx',
+        locator: { type: 'TABLE', tableNumber: 2 },
+      },
     ])
   })
 
@@ -457,6 +607,9 @@ function createFixture(overrides: {
   fenceOwned?: boolean
   memories?: ContextPack['memories']
   modelValue?: unknown
+  visualModelValue?: unknown
+  extracted?: ExtractedDocument
+  fileMimeType?: string
 } = {}) {
   const tenantId = randomUUID()
   const actorId = randomUUID()
@@ -467,7 +620,7 @@ function createFixture(overrides: {
   const objectKey = `tenants/${tenantId}/uploads/source.txt`
   const statuses: string[] = []
   let fileStatus = overrides.fileStatus ?? 'READY'
-  const extracted: ExtractedDocument = {
+  const extracted: ExtractedDocument = overrides.extracted ?? {
     mimeType: 'text/plain',
     segments: [{
       id: 'segment-000001',
@@ -494,10 +647,24 @@ function createFixture(overrides: {
           confidence: 91,
           evidence: overrides.evidence ?? [{ segmentId: 'segment-000001', confidence: 93 }],
         }],
-      },
+        },
       usage: { inputTokens: 10, outputTokens: 10 },
     })),
   } as unknown as LlmProvider & { completeStructured: ReturnType<typeof vi.fn> }
+  const visionLlm = {
+    completeStructured: vi.fn(async (input: { parse(value: unknown): unknown }) => ({
+      value: input.parse(overrides.visualModelValue ?? { observations: [{ visualIndex: 0, text: 'Visible product' }] }),
+      usage: { inputTokens: 10, outputTokens: 10 },
+    })),
+  } as unknown as LlmProvider & { completeStructured: ReturnType<typeof vi.fn> }
+  const visionProvider = {
+    llm: visionLlm,
+    identity: {
+      providerKey: 'openai-compatible-vision', model: 'gpt-5.6-luna',
+      profileVersion: 'product-image-evidence/1', adapterVersion: 'openai-compatible/chat-completions-v1',
+    },
+    budget: { maxTransportBytes: 4_096, maxDimension: 512, jpegQuality: 75 },
+  }
   const memoryRuntime = {
     prepare: vi.fn(async (): Promise<ContextPack> => ({
       tenantId,
@@ -533,7 +700,7 @@ function createFixture(overrides: {
       id: productFileId,
       productId,
       objectKey,
-      mimeType: 'text/plain',
+      mimeType: overrides.fileMimeType ?? 'text/plain',
       status: fileStatus,
       deletedAt: null,
     },
@@ -557,8 +724,8 @@ function createFixture(overrides: {
   const runTransaction = vi.fn(async (_transactionContext, callback) => callback(tx))
   return {
     tenantId, actorId, jobId, parseJobId, productId, productFileId, objectKey,
-    statuses, storage, extractors, llm, knowledgeStore, memoryRuntime,
-    dependencies: { storage, extractors, llm, knowledgeStore, memoryRuntime, runTransaction },
+    statuses, storage, extractors, llm, visionLlm, knowledgeStore, memoryRuntime,
+    dependencies: { storage, extractors, llm, visionProvider, knowledgeStore, memoryRuntime, runTransaction },
   }
 }
 

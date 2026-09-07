@@ -72,7 +72,17 @@ describe('reliable command contracts', () => {
     expect(jobViewSchema.parse({
       ...base,
       type: 'product.parse.v1',
-      result: { productId: PRODUCT_ID, productFileId: FILE_ID, knowledgeVersionCount: 7 },
+      result: {
+        productId: PRODUCT_ID, productFileId: FILE_ID, knowledgeVersionCount: 7,
+        providerProvenance: {
+          providerKey: 'openai-compatible', model: 'gpt-5.6-luna',
+          adapterVersion: 'openai-compatible/chat-completions-v1',
+        },
+        visionProvenance: {
+          providerKey: 'openai-compatible-vision', model: 'gpt-5.6-luna',
+          profileVersion: 'product-image-evidence/1', adapterVersion: 'openai-compatible/chat-completions-v1',
+        },
+      },
     }).type).toBe('product.parse.v1')
     expect(jobViewSchema.parse({
       ...base,

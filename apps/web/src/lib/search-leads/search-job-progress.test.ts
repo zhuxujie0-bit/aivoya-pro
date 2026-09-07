@@ -17,7 +17,7 @@ describe("liveSearchProgressView", () => {
       activeStep: 3,
       primary: "已发现 18 · 已去重 11",
       secondary: "预计剩余 ~00:30",
-      detail: "正在核验公司资料与联系人 · Outscraper 18",
+      detail: "正在核验公司资料与联系人 · 企业数据 18",
     })
   })
 
@@ -50,8 +50,25 @@ describe("liveSearchProgressView", () => {
     }, new Date("2026-08-24T09:00:30.000Z"))).toEqual({
       activeStep: 2,
       primary: "已发现 0 · 已去重 0",
-      secondary: "正在等待 Outscraper 返回",
-      detail: "正在并行搜索数据源 · Outscraper 搜索中",
+      secondary: "正在等待 企业数据 返回",
+      detail: "正在并行搜索数据源 · 企业数据 搜索中",
     })
+  })
+
+  it("uses a provider-neutral label for customs-data progress", () => {
+    const view = liveSearchProgressView({
+      phase: "discovering",
+      discovered: 8,
+      unique: 7,
+      processed: 0,
+      target: 20,
+      estimatedRemainingSeconds: 18,
+      updatedAt: "2026-08-24T09:00:00.000Z",
+      providers: [{ providerId: "importyeti", status: "running", raw: 8, unique: 7 }],
+    }, new Date("2026-08-24T09:00:02.000Z"))
+
+    expect(view.secondary).toBe("预计剩余 ~00:16")
+    expect(view.detail).toBe("正在并行搜索数据源 · 海关贸易数据 搜索中")
+    expect(JSON.stringify(view)).not.toContain("ImportYeti")
   })
 })

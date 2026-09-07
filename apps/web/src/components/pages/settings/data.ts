@@ -40,18 +40,18 @@ export interface Integration {
 export const INTEGRATIONS: readonly Integration[] = [
   {
     id: 'apollo', name: '联系人数据连接', icon: Database, iconBg: '#FBF0DC', iconFg: '#B96A14',
-    connected: true, purpose: '联系人数据补全',
-    details: ['密钥由后端托管', '本月补全 4,218 次'],
+    connected: false, purpose: '联系人数据补全',
+    details: ['连接状态接口暂未接入'],
   },
   {
     id: 'google', name: '公开网页与地图连接', icon: Globe2, iconBg: '#E3F0ED', iconFg: '#3E7C6F',
-    connected: true, purpose: '客户发现源（区域扫描）',
-    details: ['本月调用 12,040 次', '覆盖 7 个目标市场'],
+    connected: false, purpose: '客户发现源（区域扫描）',
+    details: ['连接状态接口暂未接入'],
   },
   {
     id: 'linkedin', name: 'LinkedIn 触达账号', icon: Linkedin, iconBg: '#E3EDF5', iconFg: '#2B6C9C',
-    connected: true, purpose: '触达与资料获取',
-    details: ['账号 Zhang Rui（宁波精成）', '每日互动上限 40，由 拾节 Agent 自动控制'],
+    connected: false, purpose: '触达与资料获取',
+    details: ['正在读取 LinkedIn 连接状态'],
   },
   {
     id: 'whatsapp', name: '即时通讯商务账号', icon: MessageCircle, iconBg: '#E4F2EA', iconFg: '#3D9A63',
@@ -60,8 +60,8 @@ export const INTEGRATIONS: readonly Integration[] = [
   },
   {
     id: 'customs', name: '海关数据（反向核验）', icon: Landmark, iconBg: '#F0F6F2', iconFg: '#265947',
-    connected: true, purpose: '覆盖 38 国进口记录',
-    details: ['最近同步 2025-01-12', '支撑三级可信验证'],
+    connected: false, purpose: '海关数据（反向核验）',
+    details: ['连接状态接口暂未接入'],
   },
   {
     id: 'smtp', name: '企业邮箱（SMTP / IMAP）', icon: Mail, iconBg: '#F0F6F2', iconFg: '#12332A',
@@ -110,32 +110,3 @@ export interface AuditRow {
   object: string
   result: '成功' | '已记录' | '已回滚'
 }
-
-export const AUDIT_LOG: readonly AuditRow[] = [
-  { time: '01-14 10:20', operator: '张睿', action: '授权外发', object: '德国活动第 2 批（32 封）', result: '成功' },
-  { time: '01-14 09:48', operator: '王珂', action: '驳回内容', object: 'WhatsApp 西语模板 #3（理由：价格表述）', result: '已记录' },
-  { time: '01-13 17:02', operator: '陈曦', action: '导出线索', object: '德国 412 条 CSV', result: '成功' },
-  { time: '01-13 15:26', operator: '系统（守衡）', action: '自动拦截', object: '夸大表述内容 ×2', result: '已回滚' },
-  { time: '01-13 11:40', operator: '张睿', action: '修改设置', object: '开启「新市场首次触达需合规复核」', result: '成功' },
-  { time: '01-12 18:05', operator: 'Sofia Zhang', action: '更新签名', object: 'Email 签名模板 v4', result: '成功' },
-  { time: '01-12 09:31', operator: '系统（拾节）', action: '暂停发送', object: 'LinkedIn 互动达日上限 40', result: '已记录' },
-  { time: '01-11 16:47', operator: '李牧', action: '编辑后授权', object: '墨西哥 WhatsApp 开场白 ×24', result: '成功' },
-] as const
-
-/* ============================== 用量与账单 ============================== */
-
-export interface UsageBar {
-  label: string
-  used: number
-  total: number
-  unit: string
-  /** 强制 amber（AI 任务条，settings.md §Section 5） */
-  amber?: boolean
-}
-
-export const USAGE_BARS: readonly UsageBar[] = [
-  { label: 'AI 任务额度', used: 18420, total: 30000, unit: '次', amber: true },
-  { label: '客户搜索 credits', used: 1758, total: 3000, unit: '次' },
-  { label: '验证额度', used: 2214, total: 5000, unit: '次' },
-  { label: '内容生成', used: 96, total: 200, unit: '份' },
-] as const

@@ -1,11 +1,34 @@
 import { describe, expect, it, vi } from "vitest"
 import {
+  listEmailProviderPresets,
   sendConversationEmailReply,
   sendConversationReply,
   testChannelAccount,
 } from "./client"
 
 describe("email client", () => {
+  it("loads the server-owned email provider capability matrix", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      providers: [{
+        id: "outlook",
+        label: "Outlook / Microsoft 365",
+        smtp: { host: "smtp.office365.com", port: 587, security: "starttls" },
+        imap: { host: "outlook.office365.com", port: 993 },
+        authMode: "app-password",
+        status: "unsupported",
+        instructions: "暂不支持，需 OAuth。",
+        dailyLimit: 40,
+        minDelayMinutes: 6,
+      }],
+    })))
+
+    const result = await listEmailProviderPresets({ fetch })
+
+    expect(fetch).toHaveBeenCalledWith("/api/v1/channel-accounts/providers", expect.objectContaining({ method: "GET" }))
+    expect(result.providers?.[0]).toMatchObject({ id: "outlook", status: "unsupported" })
+  })
+
   it("returns a usable error when the email API request is interrupted", async () => {
     const result = await testChannelAccount({
       providerId: "alibaba-mail",
@@ -23,6 +46,24 @@ describe("email client", () => {
         message: "无法连接邮件服务，请确认服务正在运行后重试。",
       },
     })
+  })
+
+  it("preserves the server-owned mailbox error code for UI handling", async () => {
+    const result = await testChannelAccount({
+      providerId: "alibaba-mail",
+      email: "sales@example.com",
+      authSecret: "app-password",
+    }, {
+      fetch: async () => new Response(JSON.stringify({
+        ok: false,
+        error: {
+          code: "EMAIL_AUTHENTICATION_FAILED",
+          message: "邮箱服务器拒绝登录。请确认邮箱地址、第三方客户端安全密码和 SMTP 权限。",
+        },
+      }), { status: 400 }),
+    })
+
+    expect(result.error?.code).toBe("EMAIL_AUTHENTICATION_FAILED")
   })
 
   it("keeps the email reply export compatible while using multipart for attachments", async () => {

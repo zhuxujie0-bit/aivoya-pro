@@ -28,6 +28,13 @@ export function rethrowUploadError(error: unknown): never {
   throw error instanceof Error ? error : new InternalServerErrorException()
 }
 
+export function rethrowUploadCompleteError(error: unknown): never {
+  if (error instanceof StorageProviderError || isStorageError(error)) {
+    throw new UploadHttpError('UPLOAD_COMPLETE_FAILED', 503)
+  }
+  rethrowUploadError(error)
+}
+
 function isStorageError(error: unknown): boolean {
   return Boolean(
     error
