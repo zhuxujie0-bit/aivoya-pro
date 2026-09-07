@@ -45,7 +45,7 @@ function useCanonicalProducts(): CanonicalProductsState {
         setError(null)
       } catch {
         if (disposed || currentRequestId !== requestId) return
-        setError('真实产品暂时无法加载')
+        setError('产品资料暂时无法加载')
       } finally {
         if (!disposed && currentRequestId === requestId) setLoading(false)
       }

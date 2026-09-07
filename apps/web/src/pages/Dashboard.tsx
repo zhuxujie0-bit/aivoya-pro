@@ -411,7 +411,7 @@ export default function Dashboard() {
           <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
             <div>
               <h2 className="text-h2 text-sand-900">AI 增长建议</h2>
-              <p className="mt-0.5 text-caption text-sand-600">由 复盘 Agent 基于近 30 天数据生成 · AI 生成 · 可溯源</p>
+              <p className="mt-0.5 text-caption text-sand-600">由复盘 Agent 基于近 30 天数据生成</p>
             </div>
             <Button variant="ghost" size="sm" className="text-pine-700" onClick={() => navigate('/agents')}>
               全部建议 →

@@ -178,7 +178,6 @@ export function LeadDrawer({ lead, open, onOpenChange, onAction }: LeadDrawerPro
                 <div className="flex items-center gap-2">
                   <Lightbulb size={15} className="text-amber-500" />
                   <span className="text-body-sm font-semibold text-sand-900">知音 Agent 洞察</span>
-                  <span className="text-caption text-sand-500">AI 生成 · 可溯源</span>
                   <EvidenceChip count={2} items={INSIGHT_EVIDENCE} className="ml-auto" />
                 </div>
                 <p className="mt-2 text-body-sm leading-6 text-sand-800">{lead.aiInsight}</p>

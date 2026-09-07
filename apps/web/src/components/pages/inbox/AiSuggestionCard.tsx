@@ -179,7 +179,6 @@ export function AiSuggestionCard({
                 <Button size="sm" variant="ghost" className="text-sand-500" disabled={readOnly} onClick={onDismiss}>
                   忽略
                 </Button>
-                <span className="ml-auto text-caption text-sand-400">AI 生成 · 可溯源</span>
               </div>
             </motion.div>
           )}
