@@ -115,10 +115,25 @@ describe('createProductEvidenceVisionProvider', () => {
       .mockRejectedValueOnce(new Error('network down'))
       .mockRejectedValueOnce(new Error('network still down'))
       .mockResolvedValueOnce(new Response('still unavailable', { status: 500 }))
+      .mockResolvedValueOnce(new Response('still unavailable', { status: 500 }))
 
     await expect(createProductEvidenceVisionProvider({ fetch: fetchMock }).read(imageInput()))
       .rejects.toMatchObject({ code: PRODUCT_EVIDENCE_VISION_PROVIDER_FAILED, message: PRODUCT_EVIDENCE_VISION_PROVIDER_FAILED })
-    expect(fetchMock).toHaveBeenCalledTimes(3)
+    // Two attempts per provider: both paths retry once before giving up.
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('recovers on the fallback retry when the first fallback attempt drops the connection', async () => {
+    process.env.DASHSCOPE_API_KEY = ''
+    process.env.OPENAI_API_KEY = 'luna-test-key'
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new Error('fetch failed'))
+      .mockResolvedValueOnce(chatResponse(analysis))
+
+    const reading = await createProductEvidenceVisionProvider({ fetch: fetchMock }).read(imageInput())
+
+    expect(reading).toMatchObject({ ...analysis, provider: 'openai', model: 'gpt-5.6-luna' })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('falls back when Qwen returns an output shape containing the forbidden confidence field', async () => {

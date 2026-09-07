@@ -48,13 +48,21 @@ import {
 import type { LlmProvider } from '@aivoya/provider-sdk'
 
 /**
- * DashScope qwen3.7-flash real-key probe: 10/10, 30/30, and 50/50 concurrent
- * requests all succeeded; the 50-request batch completed in 3562ms. The probe
- * used 891-byte images, so it establishes the provider's concurrency tolerance,
- * not production image latency. Candidates are already materialized by the
- * extractor, so keep the tested ceiling of 50 for the in-flight visual stage.
+ * The ceiling must hold for whichever provider actually serves the batch, and the
+ * fallback is the weaker of the two. Real-key probes:
+ *
+ *   dashscope qwen3.7-flash  10/10, 30/30, 50/50 clean (50 in 3562ms)
+ *   openai gpt-5.6-luna      10/10, 20/20, 30/30 twice clean; 50 lost one request
+ *                            on each of two runs (UND_ERR_CONNECT_TIMEOUT, ECONNRESET)
+ *
+ * Losing a single candidate is not cheap: the reader has no retry on the fallback
+ * path, so one dropped connection marks the whole evidence snapshot NEEDS_REVIEW.
+ * 30 is the highest ceiling both providers cleared, and the residual cost is small —
+ * a 69-image catalogue is 3 batches instead of 2, against 644s when this stage was
+ * serial. The probes used 891-byte images, so they bound concurrency tolerance,
+ * not production image latency.
  */
-export const PRODUCT_EVIDENCE_VISUAL_CONCURRENCY = 50
+export const PRODUCT_EVIDENCE_VISUAL_CONCURRENCY = 30
 
 const HARD_EVIDENCE_SCHEMA_VERSION = 'product-hard-evidence/1' as const
 const NATIVE_METHOD = 'native-extractor' as const

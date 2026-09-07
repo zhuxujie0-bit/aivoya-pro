@@ -109,18 +109,27 @@ export function createProductEvidenceVisionProvider(
         }
       }
 
-      if (openAiApiKey) try {
-        const analysis = await requestAnalysis({
-          fetchImpl,
-          endpoint: openAiChatCompletionsEndpoint(),
-          apiKey: openAiApiKey!,
-          model: LUNA_MODEL,
-          input,
-          timeoutMs,
-        })
-        return result(analysis, 'openai', LUNA_MODEL, startedAt)
-      } catch {
-        throw new ProductEvidenceVisionProviderError(PRODUCT_EVIDENCE_VISION_PROVIDER_FAILED)
+      if (openAiApiKey) {
+        // The fallback needs the same bounded retry as the primary, and for a sharper
+        // reason: when the primary has no key the fallback is the only path, and a
+        // single dropped connection there marks the entire evidence snapshot for
+        // review. Concurrent real-key probes lose roughly one request in fifty to
+        // transport faults (connect timeout, reset) that a second attempt clears.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            const analysis = await requestAnalysis({
+              fetchImpl,
+              endpoint: openAiChatCompletionsEndpoint(),
+              apiKey: openAiApiKey,
+              model: LUNA_MODEL,
+              input,
+              timeoutMs,
+            })
+            return result(analysis, 'openai', LUNA_MODEL, startedAt)
+          } catch {
+            // Bounded: the second failure falls through to the shared error below.
+          }
+        }
       }
       throw new ProductEvidenceVisionProviderError(PRODUCT_EVIDENCE_VISION_PROVIDER_FAILED)
     },
