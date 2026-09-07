@@ -1939,6 +1939,42 @@ test('翻到底时先把已聚齐的候选开完，不能带着队列直接停',
   assert.equal(state.stopReason, 'NO_ACCESSIBLE_PROFILES');
 });
 
+test('结果卡不在当前页面时改为按地址直接打开资料页，不算失败', async () => {
+  // 真机：队列里的候选来自更早那个检索词的结果页，点击在当前 DOM 里找不到锚点，
+  // 5 位候选全在 4 毫秒内失败，连续失败上限直接把任务停掉，入库 0 条。
+  let pageType = 'SEARCH_RESULTS';
+  let cardReads = 0;
+  const navigations = [];
+  const stub = createChromeStub({
+    steps: {
+      DETECT_PAGE: () => ok({ pageType, loggedIn: true }),
+      READ_RESULT_CARDS: () => (cardReads++ === 0
+        ? ok({ cards: [{ profileUrl: 'https://www.linkedin.com/in/stale-card/' }] })
+        : ok({ cards: [] })),
+      NEXT_RESULTS_PAGE: ok({ hasNext: false }),
+      // 卡片已经不在页面上：点击找不到锚点，页面仍停在列表页。
+      OPEN_PROFILE: () => ({ ok: false, step: 'OPEN_PROFILE', status: 'BLOCKED', blockedReason: 'ANCHOR_NOT_FOUND', data: {} }),
+      READ_PROFILE: ok({ profileUrl: 'https://www.linkedin.com/in/stale-card/', fullName: '按地址打开的候选' }),
+      GO_BACK: () => { pageType = 'SEARCH_RESULTS'; return ok({}); },
+    },
+  });
+  // 直接导航到资料页地址时，落点才变成资料页——只有走了兜底这条路才读得到人。
+  stub.setUpdateHook(async (_id, patch) => {
+    if (typeof patch?.url === 'string') {
+      navigations.push(patch.url);
+      if (patch.url.includes('/in/')) pageType = 'PROFILE';
+    }
+  });
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED' || current.status === 'STOPPED');
+
+  assert.ok(navigations.includes('https://www.linkedin.com/in/stale-card/'), `点不到卡片时必须按地址导航过去，实际导航 ${JSON.stringify(navigations)}`);
+  assert.equal(state.counts.completed, 1, '按地址打开后应当正常读取入库，不得记为失败');
+  assert.equal(state.counts.failed, 0);
+});
+
 test('停止原因枚举：正常完成、无更多页、每日配额、阻断与三种预算异常分别透出', async () => {
   const targetStub = createChromeStub({
     steps: { DETECT_PAGE: ok({ pageType: 'PROFILE', loggedIn: true }), READ_PROFILE: ok({ profileUrl: 'https://www.linkedin.com/in/target/', fullName: '目标达成' }) },

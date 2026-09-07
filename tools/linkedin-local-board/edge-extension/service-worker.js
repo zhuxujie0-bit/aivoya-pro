@@ -851,6 +851,16 @@ async function navigateStep(tabId, step, input = {}) {
   return settle(tabId);
 }
 
+/**
+ * 按已经存下来的资料页地址直接导航。只在结果卡不在当前页面、点不到锚点时使用；
+ * 它和点击卡片是同一个访问动作的两种到达方式，不是额外一次访问。
+ */
+async function openProfileByUrl(tabId, profileUrl) {
+  await chrome.tabs.update(tabId, { url: profileUrl }).catch(() => undefined);
+  await trace('OPEN_PROFILE_BY_URL', { tabId, step: 'OPEN_PROFILE' });
+  return settle(tabId);
+}
+
 /** 导航后 content script 需要重新注入才能继续通信，注入后再问一次落点。 */
 async function settle(tabId) {
   for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
@@ -1534,11 +1544,22 @@ async function runPhase(task) {
       await stopWithReason('VISIT_BUDGET_EXHAUSTED', '访问预算状态无法持久化，已保守停止');
       return true;
     }
-    const landed = await navigateStep(tabId, 'OPEN_PROFILE', { profileUrl });
+    let landed = await navigateStep(tabId, 'OPEN_PROFILE', { profileUrl });
     const landedBlock = landingBlock(landed);
     if (landedBlock) { await blockTask('OPEN_PROFILE', landedBlock); return true; }
     if (landingPageType(landed) !== 'PROFILE') {
-      // 点击确实没生效（还停在列表页），记一次失败跳下一位；不重试同一张卡。
+      // 点击是在当前页面的 DOM 里找卡片。队列里的候选可能来自更早那个检索词的
+      // 结果页，卡片早就不在页面上了，点击必然找不到锚点——真机上 5 位候选
+      // 全在 4 毫秒内失败就是这个原因。这时按已经存下来的地址直接导航过去：
+      // 同一次访问，只是到达方式从点击换成打开地址，不额外消耗访问预算
+      // （预算在上面那次导航之前就已经计过了）。
+      const direct = await openProfileByUrl(tabId, profileUrl);
+      const directBlock = landingBlock(direct);
+      if (directBlock) { await blockTask('OPEN_PROFILE', directBlock); return true; }
+      if (landingPageType(direct) === 'PROFILE') landed = direct;
+    }
+    if (landingPageType(landed) !== 'PROFILE') {
+      // 点击和直接打开地址都没到资料页，记一次失败跳下一位；不重试同一位。
       const failedState = await commit((fresh) => withLog({
         ...fresh,
         queue: (fresh.queue ?? []).filter((item) => item !== profileUrl),
