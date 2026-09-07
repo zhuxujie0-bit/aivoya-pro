@@ -599,6 +599,13 @@ export interface CampaignReviewSendInput {
   body: string
   origin?: string
   channelAccountId?: string
+  /**
+   * Overrides the send idempotency key. The review approve path omits it and
+   * gets the default one-per-lead key; the follow-up worker passes a per-step
+   * key so each sequence step sends once without colliding with sibling steps
+   * to the same lead.
+   */
+  idempotencyKey?: string
 }
 
 export type CampaignReviewSendResult =
@@ -629,7 +636,7 @@ export async function sendCampaignEmail(
     body: input.body,
     recipients: [input.recipient],
     channelAccountId: input.channelAccountId,
-    idempotencyKey: `campaign-review:${input.campaignId}:${input.recipient.email}`,
+    idempotencyKey: input.idempotencyKey ?? `campaign-review:${input.campaignId}:${input.recipient.email}`,
     origin: input.origin,
     context,
   })

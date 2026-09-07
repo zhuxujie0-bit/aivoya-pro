@@ -8,6 +8,8 @@ import { inspectAttr } from 'plugin-inspect-react-code'
 import { viteSingleFile } from 'vite-plugin-singlefile'
 import { createBuyerIntelligenceRuntime } from "./src/server/buyer-intelligence-runtime"
 import { createCampaignRuntime, isCampaignApiPath } from "./src/server/campaign-runtime"
+import { createCampaignRepository } from "./src/server/campaign-prisma-repository"
+import { createCampaignWorkerRuntime, type CampaignWorkerRuntime } from "./src/server/campaign-send-worker"
 import { createCrmRuntime, isCrmRuntimePath } from "./src/server/crm/crm-runtime"
 import { createEmailRuntime, isEmailApiPath, type EmailRuntime, type EmailRuntimeEnv } from "./src/server/email-runtime"
 import { createEmailServerContext, sendCampaignEmail, type EmailServerContext } from "./src/server/email-api"
@@ -335,10 +337,14 @@ function buyerIntelligenceApiPlugin(
   // Dev/preview servers (the production Web runtime is `vite preview`) fail closed at
   // config load; `vite build` only emits static assets and never needs the key.
   if (command === "serve") assertEmailCredentialKeyOnStartup()
+  // Shared across the request-driven campaign API and the background follow-up
+  // worker so both read/write the same SendJob rows through one prisma repo.
+  const campaignRepository = createCampaignRepository(webPrismaClient)
   const campaignRuntime = createCampaignRuntime({
     env,
     prisma: webPrismaClient,
     actorResolver,
+    repository: campaignRepository,
     emailSender: async (input) => {
       const result = await sendCampaignEmail(getCampaignEmailContext(), {
         tenantId: input.tenantId,
@@ -351,6 +357,42 @@ function buyerIntelligenceApiPlugin(
         },
         subject: input.subject,
         body: input.body,
+        ...(input.origin ? { origin: input.origin } : {}),
+      })
+      return result.ok
+        ? { ok: true, duplicate: result.duplicate }
+        : { ok: false, reason: result.reason }
+    },
+  })
+  // Auto-sends due follow-up steps on an interval through the SAME SMTP path the
+  // approve flow uses. OFF unless CAMPAIGN_FOLLOWUP_WORKER is enabled — see the
+  // per-step idempotency key so each sequence step delivers exactly once.
+  // Open-tracking pixels point at {origin}/api/v1/track/open/{token}. A background
+  // send has no request to derive the origin from, so it comes from config:
+  // CAMPAIGN_FOLLOWUP_ORIGIN in production (the real public HTTPS URL), else the
+  // local dev/preview server so pixels resolve during local testing.
+  const followupOrigin = env.CAMPAIGN_FOLLOWUP_ORIGIN?.trim() || "http://127.0.0.1:3344"
+  const campaignWorkerRuntime: CampaignWorkerRuntime = createCampaignWorkerRuntime({
+    repository: campaignRepository,
+    env: {
+      CAMPAIGN_FOLLOWUP_WORKER: env.CAMPAIGN_FOLLOWUP_WORKER,
+      CAMPAIGN_FOLLOWUP_INTERVAL_SECONDS: env.CAMPAIGN_FOLLOWUP_INTERVAL_SECONDS,
+      CAMPAIGN_FOLLOWUP_BATCH: env.CAMPAIGN_FOLLOWUP_BATCH,
+    },
+    origin: followupOrigin,
+    send: async (input) => {
+      const result = await sendCampaignEmail(getCampaignEmailContext(), {
+        tenantId: input.tenantId,
+        campaignId: input.campaignId,
+        recipient: {
+          leadId: input.leadId,
+          email: input.email,
+          fullName: input.fullName,
+          company: input.company,
+        },
+        subject: input.subject,
+        body: input.body,
+        idempotencyKey: `campaign-step:${input.campaignId}:${input.stepId}:${input.leadId}`,
         ...(input.origin ? { origin: input.origin } : {}),
       })
       return result.ok
@@ -539,9 +581,11 @@ function buyerIntelligenceApiPlugin(
     configureServer(server) {
       assertEmailCredentialKeyOnStartup()
       const desktopSyncPoll = startDesktopLeadSyncPoll(desktopSyncEnv, (message) => server.config.logger.info(message))
+      campaignWorkerRuntime.start()
       server.httpServer?.once("close", () => {
         if (emailRuntimeStarted) void emailRuntime?.stop()
         if (linkedinRuntimeStarted) void linkedinRuntime.stop()
+        void campaignWorkerRuntime.stop()
         desktopSyncPoll?.stop()
       })
       server.middlewares.use(middleware)
@@ -549,9 +593,11 @@ function buyerIntelligenceApiPlugin(
     configurePreviewServer(server) {
       assertEmailCredentialKeyOnStartup()
       const desktopSyncPoll = startDesktopLeadSyncPoll(desktopSyncEnv, (message) => server.config.logger.info(message))
+      campaignWorkerRuntime.start()
       server.httpServer?.once("close", () => {
         if (emailRuntimeStarted) void emailRuntime?.stop()
         if (linkedinRuntimeStarted) void linkedinRuntime.stop()
+        void campaignWorkerRuntime.stop()
         desktopSyncPoll?.stop()
       })
       server.middlewares.use(middleware)
