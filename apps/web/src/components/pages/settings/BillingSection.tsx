@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Bot, Plus } from 'lucide-react'
 import { toast } from 'sonner'
-import { CREDITS, CREDIT_DISPLAY_ORDER, creditLabel } from '@aivoya/contracts'
+// Import the catalog from its subpath (not the '@aivoya/contracts' barrel): the barrel
+// re-exports server-only modules that use node:crypto, which crash in the browser.
+import { CREDITS, CREDIT_DISPLAY_ORDER, creditLabel } from '@aivoya/contracts/pricing/catalog'
 import { fmtNum } from '@/data/mock'
 import { Button } from '@/components/ui/button'
 import { SettingsSection } from './Section'
