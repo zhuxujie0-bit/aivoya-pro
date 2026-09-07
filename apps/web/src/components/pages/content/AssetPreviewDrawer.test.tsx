@@ -23,11 +23,17 @@ describe('AssetPreviewDrawer canonical preview', () => {
   it('requests and renders a signed image plus download link', async () => {
     const getAssetDownload = vi.fn().mockResolvedValue({ url: 'https://signed.test/image', expiresAt: '2026-09-01T09:00:00Z' })
     const onDownload = vi.fn()
-    render(<MemoryRouter><AssetPreviewDrawer asset={{ ...base, language: 'en' }} onClose={() => {}} onToast={() => {}} onDownload={onDownload} assetClient={{ getAssetDownload }} productNames={{ [base.productId!]: '齿轮产品' }} /></MemoryRouter>)
+    render(<MemoryRouter><AssetPreviewDrawer asset={{ ...base, language: '英语' }} onClose={() => {}} onToast={() => {}} onDownload={onDownload} assetClient={{ getAssetDownload }} productNames={{ [base.productId!]: '齿轮产品' }} /></MemoryRouter>)
     expect((await screen.findByRole('img', { name: '海报' })).getAttribute('src')).toBe('https://signed.test/image')
     const download = screen.getByRole('link', { name: '下载文件' })
     expect(download.getAttribute('href')).toBe('https://signed.test/image')
-    expect(screen.getByText('en-US')).toBeTruthy()
+    // 这张抽屉曾经藏着第三份 displayLanguage，把上游统一好的「英语」又转回 en-US。
+    // 断言看渲染结果并显式否掉旧行为，映射函数的单测拦不住这类下游反转。
+    expect(screen.getByText('英语')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('en-US')
+    // 资产状态过去只映射了 ARCHIVED，其余枚举原样显示给用户。
+    expect(screen.getByText('已通过')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('APPROVED')
     fireEvent.click(download)
     expect(onDownload).toHaveBeenCalledWith(expect.objectContaining({ id: base.id }))
     expect(screen.getByText('通用')).toBeTruthy()

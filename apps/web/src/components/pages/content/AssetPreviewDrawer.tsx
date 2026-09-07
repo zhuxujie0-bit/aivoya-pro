@@ -8,8 +8,15 @@ import { AssetClientError, createAssetClient } from '@/lib/assets/client'
 import { ContentImageLightbox } from './ContentImageLightbox'
 import { TYPE_LABEL, type ContentAsset } from './data'
 
-function displayLanguage(language: string): string {
-  return /^(?:en)(?:[-_].*)?$/iu.test(language) || language === '英语' ? 'en-US' : language
+/**
+ * mapCanonicalAsset 已经把语言统一成中文名，这里不再二次转换——曾经有三份各自
+ * 为政的 displayLanguage，改了映射函数界面照旧是代码，因为下游又转回去了。
+ */
+const ASSET_STATUS_LABEL: Record<string, string> = {
+  DRAFT: '草稿',
+  PENDING_REVIEW: '待审核',
+  APPROVED: '已通过',
+  ARCHIVED: '已归档',
 }
 
 type DownloadState =
@@ -119,10 +126,10 @@ export function AssetPreviewDrawer({
                     {asset.channel === 'general' ? '通用' : <span className="inline-flex items-center gap-1.5"><ChannelIcon channel={asset.channel} size={13} />{CHANNEL_MAP[asset.channel].label}</span>}
                   </Metadata>
                   <Metadata label="目标市场">{asset.market}</Metadata>
-                  <Metadata label="语言">{displayLanguage(asset.language)}</Metadata>
+                  <Metadata label="语言">{asset.language}</Metadata>
                   <Metadata label="关联产品">{asset.productId ? productNames[asset.productId] ?? '未知产品' : '未关联产品'}</Metadata>
                   <Metadata label="创建时间">{asset.created}</Metadata>
-                  {asset.assetStatus && <Metadata label="资产状态">{asset.assetStatus === 'ARCHIVED' ? '已归档' : asset.assetStatus}</Metadata>}
+                  {asset.assetStatus && <Metadata label="资产状态">{ASSET_STATUS_LABEL[asset.assetStatus] ?? '未知状态'}</Metadata>}
                 </div>
               </section>
             </div>
