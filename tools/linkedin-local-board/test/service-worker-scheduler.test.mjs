@@ -95,9 +95,11 @@ function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows =
             portRequests.push({ tabId: id, name, message: structuredClone(message) });
             if (!message?.step) return;
             sent.push({ tabId: id, step: message.step, input: message.input, via: 'port' });
-            // 搜索链就绪探针：Port 通道默认应答 OK。夹具传 SEARCH_PING 可覆盖成「还没注册」。
+            // 搜索链就绪探针：Port 通道默认应答 OK，并像真页面一样带上自己的 URL
+            // （就绪门要靠它辨认答话的是不是导航之后的那个页面）。
+            // 夹具传 SEARCH_PING 可覆盖成「还没注册」或「旧页面在答」。
             if (message.step === 'SEARCH_PING' && !steps.SEARCH_PING) {
-              const ready = { ok: true, step: 'SEARCH_PING', status: 'OK', blockedReason: null, data: { ready: true } };
+              const ready = { ok: true, step: 'SEARCH_PING', status: 'OK', blockedReason: null, currentUrl: 'https://www.linkedin.com/search/results/people/?keywords=x', data: { ready: true } };
               portEvents.push({ stepId: message.stepId, response: structuredClone(ready) });
               messageListeners.forEach((fn) => fn({ stepId: message.stepId, response: ready }));
               return;
@@ -1754,6 +1756,56 @@ test('搜索链接收端没就绪时，带关键词启动必须停在阻断，�
   assert.equal(state.blockedReason, 'CONTENT_BRIDGE_UNAVAILABLE');
   const sentSearchSteps = stub.sent.filter((item) => String(item.step).startsWith('SEARCH_') && item.step !== 'SEARCH_PING');
   assert.deepEqual(sentSearchSteps, [], `探针失败后不得下发任何搜索步骤，实际 ${JSON.stringify(sentSearchSteps)}`);
+});
+
+test('没要求的筛选不下发：只给关键词时不去碰地点与所有筛选条件', async () => {
+  // 真机实测：面板只有关键词和数量，搜索链却无条件跑完十步，在结果页上找不到
+  // 「Locations」按钮，于是整个任务停在 LOCATIONS_FILTER_NOT_FOUND。
+  // 没要求的筛选不该动它的 UI，它的缺失更不该变成阻断。
+  const stub = createChromeStub({});
+  const scheduler = await loadScheduler(stub);
+
+  assert.deepEqual(
+    [...scheduler.searchStepsFor({ query: '灭蚊器' })],
+    ['SEARCH_FOCUS_GLOBAL', 'SEARCH_TYPE_QUERY', 'SEARCH_SUBMIT']
+  );
+  assert.deepEqual(
+    [...scheduler.searchStepsFor({ query: '灭蚊器', location: '  ' })],
+    ['SEARCH_FOCUS_GLOBAL', 'SEARCH_TYPE_QUERY', 'SEARCH_SUBMIT'],
+    '空白字符串不算填了地点'
+  );
+  assert.deepEqual(
+    [...scheduler.searchStepsFor({ query: '灭蚊器', location: '墨西哥' })],
+    ['SEARCH_FOCUS_GLOBAL', 'SEARCH_TYPE_QUERY', 'SEARCH_SUBMIT', 'SEARCH_OPEN_LOCATIONS', 'SEARCH_TYPE_LOCATION', 'SEARCH_SELECT_LOCATION']
+  );
+  // 行业与公司共用「所有筛选条件」弹层：只填其中一个也要开弹层并点显示结果，
+  // 但不该顺手去设另一个。
+  assert.deepEqual(
+    [...scheduler.searchStepsFor({ query: '灭蚊器', industry: '制造业' })],
+    ['SEARCH_FOCUS_GLOBAL', 'SEARCH_TYPE_QUERY', 'SEARCH_SUBMIT', 'SEARCH_OPEN_ALL_FILTERS', 'SEARCH_SET_INDUSTRY', 'SEARCH_APPLY_FILTERS']
+  );
+  // 裁剪出来的每一步都必须在契约清单里，不能凭空造动作。
+  for (const step of scheduler.searchStepsFor({ query: 'x', location: 'a', industry: 'b', company: 'c' })) {
+    assert.ok([...scheduler.SEARCH_STEPS].includes(step), `${step} 不在 SEARCH_STEPS 契约里`);
+  }
+});
+
+test('搜索链就绪探针必须核对答话页面，旧页面的应答不算就绪', async () => {
+  // 真机复现：chrome.tabs.update 不等导航提交，旧的 /feed/ 页还在正常应答。
+  // 探针 5ms 就报「就绪」，569ms 后第一步撞上被销毁的旧脚本，报连接断开。
+  // 只看「答不答」的探针探的是即将消失的那个页面。
+  const stub = createChromeStub({
+    steps: {
+      SEARCH_PING: () => ({
+        ok: true, step: 'SEARCH_PING', status: 'OK', blockedReason: null,
+        currentUrl: 'https://www.linkedin.com/feed/', data: { ready: true },
+      }),
+    },
+  });
+  const scheduler = await loadScheduler(stub);
+
+  const ready = await scheduler.settleSearchBridge(7, (href) => String(href).includes('/search/results/people/'));
+  assert.equal(ready, false, '答话的还是导航前的旧页面，不得报告就绪');
 });
 
 test('搜索链就绪探针必须走 Port，不能走一次性消息通道', async () => {

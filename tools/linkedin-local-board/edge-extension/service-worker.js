@@ -137,6 +137,9 @@ const NAVIGATION_TIMEOUT_MS = 9_000;
 const STEP_PORT_TIMEOUT_MS = 90_000;
 const SETTLE_ATTEMPTS = 4;
 const SETTLE_RETRY_MS = 700;
+// 搜索链的就绪门要等一次真实导航落地，比 settle 的重注入预算长：4×700ms 不够，
+// 真机上导航提交本身就要 569ms，之后新页面还要注册接收端。
+const SEARCH_BRIDGE_ATTEMPTS = 10;
 /** 导航后重新注入的内容脚本清单，顺序与 manifest 一致。 */
 const COLLECTOR_FILES = ['content-auth.js', 'collector-content.js', 'search-content.js', 'linkedin-content.js', 'panel.bundle.js'];
 const PORT_STEPS = new Set(['READ_PROFILE', 'READ_RESULT_CARDS', 'OPEN_PROFILE', 'NEXT_RESULTS_PAGE']);
@@ -839,19 +842,24 @@ async function settle(tabId) {
  * 探针必须走 Port，因为 runSearchSteps 从头到尾用的就是 execStepViaPort；
  * 真机上用一次性消息探针 662ms 就「探通」了，紧接着第一步仍然报连接断开。
  */
-async function settleSearchBridge(tabId) {
-  for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
+async function settleSearchBridge(tabId, expectUrl = null) {
+  let lastUrl = null;
+  for (let attempt = 0; attempt < SEARCH_BRIDGE_ATTEMPTS; attempt += 1) {
     try {
       const response = await execStepViaPort(tabId, 'SEARCH_PING', {});
-      if (response?.status === 'OK') {
-        await trace('SEARCH_BRIDGE_READY', { tabId, attempt });
+      lastUrl = response?.currentUrl ?? null;
+      // 光「答了」不算就绪，还要核对答话的是谁。chrome.tabs.update 不等导航提交，
+      // 旧页面会继续正常应答几百毫秒：真机上探针 5ms 就报就绪，569ms 后第一步
+      // 撞上被销毁的旧脚本。所以必须比对回话人的 URL 是不是导航目标。
+      if (response?.status === 'OK' && (!expectUrl || expectUrl(response.currentUrl))) {
+        await trace('SEARCH_BRIDGE_READY', { tabId, attempt, currentUrl: response.currentUrl });
         return true;
       }
     } catch { /* 还没注册，下面重注入再试 */ }
     await chrome.scripting.executeScript({ target: { tabId }, files: COLLECTOR_FILES }).catch(() => undefined);
     await new Promise((resolve) => { setTimeout(resolve, SETTLE_RETRY_MS); });
   }
-  await trace('SEARCH_BRIDGE_UNAVAILABLE', { tabId, attempts: SETTLE_ATTEMPTS });
+  await trace('SEARCH_BRIDGE_UNAVAILABLE', { tabId, attempts: SEARCH_BRIDGE_ATTEMPTS, lastUrl });
   return false;
 }
 
@@ -893,9 +901,35 @@ function searchStepInput(step, input = {}) {
 }
 
 /** 搜索页面自己的 Port 链；严格按声明顺序执行，BLOCKED 不重试、不跳过。 */
+/**
+ * 按输入裁剪搜索步骤。以前 SEARCH_STEPS 是无条件全跑的：面板只有关键词和数量，
+ * 没人要求地点筛选，却因为结果页上找不到「Locations」按钮把整个任务停掉
+ * （真机实测停在 SEARCH_OPEN_LOCATIONS / LOCATIONS_FILTER_NOT_FOUND）。
+ * 没要求的筛选就不该去动它的 UI，更不该让它的缺失变成阻断。
+ */
+function searchStepsFor(input = {}) {
+  const has = (value) => typeof value === 'string' && value.trim().length > 0;
+  const wantsLocation = has(input.location);
+  const wantsIndustry = has(input.industry);
+  const wantsCompany = has(input.company);
+  return [
+    'SEARCH_FOCUS_GLOBAL',
+    'SEARCH_TYPE_QUERY',
+    'SEARCH_SUBMIT',
+    ...(wantsLocation ? ['SEARCH_OPEN_LOCATIONS', 'SEARCH_TYPE_LOCATION', 'SEARCH_SELECT_LOCATION'] : []),
+    // 行业与公司都住在「所有筛选条件」弹层里：开弹层和点「显示结果」只在真要设时才做。
+    ...(wantsIndustry || wantsCompany ? ['SEARCH_OPEN_ALL_FILTERS'] : []),
+    ...(wantsIndustry ? ['SEARCH_SET_INDUSTRY'] : []),
+    ...(wantsCompany ? ['SEARCH_SET_CURRENT_COMPANY'] : []),
+    ...(wantsIndustry || wantsCompany ? ['SEARCH_APPLY_FILTERS'] : []),
+  ];
+}
+
 async function runSearchSteps(tabId, input = {}) {
   const results = [];
-  for (const step of SEARCH_STEPS) {
+  const plan = searchStepsFor(input);
+  await trace('SEARCH_PLAN', { tabId, steps: plan });
+  for (const step of plan) {
     const result = await execStepViaPort(tabId, step, searchStepInput(step, input));
     results.push(result);
     if (result.status === 'BLOCKED') {
@@ -958,7 +992,7 @@ async function navigateToSearchThenRunExclusive(tabId, keyword, searchInput = {}
       return { status: 'BLOCKED', failedStep: 'DETECT_PAGE', blockedReason: 'CONTENT_BRIDGE_UNAVAILABLE' };
     }
   }
-  const searchReady = await settleSearchBridge(tabId);
+  const searchReady = await settleSearchBridge(tabId, isPeopleSearchResultsUrl);
   if (!searchReady) {
     await blockTask('SEARCH_FOCUS_GLOBAL', 'CONTENT_BRIDGE_UNAVAILABLE');
     return { status: 'BLOCKED', failedStep: 'SEARCH_FOCUS_GLOBAL', blockedReason: 'CONTENT_BRIDGE_UNAVAILABLE' };
@@ -1680,7 +1714,7 @@ globalThis.AivoyaScheduler = {
   MAX_TASK_TARGET, DAILY_PROFILE_QUOTA, SOFT_THROTTLE_STREAK,
   PROFILE_VISIT_MULTIPLIER, CONSECUTIVE_FAILURE_LIMIT, EMPTY_PAGE_LIMIT, STOP_REASONS,
   resolveLinkedInTabId, sanitizeKeyword, buildSearchUrl, navigateToSearchThenRun,
-  SEARCH_STEPS, runSearchSteps,
+  SEARCH_STEPS, searchStepsFor, runSearchSteps,
   openOrFocusPopupWindow, handleActionClick, readPopupWindowSize, rememberPopupWindowSize,
   readPopupWindowPosition, computePopupWindowBounds,
   handlePanelPopout, handlePanelRetract, retractToPage,
