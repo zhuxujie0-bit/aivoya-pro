@@ -2,6 +2,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ProductView } from '@aivoya/contracts/products'
 
 const mocks = vi.hoisted(() => {
   class TestProductsApiError extends Error {
@@ -15,7 +16,7 @@ const mocks = vi.hoisted(() => {
     }
   }
   return {
-    uploadProductMaterial: vi.fn(), createProduct: vi.fn(), attachProductFile: vi.fn(),
+    uploadProductMaterial: vi.fn(), createProduct: vi.fn(), archiveProduct: vi.fn(), attachProductFile: vi.fn(),
     parseProductFile: vi.fn(), getProductJob: vi.fn(), getProduct: vi.fn(),
     listProductKnowledge: vi.fn(), startGrowthRun: vi.fn(), getGrowthRun: vi.fn(),
     ProductsApiError: TestProductsApiError,
@@ -35,12 +36,18 @@ vi.mock('@/lib/products/growth-run-store', () => ({ setGrowthRunRef: vi.fn() }))
 
 import { UploadPanel } from './UploadPanel'
 
+function chooseFiles(input: HTMLInputElement, files: File[]) {
+  fireEvent.change(input, { target: { files } })
+  fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
+}
+
 describe('UploadPanel canonical material ingestion', () => {
   afterEach(() => cleanup())
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.uploadProductMaterial.mockResolvedValue('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
     mocks.createProduct.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', name: 'manual', description: null })
+    mocks.archiveProduct.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', status: 'ARCHIVED' })
     mocks.attachProductFile.mockResolvedValue({ id: '22222222-2222-4222-8222-222222222222', status: 'READY' })
     mocks.parseProductFile.mockResolvedValue({ jobId: '33333333-3333-4333-8333-333333333333', status: 'ACCEPTED' })
     mocks.getProductJob.mockResolvedValue({ status: 'RUNNING', progress: 17 })
@@ -69,12 +76,12 @@ describe('UploadPanel canonical material ingestion', () => {
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
     const file = new File(['%PDF-1.7'], 'manual.pdf', { type: 'application/pdf' })
 
-    fireEvent.change(input, { target: { files: [file] } })
+    chooseFiles(input, [file])
 
     await waitFor(() => expect(mocks.parseProductFile).toHaveBeenCalled())
-    expect(mocks.uploadProductMaterial).toHaveBeenCalledWith(file, undefined, expect.any(String))
-    expect(mocks.uploadProductMaterial.mock.invocationCallOrder[0])
-      .toBeLessThan(mocks.createProduct.mock.invocationCallOrder[0]!)
+    expect(mocks.uploadProductMaterial).toHaveBeenCalledWith(file, expect.objectContaining({ onUploadProgress: expect.any(Function) }), expect.any(String))
+    expect(mocks.createProduct.mock.invocationCallOrder[0])
+      .toBeLessThan(mocks.uploadProductMaterial.mock.invocationCallOrder[0]!)
     expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/product-analysis/jobs'), expect.anything())
   })
 
@@ -89,7 +96,7 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.getGrowthRun.mockResolvedValueOnce({ status: 'running', agents: [] })
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })])
 
     const launch = await screen.findByRole('button', { name: '启动增长工作流' })
     expect(mocks.startGrowthRun).not.toHaveBeenCalled()
@@ -115,7 +122,7 @@ describe('UploadPanel canonical material ingestion', () => {
     }))
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })])
     fireEvent.click(await screen.findByRole('button', { name: '启动增长工作流' }))
 
     expect((await screen.findByRole('alert')).textContent).toContain('未配置 OpenAI，无法运行增长工作流。')
@@ -138,7 +145,7 @@ describe('UploadPanel canonical material ingestion', () => {
     }))
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })])
     fireEvent.click(await screen.findByRole('button', { name: '启动增长工作流' }))
 
     expect((await screen.findByRole('alert')).textContent).toContain(message)
@@ -155,7 +162,7 @@ describe('UploadPanel canonical material ingestion', () => {
     })
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })])
     const launch = await screen.findByRole('button', { name: '启动增长工作流' })
 
     fireEvent.click(launch)
@@ -168,7 +175,7 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.attachProductFile.mockRejectedValueOnce(new mocks.ProductsApiError(422, { code: 'FILE_TYPE_MISMATCH' }))
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['bad'], 'manual.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['bad'], 'manual.pdf', { type: 'application/pdf' })])
 
     expect(await screen.findByText('文件扩展名与实际内容不一致。')).toBeTruthy()
   })
@@ -180,7 +187,7 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.uploadProductMaterial.mockRejectedValue(new mocks.ProductUploadError(code))
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })])
 
     expect(await screen.findByText(message)).toBeTruthy()
   })
@@ -189,9 +196,9 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.parseProductFile.mockRejectedValueOnce(new mocks.ProductsApiError(409, { code: 'PRODUCT_PARSE_NOT_ENTITLED' }))
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })])
 
-    expect(await screen.findByText('当前租户未开通产品资料解析额度，请联系管理员开通 product.parse 权限。')).toBeTruthy()
+    expect(await screen.findByText('当前租户未开通产品资料解析额度，请联系管理员开通相关权限。')).toBeTruthy()
     expect(document.body.textContent).not.toContain('PRODUCT_PARSE_NOT_ENTITLED')
   })
 
@@ -203,7 +210,7 @@ describe('UploadPanel canonical material ingestion', () => {
     })
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })])
 
     expect(await screen.findByText('资料已上传，但解析队列长时间未处理，请联系管理员检查 worker 进程。')).toBeTruthy()
     expect(mocks.getProductJob).toHaveBeenCalledTimes(1)
@@ -216,9 +223,9 @@ describe('UploadPanel canonical material ingestion', () => {
     })
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })])
 
-    expect(await screen.findByText('产品资料解析超时，请重试；若持续失败，请联系管理员检查解析 worker。')).toBeTruthy()
+    expect(await screen.findByText('资料已上传，但解析超时，请重试；若持续失败，请联系管理员检查解析 worker。')).toBeTruthy()
     expect(document.body.textContent).not.toContain('PRODUCT_PARSE_FAILED')
   })
 
@@ -226,7 +233,7 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.createProduct.mockRejectedValueOnce(new mocks.ProductsApiError(400, { code: 'VALIDATION_FAILED' }))
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })])
 
     expect(await screen.findByText('这份资料没有读取成功，换一份再试')).toBeTruthy()
     expect(document.body.textContent).not.toMatch(/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa|VALIDATION_FAILED/u)
@@ -238,7 +245,7 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.createProduct.mockRejectedValueOnce(new TypeError('response lost'))
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })])
 
     await waitFor(() => expect(mocks.attachProductFile).toHaveBeenCalledOnce())
     expect(mocks.createProduct).toHaveBeenCalledTimes(2)
@@ -258,7 +265,7 @@ describe('UploadPanel canonical material ingestion', () => {
       })
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })])
 
     expect(await screen.findByText('已读取完整', {}, { timeout: 4_000 })).toBeTruthy()
     expect(mocks.getProductJob).toHaveBeenCalledTimes(2)
@@ -268,7 +275,7 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.getProductJob.mockResolvedValue({ status: 'ACCEPTED', progress: 0 })
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'queued.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'queued.pdf', { type: 'application/pdf' })])
 
     await waitFor(() => expect(mocks.parseProductFile).toHaveBeenCalled())
     expect(await screen.findByText('0%')).toBeTruthy()
@@ -280,7 +287,7 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.getProductJob.mockResolvedValue({ status: 'RUNNING', progress: 17 })
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'low-progress.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'low-progress.pdf', { type: 'application/pdf' })])
 
     await waitFor(() => expect(mocks.parseProductFile).toHaveBeenCalled())
     expect(await screen.findByText('17%')).toBeTruthy()
@@ -290,7 +297,7 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.getProductJob.mockResolvedValue({ status: 'QUEUED', progress: 0 })
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'queued-label.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'queued-label.pdf', { type: 'application/pdf' })])
     await waitFor(() => expect(mocks.parseProductFile).toHaveBeenCalled())
     expect(await screen.findByText('已入队')).toBeTruthy()
 
@@ -303,7 +310,7 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.getProductJob.mockResolvedValue({ status: 'RUNNING', progress: 17 })
     render(<UploadPanel />)
     const runningInput = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(runningInput, { target: { files: [new File(['pdf'], 'running-label.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(runningInput, [new File(['pdf'], 'running-label.pdf', { type: 'application/pdf' })])
     await waitFor(() => expect(mocks.parseProductFile).toHaveBeenCalled())
     expect(await screen.findByText('正在读取内容')).toBeTruthy()
   })
@@ -318,8 +325,112 @@ describe('UploadPanel canonical material ingestion', () => {
     })
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
-    fireEvent.change(input, { target: { files: [new File(['pdf'], 'wrong-product.pdf', { type: 'application/pdf' })] } })
+    chooseFiles(input, [new File(['pdf'], 'wrong-product.pdf', { type: 'application/pdf' })])
 
     expect(await screen.findByText('解析任务返回了不匹配的产品资料')).toBeTruthy()
+  })
+
+  it('confirms a multi-file default as one product and binds every file to it', async () => {
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [
+      new File(['one'], 'Pump-spec.pdf', { type: 'application/pdf' }),
+      new File(['two'], 'Pump-manual.pdf', { type: 'application/pdf' }),
+    ] } })
+
+    expect(mocks.uploadProductMaterial).not.toHaveBeenCalled()
+    expect(mocks.createProduct).not.toHaveBeenCalled()
+    expect(screen.getByRole('radio', { name: '合并成一个产品' })).toHaveProperty('checked', true)
+    expect(screen.getByRole('textbox', { name: '产品名称' })).toHaveProperty('value', 'Pump')
+    fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
+
+    await waitFor(() => expect(mocks.attachProductFile).toHaveBeenCalledTimes(2))
+    expect(mocks.createProduct).toHaveBeenCalledTimes(1)
+    expect(mocks.attachProductFile.mock.calls.every(([productId]) => productId === '11111111-1111-4111-8111-111111111111')).toBe(true)
+  })
+
+  it('creates one product per file when each file is independent', async () => {
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [
+      new File(['one'], 'one.pdf', { type: 'application/pdf' }),
+      new File(['two'], 'two.pdf', { type: 'application/pdf' }),
+    ] } })
+    fireEvent.click(screen.getByRole('radio', { name: '各自独立' }))
+    fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
+
+    await waitFor(() => expect(mocks.attachProductFile).toHaveBeenCalledTimes(2))
+    expect(mocks.createProduct).toHaveBeenCalledTimes(2)
+  })
+
+  it('appends to the selected product without creating a product', async () => {
+    const existingProduct = { id: '99999999-9999-4999-8999-999999999999', name: '已有产品' } as ProductView
+    render(<UploadPanel products={[existingProduct]} />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'append.pdf', { type: 'application/pdf' })] } })
+    fireEvent.click(screen.getByRole('radio', { name: '追加到已有产品' }))
+    fireEvent.click(screen.getByRole('button', { name: '已有产品' }))
+    fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
+
+    await waitFor(() => expect(mocks.attachProductFile).toHaveBeenCalledOnce())
+    expect(mocks.createProduct).not.toHaveBeenCalled()
+    expect(mocks.attachProductFile).toHaveBeenCalledWith(existingProduct.id, expect.any(String), undefined, expect.any(String))
+  })
+
+  it('explains a file-too-large upload failure instead of using the fallback message', async () => {
+    mocks.uploadProductMaterial.mockRejectedValueOnce(new mocks.ProductsApiError(413, { code: 'FILE_TOO_LARGE' }))
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    chooseFiles(input, [new File(['pdf'], 'large.pdf', { type: 'application/pdf' })])
+
+    expect(await screen.findByText('文件超过可上传上限，请压缩或拆分后再试。')).toBeTruthy()
+    expect(screen.queryByText('这份资料没有读取成功，换一份再试')).toBeNull()
+  })
+
+  it('copies safe diagnostic fields for a parse failure without signed URLs', async () => {
+    mocks.getProductJob.mockResolvedValueOnce({
+      id: '33333333-3333-4333-8333-333333333333', type: 'product.prepare-evidence.v2', status: 'DEAD', progress: 0,
+      errorCode: 'PRODUCT_PARSE_FAILED', result: { failureReason: 'TIMEOUT' },
+    })
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    chooseFiles(input, [new File(['pdf'], 'timeout.pdf', { type: 'application/pdf' })])
+
+    await screen.findByText('资料已上传，但解析超时，请重试；若持续失败，请联系管理员检查解析 worker。')
+    fireEvent.click(screen.getByRole('button', { name: '复制诊断信息' }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledOnce())
+    const diagnostic = String(writeText.mock.calls[0]?.[0])
+    expect(diagnostic).toContain('jobId: 33333333-3333-4333-8333-333333333333')
+    expect(diagnostic).toContain('errorCode: PRODUCT_PARSE_FAILED')
+    expect(diagnostic).not.toContain('https://')
+  })
+
+  it('keeps at most three file uploads in flight', async () => {
+    let inFlight = 0
+    let maximum = 0
+    const releases: Array<() => void> = []
+    mocks.uploadProductMaterial.mockImplementation(async () => {
+      inFlight += 1
+      maximum = Math.max(maximum, inFlight)
+      await new Promise<void>((resolve) => releases.push(resolve))
+      inFlight -= 1
+      return 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [
+      new File(['1'], 'one.pdf', { type: 'application/pdf' }),
+      new File(['2'], 'two.pdf', { type: 'application/pdf' }),
+      new File(['3'], 'three.pdf', { type: 'application/pdf' }),
+      new File(['4'], 'four.pdf', { type: 'application/pdf' }),
+    ] } })
+    fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
+
+    await waitFor(() => expect(maximum).toBe(3))
+    expect(inFlight).toBe(3)
+    releases.splice(0).forEach((release) => release())
+    await waitFor(() => expect(mocks.uploadProductMaterial).toHaveBeenCalledTimes(4))
   })
 })

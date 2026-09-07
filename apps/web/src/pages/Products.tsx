@@ -104,7 +104,7 @@ export default function Products() {
 
       {/* Section A1 — 上传与解析状态区 */}
       <motion.div variants={section} ref={uploadRef}>
-        <UploadPanel openPickerRef={openPicker} />
+        <UploadPanel openPickerRef={openPicker} products={canonical.products} />
       </motion.div>
 
       {/* Section A2 — tenant-scoped canonical products */}

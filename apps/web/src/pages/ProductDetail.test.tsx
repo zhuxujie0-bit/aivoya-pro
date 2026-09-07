@@ -170,4 +170,17 @@ describe('ProductDetail canonical product evidence', () => {
     await waitFor(() => expect(archiveProduct).toHaveBeenCalledWith(PRODUCT_ID))
     expect(await screen.findByText('产品列表')).toBeTruthy()
   })
+
+  it('shows an add-material entry beside the product files without an extra destination step', async () => {
+    render(
+      <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+        <Routes>
+          <Route path="/products/:id" element={<ProductDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('button', { name: '添加资料' })).toBeTruthy()
+    expect(screen.getByText('资料会直接归入当前产品')).toBeTruthy()
+  })
 })

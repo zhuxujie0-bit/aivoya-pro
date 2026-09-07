@@ -25,6 +25,7 @@ import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAs
 import { ProductEvidencePanel } from '@/components/pages/products/ProductEvidencePanel'
 import { productEvidenceFromJob } from '@/components/pages/products/product-evidence'
 import { CanonicalKnowledgePanel } from '@/components/pages/products/CanonicalKnowledgePanel'
+import { UploadPanel } from '@/components/pages/products/UploadPanel'
 
 /** 知识档案详情（products.md 视图 B：档案头 + 七维价值结构 + 价值主张生成器） */
 export default function ProductDetail() {
@@ -288,6 +289,7 @@ function CanonicalProductDetail({
   const [removeTarget, setRemoveTarget] = useState<ProductFileView | null>(null)
   const [removing, setRemoving] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const addMaterialPicker = useRef<() => void>(() => {})
   const growthRun = useGrowthRunRef(product.id)
   const refreshSequence = useRef(0)
   const parsedCount = files.filter((file) => file.status === 'PARSED' || hasSucceededParseJob(file, parseJobs)).length
@@ -456,7 +458,12 @@ function CanonicalProductDetail({
         </div>
       </section>
       <section className="mt-4 rounded-lg border border-sand-200 bg-white p-5 shadow-card">
-        <h2 className="text-h3 text-sand-900">产品资料</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-h3 text-sand-900">产品资料</h2>
+          <Button variant="outline" size="sm" onClick={() => addMaterialPicker.current()}>
+            添加资料
+          </Button>
+        </div>
         <Button
           variant="outline"
           size="sm"
@@ -499,6 +506,14 @@ function CanonicalProductDetail({
         </ul>
         {parsedCount === 0 && <p className="mt-3 text-caption text-amber-700">资料尚未解析完成，完成后即可生成内容。</p>}
       </section>
+      <div className="mt-4">
+        <UploadPanel
+          compact
+          openPickerRef={addMaterialPicker}
+          targetProductId={product.id}
+          onCanonicalProductChanged={() => void refreshFiles()}
+        />
+      </div>
       {(() => {
         const evidenceJob = parseJobs.find((job) => job.type === 'product.prepare-evidence.v2'
           && job.status === 'SUCCEEDED' && job.result !== null)

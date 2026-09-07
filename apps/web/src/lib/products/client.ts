@@ -183,6 +183,8 @@ export type { ProductFileView, ProductView }
 export interface ProductsClientOptions {
   readonly fetchImpl?: typeof fetch
   readonly apiBaseUrl?: string
+  /** Optional browser-side upload progress callback, reported across all parts. */
+  readonly onUploadProgress?: (progress: number) => void
 }
 
 export type ProductEvidenceParseRequest = {
@@ -506,7 +508,7 @@ export async function uploadProductMaterial(
   options: ProductsClientOptions = {},
   idempotencyKey = crypto.randomUUID(),
 ): Promise<string> {
-  return uploadGenericFile(file, options.fetchImpl ?? fetch, apiBaseUrl(options), idempotencyKey)
+  return uploadGenericFile(file, options.fetchImpl ?? fetch, apiBaseUrl(options), idempotencyKey, options.onUploadProgress)
 }
 
 export async function attachProductFile(
@@ -527,6 +529,7 @@ async function uploadGenericFile(
   fetchImpl: typeof fetch,
   baseUrl: string,
   idempotencyKey = crypto.randomUUID(),
+  onProgress?: (progress: number) => void,
 ): Promise<string> {
   const mimeType = declaredMimeType(file)
   const json = async (url: string, init: RequestInit) => {
@@ -551,8 +554,11 @@ async function uploadGenericFile(
   for (const part of rawParts) {
     const number = Number(part.partNumber); const url = String(part.url ?? '')
     let response: Response
-    try {
-      response = await fetchImpl(url, { method: 'PUT', credentials: 'omit', headers: { 'Content-Type': mimeType }, body: file.slice((number - 1) * partSize, Math.min(number * partSize, file.size)) })
+      try {
+      const body = file.slice((number - 1) * partSize, Math.min(number * partSize, file.size))
+      response = onProgress
+        ? await putUploadPartWithProgress(url, mimeType, body, number - 1, partCount, onProgress)
+        : await fetchImpl(url, { method: 'PUT', credentials: 'omit', headers: { 'Content-Type': mimeType }, body })
     } catch (error) {
       throw new ProductUploadError('UPLOAD_STORAGE_UNREACHABLE', { cause: error })
     }
@@ -584,6 +590,36 @@ async function uploadGenericFile(
     }
   }
   return id
+}
+
+function putUploadPartWithProgress(
+  url: string,
+  mimeType: string,
+  body: Blob,
+  completedParts: number,
+  partCount: number,
+  onProgress: (progress: number) => void,
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest()
+    request.open('PUT', url)
+    request.withCredentials = false
+    request.setRequestHeader('Content-Type', mimeType)
+    request.upload.onprogress = (event) => {
+      const partProgress = event.lengthComputable && event.total > 0 ? event.loaded / event.total : 0
+      onProgress(Math.min(1, (completedParts + partProgress) / Math.max(partCount, 1)))
+    }
+    request.onerror = () => reject(new TypeError('文件上传请求失败'))
+    request.onabort = () => reject(new TypeError('文件上传请求已中断'))
+    request.onload = () => {
+      onProgress(Math.min(1, (completedParts + 1) / Math.max(partCount, 1)))
+      resolve(new Response(null, {
+        status: request.status,
+        headers: request.getResponseHeader('etag') ? { etag: request.getResponseHeader('etag')! } : undefined,
+      }))
+    }
+    request.send(body)
+  })
 }
 
 function declaredMimeType(file: File): string {
