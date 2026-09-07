@@ -150,7 +150,7 @@ module.exports = {
           from: { strokeDashoffset: '12' },
           to: { strokeDashoffset: '0' },
         },
-        /* 编排画布连线的持续数据流：负方向沿 SVG path 前进 */
+        /* 编排画布连线的持续数据流：负方向沿 SVG path 前进（仅用于当前活跃边） */
         'growth-edge-flow': {
           from: { strokeDashoffset: '0' },
           to: { strokeDashoffset: '-20' },
@@ -159,6 +159,29 @@ module.exports = {
           from: { strokeDashoffset: '0' },
           to: { strokeDashoffset: '-16' },
         },
+        /*
+         * running 节点的荧光呼吸：几何（模糊/扩散半径）在三个关键帧里完全
+         * 不变，只切换 --glow-*-lo / --glow-*-hi 两组颜色透明度——保证只有
+         * 亮度在动，不会读成"扩大"。0%→15% 是快速点亮（周期 2s 内约
+         * 300ms），15%→100% 是缓慢回落（约 1.7s），像灯丝点亮后的余晖，
+         * 而不是心跳监护仪那种匀速起伏。
+         */
+        'growth-node-glow': {
+          '0%': {
+            boxShadow:
+              '0 0 0 1.5px var(--glow-core-lo), 0 0 10px 3px var(--glow-mid-lo), 0 0 24px 8px var(--glow-outer-lo)',
+            animationTimingFunction: 'cubic-bezier(0.34, 1.56, 0.64, 1)',
+          },
+          '15%': {
+            boxShadow:
+              '0 0 0 1.5px var(--glow-core-hi), 0 0 10px 3px var(--glow-mid-hi), 0 0 24px 8px var(--glow-outer-hi)',
+            animationTimingFunction: 'cubic-bezier(0.4, 0, 1, 1)',
+          },
+          '100%': {
+            boxShadow:
+              '0 0 0 1.5px var(--glow-core-lo), 0 0 10px 3px var(--glow-mid-lo), 0 0 24px 8px var(--glow-outer-lo)',
+          },
+        },
       },
       animation: {
         "accordion-down": "accordion-down 0.2s ease-out",
@@ -166,8 +189,9 @@ module.exports = {
         "caret-blink": "caret-blink 1.25s ease-out infinite",
         shimmer: 'shimmer 1.6s linear infinite',
         dash: 'dash 1.2s linear infinite',
-        'growth-edge-flow': 'growth-edge-flow 1.8s linear infinite',
-        'growth-edge-flow-dashed': 'growth-edge-flow-dashed 1.8s linear infinite',
+        'growth-edge-flow': 'growth-edge-flow 1.3s linear infinite',
+        'growth-edge-flow-dashed': 'growth-edge-flow-dashed 1.3s linear infinite',
+        'growth-node-glow': 'growth-node-glow 2s linear infinite',
       },
     },
   },

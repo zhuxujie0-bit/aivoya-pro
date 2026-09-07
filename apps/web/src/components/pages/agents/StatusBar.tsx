@@ -35,8 +35,9 @@ export function StatusBar({ runningCount, today, pendingCount, onGoReview, loadi
       label: '运行中 Agent',
       value: (
         <span className="flex items-center gap-2">
+          {/* 静态点：「谁在跑」已经由画布节点的辉光和卡片边框表达，这里再闪一次
+              就是同一条信息在第三个地方抢注意力。只保留颜色区分。 */}
           <span className="relative flex h-2.5 w-2.5">
-            {!allIdle && !unavailable && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-75" />}
             <span className={cn('relative inline-flex h-2.5 w-2.5 rounded-full', allIdle || unavailable ? 'bg-sand-300' : 'bg-success')} />
           </span>
           <span className="font-display text-data-md text-sand-900">

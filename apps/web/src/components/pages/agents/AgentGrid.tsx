@@ -5,6 +5,7 @@ import { AGENTS, AGENT_MAP, type AgentKey } from '@/data/mock'
 import { AgentAvatar, type AgentStatus } from '@/components/shared'
 import { cn } from '@/lib/utils'
 import type { GrowthRunAgentStats } from '@/lib/products/client'
+import { gridCardStyle } from './growth-run-visuals'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -89,8 +90,9 @@ function AgentCard({
       className={cn(
         'group cursor-pointer rounded-lg border bg-white p-4 shadow-card transition-all duration-fast',
         'hover:-translate-y-0.5 hover:shadow-raised',
-        taken ? 'border-amber-400' : status === 'running' ? 'border-info bg-info-bg/30 ring-2 ring-info/20 ring-offset-2 ring-offset-sand-50' : 'border-sand-200',
+        taken ? 'border-amber-400' : status === 'running' ? 'animate-growth-node-glow' : 'border-sand-200',
       )}
+      style={!taken ? gridCardStyle(def.color, status === 'running') : undefined}
     >
       {/* 顶行：头像 + 名称 + 状态 */}
       <div className="flex items-start justify-between gap-2">

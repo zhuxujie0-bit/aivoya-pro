@@ -407,10 +407,10 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
           className="hidden h-9 cursor-pointer items-center gap-2 rounded-full bg-pine-100 px-3 text-body-sm font-medium text-pine-700 transition-colors duration-fast hover:bg-pine-200 md:flex"
           aria-label={runningAgentCount === null ? 'Agent 运行状态不可用' : `${runningAgentCount} Agent 运行中`}
         >
-          <span className="relative flex h-2 w-2">
-            {runningAgentCount !== null && <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-pine-600 opacity-60" />}
-            <span className={cn('relative inline-flex h-2 w-2 rounded-full', runningAgentCount === null ? 'bg-sand-400' : 'bg-pine-600')} />
-          </span>
+          {/* 静态点，不再 ping：同一条"有 Agent 在跑"的信息已经由 /agents 画布的
+              节点辉光承担主音量，顶栏这里只需要一个安静的背景提示。 */}
+          <span className={cn('inline-flex h-2 w-2 rounded-full', runningAgentCount === null ? 'bg-sand-400' : 'bg-pine-600')} />
+
           {runningAgentCount === null ? '— Agent 运行中' : `${runningAgentCount} Agent 运行中`}
         </button>
 

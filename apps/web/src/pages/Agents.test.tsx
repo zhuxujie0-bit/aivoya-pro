@@ -134,18 +134,41 @@ describe('Agents growth-run orchestration canvas', () => {
     const shouhengButton = within(shouheng).getByRole('button')
     const xiweiButton = within(xiwei).getByRole('button')
 
+    // 辉光标记：running 节点带 animate-growth-node-glow，done 节点没有。
+    // 矩形节点的辉光就挂在 button 本身；守衡菱形的辉光挂在 button 内部
+    // 那块旋转 45° 的可视卡片上，两处都要用 growth-run-node-glow-* 断言。
     expect(guanlanButton.getAttribute('data-running')).toBe('true')
-    expect(guanlanButton.className).toContain('ring-info')
-    expect(screen.getByTestId('growth-run-running-ring-guanlan').className).toContain('animate-ping')
-    expect(within(guanlan).getByText('运行中').className).toContain('animate-pulse')
+    expect(screen.getByTestId('growth-run-node-glow-guanlan').className).toContain('animate-growth-node-glow')
+    expect(within(guanlan).getByText('运行中')).toBeTruthy()
 
     expect(shouhengButton.getAttribute('data-running')).toBe('true')
-    expect(screen.getByTestId('growth-run-running-ring-shouheng').className).toContain('animate-ping')
+    expect(screen.getByTestId('growth-run-node-glow-shouheng').className).toContain('animate-growth-node-glow')
+
     expect(xiweiButton.getAttribute('data-running')).toBeNull()
-    expect(within(xiwei).queryByTestId('growth-run-running-ring-xiwei')).toBeNull()
+    expect(screen.getByTestId('growth-run-node-glow-xiwei').className).not.toContain('animate-growth-node-glow')
   })
 
-  it('keeps all eight edge flow layers present without a run', async () => {
+  it('lights only the edge flowing into the running node and keeps not-yet-reached edges quiet', async () => {
+    vi.mocked(listGrowthRuns).mockResolvedValue({ runs: [RUNNING_RUN] })
+    renderAgents()
+
+    await screen.findByTestId('growth-run-node-guanlan')
+
+    // e1: xiwei（done）-> guanlan（running）——这是当前唯一的活跃边。
+    const e1 = screen.getByTestId('growth-run-edge-flow-e1')
+    expect(e1.getAttribute('data-edge-tier')).toBe('active')
+    expect(e1.className.baseVal).toContain('animate-growth-edge-flow')
+
+    // e2: guanlan 自己还在 running、没 done，数据还没流出这条边。
+    const e2 = screen.getByTestId('growth-run-edge-flow-e2')
+    expect(e2.getAttribute('data-edge-tier')).toBe('idle')
+    expect(e2.className.baseVal).not.toContain('animate-growth-edge-flow')
+
+    // e8 是回流虚线，背后逻辑未实现，固定归为「未到达」，即使跑起来也保持安静。
+    expect(screen.getByTestId('growth-run-edge-flow-e8').getAttribute('data-edge-tier')).toBe('idle')
+  })
+
+  it('keeps all eight edge flow layers present without a run, all quiet until reached', async () => {
     vi.mocked(listGrowthRuns).mockResolvedValue({ runs: [] })
     renderAgents()
 
@@ -162,7 +185,9 @@ describe('Agents growth-run orchestration canvas', () => {
       'growth-run-edge-flow-e7',
       'growth-run-edge-flow-e8',
     ])
-    expect(flowLayers.every((layer) => layer.className.baseVal.includes('animate-growth-edge-flow'))).toBe(true)
+    // 没有 run 时全部 8 条都还没被走到，统一归为「未到达」，静止不流动。
+    expect(flowLayers.every((layer) => layer.getAttribute('data-edge-tier') === 'idle')).toBe(true)
+    expect(flowLayers.every((layer) => !layer.className.baseVal.includes('animate-growth-edge-flow'))).toBe(true)
     expect(screen.getByText('尚无运行记录')).toBeTruthy()
   })
 
