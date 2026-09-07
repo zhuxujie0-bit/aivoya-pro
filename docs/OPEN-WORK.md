@@ -90,6 +90,19 @@ bundle 里 grep 到的「精冲工艺产品手册」「IATF16949」「越南制�
 ProductManualPanel 的档案预览写死三行「已验证知识点」（且下载会把它们写进文件），
 CompanyDrawer 的「AI 建议」下面挂着两条写死的证据来源。
 
+第四轮（`ab2ad0f3`）来自第三次 bundle grep：`en-US` 还剩 5 处，其中一处是
+**AssetPreviewDrawer 里的第三份 `displayLanguage`**，把上游统一好的「英语」
+又转回代码。此前已经在 mapCanonicalAsset 改过一次、在 AssetCard 删过一份重复实现，
+这是同一个错误的第三次。同一处的 `assetStatus` 只映射了 `ARCHIVED`，
+`DRAFT/PENDING_REVIEW/APPROVED` 原样显示给用户，一并补上。
+
+**这三次给出的规律：一个显示口径改了以后，要顺着数据流把所有消费方查一遍，
+而不是改完就走。** 判据是「渲染结果里有没有」，不是「映射函数返回什么」——
+前两次映射函数的单测全绿，界面上照旧是代码。第三次直接在 grep 输出里看见了它。
+
+其余 4 处 `en-US` 与 `importyeti`/`outscraper` 命中都核过：分别是
+`toLocaleString`、API 契约枚举校验，以及配着中文 label 的内部 key——都是正确形态。
+
 ### H 组剩下的
 
 - **值层的泄露没动**。统一回复的 reason 实测取值是 `reply-sent`、
@@ -106,6 +119,21 @@ CompanyDrawer 的「AI 建议」下面挂着两条写死的证据来源。
 - **`apps/web/src/server/analytics-api.test 3.ts`** 是被 git 跟踪的重复文件，
   内容与正本逐字节相同，一直让 `tsc -b` 红着。我一度当成未跟踪垃圾删了它，
   判断前提是错的，已恢复。要删得当成正经改动删。
+
+### H 组之外，本轮暴露的两条
+
+- **Kimi WebBridge 的页面在后台会被 Chrome 冻结，不只是节流。** 症状是
+  `document.hidden === true` 时 `fetch` 与 `XMLHttpRequest` 的回调**永不执行**
+  （不是慢，是不执行；同步 XHR 直接抛 NetworkError）。此时 `list_tabs` 返回空、
+  `Page.bringToFront` 也够不到。**能用的只有 `navigate` 到接口 URL 再读
+  `document.querySelector('pre').innerText`——那是浏览器层发起的请求，不受影响。**
+  代价是只能发 GET。**要在页面里发 POST，必须窗口真的在前台。**
+  这决定了哪些验收能无人值守跑、哪些不能。
+- **有一个产品的知识点仍是 0**：`8674a75a-a629-4a47-9dcd-37baaa3429b2`
+  「灭蚊器」，文件 `a73d3171`（`2025-product-catalog-compressed.pdf`）。
+  它是同事那份被我中断的重复上传，同一份 PDF 的另一个产品记录已有 15 个知识点。
+  两次 parse job 都是 `SUCCEEDED` 但零产出——部署重启 worker 杀掉在途任务的典型症状。
+  补跑受上一条阻断（需要 POST）。**处理方式已获授权：补跑或直接删除这个重复产品，两者皆可。**
 
 ### 顺带修的既有红灯
 
