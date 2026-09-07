@@ -921,7 +921,8 @@
     const main = document?.querySelector('main') ?? document?.body;
     if (!main) return { experience: [], education: [], skills: [], activity: [], aboutText: null, topSkills: [] };
     const titleName = clean(document.title?.replace(/\s*[|｜]\s*LinkedIn.*$/iu, ''));
-    const heading = [...main.querySelectorAll('h1, h2')].find((node) => clean(node.textContent) === titleName) ?? main.querySelector('h1, h2');
+    // 同 profileIdentityHeading：比对时去掉括号昵称，但姓名本身照页面原样记录，不改写。
+    const heading = [...main.querySelectorAll('h1, h2')].find((node) => nameKey(node.textContent) === nameKey(titleName)) ?? main.querySelector('h1, h2');
     const fullName = clean(heading?.textContent) ?? titleName;
     const { aboutText, topSkills } = readAbout(main, fullName);
     const snapshot = {
@@ -937,13 +938,25 @@
     return snapshot;
   }
 
+  /**
+   * 比对姓名时去掉括号里的昵称并收拢空白。真机取证（2026-09-07）：文档标题是
+   * 「Lucena Z. | LinkedIn」，页面上的姓名标题却是「Lucena (Lucie) Z.」——
+   * 领英的标题不带昵称。原来要求两者完全相等，于是一整页加载完好的资料页
+   * （姓名、简介、地区、About、Services 全在）被判成身份锚点缺失，
+   * 白等 15 秒就绪门后报 CONTENT_NOT_READY。
+   */
+  function nameKey(text) {
+    return clean(String(text ?? '').replace(/[（(][^）)]*[）)]/gu, ' '))?.toLocaleLowerCase('en') ?? null;
+  }
+
   function profileIdentityHeading(document) {
     const main = document?.querySelector('main') ?? document?.body;
     if (!main) return null;
     const titleName = clean(document.title?.replace(/\s*[|｜]\s*LinkedIn.*$/iu, ''));
     const headings = [...main.querySelectorAll('h1, h2')];
     if (titleName && !/^linkedin$/iu.test(titleName)) {
-      return headings.find((node) => clean(node.textContent) === titleName) ?? null;
+      const wanted = nameKey(titleName);
+      return headings.find((node) => nameKey(node.textContent) === wanted) ?? null;
     }
     return headings.find((node) => node.tagName === 'H1') ?? null;
   }
@@ -955,7 +968,8 @@
     const record = (field, excerpt) => { if (excerpt) evidence.push({ field, excerpt: excerpt.slice(0, 120), sourceUrl }); };
 
     const titleName = clean(document.title?.replace(/\s*[|｜]\s*LinkedIn.*$/iu, ''));
-    const heading = [...main.querySelectorAll('h1, h2')].find((node) => clean(node.textContent) === titleName) ?? main.querySelector('h1, h2');
+    // 同 profileIdentityHeading：比对时去掉括号昵称，但姓名本身照页面原样记录，不改写。
+    const heading = [...main.querySelectorAll('h1, h2')].find((node) => nameKey(node.textContent) === nameKey(titleName)) ?? main.querySelector('h1, h2');
     const fullName = clean(heading?.textContent) ?? titleName;
 
     let nameBlock = heading;

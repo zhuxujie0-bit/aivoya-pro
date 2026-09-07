@@ -1631,6 +1631,28 @@ test('地址匹配但顶部姓名结构缺失时返回 CONTENT_NOT_READY', async
   assert.notEqual(result.blockedReason, 'IDENTITY_MISMATCH');
 });
 
+test('标题不带括号昵称、页面姓名带昵称时仍认得出身份，不误报 CONTENT_NOT_READY', async () => {
+  // 真机取证（2026-09-07）：文档标题「Lucena Z. | LinkedIn」，页面姓名标题
+  // 「Lucena (Lucie) Z.」。整页加载完好——姓名、简介、地区、About 全在——
+  // 却因为要求两者完全相等而判成身份锚点缺失，白等 15 秒后报页面改版方向的原因。
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Lucena Z. | LinkedIn</title>${NAV}<main>
+    <section><div><div><div><h2>Lucena (Lucie) Z.</h2></div></div>
+      <div>HVAC professional, Ningbo ICOOL group</div>
+      <div>Ningbo, Zhejiang, China</div>
+    </div></section>
+    <section><h2>About</h2><p>HVACR equipment and tools.</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/lucena-icoolglobal/' });
+  const { env } = fakeEnv(dom, { random: () => 0, navigationTimeoutMs: 240, stepTimeoutMs: 3000 });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.notEqual(result.blockedReason, 'CONTENT_NOT_READY');
+  assert.equal(result.status, 'OK');
+  // 姓名照页面原样记录，比对时的归一化不得改写落库内容。
+  assert.equal(result.data.fullName, 'Lucena (Lucie) Z.');
+});
+
 test('页面被判为不可见时报 TAB_NOT_VISIBLE，不白等就绪门也不误报页面改版', async () => {
   // 真机：采集窗口在另一个桌面上，Chromium 节流渲染，资料头部始终没渲染出来
   // （正文 3923 字符全在、标题已是这个人的名字，h1 却是空的）。
