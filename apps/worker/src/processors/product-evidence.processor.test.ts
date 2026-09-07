@@ -3,9 +3,11 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ExtractedDocument } from '../extractors/extractor.types.js'
 import {
   buildHardProductEvidence,
+  PRODUCT_EVIDENCE_VISUAL_CONCURRENCY,
   ProductEvidenceProcessor,
   type ProductEvidenceResultStore,
 } from './product-evidence.processor.js'
+import type { ProductEvidenceVisionReadResult } from './product-evidence-vision-provider.js'
 
 const SOURCE_SHA = 'a'.repeat(64)
 const TENANT_ID = '018f3df3-5bb0-7c24-a9e8-4d2435c66a11'
@@ -281,18 +283,11 @@ describe('ProductEvidenceProcessor', () => {
       { bytes: firstBytes, mimeType: 'image/png' as const, sha256: 'b'.repeat(64), locator: { type: 'WHOLE_FILE' as const }, width: 10, height: 10 },
       { bytes: secondBytes, mimeType: 'image/png' as const, sha256: 'c'.repeat(64), locator: { type: 'PAGE' as const, pageNumber: 2 }, width: 20, height: 20 },
     ])
+    const firstRead = deferred<ProductEvidenceVisionReadResult>()
+    const secondRead = deferred<ProductEvidenceVisionReadResult>()
     const visionReader = {
-      read: vi.fn()
-        .mockResolvedValueOnce({
-          ocrText: '第一张铭牌', visualObservations: ['金属外壳'],
-          layoutRelations: ['铭牌位于右侧'], visualAnchors: ['右侧铭牌'], unknowns: ['无法确认内部结构'],
-          provider: 'dashscope' as const, model: 'qwen3.7-flash' as const, durationMs: 12,
-        })
-        .mockResolvedValueOnce({
-          ocrText: '第二张铭牌', visualObservations: ['黑色旋钮'],
-          layoutRelations: [], visualAnchors: ['顶部旋钮'], unknowns: [],
-          provider: 'openai' as const, model: 'gpt-5.6-luna' as const, durationMs: 34,
-        }),
+      read: vi.fn((request: { images: readonly { bytes: Uint8Array }[] }) =>
+        request.images[0]?.bytes === firstBytes ? firstRead.promise : secondRead.promise),
     }
     const evidenceStore: ProductEvidenceResultStore = { recordEvidenceResult: vi.fn(async () => undefined) }
     const processor = new ProductEvidenceProcessor({
@@ -306,7 +301,7 @@ describe('ProductEvidenceProcessor', () => {
       } as never),
     })
 
-    const result = await processor.execute({
+    const resultPromise = processor.execute({
       parseJobId: PARSE_JOB_ID, profiles: ['METADATA', 'OCR', 'TABLE', 'TEXT', 'VISION'], parserVersion: 'parser/1',
       preprocessVersion: 'preprocess/1', modelVersion: 'model/1', promptVersion: 'prompt/1',
     }, {
@@ -314,7 +309,20 @@ describe('ProductEvidenceProcessor', () => {
       signal: new AbortController().signal, reportProgress: vi.fn(async () => undefined),
     })
 
+    await vi.waitFor(() => expect(visionReader.read).toHaveBeenCalledTimes(2))
     expect(assetExtractor).toHaveBeenCalledOnce()
+    secondRead.resolve({
+      ocrText: '第二张铭牌', visualObservations: ['黑色旋钮'],
+      layoutRelations: [], visualAnchors: ['顶部旋钮'], unknowns: [],
+      provider: 'openai', model: 'gpt-5.6-luna', durationMs: 34,
+    })
+    firstRead.resolve({
+      ocrText: '第一张铭牌', visualObservations: ['金属外壳'],
+      layoutRelations: ['铭牌位于右侧'], visualAnchors: ['右侧铭牌'], unknowns: ['无法确认内部结构'],
+      provider: 'dashscope', model: 'qwen3.7-flash', durationMs: 12,
+    })
+    const result = await resultPromise
+
     expect(visionReader.read).toHaveBeenCalledTimes(2)
     expect(visionReader.read.mock.calls.map(([input]) => input.images[0]?.bytes)).toEqual([firstBytes, secondBytes])
     expect(result.evidence.businessOutcome).toBe('COMPLETE')
@@ -326,6 +334,12 @@ describe('ProductEvidenceProcessor', () => {
       expect.objectContaining({ category: 'MACHINE_VISUAL_OBSERVATION', text: '无法确认内部结构', locator: { type: 'WHOLE_FILE' } }),
       expect.objectContaining({ category: 'OCR_TRANSCRIPT', text: '第二张铭牌', locator: { type: 'PAGE', pageNumber: 2 } }),
     ]))
+    expect(result.evidence.blocks
+      .filter(({ category }) => category === 'OCR_TRANSCRIPT' || category === 'MACHINE_VISUAL_OBSERVATION')
+      .map(({ text }) => text)).toEqual([
+      '第一张铭牌', '金属外壳', '铭牌位于右侧', '右侧铭牌', '无法确认内部结构',
+      '第二张铭牌', '黑色旋钮', '顶部旋钮',
+    ])
     expect(evidenceStore.recordEvidenceResult).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       resultSnapshot: expect.objectContaining({
         blocks: expect.arrayContaining([
@@ -355,14 +369,18 @@ describe('ProductEvidenceProcessor', () => {
     const assetExtractor = vi.fn(async () => [
       { bytes: Uint8Array.of(1), mimeType: 'image/png' as const, sha256: 'b'.repeat(64), locator: { type: 'WHOLE_FILE' as const }, width: 1, height: 1 },
       { bytes: Uint8Array.of(2), mimeType: 'image/png' as const, sha256: 'c'.repeat(64), locator: { type: 'WHOLE_FILE' as const }, width: 1, height: 1 },
+      { bytes: Uint8Array.of(3), mimeType: 'image/png' as const, sha256: 'd'.repeat(64), locator: { type: 'WHOLE_FILE' as const }, width: 1, height: 1 },
     ])
     const visionReader = {
-      read: vi.fn()
-        .mockRejectedValueOnce(new Error('upstream failure'))
-        .mockResolvedValueOnce({
-          ocrText: '可读文字', visualObservations: ['可见部件'], layoutRelations: [], visualAnchors: [], unknowns: [],
+      read: vi.fn(async ({ images }: { images: readonly { bytes: Uint8Array }[] }) => {
+        const page = images[0]?.bytes[0]
+        if (page === 2) throw new Error('upstream failure')
+        return {
+          ocrText: `第${page}张可读文字`, visualObservations: [`第${page}张可见部件`],
+          layoutRelations: [], visualAnchors: [], unknowns: [],
           provider: 'dashscope' as const, model: 'qwen3.7-flash' as const, durationMs: 8,
-        }),
+        }
+      }),
     }
     const evidenceStore: ProductEvidenceResultStore = { recordEvidenceResult: vi.fn(async () => undefined) }
     const processor = new ProductEvidenceProcessor({
@@ -378,12 +396,65 @@ describe('ProductEvidenceProcessor', () => {
       signal: new AbortController().signal, reportProgress: vi.fn(async () => undefined),
     })
 
-    expect(visionReader.read).toHaveBeenCalledTimes(2)
+    expect(visionReader.read).toHaveBeenCalledTimes(3)
     expect(result.evidence.businessOutcome).toBe('NEEDS_REVIEW')
     expect(result.evidence.blocks).toEqual(expect.arrayContaining([
-      expect.objectContaining({ category: 'OCR_TRANSCRIPT', text: '可读文字' }),
-      expect.objectContaining({ category: 'MACHINE_VISUAL_OBSERVATION', text: '可见部件' }),
+      expect.objectContaining({ category: 'OCR_TRANSCRIPT', text: '第1张可读文字' }),
+      expect.objectContaining({ category: 'MACHINE_VISUAL_OBSERVATION', text: '第1张可见部件' }),
+      expect.objectContaining({ category: 'OCR_TRANSCRIPT', text: '第3张可读文字' }),
+      expect.objectContaining({ category: 'MACHINE_VISUAL_OBSERVATION', text: '第3张可见部件' }),
     ]))
+    expect(result.evidence.blocks).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ text: '第2张可读文字' }),
+      expect.objectContaining({ text: '第2张可见部件' }),
+    ]))
+  })
+
+  it('never exceeds the configured visual concurrency ceiling', async () => {
+    const source = {
+      id: PARSE_JOB_ID, tenantId: TENANT_ID, productId: PRODUCT_ID, productFileId: FILE_ID,
+      backgroundJobId: JOB_ID, requestedById: ACTOR_ID, resultSnapshot: null,
+      productFile: { id: FILE_ID, productId: PRODUCT_ID, objectKey: 'file', mimeType: 'application/pdf', sha256: SOURCE_SHA },
+    }
+    const storage = { getObject: vi.fn(async () => new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(Uint8Array.of(9)); controller.close() },
+    })) }
+    const extractors = { extract: vi.fn(async () => ({ mimeType: 'application/pdf', segments: [] })) }
+    const candidates = Array.from({ length: PRODUCT_EVIDENCE_VISUAL_CONCURRENCY + 5 }, (_, index) => ({
+      bytes: Uint8Array.of(index), mimeType: 'image/jpeg' as const, sha256: `${index.toString(16).padStart(2, '0')}${'e'.repeat(62)}`,
+      locator: { type: 'PAGE' as const, pageNumber: index + 1 }, width: 1, height: 1,
+    }))
+    const assetExtractor = vi.fn(async () => candidates)
+    let active = 0
+    let maxActive = 0
+    const visionReader = {
+      read: vi.fn(async () => {
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        active -= 1
+        return {
+          ocrText: '', visualObservations: ['可见部件'], layoutRelations: [], visualAnchors: [], unknowns: [],
+          provider: 'dashscope' as const, model: 'qwen3.7-flash' as const, durationMs: 1,
+        }
+      }),
+    }
+    const evidenceStore: ProductEvidenceResultStore = { recordEvidenceResult: vi.fn(async () => undefined) }
+    const processor = new ProductEvidenceProcessor({
+      storage: storage as never, extractors, evidenceStore, assetExtractor, visionReader,
+      runTransaction: async (_context, callback) => callback({ parseJob: { findUnique: vi.fn(async () => source) } } as never),
+    })
+
+    await processor.execute({
+      parseJobId: PARSE_JOB_ID, profiles: ['VISION'], parserVersion: 'parser/1',
+      preprocessVersion: 'preprocess/1', modelVersion: 'model/1', promptVersion: 'prompt/1',
+    }, {
+      tenantId: TENANT_ID, jobId: JOB_ID, generation: 0, attemptNumber: 1, maxAttempts: 3,
+      signal: new AbortController().signal, reportProgress: vi.fn(async () => undefined),
+    })
+
+    expect(maxActive).toBe(PRODUCT_EVIDENCE_VISUAL_CONCURRENCY)
+    expect(maxActive).toBeLessThanOrEqual(PRODUCT_EVIDENCE_VISUAL_CONCURRENCY)
   })
 
   it('does not invoke a vision reader when asset extraction returns no candidates', async () => {
@@ -465,3 +536,12 @@ describe('ProductEvidenceProcessor', () => {
     expect(JSON.stringify(snapshot)).not.toContain('5,6,7')
   })
 })
+
+function deferred<T>(): {
+  promise: Promise<T>
+  resolve: (value: T | PromiseLike<T>) => void
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  const promise = new Promise<T>((resolvePromise) => { resolve = resolvePromise })
+  return { promise, resolve }
+}

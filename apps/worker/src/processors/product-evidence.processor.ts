@@ -47,6 +47,15 @@ import {
 } from './evidence-knowledge-extraction.js'
 import type { LlmProvider } from '@aivoya/provider-sdk'
 
+/**
+ * DashScope qwen3.7-flash real-key probe: 10/10, 30/30, and 50/50 concurrent
+ * requests all succeeded; the 50-request batch completed in 3562ms. The probe
+ * used 891-byte images, so it establishes the provider's concurrency tolerance,
+ * not production image latency. Candidates are already materialized by the
+ * extractor, so keep the tested ceiling of 50 for the in-flight visual stage.
+ */
+export const PRODUCT_EVIDENCE_VISUAL_CONCURRENCY = 50
+
 const HARD_EVIDENCE_SCHEMA_VERSION = 'product-hard-evidence/1' as const
 const NATIVE_METHOD = 'native-extractor' as const
 const SOURCE_BLOCK_PREFIX = 'source-block:'
@@ -233,6 +242,12 @@ type ProductEvidenceAssetWriter = (
   context: ProviderExecutionContext,
 ) => Promise<ProductEvidenceAssetRef>
 
+type VisualCandidateResult = Readonly<{
+  assetReferences: readonly ProductEvidenceAssetReference[]
+  supplementalSegments: readonly ProductEvidenceSupplementalSegment[]
+  needsReview: boolean
+}>
+
 /** Worker processor for deterministic hard evidence plus the explicitly allowlisted visual stage. */
 export class ProductEvidenceProcessor {
   private readonly storage: ObjectStorageProvider
@@ -326,48 +341,64 @@ export class ProductEvidenceProcessor {
         if (!(caught instanceof DocumentExtractionError)) throw caught
         multimodalNeedsReview = true
       }
-      for (const candidate of candidates) {
-        context.signal.throwIfAborted()
-        if (this.assetStore) {
+      const candidateResults = await mapWithConcurrency(
+        candidates,
+        PRODUCT_EVIDENCE_VISUAL_CONCURRENCY,
+        async (candidate): Promise<VisualCandidateResult> => {
+          context.signal.throwIfAborted()
+          const candidateAssetReferences: ProductEvidenceAssetReference[] = []
+          let needsReview = false
+          if (this.assetStore) {
+            try {
+              await this.assetStore({
+                tenantId: source.tenantId,
+                parseJobId: source.id,
+                assetSha256: candidate.sha256,
+                bytes: candidate.bytes,
+                contentType: candidate.mimeType,
+              }, {
+                tenantId: context.tenantId,
+                requestId: context.jobId,
+                signal: context.signal,
+              })
+              candidateAssetReferences.push({
+                assetSha256: candidate.sha256,
+                locator: candidate.locator,
+                method: `derived-asset;assetSha256=${candidate.sha256}`,
+              })
+            } catch {
+              context.signal.throwIfAborted()
+              needsReview = true
+            }
+          }
+          if (!this.visionReader) {
+            return { assetReferences: candidateAssetReferences, supplementalSegments: [], needsReview: true }
+          }
           try {
-            await this.assetStore({
-              tenantId: source.tenantId,
-              parseJobId: source.id,
-              assetSha256: candidate.sha256,
-              bytes: candidate.bytes,
-              contentType: candidate.mimeType,
-            }, {
-              tenantId: context.tenantId,
-              requestId: context.jobId,
+            const read = await this.visionReader.read({
+              images: [{ mimeType: candidate.mimeType, bytes: candidate.bytes }],
+              // WHOLE_FILE is a valid extractor locator but the provider port predates that
+              // locator. It is still passed through unchanged at runtime and retained below.
+              sourceLocator: candidate.locator as SourceLocator,
               signal: context.signal,
             })
-            assetReferences.push({
-              assetSha256: candidate.sha256,
-              locator: candidate.locator,
-              method: `derived-asset;assetSha256=${candidate.sha256}`,
-            })
+            return {
+              assetReferences: candidateAssetReferences,
+              supplementalSegments: visionSegments(candidate, read, input.profiles),
+              needsReview,
+            }
           } catch {
             context.signal.throwIfAborted()
-            multimodalNeedsReview = true
+            return { assetReferences: candidateAssetReferences, supplementalSegments: [], needsReview: true }
           }
-        }
-        if (!this.visionReader) {
-          multimodalNeedsReview = true
-          continue
-        }
-        try {
-          const read = await this.visionReader.read({
-            images: [{ mimeType: candidate.mimeType, bytes: candidate.bytes }],
-            // WHOLE_FILE is a valid extractor locator but the provider port predates that
-            // locator. It is still passed through unchanged at runtime and retained below.
-            sourceLocator: candidate.locator as SourceLocator,
-            signal: context.signal,
-          })
-          supplementalSegments.push(...visionSegments(candidate, read, input.profiles))
-        } catch {
-          context.signal.throwIfAborted()
-          multimodalNeedsReview = true
-        }
+        },
+      )
+      // mapWithConcurrency retains input indexing; merge only after all workers finish so
+      // evidence block order remains the candidate order, not provider completion order.
+      for (const candidateResult of candidateResults) {
+        assetReferences.push(...candidateResult.assetReferences)
+        supplementalSegments.push(...candidateResult.supplementalSegments)
+        multimodalNeedsReview ||= candidateResult.needsReview
       }
     }
 
@@ -676,6 +707,29 @@ function readPersistedEvidence(
     payload,
     evidence: value as unknown as HardProductEvidence,
   }
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  mapper: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return []
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new Error('CONCURRENCY_INVALID')
+  }
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const index = nextIndex
+      nextIndex += 1
+      if (index >= items.length) return
+      results[index] = await mapper(items[index]!, index)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()))
+  return results
 }
 
 async function readBoundedObject(
