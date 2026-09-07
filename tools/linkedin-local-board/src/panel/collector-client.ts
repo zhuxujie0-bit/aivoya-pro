@@ -17,6 +17,22 @@ export interface CollectorCounts {
   readonly blocked: number
 }
 
+export interface SearchIntentState {
+  readonly original: string
+  readonly degraded: boolean
+  readonly reason: string | null
+  readonly activeSources: readonly string[]
+  readonly activeSourceCount: number
+}
+
+export interface SearchRoundState {
+  readonly query: string
+  readonly lang: string
+  readonly kind: string
+  readonly cardsRead: number
+  readonly collected: number
+}
+
 export interface CollectorRecord {
   readonly profileUrl: string
   readonly fullName?: string | null
@@ -41,6 +57,11 @@ export interface CollectorState {
   readonly currentStepLabel: string | null
   readonly currentProfileUrl: string | null
   readonly counts: CollectorCounts
+  readonly visitedProfiles: number
+  readonly searchIntent: SearchIntentState | null
+  readonly searchVariants: readonly SearchRoundState[]
+  readonly searchRounds: readonly SearchRoundState[]
+  readonly searchHitCounts: Readonly<Record<string, number>>
   readonly blockedReason: string | null
   readonly blockedLabel: string | null
   /** 配额截断、疑似限流等需要让用户看见的说明。 */
@@ -56,6 +77,11 @@ export const IDLE_COLLECTOR_STATE: CollectorState = {
   currentStepLabel: null,
   currentProfileUrl: null,
   counts: { target: 0, completed: 0, failed: 0, blocked: 0 },
+  visitedProfiles: 0,
+  searchIntent: null,
+  searchVariants: [],
+  searchRounds: [],
+  searchHitCounts: {},
   blockedReason: null,
   blockedLabel: null,
   notice: null,
@@ -88,6 +114,31 @@ export function normalizeCollectorState(value: unknown): CollectorState {
       failed: num(counts.failed),
       blocked: num(counts.blocked),
     },
+    visitedProfiles: num(value.visitedProfiles),
+    searchIntent: isRecord(value.searchIntent) ? {
+      original: str(value.searchIntent.original) ?? '',
+      degraded: value.searchIntent.degraded === true,
+      reason: str(value.searchIntent.reason),
+      activeSources: (Array.isArray(value.searchIntent.activeSources) ? value.searchIntent.activeSources : []).filter((item): item is string => typeof item === 'string'),
+      activeSourceCount: num(value.searchIntent.activeSourceCount),
+    } : null,
+    searchVariants: (Array.isArray(value.searchVariants) ? value.searchVariants : []).filter(isRecord).map((item) => ({
+      query: str(item.query) ?? '',
+      lang: str(item.lang) ?? '',
+      kind: str(item.kind) ?? '',
+      cardsRead: num(item.cardsRead),
+      collected: num(item.collected),
+    })),
+    searchRounds: (Array.isArray(value.searchRounds) ? value.searchRounds : []).filter(isRecord).map((item) => ({
+      query: str(item.query) ?? '',
+      lang: str(item.lang) ?? '',
+      kind: str(item.kind) ?? '',
+      cardsRead: num(item.cardsRead),
+      collected: num(item.collected),
+    })),
+    searchHitCounts: isRecord(value.searchHitCounts)
+      ? Object.fromEntries(Object.entries(value.searchHitCounts).filter(([, count]) => typeof count === 'number' && Number.isFinite(count) && count >= 0))
+      : {},
     blockedReason: str(value.blockedReason),
     blockedLabel: str(value.blockedLabel),
     notice: str(value.notice),
@@ -182,7 +233,12 @@ export function collectorRuntimePatch(state: CollectorState): Record<string, unk
       completed: state.counts.completed,
       failed: state.counts.failed,
       blocked: state.counts.blocked,
+      visitedProfiles: state.visitedProfiles,
     },
+    ...(state.searchIntent ? { searchIntent: state.searchIntent } : {}),
+    ...(state.searchVariants.length > 0 ? { searchVariants: state.searchVariants } : {}),
+    ...(state.searchRounds.length > 0 ? { searchRounds: state.searchRounds } : {}),
+    ...(Object.keys(state.searchHitCounts).length > 0 ? { searchHitCounts: state.searchHitCounts } : {}),
     // 任务跑完后 currentStepLabel 会被清空；「等待下一步」是进行时用语，
     // 结束态还挂着会和下面「已结束」的收尾文案对不上，换成明确的收尾态。
     currentOperatorLabel: state.currentStepLabel

@@ -8,6 +8,8 @@ export const BRIDGE_PROTOCOL_VERSION = 1;
 
 const HOST = '127.0.0.1';
 const BODY_LIMIT = 4_096;
+const SEARCH_INTENT_TEXT_LIMIT = 120;
+const SEARCH_INTENT_VARIANT_LIMIT = 8;
 const PAIR_TTL_MS = 5 * 60_000;
 const EXTENSION_ID = /^[a-p]{32}$/u;
 const STATUS_VALUES = new Set(['LOGIN_REQUIRED', 'SECURITY_CHECK', 'AUTHENTICATED', 'UNKNOWN']);
@@ -16,9 +18,10 @@ export async function startBrowserBridgeServer({
   expectedExtensionId = EDGE_EXTENSION_ID,
   clock = () => Date.now(),
   onStatus = () => undefined,
+  llmFetch = globalThis.fetch,
 } = {}) {
   if (!EXTENSION_ID.test(expectedExtensionId)) throw new TypeError('Edge 扩展 ID 无效');
-  if (typeof clock !== 'function' || typeof onStatus !== 'function') throw new TypeError('浏览器桥接依赖无效');
+  if (typeof clock !== 'function' || typeof onStatus !== 'function' || typeof llmFetch !== 'function') throw new TypeError('浏览器桥接依赖无效');
   const extensionOrigin = `chrome-extension://${expectedExtensionId}`;
   const pairings = new Map();
   const sessions = new Map();
@@ -66,6 +69,16 @@ export async function startBrowserBridgeServer({
       sessions.clear();
       sessions.set(sessionId, { sessionId, token: sessionToken, sequence: 0, status: null });
       return send(response, 200, { protocolVersion: BRIDGE_PROTOCOL_VERSION, sessionId, sessionToken, nextSequence: 1 });
+    }
+    if (url.pathname === '/v1/search-intent') {
+      const session = authorize(request, sessions);
+      if (!session) return send(response, 401, { error: 'SESSION_INVALID' });
+      if (!exactKeys(body, ['protocolVersion', 'text']) || body.protocolVersion !== BRIDGE_PROTOCOL_VERSION) {
+        return send(response, 400, { error: 'INVALID_SEARCH_INTENT' });
+      }
+      const text = sanitizeSearchIntentText(body.text);
+      if (!text) return send(response, 400, { error: 'INVALID_SEARCH_INTENT' });
+      return send(response, 200, await generateSearchIntent(text, { env: process.env, fetchImpl: llmFetch }));
     }
     if (url.pathname === '/v1/status') {
       const session = authorize(request, sessions);
@@ -209,3 +222,110 @@ function constantTimeEqual(left, right) {
 
 function bridgeError(code) { const error = new Error(code); error.code = code; return error; }
 function now(clock) { const value = clock(); return value instanceof Date ? value.getTime() : Number(value); }
+
+function sanitizeSearchIntentText(value) {
+  if (typeof value !== 'string') return null;
+  let stripped = '';
+  for (const ch of value) {
+    const code = ch.codePointAt(0);
+    if (code === undefined || code <= 0x1f || code === 0x7f) continue;
+    stripped += ch;
+  }
+  stripped = stripped.trim();
+  return stripped ? stripped.slice(0, SEARCH_INTENT_TEXT_LIMIT) : null;
+}
+
+async function generateSearchIntent(text, { env, fetchImpl }) {
+  const original = {
+    query: text,
+    lang: /[\u3400-\u9fff]/u.test(text) ? 'zh' : 'en',
+    kind: 'ORIGINAL',
+  };
+  const apiKey = typeof env.LLM_API_KEY === 'string' ? env.LLM_API_KEY.trim() : '';
+  const baseUrl = typeof env.LLM_BASE_URL === 'string' ? env.LLM_BASE_URL.trim().replace(/\/+$/u, '') : '';
+  const model = typeof env.LLM_MODEL === 'string' ? env.LLM_MODEL.trim() : '';
+  if (!apiKey || !baseUrl || !model) return degradedIntent(original, !apiKey ? 'LLM_NOT_CONFIGURED' : 'LLM_CONFIG_INCOMPLETE');
+
+  const timeoutValue = Number.parseInt(env.LLM_TIMEOUT_MS ?? '15000', 10);
+  const timeoutMs = Number.isSafeInteger(timeoutValue) && timeoutValue > 0 ? timeoutValue : 15_000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model,
+        temperature: 0,
+        response_format: {
+          type: 'json_schema',
+          json_schema: {
+            name: 'search_intent_variants',
+            strict: true,
+            schema: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['variants'],
+              properties: {
+                variants: {
+                  type: 'array', minItems: 5, maxItems: SEARCH_INTENT_VARIANT_LIMIT,
+                  items: {
+                    type: 'object', additionalProperties: false, required: ['query', 'lang', 'kind'],
+                    properties: {
+                      query: { type: 'string', minLength: 1, maxLength: SEARCH_INTENT_TEXT_LIMIT },
+                      lang: { type: 'string', minLength: 2, maxLength: 12 },
+                      kind: { type: 'string', enum: ['TRANSLATION', 'RELATED', 'ORIGINAL'] },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        messages: [
+          { role: 'system', content: '只输出 JSON 数据。把用户检索词扩展成 5 到 8 个可枚举的 LinkedIn 检索词，包含直译、同义、上位或相邻行业表述，以及常见职位或公司表述。不要输出导航、点击、筛选或任何动作。' },
+          { role: 'user', content: text },
+        ],
+      }),
+    });
+    if (!response?.ok) return degradedIntent(original, 'LLM_HTTP_ERROR');
+    let payload;
+    try { payload = JSON.parse(await response.text()); } catch { return degradedIntent(original, 'LLM_INVALID_JSON'); }
+    const content = payload?.choices?.[0]?.message?.content;
+    if (typeof content !== 'string') return degradedIntent(original, 'LLM_INVALID_RESPONSE');
+    let data;
+    try { data = JSON.parse(content); } catch { return degradedIntent(original, 'LLM_INVALID_JSON'); }
+    const variants = normalizeIntentVariants(text, data?.variants);
+    if (!variants || variants.length < 2) return degradedIntent(original, 'LLM_INVALID_RESPONSE');
+    return { variants, model, degraded: false, activeSources: ['A', 'B'], activeSourceCount: 2 };
+  } catch (error) {
+    return degradedIntent(original, error?.name === 'AbortError' ? 'LLM_TIMEOUT' : 'LLM_REQUEST_FAILED');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normalizeIntentVariants(originalText, value) {
+  if (!Array.isArray(value) || value.length < 5 || value.length > SEARCH_INTENT_VARIANT_LIMIT) return null;
+  const original = { query: originalText, lang: /[\u3400-\u9fff]/u.test(originalText) ? 'zh' : 'en', kind: 'ORIGINAL' };
+  const seen = new Set([normalizeIntentQuery(original.query)]);
+  const variants = [original];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+    if (!exactKeys(item, ['query', 'lang', 'kind'])) return null;
+    const query = sanitizeSearchIntentText(item.query);
+    if (!query || !['TRANSLATION', 'RELATED', 'ORIGINAL'].includes(item.kind) || typeof item.lang !== 'string' || item.lang.trim().length < 2 || item.lang.trim().length > 12) continue;
+    const normalized = normalizeIntentQuery(query);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    variants.push({ query, lang: item.lang.trim().toLowerCase(), kind: item.kind });
+    if (variants.length >= SEARCH_INTENT_VARIANT_LIMIT) break;
+  }
+  return variants;
+}
+
+function normalizeIntentQuery(value) { return value.trim().toLocaleLowerCase('zh-CN'); }
+function degradedIntent(original, reason) {
+  return { variants: [original], degraded: true, reason, activeSources: ['A'], activeSourceCount: 1 };
+}

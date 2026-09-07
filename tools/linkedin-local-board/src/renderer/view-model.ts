@@ -3,6 +3,7 @@ export interface ProgressInput {
   readonly completed: number
   readonly failed: number
   readonly needsHuman: number
+  readonly visitedProfiles?: number
 }
 
 export interface ProgressView {
@@ -106,6 +107,7 @@ export function buildWorkbenchView(
     completed: numberValue(counts.completed),
     failed: numberValue(counts.failed),
     needsHuman: numberValue(counts.blocked ?? counts.needsHuman),
+    visitedProfiles: typeof counts.visitedProfiles === 'number' ? counts.visitedProfiles : undefined,
   })
   const status = stringValue(runtime.status ?? task.status) ?? 'IDLE'
   const currentContact = isRecord(runtime.currentContact) ? runtime.currentContact : null
@@ -160,9 +162,13 @@ export function buildProgress(job: ProgressInput): ProgressView {
   const failed = nonNegative(job.failed)
   const needsHuman = nonNegative(job.needsHuman)
   const total = nonNegative(job.total)
-  const processed = completed + failed
-  const percent = total === 0 ? 0 : Math.min(100, Math.max(0, Math.round((processed / total) * 100)))
-  return { processed, pending: Math.max(0, total - processed), percent, needsHuman }
+  const visited = nonNegative(job.visitedProfiles ?? 0)
+  // 取两者较大值，而不是「有 visited 就只用 visited」：visitedProfiles 显式为 0
+  // 而 completed 已经有数时（上游漏记），会显示「已获取 3 位 · 共处理 0 位 · 0%」，
+  // 分子比分母大且比例为零，界面自相矛盾。分母至少要能装下分子。
+  const processed = Math.max(visited, completed + failed)
+  const percent = processed === 0 ? 0 : Math.min(100, Math.max(0, Math.round((completed / processed) * 100)))
+  return { processed, pending: Math.max(0, total - completed), percent, needsHuman }
 }
 
 export function buildAccountView(

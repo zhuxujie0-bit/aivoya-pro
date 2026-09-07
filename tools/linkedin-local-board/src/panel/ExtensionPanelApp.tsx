@@ -217,6 +217,7 @@ export function ExtensionPanelApp({
   }
   const state = { ...baseState, runtime } as typeof baseState
   const view = buildWorkbenchView(runtime, { hasController: false })
+  const searchEchoLabel = formatSearchEcho(collectorState) ?? roundSearchLabel
 
   const header = <div className="panel-brand">
     <span className="panel-brand-mark" aria-hidden="true">A</span>
@@ -284,7 +285,7 @@ export function ExtensionPanelApp({
           statusLabelOverride={client ? collectorStatusLabel(collectorState.status) : null}
           eyebrow="领英 · 浏览器扩展"
           showFocusControls={false}
-          roundSearchLabel={roundSearchLabel}
+          roundSearchLabel={searchEchoLabel}
           readonlyNote="采集控制器尚未接入；当前面板只读取本页公开信息，不执行任何操作。"
           // 复用页面已加载的头像，走浏览器缓存，不额外发请求。
           avatarSrc={(account) => account.avatarUrl}
@@ -299,4 +300,15 @@ export function ExtensionPanelApp({
       </div>
     </div>
   </div>
+}
+
+function formatSearchEcho(state: ReturnType<typeof useCollectorState>['state']): string | null {
+  if (!state.searchIntent && state.searchRounds.length === 0) return null
+  const rounds = state.searchRounds
+    .filter((round) => round.query)
+    .map((round) => `「${round.query}」读到 ${round.cardsRead} 张卡 · 采到 ${round.collected} 个`)
+  const sources = state.searchIntent?.activeSources ?? []
+  const sourceLabel = sources.length > 0 ? `检索扩展 ${state.searchIntent?.activeSourceCount ?? sources.length} 路（${sources.join('、')}）` : null
+  const degraded = state.searchIntent?.degraded ? '模型变体未生效，原词与真实结果反馈继续' : null
+  return [...(sourceLabel ? [sourceLabel] : []), ...(degraded ? [degraded] : []), ...rounds].join('；') || null
 }

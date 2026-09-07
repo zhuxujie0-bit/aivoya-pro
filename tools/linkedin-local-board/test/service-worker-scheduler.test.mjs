@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const SOURCE_URL = new URL('../edge-extension/service-worker.js', import.meta.url);
 
 /** 内存版 chrome.storage.local；storage.session 单独存，用来证明任务状态没写进去。 */
-function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows = [], lastFocusedWindow = { left: 100, top: 50, width: 1400, height: 900 }, initialLocal = {}, initialSession = {}, alarmsEnabled = false, storageFailures = {} } = {}) {
+function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows = [], lastFocusedWindow = { left: 100, top: 50, width: 1400, height: 900 }, initialLocal = {}, initialSession = {}, alarmsEnabled = false, storageFailures = {}, fetchImpl = null } = {}) {
   const local = new Map();
   const session = new Map();
   const sent = [];
@@ -188,12 +188,12 @@ function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows =
       onBoundsChanged: { addListener: (fn) => windowListeners.onBoundsChanged.push(fn) },
     },
   };
-  return { chrome, local, session, sent, portRequests, portEvents, listeners, connectListeners, injections, storageChangeListeners, actionListeners, windowListeners, windowsMap, windowGetCalls, lastFocusedCalls, windowCreateCalls, windowUpdateCalls, alarmCalls, alarmListeners };
+  return { chrome, local, session, sent, portRequests, portEvents, listeners, connectListeners, injections, storageChangeListeners, actionListeners, windowListeners, windowsMap, windowGetCalls, lastFocusedCalls, windowCreateCalls, windowUpdateCalls, alarmCalls, alarmListeners, fetchImpl };
 }
 
 async function loadScheduler(stub) {
   const source = await readFile(SOURCE_URL, 'utf8');
-  const context = vm.createContext({ chrome: stub.chrome, console: { info() {} }, URL, fetch: async () => ({ ok: false, status: 0 }), structuredClone, clearTimeout, setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer; } });
+  const context = vm.createContext({ chrome: stub.chrome, console: { info() {} }, URL, fetch: stub.fetchImpl ?? (async () => ({ ok: false, status: 0 })), structuredClone, clearTimeout, setTimeout: (fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return timer; } });
   context.globalThis = context;
   vm.runInContext(source, context);
   return context.globalThis.AivoyaScheduler;
@@ -1126,6 +1126,184 @@ test('AIVOYA_TASK_START 不带关键词时维持原行为：不导航，直接�
   assert.equal(updateCalls.filter((call) => typeof call.patch.url === 'string').length, 0, '没填关键词不应该发生任何标签页导航');
   const state = await scheduler.projectState();
   assert.equal(state.status, 'COMPLETED');
+});
+
+test('搜索意图变体按顺序执行，跨变体复用 seen 去重并回显每轮卡片与采集数', async () => {
+  const one = { profileUrl: 'https://www.linkedin.com/in/one/', fullName: '一号' };
+  const two = { profileUrl: 'https://www.linkedin.com/in/two/', fullName: '二号' };
+  let activeQuery = null;
+  let pageType = 'SEARCH_RESULTS';
+  let currentProfile = null;
+  let currentUrl = 'https://www.linkedin.com/feed/';
+  const searchQueries = [];
+  const fetchImpl = async () => ({ ok: true, status: 200, json: async () => ({
+    variants: [
+      { query: '原词', lang: 'zh', kind: 'ORIGINAL' },
+      { query: 'expanded query', lang: 'en', kind: 'TRANSLATION' },
+    ], degraded: false,
+  }) });
+  const stub = createChromeStub({
+    fetchImpl,
+    initialSession: { aivoyaBridge: { origin: 'http://127.0.0.1:3377/', sessionToken: 'bridge-session-token', sequence: 0 } },
+    steps: {
+      DETECT_PAGE: () => ok({ pageType, loggedIn: true }, { currentUrl }),
+      SEARCH_TYPE_QUERY: (call, input) => { activeQuery = input.query; searchQueries.push(input.query); return ok({ query: input.query }); },
+      SEARCH_SUBMIT: () => ok({}),
+      READ_RESULT_CARDS: () => ok({ cards: activeQuery === '原词' ? [one] : [one, two] }),
+      OPEN_PROFILE: (call, input) => { pageType = 'PROFILE'; currentProfile = input.profileUrl; return ok({}); },
+      READ_PROFILE: () => { const record = currentProfile === two.profileUrl ? two : one; return ok(record); },
+      GO_BACK: () => { pageType = 'SEARCH_RESULTS'; return ok({}); },
+      NEXT_RESULTS_PAGE: () => ok({ hasNext: false }),
+    },
+  });
+  stub.chrome.tabs.get = async (id) => ({ id, url: currentUrl });
+  stub.chrome.tabs.update = async (id, patch) => { if (patch.url) { currentUrl = patch.url; pageType = 'SEARCH_RESULTS'; } };
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 2, keyword: '原词' } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED');
+
+  assert.deepEqual(searchQueries, ['原词', 'expanded query']);
+  assert.equal(state.counts.completed, 2);
+  assert.equal(state.visitedProfiles, 2);
+  assert.deepEqual(state.searchRounds, [
+    { query: '原词', lang: 'zh', kind: 'ORIGINAL', cardsRead: 1, collected: 1 },
+    { query: 'expanded query', lang: 'en', kind: 'TRANSLATION', cardsRead: 2, collected: 1 },
+  ]);
+});
+
+test('达到目标数量后不再切换下一个检索词', async () => {
+  let searchQueryCount = 0;
+  let pageType = 'SEARCH_RESULTS';
+  const stub = createChromeStub({
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ variants: [
+      { query: '原词', lang: 'zh', kind: 'ORIGINAL' },
+      { query: 'second query', lang: 'en', kind: 'RELATED' },
+    ], degraded: false }) }),
+    initialSession: { aivoyaBridge: { origin: 'http://127.0.0.1:3377/', sessionToken: 'bridge-session-token', sequence: 0 } },
+    steps: {
+      DETECT_PAGE: () => ok({ pageType, loggedIn: true }),
+      SEARCH_TYPE_QUERY: () => { searchQueryCount += 1; return ok({}); },
+      SEARCH_SUBMIT: ok({}),
+      READ_RESULT_CARDS: ok({ cards: [{ profileUrl: 'https://www.linkedin.com/in/only/', fullName: '唯一' }] }),
+      OPEN_PROFILE: () => { pageType = 'PROFILE'; return ok({}); },
+      READ_PROFILE: ok({ profileUrl: 'https://www.linkedin.com/in/only/', fullName: '唯一' }),
+    },
+  });
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1, keyword: '原词' } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED');
+
+  assert.equal(searchQueryCount, 1);
+  assert.equal(state.counts.completed, 1);
+  assert.equal(state.searchRounds.length, 1);
+  assert.equal(state.searchRounds[0].query, '原词');
+});
+
+test('模型不可用时仍由原词和真实结果反馈继续扩展，并回显两路来源', async () => {
+  const one = { profileUrl: 'https://www.linkedin.com/in/one/', fullName: '一号', currentTitle: '采购经理', currentCompany: '真实公司' };
+  const two = { profileUrl: 'https://www.linkedin.com/in/two/', fullName: '二号', currentTitle: null, currentCompany: null };
+  let activeQuery = null;
+  let pageType = 'SEARCH_RESULTS';
+  let currentUrl = 'https://www.linkedin.com/feed/';
+  const searchQueries = [];
+  const stub = createChromeStub({
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({
+      variants: [{ query: '原词', lang: 'zh', kind: 'ORIGINAL' }], degraded: true, reason: 'LLM_TIMEOUT', activeSources: ['A'], activeSourceCount: 1,
+    }) }),
+    initialSession: { aivoyaBridge: { origin: 'http://127.0.0.1:3377/', sessionToken: 'bridge-session-token', sequence: 0 } },
+    steps: {
+      DETECT_PAGE: () => ok({ pageType, loggedIn: true }, { currentUrl }),
+      SEARCH_TYPE_QUERY: (call, input) => { activeQuery = input.query; searchQueries.push(input.query); return ok({ query: input.query }); },
+      SEARCH_SUBMIT: ok({}),
+      READ_RESULT_CARDS: () => ok({ cards: activeQuery === '原词' ? [one] : [two] }),
+      OPEN_PROFILE: (call, input) => { pageType = 'PROFILE'; return ok({ profileUrl: input.profileUrl }); },
+      READ_PROFILE: (call) => ok(call === 0 ? one : two),
+      GO_BACK: () => { pageType = 'SEARCH_RESULTS'; return ok({}); },
+      NEXT_RESULTS_PAGE: () => ok({ hasNext: false }),
+    },
+  });
+  stub.chrome.tabs.get = async (id) => ({ id, url: currentUrl });
+  stub.chrome.tabs.update = async (id, patch) => { if (patch.url) { currentUrl = patch.url; pageType = 'SEARCH_RESULTS'; } };
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 2, keyword: '原词' } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED');
+
+  assert.deepEqual(searchQueries, ['原词', '采购经理']);
+  assert.equal(state.searchIntent.degraded, true);
+  assert.deepEqual(state.searchIntent.activeSources, ['A', 'C']);
+  assert.equal(state.searchIntent.activeSourceCount, 2);
+  assert.deepEqual(state.searchVariants.map((variant) => variant.kind), ['ORIGINAL', 'FEEDBACK', 'FEEDBACK']);
+  assert.deepEqual(state.searchRounds.map((round) => ({ query: round.query, kind: round.kind })), [
+    { query: '原词', kind: 'ORIGINAL' },
+    { query: '采购经理', kind: 'FEEDBACK' },
+  ]);
+});
+
+test('检索词总数超过八个时按上限截断', async () => {
+  let activeQuery = null;
+  let pageType = 'SEARCH_RESULTS';
+  const modelVariants = Array.from({ length: 12 }, (_, index) => ({ query: `模型词${index + 1}`, lang: 'zh', kind: 'RELATED' }));
+  const cards = [1, 2, 3].map((index) => ({ profileUrl: `https://www.linkedin.com/in/${index}/`, fullName: `候选${index}`, currentTitle: `职位${index}`, currentCompany: `公司${index}` }));
+  const stub = createChromeStub({
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ variants: modelVariants, degraded: false }) }),
+    initialSession: { aivoyaBridge: { origin: 'http://127.0.0.1:3377/', sessionToken: 'bridge-session-token', sequence: 0 } },
+    steps: {
+      DETECT_PAGE: () => ok({ pageType, loggedIn: true }),
+      SEARCH_TYPE_QUERY: (call, input) => { activeQuery = input.query; return ok({ query: input.query }); },
+      SEARCH_SUBMIT: ok({}),
+      READ_RESULT_CARDS: () => ok({ cards: activeQuery === '原词' ? cards : [] }),
+      NEXT_RESULTS_PAGE: () => ok({ hasNext: false }),
+    },
+  });
+  stub.chrome.tabs.update = async (id, patch) => { if (patch.url) pageType = 'SEARCH_RESULTS'; };
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 4, keyword: '原词' } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED');
+
+  assert.equal(state.searchVariants.length, 8);
+  assert.equal(new Set(state.searchVariants.map((variant) => variant.query.trim().toLocaleLowerCase('zh-CN'))).size, 8);
+  assert.equal(state.searchVariants.filter((variant) => variant.kind === 'FEEDBACK').length, 3);
+});
+
+test('多个检索词命中的候选优先开资料页，同次数保持首次结果顺序', async () => {
+  const high = { profileUrl: 'https://www.linkedin.com/in/high/', fullName: '高命中' };
+  const low = { profileUrl: 'https://www.linkedin.com/in/low/', fullName: '低命中' };
+  const third = { profileUrl: 'https://www.linkedin.com/in/third/', fullName: '第三位' };
+  let activeQuery = null;
+  let pageType = 'SEARCH_RESULTS';
+  let currentProfile = null;
+  const opened = [];
+  const stub = createChromeStub({
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ variants: [
+      { query: '原词', lang: 'zh', kind: 'ORIGINAL' },
+      { query: '第二词', lang: 'zh', kind: 'RELATED' },
+    ], degraded: false }) }),
+    initialSession: { aivoyaBridge: { origin: 'http://127.0.0.1:3377/', sessionToken: 'bridge-session-token', sequence: 0 } },
+    steps: {
+      DETECT_PAGE: () => ok({ pageType, loggedIn: true }),
+      SEARCH_TYPE_QUERY: (call, input) => { activeQuery = input.query; return ok({ query: input.query }); },
+      SEARCH_SUBMIT: ok({}),
+      // 第一轮故意把「低命中」排在「高命中」前面：插入顺序与命中次数顺序必须不一致，
+      // 否则排序是不是被摘掉都看不出来（原夹具两者恰好一致，把排序整个删掉也不转红）。
+      READ_RESULT_CARDS: () => ok({ cards: activeQuery === '原词' ? [low, high] : [high, third] }),
+      OPEN_PROFILE: (call, input) => { pageType = 'PROFILE'; currentProfile = input.profileUrl; opened.push(input.profileUrl); return ok({}); },
+      READ_PROFILE: () => ok(currentProfile === high.profileUrl ? high : currentProfile === low.profileUrl ? low : third),
+      GO_BACK: () => { pageType = 'SEARCH_RESULTS'; return ok({}); },
+      NEXT_RESULTS_PAGE: () => ok({ hasNext: false }),
+    },
+  });
+  stub.chrome.tabs.update = async (id, patch) => { if (patch.url) pageType = 'SEARCH_RESULTS'; };
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 3, keyword: '原词' } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED');
+
+  assert.deepEqual(opened, [high.profileUrl, low.profileUrl, third.profileUrl]);
+  assert.deepEqual(state.searchHitCounts, { [high.profileUrl]: 2, [low.profileUrl]: 1, [third.profileUrl]: 1 });
 });
 
 /* ------------------------------------------------------------------ *

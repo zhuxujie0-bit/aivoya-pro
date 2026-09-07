@@ -96,6 +96,10 @@ const PANEL_HOST_KEY = 'aivoyaPanelHost';
 /* ---- 任务二：自动搜索。只允许跳到人物搜索结果页，不允许直接跳资料页。 ---- */
 const SEARCH_URL_PREFIX = 'https://www.linkedin.com/search/results/people/';
 const MAX_KEYWORD_LENGTH = 120;
+const SEARCH_VARIANT_LIMIT = 8;
+/** 给真实结果反馈预留槽位，避免模型一次填满上限后 C 路永远没有机会运行。 */
+const SEARCH_MODEL_VARIANT_LIMIT = 4;
+const SEARCH_FEEDBACK_VARIANT_LIMIT = 3;
 const SEARCH_STEPS = Object.freeze([
   'SEARCH_FOCUS_GLOBAL',
   'SEARCH_TYPE_QUERY',
@@ -206,6 +210,14 @@ function emptyTask() {
     lastFailureReason: null,
     budgetDegraded: false,
     budgetDegradedReason: null,
+    searchIntent: null,
+    searchVariants: [],
+    searchVariantIndex: 0,
+    searchRounds: [],
+    searchMatches: {},
+    searchDiscoveryRounds: {},
+    searchHitCounts: {},
+    searchInput: null,
     blockedReason: null,
     notice: null,
     softStreak: 0,
@@ -971,18 +983,54 @@ async function navigateToSearchThenRun(tabId, keyword, searchInput = {}) {
 }
 
 async function navigateToSearchThenRunExclusive(tabId, keyword, searchInput = {}) {
-  const url = buildSearchUrl(keyword);
-  if (!url) { void runLoop(); return; }
   const clean = sanitizeKeyword(keyword);
+  if (!clean) { void runLoop(); return; }
+  const intent = await resolveSearchIntent(clean);
+  const task = await readTask();
+  const variants = intent.variants.length > 0 ? intent.variants : [{ query: clean, lang: 'zh', kind: 'ORIGINAL' }];
+  await writeTask({
+    ...task,
+    searchIntent: {
+      original: clean,
+      degraded: intent.degraded,
+      reason: intent.reason ?? null,
+      activeSources: [...intent.activeSources],
+      activeSourceCount: intent.activeSources.length,
+    },
+    searchVariants: variants,
+    searchVariantIndex: 0,
+    searchRounds: [{ query: variants[0].query, lang: variants[0].lang, kind: variants[0].kind, cardsRead: 0, collected: 0 }],
+    searchMatches: {},
+    searchDiscoveryRounds: {},
+    searchHitCounts: {},
+    searchInput: { ...searchInput },
+  });
+  const search = await runSearchVariant(tabId, variants[0], { ...searchInput });
+  if (search.status === 'BLOCKED') {
+    await blockTask(search.failedStep, search.blockedReason);
+    return search;
+  }
+  void runLoop();
+  return search;
+}
+
+async function runSearchVariant(tabId, variant, searchInput = {}) {
+  const clean = sanitizeKeyword(variant?.query);
+  const url = buildSearchUrl(clean);
+  if (!clean || !url) return { status: 'BLOCKED', failedStep: 'SEARCH_FOCUS_GLOBAL', blockedReason: 'CONTENT_BRIDGE_UNAVAILABLE' };
   const currentTab = await chrome.tabs.get(tabId).catch(() => null);
-  const alreadyOnPeopleResults = isPeopleSearchResultsUrl(currentTab?.url);
+  let sameQuery = false;
+  try {
+    const currentUrl = new URL(currentTab?.url ?? '');
+    sameQuery = isPeopleSearchResultsUrl(currentUrl.href) && sanitizeKeyword(currentUrl.searchParams.get('keywords')) === clean;
+  } catch { /* 当前标签页没有可比较的 URL，按需导航 */ }
   const task = await readTask();
   await writeTask(withLog({
     ...task,
     currentStep: null,
     currentStepLabel: `正在搜索「${clean}」并打开结果页`,
   }, null, 'SEARCHING', `正在跳转到搜索结果页：${clean}`));
-  if (!alreadyOnPeopleResults) {
+  if (!sameQuery) {
     await chrome.tabs.update(tabId, { url }).catch(() => undefined);
     const settled = await settle(tabId);
     // settle 的失败以前被整个丢弃，代码照跑不误。它明确说了「页面执行层未恢复」就该停。
@@ -998,12 +1046,220 @@ async function navigateToSearchThenRunExclusive(tabId, keyword, searchInput = {}
     return { status: 'BLOCKED', failedStep: 'SEARCH_FOCUS_GLOBAL', blockedReason: 'CONTENT_BRIDGE_UNAVAILABLE' };
   }
   const search = await runSearchSteps(tabId, { ...searchInput, query: clean });
+  return search;
+}
+
+async function resolveSearchIntent(textValue) {
+  const original = { query: textValue, lang: /[\u3400-\u9fff]/u.test(textValue) ? 'zh' : 'en', kind: 'ORIGINAL' };
+  const stored = await chrome.storage.session.get('aivoyaBridge').catch(() => ({}));
+  const bridge = stored?.aivoyaBridge;
+  if (!bridge || !isLoopbackOrigin(bridge.origin) || typeof bridge.sessionToken !== 'string' || !bridge.sessionToken) {
+    await trace('SEARCH_INTENT_FALLBACK', { reason: 'UNPAIRED' });
+    return { variants: [original], degraded: true, reason: 'UNPAIRED', activeSources: ['A'] };
+  }
+  let response;
+  try {
+    response = await fetch(`${bridge.origin}/v1/search-intent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bridge.sessionToken}` },
+      body: JSON.stringify({ protocolVersion: PROTOCOL_VERSION, text: textValue }),
+    });
+  } catch {
+    await trace('SEARCH_INTENT_FALLBACK', { reason: 'REQUEST_FAILED' });
+    return { variants: [original], degraded: true, reason: 'REQUEST_FAILED', activeSources: ['A'] };
+  }
+  if (!response?.ok) {
+    await trace('SEARCH_INTENT_FALLBACK', { reason: 'HTTP_ERROR', statusCode: response?.status ?? 0 });
+    return { variants: [original], degraded: true, reason: 'HTTP_ERROR', activeSources: ['A'] };
+  }
+  let payload;
+  try { payload = await response.json(); } catch {
+    await trace('SEARCH_INTENT_FALLBACK', { reason: 'INVALID_RESPONSE' });
+    return { variants: [original], degraded: true, reason: 'INVALID_RESPONSE', activeSources: ['A'] };
+  }
+  if (payload?.degraded === true) {
+    await trace('SEARCH_INTENT_FALLBACK', { reason: typeof payload.reason === 'string' ? payload.reason.slice(0, 32) : 'DEGRADED' });
+    const variants = normalizeSearchVariants(textValue, payload?.variants) ?? [original];
+    return { variants: [original, ...variants.slice(1)], degraded: true, reason: typeof payload.reason === 'string' ? payload.reason : 'DEGRADED', activeSources: ['A'] };
+  }
+  const variants = normalizeSearchVariants(textValue, payload?.variants);
+  if (!variants || variants.length < 2) {
+    await trace('SEARCH_INTENT_FALLBACK', { reason: 'INVALID_RESPONSE' });
+    return { variants: [original], degraded: true, reason: 'INVALID_RESPONSE', activeSources: ['A'] };
+  }
+  await trace('SEARCH_INTENT_ACCEPTED', { reason: `VARIANTS_${variants.length}` });
+  return { variants, degraded: false, reason: null, activeSources: ['A', 'B'] };
+}
+
+function normalizeSearchVariants(originalText, value) {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const original = { query: originalText, lang: /[\u3400-\u9fff]/u.test(originalText) ? 'zh' : 'en', kind: 'ORIGINAL' };
+  const seen = new Set([normalizeSearchQuery(originalText)]);
+  const variants = [original];
+  for (const item of value) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const query = sanitizeKeyword(item.query);
+    if (!query || !['TRANSLATION', 'RELATED', 'ORIGINAL'].includes(item.kind) || typeof item.lang !== 'string') continue;
+    const normalized = normalizeSearchQuery(query);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    variants.push({ query, lang: item.lang.trim().slice(0, 12), kind: item.kind });
+    if (variants.length >= SEARCH_MODEL_VARIANT_LIMIT + 1) break;
+  }
+  return variants;
+}
+
+function normalizeSearchQuery(value) {
+  return typeof value === 'string' ? value.trim().toLocaleLowerCase('zh-CN') : '';
+}
+
+function hasNextSearchVariant(task) {
+  return Array.isArray(task?.searchVariants) && Number(task.searchVariantIndex) + 1 < task.searchVariants.length;
+}
+
+function updateSearchRound(task, mutate) {
+  const rounds = Array.isArray(task.searchRounds) ? [...task.searchRounds] : [];
+  const index = Number.isSafeInteger(task.searchVariantIndex) ? task.searchVariantIndex : 0;
+  if (!rounds[index]) {
+    const variant = task.searchVariants?.[index];
+    if (!variant) return rounds;
+    rounds[index] = { query: variant.query, lang: variant.lang, kind: variant.kind, cardsRead: 0, collected: 0 };
+  }
+  rounds[index] = mutate({ ...rounds[index] });
+  return rounds;
+}
+
+function activeSearchSources(task, includeFeedback = false) {
+  const sources = Array.isArray(task?.searchIntent?.activeSources)
+    ? task.searchIntent.activeSources.filter((source) => ['A', 'B', 'C'].includes(source))
+    : ['A'];
+  if (includeFeedback && !sources.includes('C')) sources.push('C');
+  return [...new Set(sources)];
+}
+
+function feedbackTerms(cards) {
+  const counts = new Map();
+  for (const card of Array.isArray(cards) ? cards : []) {
+    const seenInCard = new Set();
+    for (const value of [card?.currentTitle, card?.currentCompany]) {
+      const query = sanitizeKeyword(value);
+      const normalized = normalizeSearchQuery(query);
+      if (!query || !normalized || seenInCard.has(normalized)) continue;
+      seenInCard.add(normalized);
+      const entry = counts.get(normalized) ?? { query, count: 0, firstSeen: counts.size };
+      entry.count += 1;
+      counts.set(normalized, entry);
+    }
+  }
+  return [...counts.values()]
+    .sort((left, right) => right.count - left.count || left.firstSeen - right.firstSeen)
+    .map((entry) => entry.query);
+}
+
+function appendFeedbackVariants(task, cards) {
+  const existing = Array.isArray(task.searchVariants) ? task.searchVariants : [];
+  const seen = new Set(existing.map((variant) => normalizeSearchQuery(variant?.query)).filter(Boolean));
+  const available = Math.min(SEARCH_FEEDBACK_VARIANT_LIMIT, SEARCH_VARIANT_LIMIT - existing.length);
+  if (available <= 0) return task;
+  const feedback = [];
+  for (const query of feedbackTerms(cards)) {
+    const normalized = normalizeSearchQuery(query);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    feedback.push({ query, lang: /[\u3400-\u9fff]/u.test(query) ? 'zh' : 'en', kind: 'FEEDBACK' });
+    if (feedback.length >= available) break;
+  }
+  if (feedback.length === 0) return task;
+  const activeSources = activeSearchSources(task, true);
+  return {
+    ...task,
+    searchVariants: [...existing, ...feedback],
+    searchIntent: {
+      ...(task.searchIntent ?? { original: existing[0]?.query ?? '', degraded: true, reason: 'UNKNOWN' }),
+      activeSources,
+      activeSourceCount: activeSources.length,
+    },
+  };
+}
+
+function uniqueCardProfiles(cards) {
+  const urls = [];
+  const seen = new Set();
+  for (const card of Array.isArray(cards) ? cards : []) {
+    const url = canonicalProfile(card?.profileUrl) ?? text(card?.profileUrl);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    urls.push(url);
+  }
+  return urls;
+}
+
+function sortQueueByHits(queue, hitCounts) {
+  return [...queue].sort((left, right) => (hitCounts[right] ?? 0) - (hitCounts[left] ?? 0));
+}
+
+function recordSearchMatches(task, urls) {
+  const index = Number.isSafeInteger(task.searchVariantIndex) ? task.searchVariantIndex : 0;
+  const searchMatches = { ...(task.searchMatches ?? {}) };
+  const searchDiscoveryRounds = { ...(task.searchDiscoveryRounds ?? {}) };
+  const searchHitCounts = { ...(task.searchHitCounts ?? {}) };
+  for (const url of urls) {
+    const rounds = Array.isArray(searchMatches[url]) ? [...searchMatches[url]] : [];
+    if (!rounds.includes(index)) rounds.push(index);
+    searchMatches[url] = rounds;
+    searchHitCounts[url] = rounds.length;
+    if (!Number.isSafeInteger(searchDiscoveryRounds[url])) searchDiscoveryRounds[url] = index;
+  }
+  return { searchMatches, searchDiscoveryRounds, searchHitCounts };
+}
+
+function collectRoundForProfile(task, profileUrl) {
+  const discoveryIndex = task.searchDiscoveryRounds?.[profileUrl];
+  if (Number.isSafeInteger(discoveryIndex) && task.searchRounds?.[discoveryIndex]) {
+    const rounds = [...task.searchRounds];
+    rounds[discoveryIndex] = { ...rounds[discoveryIndex], collected: rounds[discoveryIndex].collected + 1 };
+    return rounds;
+  }
+  return updateSearchRound(task, (round) => ({ ...round, collected: round.collected + 1 }));
+}
+
+async function advanceSearchVariant(tabId, reason, note) {
+  const fresh = await readTask();
+  if ((fresh.counts?.completed ?? 0) >= (fresh.counts?.target ?? 0)) {
+    await finish('已达到目标数量', 'TARGET_REACHED');
+    return 'STOPPED';
+  }
+  const budget = budgetSnapshot(fresh);
+  if (fresh.budgetDegraded === true || budget.visitedProfiles >= budget.profileVisitBudget) {
+    await stopWithReason('VISIT_BUDGET_EXHAUSTED', '资料页访问预算已用尽');
+    return 'STOPPED';
+  }
+  const quota = await readQuota();
+  if (quota.used >= DAILY_PROFILE_QUOTA) {
+    await blockTask(null, 'DAILY_QUOTA_EXHAUSTED');
+    return 'STOPPED';
+  }
+  if (!hasNextSearchVariant(fresh)) return 'NO_NEXT';
+  const nextIndex = fresh.searchVariantIndex + 1;
+  const variant = fresh.searchVariants[nextIndex];
+  await writeTask(withLog({
+    ...fresh,
+    phase: 'DETECT',
+    currentStep: null,
+    currentStepLabel: null,
+    currentProfileUrl: null,
+    searchVariantIndex: nextIndex,
+    consecutiveEmptyPages: 0,
+    stopReason: null,
+    blockedReason: null,
+    searchRounds: updateSearchRound({ ...fresh, searchVariantIndex: nextIndex }, (round) => round),
+  }, null, 'SEARCHING', `${note}，继续检索「${variant.query}」`));
+  const search = await runSearchVariant(tabId, variant, fresh.searchInput ?? {});
   if (search.status === 'BLOCKED') {
     await blockTask(search.failedStep, search.blockedReason);
-    return search;
+    return 'STOPPED';
   }
-  void runLoop();
-  return search;
+  return 'ADVANCED';
 }
 
 /** 把落点页型翻译成阻断原因；不是阻断就返回 null。 */
@@ -1169,37 +1425,46 @@ async function runPhase(task) {
       await blockTask('READ_RESULT_CARDS', resultState, resultDiagnostics);
       return true;
     }
-    const urls = cards.map((card) => canonicalProfile(card?.profileUrl) ?? text(card?.profileUrl)).filter(Boolean);
+    const urls = uniqueCardProfiles(cards);
     const cardsState = await commit((fresh) => {
       const seen = new Set([...(fresh.seen ?? []), ...(fresh.queue ?? [])]);
+      const matchState = recordSearchMatches(fresh, urls);
       const added = urls.filter((url) => !seen.has(url));
-      const nextQueue = [...(fresh.queue ?? []), ...added];
+      const nextQueue = sortQueueByHits([...(fresh.queue ?? []), ...added], matchState.searchHitCounts);
       const noAccessibleProfiles = resultState === 'NO_ACCESSIBLE_PROFILES';
       const consecutiveEmptyPages = noAccessibleProfiles ? (fresh.consecutiveEmptyPages ?? 0) + 1 : 0;
       const next = {
         ...fresh,
-        phase: nextQueue.length > 0 ? 'ITEM' : 'NEXT_PAGE',
+        // 有搜索变体时先把每个检索词的结果聚齐，再按命中次数开资料页；
+        // 没有变体的既有任务继续沿用原来的边搜边采节奏。
+        phase: fresh.searchVariants?.length > 0 ? 'NEXT_PAGE' : (nextQueue.length > 0 ? 'ITEM' : 'NEXT_PAGE'),
         queue: nextQueue,
         consecutiveEmptyPages,
         lastResultDiagnostics: resultDiagnostics,
         softStreak: 0,
+        ...matchState,
+        searchRounds: updateSearchRound(fresh, (round) => ({ ...round, cardsRead: round.cardsRead + cards.length })),
       };
-      if (consecutiveEmptyPages >= EMPTY_PAGE_LIMIT) {
-        next.phase = 'DONE';
-        next.status = 'STOPPED';
-        next.currentStep = null;
-        next.currentStepLabel = null;
-        const reason = noAccessibleProfiles ? 'NO_ACCESSIBLE_PROFILES' : 'EMPTY_PAGES';
-        next.stopReason = reason;
-        if (noAccessibleProfiles) next.blockedReason = reason;
-        next.stopContext = stopContext(next, reason, resultDiagnostics);
-        return withLog(next, 'READ_RESULT_CARDS', 'STOPPED', noAccessibleProfiles
-          ? `连续 ${consecutiveEmptyPages} 页结果对当前账号不可访问`
-          : `连续 ${consecutiveEmptyPages} 页没有可用卡片`);
-      }
-      return withLog(next, 'READ_RESULT_CARDS', result.status, `读到 ${cards.length} 张卡片，新增 ${added.length} 位候选`);
+      return withLog(appendFeedbackVariants(next, cards), 'READ_RESULT_CARDS', result.status, `读到 ${cards.length} 张卡片，新增 ${added.length} 位候选`);
     });
-    return cardsState.status === 'STOPPED';
+    if (cardsState.consecutiveEmptyPages >= EMPTY_PAGE_LIMIT) {
+      const reason = resultState === 'NO_ACCESSIBLE_PROFILES' ? 'NO_ACCESSIBLE_PROFILES' : 'EMPTY_PAGES';
+      await stopWithReason(reason, resultState === 'NO_ACCESSIBLE_PROFILES'
+        ? `连续 ${cardsState.consecutiveEmptyPages} 页结果对当前账号不可访问`
+        : `连续 ${cardsState.consecutiveEmptyPages} 页没有可用卡片`, resultDiagnostics);
+      return true;
+    }
+    // 当前已发现的候选足够完成目标时，先开资料页；目标达成后不得再换词。
+    if ((cardsState.counts?.completed ?? 0) + (cardsState.queue?.length ?? 0) >= (cardsState.counts?.target ?? 0)) {
+      await commit((fresh) => ({ ...fresh, phase: 'ITEM' }));
+      return false;
+    }
+    if ((cards.length === 0 || resultState === 'NO_ACCESSIBLE_PROFILES') && hasNextSearchVariant(cardsState)) {
+      const outcome = await advanceSearchVariant(tabId, resultState, '本轮没有可用结果');
+      if (outcome === 'ADVANCED') return false;
+      if (outcome === 'STOPPED') return true;
+    }
+    return false;
   }
 
   if (task.phase === 'ITEM') {
@@ -1270,6 +1535,7 @@ async function runPhase(task) {
         completed: (fresh.counts?.completed ?? 0) + (saved ? 1 : 0),
         failed: (fresh.counts?.failed ?? 0) + (saved ? 0 : 1),
       },
+      searchRounds: saved ? collectRoundForProfile(fresh, profileUrl) : fresh.searchRounds,
     }, 'READ_PROFILE', saved ? 'OK' : 'FAILED', resultNote));
     if (!saved && (savedState.consecutiveFailures ?? 0) >= CONSECUTIVE_FAILURE_LIMIT) {
       await stopWithReason('CONSECUTIVE_FAILURES', '连续资料页读取失败已达到上限');
@@ -1285,6 +1551,9 @@ async function runPhase(task) {
     if (backBlock) { await blockTask('GO_BACK', backBlock); return true; }
     if (landingPageType(back) !== 'SEARCH_RESULTS') {
       // OPEN_PROFILE 靠点击结果卡，离开列表页就没法继续；如实收尾，不乱跳 URL。
+      const outcome = await advanceSearchVariant(tabId, 'NO_MORE_PAGES', '未能回到候选列表，已停止');
+      if (outcome === 'ADVANCED') return false;
+      if (outcome === 'STOPPED') return true;
       await finish('未能回到候选列表，已停止', 'NO_MORE_PAGES');
       return true;
     }
@@ -1297,6 +1566,18 @@ async function runPhase(task) {
     if (result.status === 'BLOCKED') { await blockTask('NEXT_RESULTS_PAGE', result.blockedReason); return true; }
     if (result.ok && result.data?.hasNext === true) {
       await commit((fresh) => withLog({ ...fresh, phase: 'CARDS', softStreak: 0 }, 'NEXT_RESULTS_PAGE', 'OK', '已翻到下一页'));
+      return false;
+    }
+    const current = await readTask();
+    if ((current.counts?.completed ?? 0) + (current.queue?.length ?? 0) >= (current.counts?.target ?? 0)) {
+      await commit((fresh) => ({ ...fresh, phase: 'ITEM' }));
+      return false;
+    }
+    const outcome = await advanceSearchVariant(tabId, 'NO_MORE_PAGES', '没有更多候选');
+    if (outcome === 'ADVANCED') return false;
+    if (outcome === 'STOPPED') return true;
+    if ((await readTask()).queue?.length > 0) {
+      await commit((fresh) => ({ ...fresh, phase: 'ITEM' }));
       return false;
     }
     await finish('没有更多候选', 'NO_MORE_PAGES');
@@ -1355,6 +1636,10 @@ async function projectState() {
     },
     profileVisitBudget: budget.profileVisitBudget,
     visitedProfiles: budget.visitedProfiles,
+    searchIntent: task.searchIntent ?? null,
+    searchVariants: Array.isArray(task.searchVariants) ? task.searchVariants : [],
+    searchRounds: Array.isArray(task.searchRounds) ? task.searchRounds : [],
+    searchHitCounts: task.searchHitCounts ?? {},
     consecutiveFailures: task.consecutiveFailures ?? 0,
     consecutiveEmptyPages: task.consecutiveEmptyPages ?? 0,
     stopReason: task.stopReason ?? null,

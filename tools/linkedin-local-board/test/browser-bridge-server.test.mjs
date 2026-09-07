@@ -27,6 +27,13 @@ async function jsonRequest(url, { origin = EXTENSION_ORIGIN, token, body, method
   return fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
 }
 
+async function pairSession(bridge) {
+  const pairing = bridge.createPairing();
+  const parsed = new URL(pairing.url);
+  const response = await jsonRequest(`${bridge.origin}/v1/pair`, { body: { protocolVersion: 1, pairId: pairing.pairId, code: parsed.hash.slice(1) } });
+  return response.json();
+}
+
 test('pairing URL keeps the one-time code in the fragment and the served page never renders it', async (t) => {
   const { bridge } = await fixture(t);
   const pairing = bridge.createPairing();
@@ -115,4 +122,53 @@ test('a failed runtime projection leaves the sequence retryable and returns a co
   assert.equal((await jsonRequest(`${bridge.origin}/v1/status`, { token: sessionToken, body })).status, 503);
   assert.equal((await jsonRequest(`${bridge.origin}/v1/status`, { token: sessionToken, body })).status, 204);
   assert.equal(attempts, 2);
+});
+
+test('搜索意图缺少 key 时 HTTP 200 只降级模型来源，响应不泄露 key', async (t) => {
+  const keyFragment = 'search-intent-test-key-fragment';
+  const previous = { LLM_API_KEY: process.env.LLM_API_KEY, LLM_BASE_URL: process.env.LLM_BASE_URL, LLM_MODEL: process.env.LLM_MODEL };
+  delete process.env.LLM_API_KEY;
+  process.env.LLM_BASE_URL = 'https://llm.invalid/v1';
+  process.env.LLM_MODEL = 'test-model';
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) value === undefined ? delete process.env[key] : process.env[key] = value;
+  });
+  const { bridge } = await fixture(t);
+  const { sessionToken } = await pairSession(bridge);
+  const response = await jsonRequest(`${bridge.origin}/v1/search-intent`, { token: sessionToken, body: { protocolVersion: 1, text: '墨西哥灭蚊器' } });
+  assert.equal(response.status, 200);
+  const raw = await response.text();
+  assert.doesNotMatch(raw, new RegExp(keyFragment, 'u'));
+  assert.deepEqual(JSON.parse(raw), {
+    variants: [{ query: '墨西哥灭蚊器', lang: 'zh', kind: 'ORIGINAL' }],
+    degraded: true,
+    reason: 'LLM_NOT_CONFIGURED',
+    activeSources: ['A'],
+    activeSourceCount: 1,
+  });
+});
+
+test('搜索意图模型返回非法 JSON 时 HTTP 200 降级且不回显响应正文或 key', async (t) => {
+  const keyFragment = 'search-intent-secret-fragment';
+  const previous = { LLM_API_KEY: process.env.LLM_API_KEY, LLM_BASE_URL: process.env.LLM_BASE_URL, LLM_MODEL: process.env.LLM_MODEL };
+  process.env.LLM_API_KEY = keyFragment;
+  process.env.LLM_BASE_URL = 'https://llm.invalid/v1';
+  process.env.LLM_MODEL = 'test-model';
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) value === undefined ? delete process.env[key] : process.env[key] = value;
+  });
+  const { bridge } = await fixture(t, { llmFetch: async () => ({ ok: true, text: async () => `not-json ${keyFragment}` }) });
+  const { sessionToken } = await pairSession(bridge);
+  const response = await jsonRequest(`${bridge.origin}/v1/search-intent`, { token: sessionToken, body: { protocolVersion: 1, text: '灭蚊器' } });
+  assert.equal(response.status, 200);
+  const raw = await response.text();
+  assert.doesNotMatch(raw, new RegExp(keyFragment, 'u'));
+  assert.doesNotMatch(raw, /not-json/u);
+  assert.deepEqual(JSON.parse(raw), {
+    variants: [{ query: '灭蚊器', lang: 'zh', kind: 'ORIGINAL' }],
+    degraded: true,
+    reason: 'LLM_INVALID_JSON',
+    activeSources: ['A'],
+    activeSourceCount: 1,
+  });
 });

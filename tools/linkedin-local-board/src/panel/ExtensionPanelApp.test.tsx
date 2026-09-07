@@ -249,7 +249,7 @@ describe('扩展面板载体', () => {
 
     expect(await screen.findByText(/正在读取资料页/u)).toBeTruthy()
     expect(screen.getByText('正在采集')).toBeTruthy()
-    expect(screen.getByText('2 / 5 位')).toBeTruthy()
+    expect(screen.getByText('已获取 2 位 · 共处理 2 位')).toBeTruthy()
     expect(screen.getByLabelText('执行日志列表')).toBeTruthy()
     expect(screen.getByText('已保存：一号')).toBeTruthy()
     expect(screen.getAllByText('一号').length).toBeGreaterThan(0)
@@ -485,8 +485,8 @@ describe('扩展面板载体', () => {
         status: 'RUNNING', counts: { target: 5, completed: 2, failed: 0, blocked: 0 },
       })} />)
       expect(await screen.findByText('正在采集')).toBeTruthy()
-      expect(screen.getByLabelText('采集进度')).toBeTruthy()
-      expect(screen.getByText('2 / 5 位')).toBeTruthy()
+      expect(screen.getByLabelText('采集成功率')).toBeTruthy()
+      expect(screen.getByText('已获取 2 位 · 共处理 2 位')).toBeTruthy()
     })
 
     it('开始/暂停/继续/停止的控制能力都健在（表单提交按钮 + 控制卡按钮），窄条删除不丢功能', async () => {

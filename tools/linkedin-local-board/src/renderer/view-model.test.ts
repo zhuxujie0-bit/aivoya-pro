@@ -8,12 +8,35 @@ import {
 } from './view-model'
 
 describe('LinkedIn collector view model', () => {
-  it('只按 completed 和 failed 计算进度，单独保留人工处理数量', () => {
-    expect(buildProgress({ total: 10, completed: 3, failed: 2, needsHuman: 4 })).toEqual({
-      processed: 5,
-      pending: 5,
+  it('优先按实际访问数计算成功率，单独保留人工处理数量', () => {
+    expect(buildProgress({ total: 10, completed: 3, failed: 2, visitedProfiles: 6, needsHuman: 4 })).toEqual({
+      processed: 6,
+      pending: 7,
       percent: 50,
       needsHuman: 4,
+    })
+  })
+
+  it('实际处理数为 0 时成功率为 0%，不会除零', () => {
+    expect(buildProgress({ total: 5, completed: 0, failed: 0, visitedProfiles: 0, needsHuman: 0 }).percent).toBe(0)
+  })
+
+  it('实际处理数大于成功数时按成功数/处理数计算，不受目标数上限影响', () => {
+    expect(buildProgress({ total: 2, completed: 3, failed: 0, visitedProfiles: 6, needsHuman: 0 })).toMatchObject({
+      processed: 6,
+      percent: 50,
+    })
+  })
+
+  it('成功数等于实际处理数时成功率为 100%', () => {
+    expect(buildProgress({ total: 5, completed: 5, failed: 0, visitedProfiles: 5, needsHuman: 0 }).percent).toBe(100)
+  })
+
+  it('访问数被漏记为 0 时分母仍要装得下分子，不出现「3 位 / 0 位 / 0%」', () => {
+    // 上游漏记 visitedProfiles 时，只信 visited 会让分子大于分母且比例为零，界面自相矛盾。
+    expect(buildProgress({ total: 5, completed: 3, failed: 0, visitedProfiles: 0, needsHuman: 0 })).toMatchObject({
+      processed: 3,
+      percent: 100,
     })
   })
 

@@ -137,12 +137,12 @@ export function CollectorPanel({
   const [pending, setPending] = useState(false)
   const [showAllRecent, setShowAllRecent] = useState(false)
 
-  // 口径统一：分子只用「已成功」对齐分母「目标数」，避免出现「6 / 5 位」还显示 100% 的自相矛盾。
-  // 失败次数单独展示，不混进这个比例里。
+  // 分母使用实际访问过的资料数，覆盖打开成功但读取失败、落点错误和保存被拒绝。
+  // 缺失时由 view-model 回退到 completed + failed。
   const completedCount = numberValue(counts.completed)
   const failedCount = numberValue(counts.failed)
-  const targetTotal = total
-  const boundedPercent = targetTotal === 0 ? 0 : Math.min(100, Math.round((completedCount / targetTotal) * 100))
+  const processedCount = progress.processed
+  const boundedPercent = progress.percent
   const isTerminalStatus = status === 'COMPLETED' || status === 'CANCELLED'
   // 新版领英搜索页导航里没有本人主页链接，账号资料解析不出来时会一直停在这个进行时文案。
   // 这属于页面解析问题，只在浏览器扩展载体上出现（桌面客户端走另一条数据管道，
@@ -269,9 +269,9 @@ export function CollectorPanel({
           ? <p className="safe-next-step">已结束：{numberValue(counts.completed)} 已完成 / {numberValue(counts.failed)} 失败，可在下方查看结果</p>
           : <p className="safe-next-step">下一步：{workbench.nextStepLabel}</p>}
         {roundSearchLabel && <p className="round-search-label">本轮搜索条件：{roundSearchLabel}</p>}
-        <progress max={100} value={boundedPercent} aria-label="采集进度" />
+        <progress max={100} value={boundedPercent} aria-label="采集成功率" />
         <div className="progress-meta">
-          <span>{completedCount} / {targetTotal} 位{failedCount > 0 ? ` · 另有 ${failedCount} 次失败` : ''}</span>
+          <span>已获取 {completedCount} 位 · 共处理 {processedCount} 位</span>
           <span>{boundedPercent}%</span>
         </div>
         <div className="summary-grid" aria-label="采集统计">

@@ -68,11 +68,17 @@ describe('采集调度客户端', () => {
       currentStepLabel: '正在读取资料页',
       currentProfileUrl: 'https://www.linkedin.com/in/one/',
       counts: { target: 5, completed: 2, failed: 1, blocked: 0 },
+      visitedProfiles: 4,
+      searchIntent: { original: '灭蚊器', degraded: true, reason: 'LLM_TIMEOUT', activeSources: ['A', 'C'], activeSourceCount: 2 },
+      searchRounds: [{ query: '灭蚊器', lang: 'zh', kind: 'ORIGINAL', cardsRead: 3, collected: 2 }],
       records: [{ profileUrl: 'https://www.linkedin.com/in/one/', fullName: '一号', currentTitle: '采购经理', currentCompany: '某公司', presentConfirmed: true, collectedAt: '2026-09-03T01:00:00.000Z' }],
     })
 
     expect(patch.status).toBe('RUNNING')
     expect(patch.counts).toMatchObject({ target: 5, completed: 2, failed: 1 })
+    expect(patch.counts).toMatchObject({ visitedProfiles: 4 })
+    expect(patch.searchIntent).toEqual({ original: '灭蚊器', degraded: true, reason: 'LLM_TIMEOUT', activeSources: ['A', 'C'], activeSourceCount: 2 })
+    expect(patch.searchRounds).toEqual([{ query: '灭蚊器', lang: 'zh', kind: 'ORIGINAL', cardsRead: 3, collected: 2 }])
     expect(patch.currentOperatorLabel).toBe('正在读取资料页')
     expect(patch.recentResults).toEqual([expect.objectContaining({ fullName: '一号', companyName: '某公司', status: '在职已确认' })])
   })
