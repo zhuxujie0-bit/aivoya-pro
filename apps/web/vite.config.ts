@@ -27,9 +27,11 @@ import {
   type SearchLeadsRuntimeOptions,
 } from "./src/server/search-leads-runtime"
 import { createPrismaSearchLeadsRepositoryFactory } from "./src/server/search-leads-prisma-repository"
+import { createPrismaImportYetiCompanyProfileRepositoryFactory } from "./src/server/importyeti-company-profile-prisma-repository"
 import {
   type SearchLeadsRepositoryFactory,
 } from "./src/server/search-leads-api"
+import type { ImportYetiCompanyProfileRepositoryFactory } from "./src/server/importyeti-company-profile-repository"
 import { createLinkedInRuntime, isLinkedInApiPath } from "./src/server/linkedin-runtime"
 import { createPrismaLinkedInRepository } from "./src/server/linkedin-prisma-repository"
 import { createMediaRuntime, isMediaApiPath } from "./src/server/aivo-media-runtime"
@@ -565,16 +567,30 @@ export function createSearchLeadsRuntimeOptions(
   factories: {
     createPrismaFactory?: () => SearchLeadsRepositoryFactory
     createInMemoryFactory?: () => SearchLeadsRepositoryFactory
+    createPrismaProfileFactory?: () => ImportYetiCompanyProfileRepositoryFactory
+    createInMemoryProfileFactory?: () => ImportYetiCompanyProfileRepositoryFactory
   } = {},
 ): SearchLeadsRuntimeOptions {
   const actorEnv = createEmailRuntimeEnv(env, mode)
+  let webPrismaClient: ReturnType<typeof createPrismaClient> | undefined
+  const prismaClient = () => {
+    if (!webPrismaClient) {
+      const webDatabaseUrl = configuredWebDatabaseUrlFromEnvironment(env)
+      if (!webDatabaseUrl) throw new Error("DATABASE_URL must be configured for PostgreSQL")
+      webPrismaClient = createPrismaClient(webDatabaseUrl)
+    }
+    return webPrismaClient
+  }
   const repositoryFactory = factories.createPrismaFactory
     ? factories.createPrismaFactory()
-    : (() => {
-        const webDatabaseUrl = configuredWebDatabaseUrlFromEnvironment(env)
-        if (!webDatabaseUrl) throw new Error("DATABASE_URL must be configured for PostgreSQL")
-        return createPrismaSearchLeadsRepositoryFactory(createPrismaClient(webDatabaseUrl))
-      })()
+    : factories.createInMemoryFactory
+      ? factories.createInMemoryFactory()
+      : createPrismaSearchLeadsRepositoryFactory(prismaClient())
+  const importYetiProfileRepositoryFactory = factories.createPrismaProfileFactory
+    ? factories.createPrismaProfileFactory()
+    : factories.createInMemoryProfileFactory
+      ? factories.createInMemoryProfileFactory()
+      : createPrismaImportYetiCompanyProfileRepositoryFactory(prismaClient())
   return {
     env: {
       TRADE_DATA_PROVIDER: env.TRADE_DATA_PROVIDER,
@@ -604,6 +620,7 @@ export function createSearchLeadsRuntimeOptions(
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
     actorResolver: createRuntimeActorResolver(env, mode),
     repositoryFactory: repositoryFactory,
+    importYetiProfileRepositoryFactory,
   }
 }
 

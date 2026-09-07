@@ -9,6 +9,7 @@ import {
   parseLeadPageQuery,
 } from "./search-leads-api"
 import type { SaveManualCustomerInput, SearchLeadsFetch, SearchLeadsServerEnv } from "./search-leads-api"
+import { createInMemoryImportYetiCompanyProfileRepositoryFactory } from "./importyeti-company-profile-repository"
 
 function apiRequest(path: string, init: RequestInit = {}) {
   return new Request(`https://aivoya.test${path}`, init)
@@ -929,6 +930,159 @@ describe("Task 3 search and leads API", () => {
     })
   })
 
+  it("uses ImportYeti company_link when key is a human-readable company name", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        data: [{
+          key: "Goodyear Tire & Rubber",
+          company_link: "/company/goodyear-tire-rubber",
+          company_country: "United States",
+        }],
+      },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createSearchLeadsServerContext({
+      env: {
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+      },
+      fetch: fetchSpy,
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "importyeti-company-link" },
+      body: JSON.stringify({
+        query: "tire distributor",
+        limit: 3,
+        country: "United States",
+        detailLevel: "discovery",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    expect(body.results[0].company).toMatchObject({
+      name: "Goodyear Tire & Rubber",
+      importYetiSlug: "goodyear-tire-rubber",
+    })
+  })
+
+  it("derives an ImportYeti slug from the display name instead of an internal key", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        data: [{
+          key: "12345",
+          title: "Enercon Technologies",
+          company_country: "United States",
+        }],
+      },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createSearchLeadsServerContext({
+      env: {
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+      },
+      fetch: fetchSpy,
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "importyeti-name-fallback" },
+      body: JSON.stringify({
+        query: "wind tower lifting equipment importers",
+        limit: 3,
+        country: "United States",
+        detailLevel: "discovery",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    expect(body.results[0].company).toMatchObject({
+      name: "Enercon Technologies",
+      importYetiSlug: "enercon-technologies",
+    })
+  })
+
+  it("prefers an explicit ImportYeti slug over a conflicting company link", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        data: [{
+          title: "Acme Imports",
+          import_yeti_slug: "acme-imports-canonical",
+          company_link: "/company/acme-imports-stale",
+        }],
+      },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createSearchLeadsServerContext({
+      env: {
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+      },
+      fetch: fetchSpy,
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "importyeti-explicit-slug" },
+      body: JSON.stringify({
+        query: "industrial importers",
+        limit: 3,
+        country: "United States",
+        detailLevel: "discovery",
+      }),
+    }), context)
+    const body = await readJson(response)
+
+    expect(response.status).toBe(201)
+    expect(body.results[0].company).toMatchObject({
+      name: "Acme Imports",
+      importYetiSlug: "acme-imports-canonical",
+    })
+  })
+
+  it("caps paid ImportYeti discovery at three companies", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        data: [
+          { key: "buyer-one", title: "Buyer One" },
+          { key: "buyer-two", title: "Buyer Two" },
+          { key: "buyer-three", title: "Buyer Three" },
+          { key: "buyer-four", title: "Buyer Four" },
+        ],
+      },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createSearchLeadsServerContext({
+      env: {
+        COMPANY_DISCOVERY_PROVIDER: "importyeti",
+        IMPORTYETI_API_KEY: "importyeti_secret",
+        IMPORTYETI_SEARCH_URL: "https://data.importyeti.test/v1.0/powerquery/us-import/companies?page_size=99",
+      },
+      fetch: fetchSpy,
+    })
+
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/search-jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "importyeti-three-company-cap" },
+      body: JSON.stringify({
+        query: "tire distributor",
+        limit: 1000,
+        country: "United States",
+        detailLevel: "discovery",
+      }),
+    }), context)
+    const body = await readJson(response)
+    const importYetiUrl = new URL(String(fetchSpy.mock.calls[0]?.[0]))
+
+    expect(response.status).toBe(201)
+    expect(importYetiUrl.searchParams.get("page_size")).toBe("3")
+    expect(body.results).toHaveLength(3)
+
+    const usageResponse = await handleSearchLeadsApiRequest(apiRequest("/api/v1/provider-usage"), context)
+    const usageBody = await readJson(usageResponse)
+    expect(usageBody.summary).toMatchObject({ credits: 1 })
+  })
+
   it("runs Apollo company discovery and Outscraper in parallel by default, merges + dedupes by domain, and does not call ImportYeti", async () => {
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
@@ -1336,6 +1490,7 @@ describe("Task 3 search and leads API", () => {
   })
 
   it("lazily fetches ImportYeti company-detail (last shipment date, trend, suppliers) only on demand", async () => {
+    const profileRepository = createInMemoryImportYetiCompanyProfileRepositoryFactory().forTenant("default")
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.includes("/v1.0/company/enercon-technologies")) {
@@ -1369,6 +1524,7 @@ describe("Task 3 search and leads API", () => {
       fetch: fetchSpy,
       now: () => "2026-09-15T00:00:00.000Z",
       repository,
+      importYetiProfileRepository: profileRepository,
     })
 
     const response = await handleSearchLeadsApiRequest(
@@ -1402,14 +1558,19 @@ describe("Task 3 search and leads API", () => {
       tradeStats: { shipments: 727 },
       tradeCapturedAt: "2026-09-15T00:00:00.000Z",
     })
-    expect(await repository.getCompanyTradeDetail("enercon-technologies", "2026-09-16T00:00:00.000Z", 30 * 24 * 60 * 60 * 1000)).toEqual(expect.objectContaining({
-      firstShipmentDate: "2015-01-04",
-      monthlyTeuPrior: 39,
-      suppliers: expect.arrayContaining([expect.objectContaining({ name: "Shenzhen New Vendor Co", isNew: true })]),
+    expect(await profileRepository.getBySlug("enercon-technologies")).toEqual(expect.objectContaining({
+      slug: "enercon-technologies",
+      fetchedAt: "2026-09-15T00:00:00.000Z",
+      profileData: expect.objectContaining({
+        date_range: { start_date: "04/01/2015", end_date: "15/08/2026" },
+        avg_teu_per_month: { "12m": 19.87, "12_24m": 38.54 },
+        suppliers_table: expect.arrayContaining([expect.objectContaining({ supplier_name: "Shenzhen New Vendor Co", is_new_supplier: true })]),
+      }),
     }))
+    expect(await repository.getCompanyTradeDetail("enercon-technologies")).toBeNull()
   })
 
-  it("uses the persistent detail after the 24-hour memory cache expires and re-purchases after 30 days", async () => {
+  it("keeps the persistent detail indefinitely and never re-purchases without an explicit refresh", async () => {
     let now = "2026-09-15T00:00:00.000Z"
     const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
       data: { title: "Tenant Trade Co", total_shipments: 10 },
@@ -1436,15 +1597,408 @@ describe("Task 3 search and leads API", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(2)
 
     now = "2026-10-16T00:00:01.000Z"
-    await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/tenant-cache-company/trade-detail"), tenantA)
-    expect(fetchSpy).toHaveBeenCalledTimes(3)
+    const durable = await readJson(await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/tenant-cache-company/trade-detail"), tenantA))
+    expect(durable.detail).toMatchObject({ capturedAt: "2026-09-15T00:00:00.000Z" })
+    expect(durable.cacheState).toBe("durable_hit")
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+  })
+
+it("resolves a discovered company to a canonical customs profile before loading detail", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input))
+      if (url.pathname === "/v1.0/company/search") {
+        if (!url.searchParams.get("name")) {
+          expect(url.searchParams.get("website")).toBe("samsung.com")
+          return new Response(JSON.stringify({ requestCost: 0, data: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          })
+        }
+        expect(url.searchParams.get("name")).toBe("Samsung Electronics")
+        return new Response(JSON.stringify({
+          requestCost: 0,
+          data: [
+            {
+              title: "Samsung Electronics Chile",
+              countryCode: "CL",
+              type: "company",
+              totalShipments: 900_000,
+              key: "company/samsung-electronics-chile",
+            },
+            {
+              title: "Samsung Electronics Home Appliance",
+              countryCode: "US",
+              type: "company",
+              totalShipments: 41_497,
+              key: "company/samsung-electronics-home-appliance",
+            },
+            {
+              title: "Samsung Electronics America",
+              countryCode: "US",
+              type: "company",
+              totalShipments: 604_889,
+              key: "company/samsung-electronics-america",
+            },
+          ],
+        }), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: { IMPORTYETI_API_KEY: "iy-test" },
+      fetch: fetchSpy,
+      now: () => "2026-09-01T12:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/resolve-trade-detail?name=Samsung%20Electronics&website=https%3A%2F%2Fsamsung.com&country=US"),
+      context,
+    )
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body.ok).toBe(true)
+    expect(body.slug).toBe("samsung-electronics-america")
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    expect(fetchSpy.mock.calls.every(([input]) => new URL(String(input)).pathname === "/v1.0/company/search")).toBe(true)
+  })
+
+  it("does not load paid detail when the free company resolver has no safe match", async () => {
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
+      requestCost: 0,
+      data: [{
+        title: "Samsung Heavy Industries",
+        countryCode: "US",
+        type: "company",
+        totalShipments: 900_000,
+        key: "company/samsung-heavy-industries",
+      }],
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const context = createSearchLeadsServerContext({
+      env: { IMPORTYETI_API_KEY: "iy-test" },
+      fetch: fetchSpy,
+    })
+
+    const response = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/resolve-trade-detail?name=Samsung%20Electronics"),
+      context,
+    )
+    const body = await readJson(response)
+
+    expect(response.status).toBe(404)
+    expect((body.error as { category: string }).category).toBe("record_not_found")
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("tolerates minor typos, spacing, and regional suffixes during company resolution", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input))
+      if (url.pathname === "/v1.0/company/search") {
+        return new Response(JSON.stringify({
+          requestCost: 0,
+          data: [{
+            title: "Lg Electronics U S A",
+            type: "company",
+            totalShipments: 302_426,
+            key: "company/lg-electronics-u-s-a",
+          }],
+        }), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const context = createSearchLeadsServerContext({
+      env: { IMPORTYETI_API_KEY: "iy-test" },
+      fetch: fetchSpy,
+    })
+
+    const response = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/resolve-trade-detail?name=LG%20Electroncs"),
+      context,
+    )
+    const body = await readJson(response)
+
+    expect(response.status).toBe(200)
+    expect(body.slug).toBe("lg-electronics-u-s-a")
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("persists a paid company detail for a cache-first restart and records only the paid miss", async () => {
+    const actor = { tenantId: "tenant-durable", userId: "sales-durable", role: "sales" as const }
+    const profileFactory = createInMemoryImportYetiCompanyProfileRepositoryFactory()
+    const repository = createInMemorySearchLeadsRepository()
+    const providerFetch = vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        title: "Durable Supply",
+        total_shipments: 7,
+        future_provider_fact: { enabled: false },
+      },
+      requestCost: 1,
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const firstContext = createSearchLeadsServerContext({
+      actor,
+      repository,
+      importYetiProfileRepository: profileFactory.forTenant(actor.tenantId),
+      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "test-only" },
+      fetch: providerFetch,
+      now: () => "2026-09-01T10:00:00.000Z",
+    })
+
+    const first = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/durable-supply/trade-detail"),
+      firstContext,
+    )
+    const firstBody = await readJson(first)
+    const noFetch = vi.fn(async () => {
+      throw new Error("durable cache hit must not call ImportYeti")
+    })
+    const secondContext = createSearchLeadsServerContext({
+      actor,
+      repository,
+      importYetiProfileRepository: profileFactory.forTenant(actor.tenantId),
+      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "test-only" },
+      fetch: noFetch,
+      now: () => "2026-09-01T10:01:00.000Z",
+    })
+
+    const second = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/durable-supply/trade-detail"),
+      secondContext,
+    )
+    const secondBody = await readJson(second)
+    const usage = await readJson(await handleSearchLeadsApiRequest(apiRequest("/api/v1/provider-usage"), secondContext))
+
+    expect(first.status).toBe(200)
+    expect(firstBody.cacheState).toBe("miss")
+    expect(providerFetch).toHaveBeenCalledTimes(1)
+    expect(second.status).toBe(200)
+    expect(secondBody.cacheState).toBe("durable_hit")
+    expect(noFetch).not.toHaveBeenCalled()
+    expect((secondBody.detail as { profile: { additionalFields: Record<string, unknown> } }).profile.additionalFields.future_provider_fact).toEqual({ enabled: false })
+    expect(usage.records).toEqual([
+      expect.objectContaining({ operation: "trade_company_detail", credits: 1, status: "completed" }),
+    ])
+  })
+
+  it("generates one OpenAI sales brief for a profile snapshot and reuses it after restart", async () => {
+    const actor = { tenantId: "tenant-sales-brief", userId: "sales-brief", role: "sales" as const }
+    const profileFactory = createInMemoryImportYetiCompanyProfileRepositoryFactory()
+    const repository = createInMemorySearchLeadsRepository()
+    const liveFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("/v1.0/company/sales-brief-supply")) {
+        return new Response(JSON.stringify({
+          data: {
+            title: "Sales Brief Supply",
+            total_shipments: 88,
+            suppliers_table: [{ supplier_name: "Supplier A", shipments_12m: 12 }],
+          },
+          requestCost: 1,
+        }), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      if (url.includes("/v1/responses")) {
+        return new Response(JSON.stringify({
+          output_text: JSON.stringify({
+            buyerSummary: "这是一个持续进口的目标买家。",
+            purchaseSignals: ["累计 88 票"],
+            productFocus: ["工业零部件"],
+            supplierInsights: ["供应商集中"],
+            targetRoles: ["Procurement Director"],
+            outreachAngle: "用样品与稳定交期切入。",
+            nextSteps: ["补全采购负责人"],
+            cautions: ["先验证规格"],
+          }),
+        }), { status: 200, headers: { "Content-Type": "application/json" } })
+      }
+      return new Response("unexpected", { status: 500 })
+    })
+    const firstContext = createSearchLeadsServerContext({
+      actor,
+      repository,
+      importYetiProfileRepository: profileFactory.forTenant(actor.tenantId),
+      env: {
+        IMPORTYETI_API_KEY: "iy-test",
+        OPENAI_API_KEY: "openai-test",
+        OPENAI_MODEL: "gpt-sales-test",
+      },
+      fetch: liveFetch,
+      now: () => "2026-09-01T10:00:00.000Z",
+    })
+
+    const first = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/sales-brief-supply/trade-detail"),
+      firstContext,
+    )
+    const firstBody = await readJson(first)
+    const noFetch = vi.fn(async () => { throw new Error("cached sales brief must not call any provider") })
+    const secondContext = createSearchLeadsServerContext({
+      actor,
+      repository,
+      importYetiProfileRepository: profileFactory.forTenant(actor.tenantId),
+      env: { IMPORTYETI_API_KEY: "iy-test", OPENAI_API_KEY: "openai-test" },
+      fetch: noFetch,
+      now: () => "2026-09-01T10:01:00.000Z",
+    })
+    const second = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/sales-brief-supply/trade-detail"),
+      secondContext,
+    )
+    const secondBody = await readJson(second)
+
+    expect(first.status).toBe(200)
+    expect(liveFetch).toHaveBeenCalledTimes(2)
+    expect((firstBody.detail as { salesBrief: { source: string; buyerSummary: string } }).salesBrief).toMatchObject({
+      source: "openai",
+      buyerSummary: "这是一个持续进口的目标买家。",
+    })
+    expect(second.status).toBe(200)
+    expect(secondBody.cacheState).toBe("durable_hit")
+    expect((secondBody.detail as { salesBrief: { model: string } }).salesBrief.model).toBe("gpt-sales-test")
+    expect(noFetch).not.toHaveBeenCalled()
+  })
+
+  it("single-flights misses and requires confirmation plus an idempotency key for replacement refreshes", async () => {
+    const actor = { tenantId: "tenant-refresh", userId: "sales-refresh", role: "sales" as const }
+    const profileRepository = createInMemoryImportYetiCompanyProfileRepositoryFactory().forTenant(actor.tenantId)
+    const repository = createInMemorySearchLeadsRepository()
+    let calls = 0
+    const providerFetch = vi.fn(async () => {
+      calls += 1
+      if (calls === 3) return new Response(JSON.stringify({ error: "upstream failure" }), { status: 500 })
+      return new Response(JSON.stringify({
+        data: { title: "Refresh Supply", total_shipments: calls === 1 ? 1 : 2 },
+        requestCost: 1,
+      }), { status: 200, headers: { "Content-Type": "application/json" } })
+    })
+    const context = createSearchLeadsServerContext({
+      actor,
+      repository,
+      importYetiProfileRepository: profileRepository,
+      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "test-only" },
+      fetch: providerFetch,
+      now: () => "2026-09-01T10:00:00.000Z",
+    })
+    const detailRequest = apiRequest("/api/v1/companies/refresh-supply/trade-detail")
+
+    const [first, concurrent] = await Promise.all([
+      handleSearchLeadsApiRequest(detailRequest, context),
+      handleSearchLeadsApiRequest(detailRequest, context),
+    ])
+
+    expect(first.status).toBe(200)
+    expect(concurrent.status).toBe(200)
+    expect(providerFetch).toHaveBeenCalledTimes(1)
+
+    const missingConfirmation = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/refresh-supply/trade-detail/refresh", { method: "POST", body: "{}" }),
+      context,
+    )
+    expect(missingConfirmation.status).toBe(409)
+    expect(providerFetch).toHaveBeenCalledTimes(1)
+
+    const missingKey = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/refresh-supply/trade-detail/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirmPaidRefresh: true }),
+      }),
+      context,
+    )
+    expect(missingKey.status).toBe(400)
+    expect(providerFetch).toHaveBeenCalledTimes(1)
+
+    const refreshRequest = () => apiRequest("/api/v1/companies/refresh-supply/trade-detail/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "refresh-supply-1" },
+      body: JSON.stringify({ confirmPaidRefresh: true }),
+    })
+    const refreshed = await handleSearchLeadsApiRequest(refreshRequest(), context)
+    const refreshedBody = await readJson(refreshed)
+    const idempotencyHit = await handleSearchLeadsApiRequest(refreshRequest(), context)
+    const idempotencyHitBody = await readJson(idempotencyHit)
+
+    expect(refreshed.status).toBe(200)
+    expect((refreshedBody.detail as { totalShipments: number }).totalShipments).toBe(2)
+    expect(refreshedBody.cacheState).toBe("miss")
+    expect(providerFetch).toHaveBeenCalledTimes(2)
+    expect(idempotencyHit.status).toBe(200)
+    expect(idempotencyHitBody.cacheState).toBe("idempotency_hit")
+    expect(providerFetch).toHaveBeenCalledTimes(2)
+
+    const failedRefresh = await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/refresh-supply/trade-detail/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "refresh-supply-2" },
+      body: JSON.stringify({ confirmPaidRefresh: true }),
+    }), context)
+    const durableRead = await handleSearchLeadsApiRequest(detailRequest, context)
+    const durableReadBody = await readJson(durableRead)
+
+    expect(failedRefresh.status).toBe(500)
+    expect(providerFetch).toHaveBeenCalledTimes(3)
+    expect(durableRead.status).toBe(200)
+    expect((durableReadBody.detail as { totalShipments: number }).totalShipments).toBe(2)
+    expect(durableReadBody.cacheState).toBe("durable_hit")
+    expect((await repository.listUsage()).filter((entry) => entry.operation === "trade_company_detail")).toHaveLength(2)
+  })
+
+  it("does not turn an empty successful ImportYeti data object into a trade detail", async () => {
+    const context = createSearchLeadsServerContext({
+      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "importyeti_secret" },
+      fetch: vi.fn(async () => new Response(JSON.stringify({ data: {} }), { status: 200 })),
+      now: () => "2026-09-15T00:00:00.000Z",
+    })
+
+    const response = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/companies/empty-importyeti-data/trade-detail"),
+      context,
+    )
+
+    expect(response.status).toBe(404)
+    expect((await readJson(response)).error).toEqual(expect.objectContaining({ category: "record_not_found" }))
+  })
+
+  it("reports used ImportYeti credits from the tenant ledger without polling the provider", async () => {
+    const fetchSpy = vi.fn()
+    const repository = createInMemorySearchLeadsRepository()
+    await repository.appendUsage({
+      id: "usage-importyeti-ledger",
+      providerId: "importyeti",
+      operation: "trade_company_detail",
+      credits: 2.5,
+      totalCallCount: 1,
+      cachedCallCount: 0,
+      newCallCount: 1,
+      status: "completed",
+      recordedAt: "2026-09-15T00:00:00.000Z",
+    })
+    const context = createSearchLeadsServerContext({
+      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "importyeti_secret" },
+      fetch: fetchSpy,
+      now: () => "2026-09-15T00:00:00.000Z",
+      repository,
+    })
+
+    const refreshed = await handleSearchLeadsApiRequest(
+      apiRequest("/api/v1/provider-credits?refresh=true"),
+      context,
+    )
+    const refreshedBody = await readJson(refreshed)
+    expect(refreshed.status).toBe(200)
+    const credits = refreshedBody.credits as Record<string, { kind: string; used?: number } | null>
+    expect(credits.importyeti).toEqual(expect.objectContaining({ kind: "usage", unit: "credits", used: 2.5 }))
+    expect(credits.openai).toEqual(expect.objectContaining({ kind: "usage", unit: "credits", used: 0 }))
+
+    const read = await handleSearchLeadsApiRequest(apiRequest("/api/v1/provider-credits"), context)
+    const readBody = await readJson(read)
+    expect((readBody.credits as Record<string, { used: number }>).importyeti.used).toBe(2.5)
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(JSON.stringify(readBody)).not.toContain("importyeti_secret")
   })
 
   it("returns a persisted detail without calling ImportYeti or recording usage", async () => {
     const repository = createInMemorySearchLeadsRepository()
     await repository.saveCompanyTradeDetail({
       slug: "persisted-trade-db-hit",
-      capturedAt: "2026-09-15T00:00:00.000Z",
+      capturedAt: "2025-01-15T00:00:00.000Z",
       firstShipmentDate: "2020-01-01",
       lastShipmentDate: "2026-08-15",
       trend: "steady",
@@ -1520,7 +2074,11 @@ describe("Task 3 search and leads API", () => {
     await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/force-trade-slug/trade-detail"), context)
     shipments = 20
     now = "2026-09-15T00:01:00.000Z"
-    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/force-trade-slug/trade-detail?force=true"), context)
+    const response = await handleSearchLeadsApiRequest(apiRequest("/api/v1/companies/force-trade-slug/trade-detail/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": "force-trade-refresh-1" },
+      body: JSON.stringify({ confirmPaidRefresh: true }),
+    }), context)
     const body = await readJson(response)
 
     expect(response.status).toBe(200)

@@ -2,8 +2,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter } from "react-router"
+import userEvent from "@testing-library/user-event"
 
 import type { Customer } from "@/data/mock"
+import type { CompanyTradeDetailEnvelopeDto } from "@/lib/search-leads/client"
 import type { ResultProfile } from "./data"
 import { CompanyDrawer } from "./CompanyDrawer"
 import { toast } from "sonner"
@@ -213,6 +215,148 @@ describe("CompanyDrawer", () => {
       force: true,
     }))
   })
+
+  it("cache-loads complete customs intelligence without exposing the provider name", async () => {
+    const user = userEvent.setup()
+    const loadTradeDetail = vi.fn(async () => tradeDetail)
+
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{ [customer.id]: profile }}
+          loadTradeDetail={loadTradeDetail}
+        />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(loadTradeDetail).toHaveBeenCalledTimes(1))
+    expect(loadTradeDetail).toHaveBeenCalledWith("acme-hvac-supply")
+    expect(await screen.findByRole("article", { name: "海关企业档案" })).toBeTruthy()
+    expect(document.body.textContent).not.toContain("ImportYeti")
+    await user.click(screen.getByRole("button", { name: /展开原始海关数据/ }))
+    expect(screen.getByText("Acme overseas purchasing address")).toBeTruthy()
+  })
+
+  it("resolves and loads customs intelligence when a discovered company has no slug", async () => {
+    const resolveTradeSlug = vi.fn(async () => "samsung-electronics-america")
+    const loadTradeDetail = vi.fn(async () => tradeDetail)
+    const samsung: Customer = { ...customer, id: "samsung", company: "Samsung Electronics" }
+
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={samsung}
+          open
+          onOpenChange={() => undefined}
+          profiles={{
+            samsung: {
+              ...profile,
+              website: "https://samsung.com",
+              importYetiSlug: undefined,
+            },
+          }}
+          resolveTradeSlug={resolveTradeSlug}
+          loadTradeDetail={loadTradeDetail}
+        />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(resolveTradeSlug).toHaveBeenCalledWith({
+      name: "Samsung Electronics",
+      website: "https://samsung.com",
+      country: "US",
+    }))
+    expect(loadTradeDetail).toHaveBeenCalledWith("samsung-electronics-america")
+    expect(await screen.findByRole("article", { name: "海关企业档案" })).toBeTruthy()
+  })
+
+  it("fills missing website, address, and phone in the drawer from customs intelligence", async () => {
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{
+            [customer.id]: {
+              ...profile,
+              website: "官网待确认",
+              city: "地址待确认",
+              contacts: profile.contacts.map((contact) => ({
+                name: contact.name,
+                title: contact.title,
+                channel: contact.channel,
+                value: contact.value,
+                verified: contact.verified,
+              })),
+            },
+          }}
+          loadTradeDetail={async () => tradeDetail}
+        />
+      </MemoryRouter>,
+    )
+
+    const website = await screen.findByRole("link", { name: "访问 Acme HVAC Supply 官网" })
+    expect(website.getAttribute("href")).toBe("https://customs-acme.example")
+    expect(screen.getByText("Acme standardized purchasing address")).toBeTruthy()
+    expect(screen.getByText("+1 781 555 0100")).toBeTruthy()
+    expect(document.body.textContent).not.toContain("ImportYeti")
+  })
+
+  it("keeps existing lead website and address ahead of customs fallbacks", async () => {
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{ [customer.id]: profile }}
+          loadTradeDetail={async () => tradeDetail}
+        />
+      </MemoryRouter>,
+    )
+
+    await screen.findByRole("article", { name: "海关企业档案" })
+    expect(screen.getByRole("link", { name: "访问 Acme HVAC Supply 官网" }).getAttribute("href"))
+      .toBe("https://acmehvacsupply.example")
+    expect(screen.getByText("New York, United States")).toBeTruthy()
+  })
+
+  it("only refreshes after paid-refresh confirmation with one idempotency key", async () => {
+    const user = userEvent.setup()
+    const loadTradeDetail = vi.fn(async () => tradeDetail)
+    const refreshTradeDetail = vi.fn(async () => tradeDetail)
+
+    render(
+      <MemoryRouter>
+        <CompanyDrawer
+          customer={customer}
+          open
+          onOpenChange={() => undefined}
+          profiles={{ [customer.id]: profile }}
+          loadTradeDetail={loadTradeDetail}
+          refreshTradeDetail={refreshTradeDetail}
+        />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(loadTradeDetail).toHaveBeenCalledTimes(1))
+    expect(refreshTradeDetail).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole("button", { name: "刷新海关数据" }))
+    await user.click(screen.getByRole("button", { name: "取消" }))
+    expect(refreshTradeDetail).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole("button", { name: "刷新海关数据" }))
+    await user.click(screen.getByRole("button", { name: "确认消耗 1 credit 并刷新" }))
+
+    await waitFor(() => expect(refreshTradeDetail).toHaveBeenCalledTimes(1))
+    expect(refreshTradeDetail.mock.calls[0]?.[0]).toBe("acme-hvac-supply")
+    expect(refreshTradeDetail.mock.calls[0]?.[1]).toMatch(/^importyeti-refresh-/)
+  })
 })
 
 const customer: Customer = {
@@ -241,4 +385,30 @@ const profile: ResultProfile = {
   signals: [{ date: "证据", text: "Official website discovered." }],
   valuePoint: "产品目录",
   channelAdvice: "先补全联系人再触达",
+  importYetiSlug: "acme-hvac-supply",
+}
+
+const tradeDetail: CompanyTradeDetailEnvelopeDto = {
+  detail: {
+    slug: "acme-hvac-supply",
+    profile: {
+      contacts: {
+        address: "Acme overseas purchasing address",
+        addressPlain: "Acme standardized purchasing address",
+        website: "customs-acme.example",
+        phoneNumber: "+1 781 555 0100",
+        otherWebsites: [],
+        otherAddresses: [],
+      },
+      shipmentSummary: {},
+      hsCodes: [],
+      suppliers: [],
+      tradingPartners: [],
+      logistics: {},
+      additionalFields: {},
+    },
+  },
+  cacheState: "durable_hit",
+  fetchedAt: "2026-09-01T12:00:00.000Z",
+  requestCost: 0,
 }

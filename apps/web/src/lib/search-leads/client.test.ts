@@ -11,6 +11,7 @@ import {
   getV2ShadowDiagnostics,
   listTask3Leads,
   normalizeTask3ApiBaseUrl,
+  resolveTask3CompanyTradeDetail,
   verifyTask3Lead,
   verifyTask3Leads,
 } from "./client"
@@ -20,6 +21,23 @@ describe("Task 3 search leads client", () => {
     expect(normalizeTask3ApiBaseUrl(" https://api.aivoya.test/// ")).toBe("https://api.aivoya.test")
     expect(normalizeTask3ApiBaseUrl("")).toBe("")
     expect(normalizeTask3ApiBaseUrl(undefined)).toBe("")
+  })
+
+  it("resolves trade detail for a company discovered without a provider slug", async () => {
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe("https://api.aivoya.test/api/v1/companies/resolve-trade-detail?name=Samsung+Electronics&website=https%3A%2F%2Fsamsung.com&country=US")
+      expect(init?.method).toBe("GET")
+      return jsonResponse({ ok: true, slug: "samsung-electronics-america" }, 200)
+    })
+
+    const result = await resolveTask3CompanyTradeDetail({
+      name: "Samsung Electronics",
+      website: "https://samsung.com",
+      country: "US",
+    }, { apiBaseUrl: "https://api.aivoya.test", fetch: fetchSpy })
+
+    expect(result).toMatchObject({ ok: true, slug: "samsung-electronics-america" })
+    expect(fetchSpy).toHaveBeenCalledOnce()
   })
 
   it("creates a search job with an idempotency key", async () => {

@@ -176,14 +176,11 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return rows.length
     },
 
-    async getCompanyTradeDetail(importYetiSlug, now, maxAgeMs) {
-      const nowMs = Date.parse(now)
-      if (!Number.isFinite(nowMs)) return null
+    async getCompanyTradeDetail(importYetiSlug) {
       const row = await client.companyTradeDetailSnapshot.findFirst({
         where: {
           tenantId,
           importYetiSlug: importYetiSlug.toLowerCase(),
-          capturedAt: { gte: new Date(nowMs - maxAgeMs), lte: new Date(nowMs) },
         },
         orderBy: { capturedAt: "desc" },
       })

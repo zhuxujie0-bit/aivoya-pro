@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 
 import { createSearchLeadsRuntime, isSearchLeadsApiPath } from "./search-leads-runtime"
 import { createInMemorySearchLeadsRepositoryFactory } from "./search-leads-api"
+import { createInMemoryImportYetiCompanyProfileRepositoryFactory } from "./importyeti-company-profile-repository"
 
 function apiRequest(path: string, init: RequestInit = {}) {
   return new Request(`https://aivoya.test${path}`, init)
@@ -241,6 +242,38 @@ describe("Task 3 search leads runtime", () => {
 
     expect((await tenantAResponse.json() as { leads: unknown[] }).leads).toHaveLength(1)
     expect((await tenantBResponse.json() as { leads: unknown[] }).leads).toEqual([])
+  })
+
+  it("selects isolated durable ImportYeti profile repositories for each resolved tenant", async () => {
+    const profileFactory = createInMemoryImportYetiCompanyProfileRepositoryFactory()
+    const fetch = vi.fn(async () => new Response(JSON.stringify({
+      data: { title: "Tenant Scoped Supply", total_shipments: 3 },
+    }), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const runtime = createSearchLeadsRuntime({
+      repositoryFactory: createInMemorySearchLeadsRepositoryFactory(),
+      importYetiProfileRepositoryFactory: profileFactory,
+      env: { TRADE_DATA_PROVIDER: "importyeti", IMPORTYETI_API_KEY: "test-only" },
+      fetch,
+      now: () => "2026-09-01T10:00:00.000Z",
+      actorResolver: {
+        async resolve(request) {
+          const tenantId = request.headers.get("x-tenant") ?? "tenant-a"
+          return { tenantId, userId: `sales-${tenantId}`, role: "sales" as const }
+        },
+      },
+    })
+    const detail = (tenantId: string) => runtime.handle(apiRequest("/api/v1/companies/tenant-scoped-supply/trade-detail", {
+      headers: { "x-tenant": tenantId },
+    }))
+
+    const tenantAFirst = await detail("tenant-a")
+    const tenantBFirst = await detail("tenant-b")
+    const tenantARepeat = await detail("tenant-a")
+
+    expect(tenantAFirst.status).toBe(200)
+    expect(tenantBFirst.status).toBe(200)
+    expect((await tenantARepeat.json() as { cacheState: string }).cacheState).toBe("durable_hit")
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
 
   it("shares cached provider results across resolved tenants", async () => {

@@ -1,10 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
   ArrowDownRight, ArrowUpRight, Building2, CalendarClock, Clipboard, Database, ExternalLink, Facebook, FileSearch,
-  Globe, Instagram, Lightbulb, Linkedin, Mail, MailCheck, Minus, Music2, RefreshCw, Search, Send, ShieldCheck, Ship,
-  Truck, Twitter, Users, Youtube, type LucideIcon,
+  Globe, Instagram, Lightbulb, Linkedin, Mail, MailCheck, Minus, Music2, Phone, RefreshCw, Search, Send,
+  ShieldCheck, Ship, Truck, Twitter, Users, Youtube, type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Customer } from '@/data/mock'
@@ -14,8 +14,14 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { cn } from '@/lib/utils'
 import { RESULT_PROFILES, type ContactInfo, type ResultProfile } from './data'
 import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
-import type { CompanyTradeDetailDto, CompanySocialLinksDto, PersistedContactDto } from '@/lib/search-leads/client'
+import type { CompanyTradeDetailDto, CompanyTradeDetailEnvelopeDto, CompanySocialLinksDto } from '@/lib/search-leads/client'
+import type { PersistedContactDto } from '@/lib/search-leads/client'
 import { extractLinkedInUrl, linkedinSearchUrl, normalizeExternalUrl } from './company-drawer-links'
+import { ImportYetiCompanyProfile } from './ImportYetiCompanyProfile'
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import {
   approveLinkedInOutreach, createLinkedInOutreach, enrichLinkedInContact, listLinkedInOutreach,
   rejectLinkedInOutreach, saveLinkedInPerson, searchLinkedInPeople, type LinkedInOutreachItemDto,
@@ -60,6 +66,12 @@ function formatRecency(months: number | undefined): string {
   return `约 ${years} 年前`
 }
 
+function toTradeDetailEnvelope(
+  value: CompanyTradeDetailEnvelopeDto | CompanyTradeDetailDto,
+): CompanyTradeDetailEnvelopeDto {
+  return "profile" in value ? { detail: value } : value
+}
+
 function formatCapturedDate(iso: string | undefined): string {
   const match = iso?.match(/^(\d{4})-(\d{2})-(\d{2})/u)
   return match ? `${match[1]}年${Number(match[2])}月${Number(match[3])}日` : '时间待确认'
@@ -92,10 +104,12 @@ interface CompanyDrawerProps {
   dossiers?: Record<string, BuyerDossierViewModel>
   onAddLead?: (id: string) => void | Promise<void>
   onCreateCampaignDraft?: (id: string) => void | Promise<void>
-  loadTradeDetail?: (slug: string, options?: { force?: boolean }) => Promise<CompanyTradeDetailDto | null>
+  loadTradeDetail?: (slug: string, options?: { force?: boolean }) => Promise<CompanyTradeDetailEnvelopeDto | CompanyTradeDetailDto | null>
   onEnrichSocials?: (input: { domain: string; name?: string; force?: boolean }) => Promise<CompanySocialLinksDto | null>
   onRefreshContacts?: (leadId: string, options?: { force?: boolean }) => Promise<{ contacts: PersistedContactDto[]; totalContacts: number; skipped?: boolean; charged?: boolean }>
   loadContacts?: (leadId: string) => Promise<{ contacts: PersistedContactDto[]; totalContacts: number }>
+  resolveTradeSlug?: (input: { name: string; website?: string; country?: string }) => Promise<string | null>
+  refreshTradeDetail?: (slug: string, idempotencyKey: string) => Promise<CompanyTradeDetailEnvelopeDto | null>
   /** Optional footer override (receives the customer id); used by the Lead Pool. */
   footer?: (id: string) => ReactNode
 }
@@ -113,6 +127,8 @@ export function CompanyDrawer({
   onEnrichSocials,
   onRefreshContacts,
   loadContacts,
+  resolveTradeSlug,
+  refreshTradeDetail,
   footer,
 }: CompanyDrawerProps) {
   const navigate = useNavigate()
@@ -125,8 +141,11 @@ export function CompanyDrawer({
   const [submittedApprovals, setSubmittedApprovals] = useState<Record<string, boolean>>({})
   const [pendingOutreach, setPendingOutreach] = useState<LinkedInOutreachItemDto[]>([])
   const [outreachActionId, setOutreachActionId] = useState<string | null>(null)
-  const [tradeDetail, setTradeDetail] = useState<CompanyTradeDetailDto | null>(null)
+  const [tradeDetail, setTradeDetail] = useState<CompanyTradeDetailEnvelopeDto | null>(null)
   const [tradeDetailState, setTradeDetailState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle')
+  const [refreshConfirmationOpen, setRefreshConfirmationOpen] = useState(false)
+  const [refreshingTradeDetail, setRefreshingTradeDetail] = useState(false)
+  const refreshIdempotencyKeyRef = useRef<string | null>(null)
   const [enrichedSocials, setEnrichedSocials] = useState<CompanySocialLinksDto | null>(null)
   const [dbSocials, setDbSocials] = useState<CompanySocialLinksDto | null>(null)
   const [socialEnrichmentStatus, setSocialEnrichmentStatus] = useState<'never_checked' | 'found' | 'no_match'>('never_checked')
@@ -139,16 +158,30 @@ export function CompanyDrawer({
   const [contactsReadState, setContactsReadState] = useState<'idle' | 'loading' | 'error'>('idle')
   const profile = customer ? profiles[customer.id] : null
   const dossier = customer ? dossiers?.[customer.id] : undefined
-  const websiteUrl = profile ? normalizeExternalUrl(profile.website) : null
+  const tradeContacts = tradeDetail?.detail?.profile.contacts
+  const displayWebsite = firstUsableValue(
+    profile?.website,
+    tradeContacts?.website,
+    ...((tradeContacts?.otherWebsites ?? []).map((entry) => entry.website)),
+  )
+  const displayAddress = firstUsableValue(profile?.city, tradeContacts?.addressPlain, tradeContacts?.address)
+  const displayPhone = firstUsableValue(
+    ...(profile?.contacts.map((contact) => contact.phone) ?? []),
+    tradeContacts?.phoneNumber,
+  )
+  const websiteUrl = normalizeExternalUrl(displayWebsite ?? '')
   const linkedinContact = profile?.contacts.find((c) => c.channel === 'linkedin')
   const linkedinContactUrl = linkedinContact ? extractLinkedInUrl(linkedinContact.value) : null
   const tradeSlug = profile?.importYetiSlug
   const tradeSnapshot = profile?.tradeSnapshot
-  // Newly-enriched links override the profile's; DB socials (authoritative) sit in between.
-  const mergedSocials = { ...profile?.socials, ...(dbSocials ?? {}), ...(enrichedSocials ?? {}) } as CompanySocialLinksDto
-  const socialDomain = profile ? (normalizeExternalUrl(profile.website) ? new URL(normalizeExternalUrl(profile.website)!).hostname.replace(/^www\./, '') : '') : ''
   const visibleContacts = (refreshedContacts ?? profile?.contacts ?? []).slice(0, 3)
   const hiddenContactCount = Math.max(0, (refreshedContacts ? totalContacts : profile?.contacts.length ?? 0) - visibleContacts.length)
+  const resolvedTradeSlug = tradeDetail?.detail?.slug || tradeSlug
+  const resolverCompanyName = customer?.company
+  const resolverCountry = customer?.countryIso || customer?.country
+  // Newly-enriched links override the profile's; DB socials (authoritative) sit in between.
+  const mergedSocials = { ...profile?.socials, ...(dbSocials ?? {}), ...(enrichedSocials ?? {}) } as CompanySocialLinksDto
+  const socialDomain = websiteUrl ? new URL(websiteUrl).hostname.replace(/^www\./, '') : ''
 
   // Reset per-open enrichment state when switching companies.
   useEffect(() => {
@@ -283,14 +316,26 @@ export function CompanyDrawer({
     }
   }
 
-  // Read the persisted deep detail when the drawer opens; only the refresh button forces a paid call.
+  // Lazy: resolve and load deep customs detail only when a buyer card is opened.
   useEffect(() => {
-    if (!open || !tradeSlug) {
+    const request = tradeSlug && loadTradeDetail
+      ? () => loadTradeDetail(tradeSlug)
+      : resolverCompanyName && resolveTradeSlug && loadTradeDetail
+        ? async () => {
+            const slug = await resolveTradeSlug({
+              name: resolverCompanyName,
+              ...(firstUsableValue(profile?.website) ? { website: firstUsableValue(profile?.website) } : {}),
+              ...(resolverCountry ? { country: resolverCountry } : {}),
+            })
+            return slug ? loadTradeDetail(slug) : null
+          }
+        : null
+    if (!open) {
       setTradeDetail(null)
       setTradeDetailState('idle')
       return
     }
-    if (tradeSnapshot) {
+    if (tradeSnapshot && tradeSlug) {
       setTradeDetail({
         slug: tradeSlug,
         capturedAt: tradeSnapshot.capturedAt,
@@ -302,34 +347,55 @@ export function CompanyDrawer({
       setTradeDetailState('idle')
     }
 
-    if (!loadTradeDetail) return
+    if (!request) return
     let cancelled = false
     setTradeDetailState('loading')
-    void loadTradeDetail(tradeSlug)
+    request()
       .then((detail) => {
         if (cancelled) return
         if (detail) {
-          setTradeDetail(detail)
+          setTradeDetail(toTradeDetailEnvelope(detail))
+          setTradeDetailState('done')
+        } else if (tradeSnapshot && tradeSlug) {
+          setTradeDetail({
+            slug: tradeSlug,
+            capturedAt: tradeSnapshot.capturedAt,
+            totalShipments: tradeSnapshot.shipments,
+          })
           setTradeDetailState('done')
         } else {
-          setTradeDetailState(tradeSnapshot ? 'done' : 'error')
+          setTradeDetail(null)
+          setTradeDetailState('error')
         }
       })
       .catch(() => {
         if (!cancelled) setTradeDetailState(tradeSnapshot ? 'done' : 'error')
       })
     return () => { cancelled = true }
-  }, [open, tradeSlug, tradeSnapshot, loadTradeDetail])
+  }, [open, tradeSlug, loadTradeDetail, resolveTradeSlug, resolverCompanyName, resolverCountry, profile?.website])
 
-  const refreshTradeDetail = async () => {
-    if (!tradeSlug || !loadTradeDetail || tradeDetailState === 'loading') return
-    setTradeDetailState('loading')
+  const handleRefreshTradeDetail = async () => {
+    if (!resolvedTradeSlug || refreshIdempotencyKeyRef.current) return
+    const idempotencyKey = `importyeti-refresh-${crypto.randomUUID()}`
+    refreshIdempotencyKeyRef.current = idempotencyKey
+    setRefreshingTradeDetail(true)
+    setRefreshConfirmationOpen(false)
     try {
-      const detail = await loadTradeDetail(tradeSlug, { force: true })
-      setTradeDetail(detail)
+      const detail = refreshTradeDetail
+        ? await refreshTradeDetail(resolvedTradeSlug, idempotencyKey)
+        : loadTradeDetail
+          ? await loadTradeDetail(resolvedTradeSlug, { force: true })
+          : null
+      setTradeDetail(detail ? toTradeDetailEnvelope(detail) : null)
       setTradeDetailState(detail ? 'done' : 'error')
+      if (detail) toast.success('海关数据已刷新')
+      else toast.error('海关数据刷新失败，请稍后重试')
     } catch {
       setTradeDetailState('error')
+      toast.error('海关数据刷新失败，请稍后重试')
+    } finally {
+      refreshIdempotencyKeyRef.current = null
+      setRefreshingTradeDetail(false)
     }
   }
 
@@ -463,7 +529,8 @@ export function CompanyDrawer({
   }
 
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <>
+      <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="flex w-full flex-col gap-0 overflow-hidden bg-sand-50 p-0 sm:max-w-[720px]">
         {customer && profile && (
           <div className="flex-1 overflow-y-auto p-5" data-lenis-prevent>
@@ -633,17 +700,23 @@ export function CompanyDrawer({
                         aria-label={`访问 ${customer.company} 官网`}
                         className="inline-flex items-center gap-1 rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700 transition-colors duration-fast hover:bg-pine-100 hover:text-pine-800"
                       >
-                        {profile.website}
+                        {displayWebsite}
                         <ExternalLink size={10} />
                       </a>
                     ) : (
-                      <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{profile.website}</span>
+                      <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{displayWebsite ?? profile.website}</span>
                     )}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <Building2 size={13} className="text-sand-400" />
-                    {profile.city}
+                    {displayAddress ?? profile.city}
                   </span>
+                  {displayPhone && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <Phone size={13} className="text-sand-400" />
+                      <span className="font-mono text-sand-800">{displayPhone}</span>
+                    </span>
+                  )}
                   <span className="inline-flex items-center gap-1.5">
                     <Users size={13} className="text-sand-400" />
                     员工 <span className="font-mono text-sand-800">{profile.employees}</span>
@@ -712,36 +785,48 @@ export function CompanyDrawer({
               </SectionCard>
             </motion.div>
 
-            {/* 2b. 供应链与采购时效（持久化明细自动加载，用户可强制刷新） */}
-            {tradeSlug && (
+            {/* 2b. ImportYeti 完整企业档案：打开仅读取缓存；付费刷新必须显式确认。 */}
+            {tradeDetailState !== 'idle' && (
               <motion.div custom={2} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
                 <SectionCard
                   title="供应链与采购时效"
-                  description="海关贸易数据"
-                  actions={loadTradeDetail ? (
+                  description="海关深度数据 · 打开时优先读取缓存"
+                  actions={resolvedTradeSlug && (refreshTradeDetail || loadTradeDetail) ? (
+                    refreshTradeDetail ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={refreshingTradeDetail}
+                      onClick={() => setRefreshConfirmationOpen(true)}
+                      className="cursor-pointer border-sand-300 text-sand-700 hover:bg-sand-100"
+                    >
+                      {refreshingTradeDetail ? '刷新中...' : '刷新海关数据'}
+                    </Button>
+                    ) : (
                     <button
                       type="button"
                       aria-label="强制刷新海关贸易数据（消耗 1 个 ImportYeti 配额）"
                       disabled={tradeDetailState === 'loading'}
-                      onClick={() => void refreshTradeDetail()}
+                      onClick={() => void handleRefreshTradeDetail()}
                       className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 hover:border-pine-600 hover:text-pine-700 disabled:cursor-not-allowed disabled:text-sand-400"
                     >
                       <RefreshCw size={12} className={cn(tradeDetailState === 'loading' && 'animate-spin')} />
                       强制刷新（消耗 1 配额）
                     </button>
-                  ) : undefined}
+                  )) : undefined}
                   contentClassName="p-4"
                 >
                   {tradeDetailState === 'loading' && (
-                    <p className="text-caption text-sand-500">正在拉取该买家的海关进口明细…</p>
+                    <p className="text-caption text-sand-500">正在读取该买家的缓存海关进口明细…</p>
                   )}
                   {tradeDetailState === 'error' && (
                     <p className="text-caption text-sand-500">暂无海关数据：未能获取该买家的进口明细</p>
                   )}
-                  {(tradeDetailState === 'idle' || (tradeDetailState === 'done' && !hasTradeDetailData(tradeDetail))) && (
+                  {tradeDetailState === 'done' && !tradeDetail?.detail && !hasTradeDetailData(tradeDetail as CompanyTradeDetailDto) && (
                     <p className="text-caption text-sand-500">暂无海关数据：未能获取该买家的进口明细</p>
                   )}
-                  {tradeDetailState === 'done' && hasTradeDetailData(tradeDetail) && tradeDetail && (
+                  {tradeDetailState === 'done' && !tradeDetail?.detail && hasTradeDetailData(tradeDetail as CompanyTradeDetailDto) && tradeDetail && (
                     <>
                       <p className="mb-3 text-caption text-sand-500">数据更新于 {formatCapturedDate(tradeDetail.capturedAt)}</p>
                       <div className="grid gap-3 sm:grid-cols-3">
@@ -809,6 +894,21 @@ export function CompanyDrawer({
                           </ul>
                         </div>
                       )}
+                    </>
+                  )}
+                  {tradeDetailState === 'done' && tradeDetail?.detail && (
+                    <>
+                      {!tradeDetail.detail.salesBrief && (
+                        <p className="mb-3 rounded-lg border border-dashed border-sand-300 bg-sand-50 px-3 py-2 text-caption text-sand-500">
+                          销售简报暂不可用
+                        </p>
+                      )}
+                      <ImportYetiCompanyProfile
+                        detail={tradeDetail.detail}
+                        cacheState={tradeDetail.cacheState}
+                        fetchedAt={tradeDetail.fetchedAt}
+                        requestCost={tradeDetail.requestCost}
+                      />
                     </>
                   )}
                 </SectionCard>
@@ -1161,6 +1261,38 @@ export function CompanyDrawer({
           </div>
         )}
       </SheetContent>
-    </Sheet>
+      </Sheet>
+
+      <AlertDialog open={refreshConfirmationOpen} onOpenChange={setRefreshConfirmationOpen}>
+        <AlertDialogContent className="rounded-xl sm:max-w-[460px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>刷新海关数据？</AlertDialogTitle>
+            <AlertDialogDescription>
+              此操作会消耗 1 个公司档案 credit 并请求最新数据；重新打开已缓存的档案不会消耗 credit。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={refreshingTradeDetail}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={refreshingTradeDetail}
+              onClick={() => void handleRefreshTradeDetail()}
+              className="bg-pine-800 text-white hover:bg-pine-700"
+            >
+              确认消耗 1 credit 并刷新
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   )
+}
+
+function firstUsableValue(...values: Array<string | undefined>): string | undefined {
+  return values.find((value) => value !== undefined && !isPlaceholderValue(value))?.trim()
+}
+
+function isPlaceholderValue(value: string): boolean {
+  const normalized = value.trim().toLowerCase()
+  if (!normalized || normalized === '-' || normalized === '—') return true
+  return /待(确认|补全|核验|公开网页核验)|未知|未收录|not available|unknown/u.test(normalized)
 }

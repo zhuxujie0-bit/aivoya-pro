@@ -4,12 +4,31 @@ import { buyerSearchStrategySchema } from "@aivoya/contracts"
 import type { ProviderErrorCategory } from "../lib/buyer-intelligence/contracts"
 import { parseCsvRecords } from "../lib/csv/rfc4180"
 import { normalizeWebsiteUrl } from "../lib/url/normalize-website-url"
+import {
+  normalizeCompleteImportYetiProfile,
+  sanitizeImportYetiProfileData,
+} from "./importyeti-company-profile"
+import type { CompanyTradeDetail as ImportYetiCompanyTradeDetail } from "./importyeti-company-profile"
+import {
+  createInMemoryImportYetiCompanyProfileRepositoryFactory,
+  type SafeProviderValue,
+  type ImportYetiCompanyProfileRepository,
+  type ImportYetiCompanyProfileSnapshot,
+} from "./importyeti-company-profile-repository"
+import { generateImportYetiSalesBrief } from "./importyeti-sales-brief"
 import { compileMarketSearchStrategy, MarketSearchStrategyCompileError } from "./market-search-strategy-compiler"
 import type { MarketSearchStrategyRepository } from "./market-search-strategy-prisma-repository"
 import type { RequestActor } from "./request-actor"
 import { createEverifyProvider, VerificationProviderError } from "./everify-provider"
 import { createPverifyProvider } from "./pverify-provider"
 import { createImportYetiVerificationProvider } from "./importyeti-verification-provider"
+
+export type {
+  CompanyTradeDetail as ImportYetiCompanyTradeDetail,
+  CompleteImportYetiCompanyProfile,
+  ImportYetiHsCodeNode,
+  ImportYetiProfileRow,
+} from "./importyeti-company-profile"
 
 export interface SearchLeadsServerEnv {
   TRADE_DATA_PROVIDER?: string
@@ -45,6 +64,7 @@ export type SearchLeadsFetch = (input: RequestInfo | URL, init?: RequestInit) =>
 const SEARCH_CACHE_VERSION = "task3-provider-chain-v4-enriched"
 const MANUAL_CUSTOMER_LICENSE = "User provided business contact; tenant is responsible for source permission."
 export const SOCIAL_ENRICHMENT_RETRY_INTERVAL_MS = 30 * 24 * 60 * 60 * 1000
+const IMPORTYETI_DISCOVERY_RESULT_CAP = 3
 
 export interface SearchLeadsServerContext {
   actor: RequestActor
@@ -52,7 +72,19 @@ export interface SearchLeadsServerContext {
   fetch?: SearchLeadsFetch
   now: () => string
   repository: SearchLeadsRepository
+  importYetiProfileRepository: ImportYetiCompanyProfileRepository
   marketSearchStrategyRepository?: MarketSearchStrategyRepository
+}
+
+export type TradeDetailCacheState = "miss" | "durable_hit" | "idempotency_hit"
+
+export interface CompanyTradeDetailResponse {
+  ok: true
+  detail: ImportYetiCompanyTradeDetail
+  cacheState: TradeDetailCacheState
+  fetchedAt: string
+  requestCost?: number
+  schemaVersion: string
 }
 
 export type LeadStage = "new" | "verified" | "qualified" | "in_campaign" | "disqualified"
@@ -157,7 +189,6 @@ export interface CompanyTradeDetail {
   suppliers?: TradeSupplier[]
   newSupplierSignal?: boolean
 }
-
 export interface CompanyRecord {
   id: string
   name: string
@@ -540,7 +571,7 @@ export interface SearchLeadsRepository {
   getCompanyByDomain(domain: string): Promise<CompanyRecord | null>
   findLeadByImportIdentity(input: { domain?: string; email?: string }): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }) | null>
   updateCompanyTradeSnapshot(importYetiSlug: string, tradeStats: CompanyTradeStats, capturedAt: string): Promise<number>
-  getCompanyTradeDetail(importYetiSlug: string, now: string, maxAgeMs: number): Promise<CompanyTradeDetail | null>
+  getCompanyTradeDetail(importYetiSlug: string): Promise<CompanyTradeDetail | null>
   saveCompanyTradeDetail(detail: CompanyTradeDetail, usage?: ProviderUsageEntry): Promise<void>
   upsertContact(input: Omit<ContactRecord, "id" | "createdAt" | "updatedAt">): Promise<{ contact: ContactRecord; duplicate: boolean }>
   upsertLead(input: Omit<LeadRecord, "id" | "createdAt" | "updatedAt">): Promise<{ lead: LeadRecord; duplicate: boolean }>
@@ -675,9 +706,9 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
       }
       return updated
     },
-    async getCompanyTradeDetail(importYetiSlug, now, maxAgeMs) {
+    async getCompanyTradeDetail(importYetiSlug) {
       const detail = tradeDetails.get(importYetiSlug.toLowerCase())
-      return detail && isFreshCompanyTradeDetail(detail, now, maxAgeMs) ? cloneCompanyTradeDetail(detail) : null
+      return detail ? cloneCompanyTradeDetail(detail) : null
     },
     async saveCompanyTradeDetail(detail, usageEntry) {
       tradeDetails.set(detail.slug.toLowerCase(), cloneCompanyTradeDetail(detail))
@@ -1114,14 +1145,18 @@ export function createSearchLeadsServerContext(input: {
   fetch?: SearchLeadsFetch
   now?: () => string
   repository?: SearchLeadsRepository
+  importYetiProfileRepository?: ImportYetiCompanyProfileRepository
   marketSearchStrategyRepository?: MarketSearchStrategyRepository
 } = {}): SearchLeadsServerContext {
+  const actor = input.actor ?? { tenantId: "default", userId: "development-user", role: "sales" as const }
   return {
-    actor: input.actor ?? { tenantId: "default", userId: "development-user", role: "sales" },
+    actor,
     env: input.env ?? {},
     fetch: input.fetch ?? defaultFetch(),
     now: input.now ?? (() => new Date().toISOString()),
     repository: input.repository ?? createInMemorySearchLeadsRepository(),
+    importYetiProfileRepository: input.importYetiProfileRepository
+      ?? createInMemoryImportYetiCompanyProfileRepositoryFactory().forTenant(actor.tenantId),
     marketSearchStrategyRepository: input.marketSearchStrategyRepository,
   }
 }
@@ -1161,12 +1196,20 @@ export async function handleSearchLeadsApiRequest(
     return requireMethod(request, "POST") ?? handleImportLeads(request, context)
   }
 
+  if (path === "/api/v1/companies/resolve-trade-detail") {
+    return requireMethod(request, "GET") ?? handleResolvedCompanyTradeDetail(url, context)
+  }
+
+  const tradeDetailRefreshMatch = path.match(/^\/api\/v1\/companies\/([^/]+)\/trade-detail\/refresh$/)
+  if (tradeDetailRefreshMatch) {
+    return requireMethod(request, "POST") ?? handleCompanyTradeDetailRefresh(decodeURIComponent(tradeDetailRefreshMatch[1]), request, context)
+  }
+
   const tradeDetailMatch = path.match(/^\/api\/v1\/companies\/([^/]+)\/trade-detail$/)
   if (tradeDetailMatch) {
     return requireMethod(request, "GET") ?? handleCompanyTradeDetail(
       decodeURIComponent(tradeDetailMatch[1]),
       context,
-      url.searchParams.get("force") === "true",
     )
   }
 
@@ -1617,47 +1660,81 @@ async function handleProviderCredits(context: SearchLeadsServerContext): Promise
   })
 }
 
-async function handleCompanyTradeDetail(slug: string, context: SearchLeadsServerContext, force = false): Promise<Response> {
-  const cleanSlug = cleanString(slug).toLowerCase()
-  const cacheKey = `${context.actor.tenantId}:${cleanSlug}`
-  const now = context.now()
-  const nowMs = Date.parse(now)
-
-  if (!force) {
-    const cached = tradeDetailCache.get(cacheKey)
-    if (cached && cached.expiresAt > nowMs) return jsonResponse({ ok: true, detail: cached.detail })
-    if (cached) tradeDetailCache.delete(cacheKey)
-
-    const persisted = await context.repository.getCompanyTradeDetail(
-      cleanSlug,
-      now,
-      TRADE_DETAIL_PERSISTENCE_TTL_MS,
-    )
-    if (persisted) {
-      tradeDetailCache.set(cacheKey, { detail: persisted, expiresAt: nowMs + TRADE_DETAIL_CACHE_TTL_MS })
-      return jsonResponse({ ok: true, detail: persisted })
-    }
-  }
-
-  const result = await fetchImportYetiCompanyDetail(cleanSlug, context)
-  if (result.error) {
+async function handleCompanyTradeDetail(slug: string, context: SearchLeadsServerContext): Promise<Response> {
+  const result = await loadOrFetchTradeDetail(slug, context)
+  if ("error" in result) {
     return jsonResponse({ ok: false, error: result.error }, statusCodeForCategory(result.error.category, result.error.statusCode))
   }
-  if (!result.detail) {
-    return jsonResponse({ ok: false, error: providerError("importyeti", "record_not_found", `No trade detail found for ${slug}.`, false) }, 404)
+  if (result.legacyDetail) {
+    return jsonResponse({
+      ok: true,
+      detail: result.legacyDetail,
+      cacheState: result.cacheState,
+      fetchedAt: result.legacyDetail.capturedAt,
+      schemaVersion: "legacy-company-trade-detail",
+    })
   }
-  try {
-    // The repository persists the complete snapshot and usage row together. If either write
-    // fails, no usage row is recorded and this request fails closed instead of charging twice.
-    await context.repository.saveCompanyTradeDetail(result.detail, result.usage)
-  } catch {
+  if (!result.snapshot) {
+    return jsonResponse({ ok: false, error: providerError("importyeti", "record_not_found", "No trade detail found.", false) }, 404)
+  }
+  const snapshot = await ensureSalesBrief(result.snapshot, context)
+  return jsonResponse(tradeDetailResponse(snapshot, result.cacheState, context))
+}
+
+async function handleResolvedCompanyTradeDetail(url: URL, context: SearchLeadsServerContext): Promise<Response> {
+  const name = cleanString(url.searchParams.get("name"))
+  const website = cleanString(url.searchParams.get("website"))
+  const country = cleanString(url.searchParams.get("country"))
+  if (!name && !website) {
     return jsonResponse({
       ok: false,
-      error: providerError("importyeti", "provider_unavailable", "海关明细已获取，但持久化失败；本次不会记入用量。", true),
-    }, 503)
+      error: providerError("importyeti", "validation_failed", "Company name or website is required.", false),
+    }, 400)
   }
-  tradeDetailCache.set(cacheKey, { detail: result.detail, expiresAt: nowMs + TRADE_DETAIL_CACHE_TTL_MS })
-  return jsonResponse({ ok: true, detail: result.detail })
+  const resolved = await resolveCompanyTradeSlug({ name, website, country }, context)
+  if ("error" in resolved) {
+    return jsonResponse(
+      { ok: false, error: resolved.error },
+      statusCodeForCategory(resolved.error.category, resolved.error.statusCode),
+    )
+  }
+  if (!resolved.slug) {
+    return jsonResponse({
+      ok: false,
+      error: providerError("importyeti", "record_not_found", "No matching customs profile was found.", false),
+    }, 404)
+  }
+  return jsonResponse({ ok: true, slug: resolved.slug })
+}
+
+async function handleCompanyTradeDetailRefresh(
+  slug: string,
+  request: Request,
+  context: SearchLeadsServerContext,
+): Promise<Response> {
+  const body = recordValue(await readJsonBody(request))
+  if (body.confirmPaidRefresh !== true) {
+    return jsonResponse({ ok: false, error: providerError("importyeti", "validation_failed", "确认后将消耗 1 credit。", false) }, 409)
+  }
+  const idempotencyKey = cleanString(request.headers.get("Idempotency-Key"))
+  if (!idempotencyKey) {
+    return jsonResponse({ ok: false, error: providerError("importyeti", "validation_failed", "Idempotency-Key is required for paid refresh.", false) }, 400)
+  }
+
+  const clean = cleanString(slug).toLowerCase()
+  const cached = clean ? await context.importYetiProfileRepository.getBySlug(clean) : null
+  if (cached?.lastRefreshIdempotencyKey === idempotencyKey) {
+    return jsonResponse(tradeDetailResponse(await ensureSalesBrief(cached, context), "idempotency_hit", context))
+  }
+
+  const result = await fetchSanitizePersistAndNormalize(slug, context, idempotencyKey)
+  if ("error" in result) {
+    return jsonResponse({ ok: false, error: result.error }, statusCodeForCategory(result.error.category, result.error.statusCode))
+  }
+  if (!result.snapshot) {
+    return jsonResponse({ ok: false, error: providerError("importyeti", "record_not_found", "No trade detail found.", false) }, 404)
+  }
+  return jsonResponse(tradeDetailResponse(await ensureSalesBrief(result.snapshot, context), "miss", context))
 }
 
 /**
@@ -2414,7 +2491,8 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
 
       const baseUrl = cleanString(context.env.IMPORTYETI_BASE_URL) || "https://data.importyeti.com"
       const url = new URL(cleanString(context.env.IMPORTYETI_SEARCH_URL) || `${baseUrl.replace(/\/+$/, "")}/v1.0/powerquery/us-import/companies`)
-      setSearchParamIfMissing(url, "page_size", String(clampInt(input.limit, 1, 100)))
+      const resultLimit = Math.min(clampInt(input.limit, 1, 100), IMPORTYETI_DISCOVERY_RESULT_CAP)
+      url.searchParams.set("page_size", String(resultLimit))
       setSearchParamIfMissing(url, "offset", "0")
       setSearchParamIfMissing(url, "product_description", buildTradeProductQuery(input))
       setSearchParamIfMissing(url, "supplier_country", "China")
@@ -2443,7 +2521,7 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
       const creditCost = numberValue(context.env.IMPORTYETI_SEARCH_CREDIT_COST) ?? 1
       return {
         companies: normalizeImportYetiCompanies(payload, input)
-          .slice(0, input.limit)
+          .slice(0, resultLimit)
           .map((company) => company.tradeStats ? { ...company, tradeCapturedAt: source.capturedAt } : company),
         source,
         usage: usageEntry({
@@ -2453,7 +2531,7 @@ function createImportYetiCompanyProvider(context: SearchLeadsServerContext) {
           totalCallCount: 1,
           newCallCount: 1,
           cachedCallCount: 0,
-          credits: Math.max(creditCost, Math.ceil(input.limit / 10) * creditCost),
+          credits: Math.max(creditCost, Math.ceil(resultLimit / 10) * creditCost),
           requestId,
           searchJobId: jobId,
           now: context.now(),
@@ -2951,11 +3029,19 @@ function normalizeImportYetiTradeStats(row: Record<string, unknown>): CompanyTra
   }
 }
 
-// In-process acceleration layer; the durable tenant-scoped snapshot is the source of truth.
-const TRADE_DETAIL_CACHE_TTL_MS = 24 * 60 * 60 * 1000
-/** Customs data changes slowly; retain the paid detail for 30 days across restarts. */
-export const TRADE_DETAIL_PERSISTENCE_TTL_MS = 30 * 24 * 60 * 60 * 1000
-const tradeDetailCache = new Map<string, { detail: CompanyTradeDetail; expiresAt: number }>()
+const IMPORTYETI_COMPANY_PROFILE_SCHEMA_VERSION = "importyeti-company-profile-v1"
+
+type StoredTradeDetailResult = {
+  snapshot?: ImportYetiCompanyProfileSnapshot
+  legacyDetail?: CompanyTradeDetail
+  cacheState: TradeDetailCacheState
+}
+
+type TradeDetailLoadResult = StoredTradeDetailResult | { error: ProviderErrorBody }
+
+// Coalesce only concurrent cache misses. Durable snapshots remain the source of
+// truth across runtime restarts and are always checked again within the flight.
+const detailFlights = new Map<string, Promise<TradeDetailLoadResult>>()
 
 function latestTimestamp(values: readonly (string | undefined)[]): string | undefined {
   return values
@@ -2970,14 +3056,6 @@ function isFreshTimestamp(value: string | undefined, now: string, maxAgeMs: numb
   return Number.isFinite(valueMs) && Number.isFinite(nowMs) && valueMs <= nowMs && nowMs - valueMs <= maxAgeMs
 }
 
-function isFreshCompanyTradeDetail(detail: CompanyTradeDetail, now: string, maxAgeMs: number): boolean {
-  const capturedAtMs = Date.parse(detail.capturedAt)
-  const nowMs = Date.parse(now)
-  return Number.isFinite(capturedAtMs) && Number.isFinite(nowMs)
-    && capturedAtMs <= nowMs
-    && nowMs - capturedAtMs <= maxAgeMs
-}
-
 function cloneCompanyTradeDetail(detail: CompanyTradeDetail): CompanyTradeDetail {
   return {
     ...detail,
@@ -2985,14 +3063,246 @@ function cloneCompanyTradeDetail(detail: CompanyTradeDetail): CompanyTradeDetail
   }
 }
 
-async function fetchImportYetiCompanyDetail(
+/** Adapt the retained legacy snapshot into the new profile-shaped read model without writing it back. */
+export function legacyTradeDetailSnapshot(detail: CompanyTradeDetail, tenantId: string): ImportYetiCompanyProfileSnapshot {
+  const profileData: Record<string, SafeProviderValue> = {
+    date_range: {
+      ...(detail.firstShipmentDate ? { start_date: detail.firstShipmentDate } : {}),
+      ...(detail.lastShipmentDate ? { end_date: detail.lastShipmentDate } : {}),
+    },
+    ...(detail.totalShipments !== undefined ? { total_shipments: detail.totalShipments } : {}),
+    ...(detail.monthlyTeuRecent !== undefined || detail.monthlyTeuPrior !== undefined ? {
+      avg_teu_per_month: {
+        ...(detail.monthlyTeuRecent !== undefined ? { "12m": detail.monthlyTeuRecent } : {}),
+        ...(detail.monthlyTeuPrior !== undefined ? { "12_24m": detail.monthlyTeuPrior } : {}),
+      },
+    } : {}),
+    ...(detail.suppliers ? {
+      suppliers_table: detail.suppliers.map((supplier) => ({
+        supplier_name: supplier.name,
+        ...(supplier.country ? { supplier_address_country: supplier.country } : {}),
+        ...(supplier.shipments12m !== undefined ? { shipments_12m: supplier.shipments12m } : {}),
+        ...(supplier.businessLength ? { business_length: supplier.businessLength } : {}),
+        ...(supplier.isNew !== undefined ? { is_new_supplier: supplier.isNew } : {}),
+      })),
+    } : {}),
+  }
+  return {
+    tenantId,
+    slug: detail.slug,
+    profileData,
+    schemaVersion: "legacy-company-trade-detail",
+    fetchedAt: detail.capturedAt,
+    createdAt: detail.capturedAt,
+    updatedAt: detail.capturedAt,
+  }
+}
+
+interface CompanyTradeResolverInput {
+  name: string
+  website: string
+  country: string
+}
+
+interface CompanyTradeResolverCandidate {
+  slug: string
+  title: string
+  website: string
+  totalShipments: number
+}
+
+async function resolveCompanyTradeSlug(
+  input: CompanyTradeResolverInput,
+  context: SearchLeadsServerContext,
+): Promise<{ slug?: string } | { error: ReturnType<typeof providerError> }> {
+  const apiKey = cleanString(context.env.IMPORTYETI_API_KEY)
+  if (!apiKey) {
+    return { error: providerError("importyeti", "missing_config", "Customs data access is not configured.", false) }
+  }
+  if (!context.fetch) {
+    return { error: providerError("importyeti", "provider_unavailable", "Customs company resolution is unavailable.", true) }
+  }
+
+  const baseUrl = cleanString(context.env.IMPORTYETI_BASE_URL) || "https://data.importyeti.com"
+  const attempts: Array<["name" | "website", string]> = []
+  if (input.name) attempts.push(["name", input.name])
+  if (input.website) attempts.push(["website", normalizeDomain(input.website) || input.website])
+
+  const candidates = new Map<string, CompanyTradeResolverCandidate>()
+  for (const [field, query] of attempts) {
+    const searchUrl = new URL(`${baseUrl.replace(/\/+$/, "")}/v1.0/company/search`)
+    // The endpoint ranks many regional and facility variants ahead of the canonical importer.
+    // Search the complete bounded result set before scoring (Samsung America is outside the first 10).
+    searchUrl.searchParams.set("page_size", "50")
+    searchUrl.searchParams.set("offset", "0")
+    searchUrl.searchParams.set(field, query)
+    try {
+      const response = await context.fetch(searchUrl, {
+        method: "GET",
+        headers: { "Accept": "application/json", "IYApiKey": apiKey },
+      })
+      const payload = recordValue(await safeJson(response))
+      if (response.ok) {
+        for (const candidate of companyTradeResolverCandidates(payload)) candidates.set(candidate.slug, candidate)
+        continue
+      }
+      if (response.status === 404) continue
+      const category = categoryForStatus(response.status)
+      return {
+        error: providerError(
+          "importyeti",
+          category,
+          `Customs company resolution returned HTTP ${response.status}.`,
+          retryableStatus(response.status),
+          response.status,
+          requestIdFromPayload(payload) ?? readRequestId(response),
+        ),
+      }
+    } catch {
+      return { error: providerError("importyeti", "provider_unavailable", "Customs company resolution is unavailable.", true) }
+    }
+  }
+  return { slug: selectCompanyTradeResolverCandidate([...candidates.values()], input)?.slug }
+}
+
+function companyTradeResolverCandidates(payload: Record<string, unknown>): CompanyTradeResolverCandidate[] {
+  const rawData = payload.data
+  const rows = Array.isArray(rawData)
+    ? rawData
+    : arrayValue(recordValue(rawData).data)
+  return rows.flatMap((value) => {
+    const row = recordValue(value)
+    const slug = normalizeImportYetiSlug(firstString(row, ["key", "company_link", "company_url", "slug"]))
+    const title = firstString(row, ["title", "company_name", "name"])
+    if (!slug || !title) return []
+    return [{
+      slug,
+      title,
+      website: firstString(row, ["website", "company_website", "domain"]),
+      totalShipments: numberValue(row.totalShipments) ?? numberValue(row.total_shipments) ?? 0,
+    }]
+  })
+}
+
+function selectCompanyTradeResolverCandidate(
+  candidates: CompanyTradeResolverCandidate[],
+  input: CompanyTradeResolverInput,
+): CompanyTradeResolverCandidate | undefined {
+  const expectedDomain = normalizeDomain(input.website)
+  const scored = candidates.flatMap((candidate) => {
+    const candidateDomain = normalizeDomain(candidate.website)
+    const domainMatch = Boolean(expectedDomain && candidateDomain && expectedDomain === candidateDomain)
+    const nameScore = fuzzyCompanyNameScore(input.name, candidate.title)
+    // A shared corporate domain cannot override a clearly incompatible entity name.
+    if (input.name && nameScore === undefined) return []
+    if (!input.name && !domainMatch) return []
+    return [{ candidate, score: (domainMatch ? 1_000 : 0) + (nameScore ?? 0) }]
+  })
+  scored.sort((left, right) => right.score - left.score
+    || right.candidate.totalShipments - left.candidate.totalShipments
+    || left.candidate.slug.localeCompare(right.candidate.slug))
+  const first = scored[0]
+  const second = scored[1]
+  if (!first || (second && first.score - second.score < 5)) return undefined
+  return first.candidate
+}
+
+function fuzzyCompanyNameScore(expected: string, candidate: string): number | undefined {
+  const expectedTokens = resolverCompanyNameTokens(expected)
+  const candidateTokens = resolverCompanyNameTokens(candidate)
+  if (!expectedTokens.length || !candidateTokens.length) return undefined
+  const matched = expectedTokens.filter((expectedToken) => candidateTokens.some(
+    (candidateToken) => companyTokenSimilarity(expectedToken, candidateToken) >= 0.8,
+  ))
+  if (matched.length !== expectedTokens.length) return undefined
+  if (expectedTokens.length === 1 && companyTokenSimilarity(expectedTokens[0], candidateTokens[0] ?? "") < 1) {
+    return undefined
+  }
+  const extras = Math.max(0, candidateTokens.length - expectedTokens.length)
+  if (extras > 0) return undefined
+  const exact = expectedTokens.join(" ") === candidateTokens.join(" ")
+  return 100 + (exact ? 30 : 0)
+}
+
+function resolverCompanyNameTokens(value: string): string[] {
+  const stop = new Set([
+    "inc", "incorporated", "llc", "ltd", "limited", "co", "company", "corp", "corporation", "plc",
+    "the", "usa", "us", "america", "american", "holdings", "holding", "group",
+  ])
+  const raw = normalizeName(value).split(/\s+/).filter(Boolean)
+  const joined: string[] = []
+  for (let index = 0; index < raw.length; index += 1) {
+    if (raw[index]?.length === 1) {
+      let compact = ""
+      while (raw[index]?.length === 1) {
+        compact += raw[index]
+        index += 1
+      }
+      index -= 1
+      if (compact) joined.push(compact)
+    } else {
+      joined.push(raw[index] ?? "")
+    }
+  }
+  return joined.filter((token) => token && !stop.has(token))
+}
+
+function companyTokenSimilarity(left: string, right: string): number {
+  if (left === right) return 1
+  if (!left || !right || Math.min(left.length, right.length) < 4) return 0
+  const distance = levenshteinDistance(left, right)
+  return 1 - distance / Math.max(left.length, right.length)
+}
+
+function levenshteinDistance(left: string, right: string): number {
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index)
+  for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
+    const current = [leftIndex]
+    for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
+      current[rightIndex] = Math.min(
+        (current[rightIndex - 1] ?? 0) + 1,
+        (previous[rightIndex] ?? 0) + 1,
+        (previous[rightIndex - 1] ?? 0) + (left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1),
+      )
+    }
+    previous = current
+  }
+  return previous[right.length] ?? right.length
+}
+
+async function loadOrFetchTradeDetail(
   slug: string,
   context: SearchLeadsServerContext,
-): Promise<{ detail?: CompanyTradeDetail; usage?: ProviderUsageEntry; error?: ProviderErrorBody }> {
+): Promise<TradeDetailLoadResult> {
   const clean = cleanString(slug).toLowerCase()
   if (!clean) return { error: providerError("importyeti", "validation_failed", "Company slug is required.", false) }
-  const now = context.now()
+  const cached = await context.importYetiProfileRepository.getBySlug(clean)
+  if (cached) return { snapshot: cached, cacheState: "durable_hit" }
+  const legacy = await context.repository.getCompanyTradeDetail(clean)
+  if (legacy) return { legacyDetail: legacy, cacheState: "durable_hit" }
 
+  const key = `${context.actor.tenantId}:${clean}`
+  const existing = detailFlights.get(key)
+  if (existing) return existing
+
+  const flight = (async () => {
+    const rechecked = await context.importYetiProfileRepository.getBySlug(clean)
+    if (rechecked) return { snapshot: rechecked, cacheState: "durable_hit" as const }
+    const legacyRecheck = await context.repository.getCompanyTradeDetail(clean)
+    if (legacyRecheck) return { legacyDetail: legacyRecheck, cacheState: "durable_hit" as const }
+    return fetchSanitizePersistAndNormalize(clean, context)
+  })().finally(() => detailFlights.delete(key))
+  detailFlights.set(key, flight)
+  return flight
+}
+
+async function fetchSanitizePersistAndNormalize(
+  slug: string,
+  context: SearchLeadsServerContext,
+  lastRefreshIdempotencyKey?: string,
+): Promise<TradeDetailLoadResult> {
+  const clean = cleanString(slug).toLowerCase()
+  if (!clean) return { error: providerError("importyeti", "validation_failed", "Company slug is required.", false) }
   const apiKey = cleanString(context.env.IMPORTYETI_API_KEY)
   if (!apiKey) return { error: providerError("importyeti", "missing_config", "ImportYeti API key is required for trade detail.", false) }
   if (!context.fetch) return { error: providerError("importyeti", "provider_unavailable", "No server-side fetch implementation is available.", true) }
@@ -3005,96 +3315,98 @@ async function fetchImportYetiCompanyDetail(
   if (!response.ok) {
     return { error: providerError("importyeti", categoryForStatus(response.status), `ImportYeti company detail returned HTTP ${response.status}.`, retryableStatus(response.status), response.status, requestId) }
   }
-  const detail = normalizeImportYetiCompanyDetail(clean, payload, now)
-  const usage = usageEntry({
+  const observedAt = context.now()
+  const profileData = sanitizeImportYetiProfileData(recordValue(payload).data)
+  if (!profileData || Object.keys(profileData).length === 0) {
+    return { error: providerError("importyeti", "record_not_found", `No trade detail found for ${clean}.`, false) }
+  }
+  const snapshot = await context.importYetiProfileRepository.upsertSuccessfulSnapshot({
+    tenantId: context.actor.tenantId,
+    slug: clean,
+    profileData,
+    schemaVersion: IMPORTYETI_COMPANY_PROFILE_SCHEMA_VERSION,
+    requestId,
+    requestCost: numberValue(recordValue(payload).requestCost),
+    executionTime: cleanString(recordValue(payload).executionTime),
+    ...(lastRefreshIdempotencyKey ? { lastRefreshIdempotencyKey } : {}),
+    fetchedAt: observedAt,
+  })
+  const summary = normalizeCompleteImportYetiProfile({ slug: clean, profileData, now: observedAt }).profile.shipmentSummary
+  await context.repository.updateCompanyTradeSnapshot(clean, {
+    ...(summary.totalShipments !== undefined ? { shipments: summary.totalShipments } : {}),
+    ...(summary.monthlyTeuRecent !== undefined ? { teu: Math.round(summary.monthlyTeuRecent) } : {}),
+  }, observedAt)
+  await context.repository.appendUsage(usageEntry({
     providerId: "importyeti",
     operation: "trade_company_detail",
     status: "completed",
     totalCallCount: 1,
     newCallCount: 1,
     cachedCallCount: 0,
-    credits: 1,
+    credits: numberValue(recordValue(payload).requestCost) ?? 1,
     requestId,
-    now: context.now(),
-  })
-  return { detail, usage }
+    now: observedAt,
+  }))
+  return { snapshot, cacheState: "miss" }
 }
 
-/** ImportYeti dates are DD/MM/YYYY; return ISO YYYY-MM-DD. */
-function parseImportYetiDate(value: unknown): string | undefined {
-  const match = cleanString(value).match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)
-  if (!match) return undefined
-  const [, day, month, year] = match
-  const d = Number(day), m = Number(month)
-  if (m < 1 || m > 12 || d < 1 || d > 31) return undefined
-  return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`
-}
-
-function monthsBetween(fromIso: string | undefined, nowIso: string): number | undefined {
-  if (!fromIso) return undefined
-  const from = new Date(`${fromIso}T00:00:00Z`)
-  const now = new Date(nowIso)
-  if (Number.isNaN(from.getTime()) || Number.isNaN(now.getTime())) return undefined
-  const months = (now.getUTCFullYear() - from.getUTCFullYear()) * 12 + (now.getUTCMonth() - from.getUTCMonth())
-  return Math.max(0, months)
-}
-
-function normalizeImportYetiCompanyDetail(slug: string, payload: unknown, nowIso: string): CompanyTradeDetail | undefined {
-  const data = recordValue(recordValue(payload).data)
-  if (Object.keys(data).length === 0) return undefined
-  const dateRange = recordValue(data.date_range)
-  const firstShipmentDate = parseImportYetiDate(dateRange.start_date)
-  const lastShipmentDate = parseImportYetiDate(dateRange.end_date)
-  const activeYears = firstShipmentDate && lastShipmentDate
-    ? Math.max(0, new Date(lastShipmentDate).getUTCFullYear() - new Date(firstShipmentDate).getUTCFullYear())
-    : undefined
-
-  const teu = recordValue(data.avg_teu_per_month)
-  const monthlyTeuRecent = numberValue(teu["12m"])
-  const monthlyTeuPrior = numberValue(teu["12_24m"])
-  let trend: CompanyTradeDetail["trend"] | undefined
-  if (monthlyTeuRecent !== undefined && monthlyTeuPrior !== undefined && monthlyTeuPrior > 0) {
-    if (monthlyTeuRecent > monthlyTeuPrior * 1.15) trend = "increasing"
-    else if (monthlyTeuRecent < monthlyTeuPrior * 0.85) trend = "declining"
-    else trend = "steady"
+function tradeDetailResponse(
+  snapshot: ImportYetiCompanyProfileSnapshot,
+  cacheState: TradeDetailCacheState,
+  context: SearchLeadsServerContext,
+): CompanyTradeDetailResponse {
+  const detail = {
+    ...normalizeCompleteImportYetiProfile({ slug: snapshot.slug, profileData: snapshot.profileData, now: context.now() }),
+    capturedAt: snapshot.fetchedAt,
   }
-
-  const supplierRows = arrayValue(data.suppliers_table).map(recordValue)
-  const suppliers: TradeSupplier[] = supplierRows
-    .map((row) => ({
-      name: cleanString(row.supplier_name),
-      country: cleanString(row.supplier_address_country) || undefined,
-      shipments12m: numberValue(row.shipments_12m),
-      businessLength: cleanString(row.business_length) || undefined,
-      isNew: row.is_new_supplier === true,
-    }))
-    .filter((s) => s.name)
-  // Chinese suppliers are the seller's direct competition — surface them first.
-  const isChina = (c?: string) => /china|hong kong/i.test(c ?? "")
-  const rankedSuppliers = [...suppliers.filter((s) => isChina(s.country)), ...suppliers.filter((s) => !isChina(s.country))].slice(0, 6)
-
-  const totalSupplierShipments = suppliers.reduce((sum, s) => sum + (s.shipments12m ?? 0), 0)
-  const chinaSupplierShipments = suppliers.filter((s) => isChina(s.country)).reduce((sum, s) => sum + (s.shipments12m ?? 0), 0)
-  const chinaShipmentSharePct = totalSupplierShipments > 0
-    ? Math.round((chinaSupplierShipments / totalSupplierShipments) * 100)
-    : undefined
-  const newSupplierSignal = rankedSuppliers.some((s) => s.isNew)
-
-  return {
-    slug,
-    capturedAt: nowIso,
-    lastShipmentDate,
-    firstShipmentDate,
-    activeYears,
-    monthsSinceLastShipment: monthsBetween(lastShipmentDate, nowIso),
-    trend,
-    monthlyTeuRecent: monthlyTeuRecent !== undefined ? Math.round(monthlyTeuRecent) : undefined,
-    monthlyTeuPrior: monthlyTeuPrior !== undefined ? Math.round(monthlyTeuPrior) : undefined,
-    totalShipments: numberValue(data.total_shipments),
-    chinaShipmentSharePct,
-    suppliers: rankedSuppliers.length ? rankedSuppliers : undefined,
-    newSupplierSignal,
+  if (snapshot.salesBrief) detail.salesBrief = snapshot.salesBrief
+  const response: CompanyTradeDetailResponse = {
+    ok: true,
+    detail,
+    cacheState,
+    fetchedAt: snapshot.fetchedAt,
+    schemaVersion: snapshot.schemaVersion,
   }
+  if (snapshot.requestCost !== undefined) response.requestCost = snapshot.requestCost
+  return response
+}
+
+const salesBriefFlights = new Map<string, Promise<ImportYetiCompanyProfileSnapshot>>()
+
+async function ensureSalesBrief(
+  snapshot: ImportYetiCompanyProfileSnapshot,
+  context: SearchLeadsServerContext,
+): Promise<ImportYetiCompanyProfileSnapshot> {
+  if (snapshot.salesBrief || !cleanString(context.env.OPENAI_API_KEY)) return snapshot
+  const key = `${context.actor.tenantId}:${snapshot.slug}:${snapshot.fetchedAt}`
+  const existing = salesBriefFlights.get(key)
+  if (existing) return existing
+
+  const flight = (async () => {
+    const detail = normalizeCompleteImportYetiProfile({
+      slug: snapshot.slug,
+      profileData: snapshot.profileData,
+      now: context.now(),
+    })
+    const salesBrief = await generateImportYetiSalesBrief({
+      detail,
+      env: context.env,
+      fetch: context.fetch,
+      now: context.now(),
+    })
+    if (salesBrief.source !== "openai") return { ...snapshot, salesBrief }
+    try {
+      return await context.importYetiProfileRepository.saveSalesBrief({
+        slug: snapshot.slug,
+        expectedProfileFetchedAt: snapshot.fetchedAt,
+        salesBrief,
+      })
+    } catch {
+      return { ...snapshot, salesBrief }
+    }
+  })().finally(() => salesBriefFlights.delete(key))
+  salesBriefFlights.set(key, flight)
+  return flight
 }
 
 type EnrichmentContact = Omit<ContactRecord, "id" | "createdAt" | "updatedAt" | "sourceIds" | "companyId">
@@ -4328,10 +4640,37 @@ function mergeCompanyCandidate(primary: CompanyCandidate, verification: CompanyC
 }
 
 function resolveImportYetiSlug(row: Record<string, unknown>): string | undefined {
-  return normalizeImportYetiSlug(
-    firstString(row, ["importYetiSlug", "import_yeti_slug", "company_slug", "slug", "key", "company_key"]) ||
+  const explicitSlug = normalizeImportYetiSlug(
+    firstString(row, ["importYetiSlug", "import_yeti_slug", "company_slug", "slug", "company_key"]),
+  )
+  if (explicitSlug) return explicitSlug
+
+  const linkedSlug = normalizeImportYetiSlug(
     firstString(row, ["company_link", "company_url", "url", "link", "href"]),
   )
+  if (linkedSlug) return linkedSlug
+
+  // PowerQuery's live faceted shape can expose only a human-readable company key. ImportYeti's
+  // detail route uses the corresponding URL slug, so preserve the connection for those rows.
+  return slugifyImportYetiCompanyName(firstString(row, [
+    "title",
+    "company_name",
+    "consignee_name",
+    "buyer_name",
+    "importer_name",
+    "name",
+    "key",
+  ]))
+}
+
+function slugifyImportYetiCompanyName(value: string | undefined): string | undefined {
+  const slug = cleanString(value)
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+  return slug && /[a-z]/.test(slug) ? slug : undefined
 }
 
 function normalizeImportYetiSlug(value: string | undefined): string | undefined {
