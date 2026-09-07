@@ -35,7 +35,10 @@ const users = {
 } as const
 
 const grants: Record<(typeof SYSTEM_ROLE_KEYS)[number], readonly PermissionKey[]> = {
-  tenant_admin: PERMISSION_KEYS,
+  // system.admin is an internal-staff, cross-tenant permission (operator console). It must
+  // NEVER be granted to a tenant role — a customer's own admin would otherwise reach every
+  // tenant's billing. Grant it only to internal operator accounts, individually.
+  tenant_admin: PERMISSION_KEYS.filter((key) => key !== 'system.admin'),
   sales: [
     'tenant.read',
     'product.read',
