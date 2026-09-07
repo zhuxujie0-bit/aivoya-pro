@@ -703,6 +703,130 @@ test('BLOCKED 立即停止，不重试也不绕过，原因透出到看板', asy
   assert.equal(stub.sent.length, 1, 'BLOCKED 后不得再发任何 step');
 });
 
+test('资料页 TAB_NOT_VISIBLE 会等待可见后重跑同一步，队列和预算不丢', async () => {
+  const cards = [
+    { profileUrl: 'https://www.linkedin.com/in/hidden-one/', fullName: '不可见后恢复一' },
+    { profileUrl: 'https://www.linkedin.com/in/visible-two/', fullName: '不可见后恢复二' },
+  ];
+  const steps = listPageSteps(cards);
+  const originalDetect = steps.steps.DETECT_PAGE;
+  const originalRead = steps.steps.READ_PROFILE;
+  let hidden = false;
+  let visibilityProbes = 0;
+  steps.steps.DETECT_PAGE = (call, input) => {
+    if (hidden) {
+      visibilityProbes += 1;
+      if (visibilityProbes < 3) return { ok: false, status: 'BLOCKED', blockedReason: 'TAB_NOT_VISIBLE', data: { visibilityState: 'hidden' } };
+      hidden = false;
+    }
+    return originalDetect(call, input);
+  };
+  steps.steps.READ_PROFILE = (call, input) => {
+    if (call === 0) {
+      hidden = true;
+      return { ok: false, status: 'BLOCKED', blockedReason: 'TAB_NOT_VISIBLE', data: { visibilityState: 'hidden' } };
+    }
+    return originalRead(call, input);
+  };
+  const stub = createChromeStub({ ...steps, windows: [{ id: 88, state: 'minimized', focused: false }] });
+  stub.chrome.tabs.get = async (id) => ({ id, windowId: 88, url: 'https://www.linkedin.com/search/results/people/' });
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 2 } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED', 5_000);
+
+  assert.equal(state.counts.completed, 2);
+  assert.equal(state.visitedProfiles, 2, '等待重跑不能重复消耗资料页访问预算');
+  assert.deepEqual((await scheduler.readTask()).queue, [], '等待重跑不能丢掉队列');
+  assert.equal(stub.sent.filter((item) => item.step === 'READ_PROFILE').length, 3, '同一资料页必须在可见后重跑一次');
+  assert.ok(state.log.some((entry) => entry.note?.includes('等待采集窗口重新可见')));
+  assert.ok(stub.windowUpdateCalls.every(({ patch }) => patch.focused !== true), '等待期间不能调用 focused:true');
+});
+
+test('搜索链 TAB_NOT_VISIBLE 会等待可见后重跑原搜索步骤，并正常完成', async () => {
+  const cards = [{ profileUrl: 'https://www.linkedin.com/in/search-hidden/', fullName: '搜索恢复后完成' }];
+  const steps = listPageSteps(cards);
+  let hidden = false;
+  let visibilityProbes = 0;
+  const originalDetect = steps.steps.DETECT_PAGE;
+  steps.steps.DETECT_PAGE = (call, input) => {
+    if (hidden) {
+      visibilityProbes += 1;
+      if (visibilityProbes < 3) return { ok: false, status: 'BLOCKED', blockedReason: 'TAB_NOT_VISIBLE', data: { visibilityState: 'hidden' } };
+      hidden = false;
+    }
+    return originalDetect(call, input);
+  };
+  steps.steps.SEARCH_FOCUS_GLOBAL = ok({});
+  steps.steps.SEARCH_TYPE_QUERY = ok({});
+  steps.steps.SEARCH_SUBMIT = ok({});
+  steps.steps.SEARCH_OPEN_ALL_FILTERS = (call) => {
+    if (call === 0) {
+      hidden = true;
+      return { ok: false, status: 'BLOCKED', blockedReason: 'TAB_NOT_VISIBLE', data: { visibilityState: 'hidden' } };
+    }
+    return ok({});
+  };
+  steps.steps.SEARCH_SET_INDUSTRY = ok({});
+  steps.steps.SEARCH_APPLY_FILTERS = ok({});
+  const stub = createChromeStub({ ...steps, windows: [{ id: 88, state: 'normal', focused: false }] });
+  stub.chrome.tabs.get = async (id) => ({ id, windowId: 88, url: 'https://www.linkedin.com/feed/' });
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1, keyword: 'buyer', industry: 'Automation' } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED', 5_000);
+
+  assert.equal(state.counts.completed, 1);
+  assert.equal(stub.sent.filter((item) => item.step === 'SEARCH_OPEN_ALL_FILTERS').length, 2, '搜索步骤必须在可见后重跑，而不是跳过');
+  assert.ok(state.log.some((entry) => entry.note?.includes('等待采集窗口重新可见')));
+  assert.ok(stub.windowUpdateCalls.every(({ patch }) => patch.focused !== true), '等待期间不能调用 focused:true');
+});
+
+test('TAB_NOT_VISIBLE 等待期间用户停止任务会立即让路，不升级成 BLOCKED', async () => {
+  let scheduler;
+  const steps = listPageSteps([{ profileUrl: 'https://www.linkedin.com/in/stop-hidden/', fullName: '停止等待' }]);
+  const originalDetect = steps.steps.DETECT_PAGE;
+  let hidden = false;
+  steps.steps.DETECT_PAGE = (call, input) => hidden
+    ? { ok: false, status: 'BLOCKED', blockedReason: 'TAB_NOT_VISIBLE', data: { visibilityState: 'hidden' } }
+    : originalDetect(call, input);
+  steps.steps.READ_PROFILE = () => {
+    hidden = true;
+    return { ok: false, status: 'BLOCKED', blockedReason: 'TAB_NOT_VISIBLE', data: { visibilityState: 'hidden' } };
+  };
+  const stub = createChromeStub({ ...steps, windows: [{ id: 88, state: 'normal', focused: false }] });
+  stub.chrome.tabs.get = async (id) => ({ id, windowId: 88, url: 'https://www.linkedin.com/search/results/people/' });
+  scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, { tab: { id: 7 } });
+  await waitForTaskState(scheduler, (current) => current.currentStepLabel?.includes('等待采集窗口重新可见'), 1_000);
+  const probesBeforeStop = stub.sent.filter((item) => item.step === 'DETECT_PAGE').length;
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_STOP' }, {});
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'STOPPED');
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  assert.equal(state.status, 'STOPPED');
+  assert.equal(state.blockedReason, null);
+  assert.equal(state.counts.blocked, 0);
+  assert.equal(stub.sent.filter((item) => item.step === 'READ_PROFILE').length, 1, '停止后不能重跑资料页');
+  assert.equal(stub.sent.filter((item) => item.step === 'DETECT_PAGE').length, probesBeforeStop, '停止后等待循环必须立即结束');
+  assert.ok(stub.windowUpdateCalls.every(({ patch }) => patch.focused !== true), '等待期间不能调用 focused:true');
+});
+
+test('资料页其他 BLOCKED 原因仍然走 blockTask，不进入可见性等待', async () => {
+  const steps = listPageSteps([{ profileUrl: 'https://www.linkedin.com/in/bridge-down/', fullName: '连接断开' }]);
+  steps.steps.READ_PROFILE = () => ({ ok: false, status: 'BLOCKED', blockedReason: 'CONTENT_BRIDGE_UNAVAILABLE', data: {} });
+  const stub = createChromeStub(steps);
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'BLOCKED');
+
+  assert.equal(state.blockedReason, 'CONTENT_BRIDGE_UNAVAILABLE');
+  assert.equal(state.counts.blocked, 1);
+  assert.equal(stub.sent.filter((item) => item.step === 'DETECT_PAGE').length, 2, '其他阻断原因不应启动可见性轮询');
+});
+
 test('未登录立即阻断，不尝试任何采集动作', async () => {
   const stub = createChromeStub({ steps: { DETECT_PAGE: ok({ pageType: 'PROFILE', loggedIn: false }) } });
   const scheduler = await loadScheduler(stub);
@@ -978,10 +1102,11 @@ test('调度器只编排契约内的 step，不发明新动作', async () => {
   assert.deepEqual([...steps].sort(), ['DETECT_PAGE', 'GO_BACK', 'NEXT_RESULTS_PAGE', 'OPEN_PROFILE', 'READ_PROFILE', 'READ_RESULT_CARDS', 'SEARCH_PING']);
   // 任务状态不得写进 storage.session：扩展重载即清空。
   assert.doesNotMatch(source, /storage\.session\.set\(\{\s*\[?(?:TASK_KEY|RECORDS_KEY|QUOTA_KEY)/u);
-  // 调度器里不做节奏停顿；setTimeout 只允许用作导航守卫与重注入间隔。
+  // 调度器里不做节奏停顿；setTimeout 只允许用作导航守卫、重注入间隔和
+  // TAB_NOT_VISIBLE 的可见性轮询（一次 await 内等待，不靠主循环消耗 guard）。
   assert.doesNotMatch(source, /\bsetInterval\s*\(/u);
   const timers = [...source.matchAll(/setTimeout\(resolve, ([A-Z_]+)\)/gu)].map((match) => match[1]);
-  assert.deepEqual([...new Set(timers)].sort(), ['NAVIGATION_TIMEOUT_MS', 'SETTLE_RETRY_MS']);
+  assert.deepEqual([...new Set(timers)].sort(), ['NAVIGATION_TIMEOUT_MS', 'SETTLE_RETRY_MS', 'TAB_VISIBILITY_POLL_MS']);
   // 导航型 step 的落点必须由 DETECT_PAGE 判定，不能信 OPEN_PROFILE 的返回值。
   assert.match(source, /navigateStep\(tabId, 'OPEN_PROFILE'/u);
   assert.match(source, /navigateStep\(tabId, 'GO_BACK'/u);

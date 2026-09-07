@@ -5,8 +5,8 @@ const PROTOCOL_VERSION = 1;
  *
  * MV3 的 service worker 约 30 秒无事件就会被休眠，内存里的一切都会丢。
  * 因此任务游标（phase / queue / counts）每一步都写 chrome.storage.local，
- * 不用 storage.session（扩展重载即清空），也不在这里做长时间 setTimeout 等待——
- * 节奏停顿归页面执行层，调度器只负责一步接一步发指令。
+ * 不用 storage.session（扩展重载即清空），节奏停顿归页面执行层；只有窗口不可见时
+ * 才在调度器里等待可见，且等待在一次步骤迭代内完成。
  * 被休眠后由面板的 1 秒轮询唤醒，唤醒时若任务仍是 RUNNING 会自动续跑；长步骤的
  * 超时同时由内存 timer 和可跨回收的 alarms 兜底，避免单靠内存定时器挂死。
  * ------------------------------------------------------------------ */
@@ -141,6 +141,8 @@ const NAVIGATION_TIMEOUT_MS = 9_000;
 const STEP_PORT_TIMEOUT_MS = 90_000;
 const SETTLE_ATTEMPTS = 4;
 const SETTLE_RETRY_MS = 700;
+/** 不可见窗口的轮询间隔；等待期间不推进游标，也不抬升浏览器窗口。 */
+const TAB_VISIBILITY_POLL_MS = 250;
 // 搜索链的就绪门要等一次真实导航落地，比 settle 的重注入预算长：4×700ms 不够，
 // 真机上导航提交本身就要 569ms，之后新页面还要注册接收端。
 const SEARCH_BRIDGE_ATTEMPTS = 10;
@@ -834,6 +836,38 @@ async function execStep(tabId, step, input = {}) {
 }
 
 /**
+ * 页面执行层已经报出 TAB_NOT_VISIBLE 时，复用 DETECT_PAGE 探针等待窗口回来。
+ * 每轮先读任务状态，确保用户暂停/停止后不会被下一次页面探测拖住；探针只发消息，
+ * 不调用任何会改变窗口焦点的浏览器接口。
+ */
+async function waitForTabVisible(tabId, step) {
+  for (;;) {
+    const task = await readTask();
+    if (task.status !== 'RUNNING') return false;
+    const probe = await execStep(tabId, 'DETECT_PAGE', { visibilityProbe: true });
+    if (!(probe.status === 'BLOCKED' && probe.blockedReason === 'TAB_NOT_VISIBLE')) {
+      await trace('TAB_VISIBILITY_RESTORED', { tabId, step });
+      return true;
+    }
+    await new Promise((resolve) => { setTimeout(resolve, TAB_VISIBILITY_POLL_MS); });
+  }
+}
+
+/** 把阻断文案改成等待态，但保留 RUNNING，不让看板误显示为已停止。 */
+async function waitAfterTabNotVisible(tabId, step) {
+  const task = await readTask();
+  const label = `等待采集窗口重新可见：${BLOCKED_LABELS.TAB_NOT_VISIBLE}`;
+  await writeTask(withLog({
+    ...task,
+    currentStep: step,
+    currentStepLabel: label,
+    blockedReason: null,
+  }, step, 'WAITING', label));
+  await trace('TAB_VISIBILITY_WAITING', { tabId, step });
+  return waitForTabVisible(tabId, step);
+}
+
+/**
  * 导航型 step（OPEN_PROFILE / GO_BACK）的专用路径。
  *
  * LinkedIn 走真实文档导航时 content script 会被销毁，sendResponse 永远不会到达。
@@ -996,10 +1030,14 @@ async function runSearchSteps(tabId, input = {}) {
   const results = [];
   const plan = searchStepsFor(input);
   await trace('SEARCH_PLAN', { tabId, steps: plan });
-  for (const step of plan) {
+  for (let index = 0; index < plan.length;) {
+    const step = plan[index];
     const result = await execStepViaPort(tabId, step, searchStepInput(step, input));
     results.push(result);
     if (result.status === 'BLOCKED') {
+      if (result.blockedReason === 'TAB_NOT_VISIBLE') {
+        if (await waitAfterTabNotVisible(tabId, step)) continue;
+      }
       return {
         ok: false,
         status: 'BLOCKED',
@@ -1009,6 +1047,7 @@ async function runSearchSteps(tabId, input = {}) {
         results,
       };
     }
+    index += 1;
   }
   return {
     ok: true,
@@ -1062,7 +1101,7 @@ async function navigateToSearchThenRunExclusive(tabId, keyword, searchInput = {}
   });
   const search = await runSearchVariant(tabId, variants[0], { ...searchInput });
   if (search.status === 'BLOCKED') {
-    await blockTask(search.failedStep, search.blockedReason);
+    if ((await readTask()).status === 'RUNNING') await blockTask(search.failedStep, search.blockedReason);
     return search;
   }
   void runLoop();
@@ -1320,7 +1359,7 @@ async function advanceSearchVariant(tabId, reason, note) {
   }, null, 'SEARCHING', `${note}，继续检索「${variant.query}」`));
   const search = await runSearchVariant(tabId, variant, fresh.searchInput ?? {});
   if (search.status === 'BLOCKED') {
-    await blockTask(search.failedStep, search.blockedReason);
+    if ((await readTask()).status === 'RUNNING') await blockTask(search.failedStep, search.blockedReason);
     return 'STOPPED';
   }
   return 'ADVANCED';
@@ -1437,7 +1476,11 @@ async function runPhase(task) {
   if (task.phase === 'READ_CURRENT') {
     await markStep('READ_PROFILE');
     const result = await execStep(tabId, 'READ_PROFILE');
-    if (result.status === 'BLOCKED') { await blockTask('READ_PROFILE', result.blockedReason); return true; }
+    if (result.status === 'BLOCKED') {
+      if (result.blockedReason === 'TAB_NOT_VISIBLE') return !(await waitAfterTabNotVisible(tabId, 'READ_PROFILE'));
+      await blockTask('READ_PROFILE', result.blockedReason);
+      return true;
+    }
     if (result.ok) {
       const saved = await saveRecord({ profileUrl: result.data?.profileUrl ?? result.currentUrl, ...result.data });
       await commit((fresh) => {
@@ -1542,68 +1585,77 @@ async function runPhase(task) {
   if (task.phase === 'ITEM') {
     const counts = task.counts ?? {};
     if ((counts.completed ?? 0) >= (counts.target ?? 0)) { await finish('已达到目标数量', 'TARGET_REACHED'); return true; }
-    const budget = budgetSnapshot(task);
-    if (task.budgetDegraded === true || budget.visitedProfiles >= budget.profileVisitBudget) {
-      await stopWithReason('VISIT_BUDGET_EXHAUSTED', '资料页访问预算已用尽');
-      return true;
-    }
-    const quota = await readQuota();
-    if (quota.used >= DAILY_PROFILE_QUOTA) { await blockTask(null, 'DAILY_QUOTA_EXHAUSTED'); return true; }
     const queue = Array.isArray(task.queue) ? task.queue : [];
     if (queue.length === 0) {
       await commit((fresh) => ({ ...fresh, phase: 'NEXT_PAGE' }));
       return false;
     }
     const profileUrl = queue[0];
-
-    await markStep('OPEN_PROFILE', profileUrl);
-    // 计数点必须在唯一的 OPEN_PROFILE 导航调用之前；无论落点、读取或保存结果如何，访问都已发生。
-    const visitState = await commit((fresh) => {
-      const currentBudget = budgetSnapshot(fresh);
-      return {
-        ...fresh,
-        profileVisitBudget: currentBudget.profileVisitBudget,
-        visitedProfiles: currentBudget.visitedProfiles + 1,
-      };
-    });
-    if (visitState.budgetDegraded === true) {
-      await stopWithReason('VISIT_BUDGET_EXHAUSTED', '访问预算状态无法持久化，已保守停止');
-      return true;
-    }
-    let landed = await navigateStep(tabId, 'OPEN_PROFILE', { profileUrl });
-    const landedBlock = landingBlock(landed);
-    if (landedBlock) { await blockTask('OPEN_PROFILE', landedBlock); return true; }
-    if (landingPageType(landed) !== 'PROFILE') {
-      // 点击是在当前页面的 DOM 里找卡片。队列里的候选可能来自更早那个检索词的
-      // 结果页，卡片早就不在页面上了，点击必然找不到锚点——真机上 5 位候选
-      // 全在 4 毫秒内失败就是这个原因。这时按已经存下来的地址直接导航过去：
-      // 同一次访问，只是到达方式从点击换成打开地址，不额外消耗访问预算
-      // （预算在上面那次导航之前就已经计过了）。
-      const direct = await openProfileByUrl(tabId, profileUrl);
-      const directBlock = landingBlock(direct);
-      if (directBlock) { await blockTask('OPEN_PROFILE', directBlock); return true; }
-      if (landingPageType(direct) === 'PROFILE') landed = direct;
-    }
-    if (landingPageType(landed) !== 'PROFILE') {
-      // 点击和直接打开地址都没到资料页，记一次失败跳下一位；不重试同一位。
-      const failedState = await commit((fresh) => withLog({
-        ...fresh,
-        queue: (fresh.queue ?? []).filter((item) => item !== profileUrl),
-        seen: [...(fresh.seen ?? []), profileUrl],
-        consecutiveFailures: (fresh.consecutiveFailures ?? 0) + 1,
-        lastFailureReason: '这一位没能打开，跳到下一位',
-        counts: { ...fresh.counts, failed: (fresh.counts?.failed ?? 0) + 1 },
-      }, 'OPEN_PROFILE', 'FAILED', '这一位没能打开，跳到下一位'));
-      if ((failedState.consecutiveFailures ?? 0) >= CONSECUTIVE_FAILURE_LIMIT) {
-        await stopWithReason('CONSECUTIVE_FAILURES', '连续资料页访问失败已达到上限');
+    const resumeProfileRead = task.currentStep === 'READ_PROFILE' && task.currentProfileUrl === profileUrl;
+    if (!resumeProfileRead) {
+      const budget = budgetSnapshot(task);
+      if (task.budgetDegraded === true || budget.visitedProfiles >= budget.profileVisitBudget) {
+        await stopWithReason('VISIT_BUDGET_EXHAUSTED', '资料页访问预算已用尽');
         return true;
       }
-      return false;
+      const quota = await readQuota();
+      if (quota.used >= DAILY_PROFILE_QUOTA) { await blockTask(null, 'DAILY_QUOTA_EXHAUSTED'); return true; }
+    }
+
+    if (!resumeProfileRead) {
+      await markStep('OPEN_PROFILE', profileUrl);
+      // 计数点必须在唯一的 OPEN_PROFILE 导航调用之前；无论落点、读取或保存结果如何，访问都已发生。
+      const visitState = await commit((fresh) => {
+        const currentBudget = budgetSnapshot(fresh);
+        return {
+          ...fresh,
+          profileVisitBudget: currentBudget.profileVisitBudget,
+          visitedProfiles: currentBudget.visitedProfiles + 1,
+        };
+      });
+      if (visitState.budgetDegraded === true) {
+        await stopWithReason('VISIT_BUDGET_EXHAUSTED', '访问预算状态无法持久化，已保守停止');
+        return true;
+      }
+      let landed = await navigateStep(tabId, 'OPEN_PROFILE', { profileUrl });
+      const landedBlock = landingBlock(landed);
+      if (landedBlock) { await blockTask('OPEN_PROFILE', landedBlock); return true; }
+      if (landingPageType(landed) !== 'PROFILE') {
+        // 点击是在当前页面的 DOM 里找卡片。队列里的候选可能来自更早那个检索词的
+        // 结果页，卡片早就不在页面上了，点击必然找不到锚点——真机上 5 位候选
+        // 全在 4 毫秒内失败就是这个原因。这时按已经存下来的地址直接导航过去：
+        // 同一次访问，只是到达方式从点击换成打开地址，不额外消耗访问预算
+        // （预算在上面那次导航之前就已经计过了）。
+        const direct = await openProfileByUrl(tabId, profileUrl);
+        const directBlock = landingBlock(direct);
+        if (directBlock) { await blockTask('OPEN_PROFILE', directBlock); return true; }
+        if (landingPageType(direct) === 'PROFILE') landed = direct;
+      }
+      if (landingPageType(landed) !== 'PROFILE') {
+        // 点击和直接打开地址都没到资料页，记一次失败跳下一位；不重试同一位。
+        const failedState = await commit((fresh) => withLog({
+          ...fresh,
+          queue: (fresh.queue ?? []).filter((item) => item !== profileUrl),
+          seen: [...(fresh.seen ?? []), profileUrl],
+          consecutiveFailures: (fresh.consecutiveFailures ?? 0) + 1,
+          lastFailureReason: '这一位没能打开，跳到下一位',
+          counts: { ...fresh.counts, failed: (fresh.counts?.failed ?? 0) + 1 },
+        }, 'OPEN_PROFILE', 'FAILED', '这一位没能打开，跳到下一位'));
+        if ((failedState.consecutiveFailures ?? 0) >= CONSECUTIVE_FAILURE_LIMIT) {
+          await stopWithReason('CONSECUTIVE_FAILURES', '连续资料页访问失败已达到上限');
+          return true;
+        }
+        return false;
+      }
     }
 
     await markStep('READ_PROFILE', profileUrl);
     const read = await execStep(tabId, 'READ_PROFILE');
-    if (read.status === 'BLOCKED') { await blockTask('READ_PROFILE', read.blockedReason); return true; }
+    if (read.status === 'BLOCKED') {
+      if (read.blockedReason === 'TAB_NOT_VISIBLE') return !(await waitAfterTabNotVisible(tabId, 'READ_PROFILE'));
+      await blockTask('READ_PROFILE', read.blockedReason);
+      return true;
+    }
     const saved = read.ok ? await saveRecord({ profileUrl, ...read.data }) : null;
     const resultNote = saved ? `已保存：${saved.fullName ?? saved.profileUrl}` : (read.note ?? '资料页读取失败');
     const savedState = await commit((fresh) => withLog({

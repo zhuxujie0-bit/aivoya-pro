@@ -1677,6 +1677,19 @@ test('窗口刚从最小化恢复、可见性还没生效时要等它，不能�
   assert.equal(result.status, 'OK');
 });
 
+test('DETECT_PAGE 用已有执行入口报告 hidden，供调度器轮询可见性', async () => {
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Hidden Detect | LinkedIn</title>${NAV}<main><h1>Hidden Detect</h1></main>`, {
+    url: 'https://www.linkedin.com/in/hidden-detect/'
+  });
+  Object.defineProperty(dom.window.document, 'visibilityState', { value: 'hidden', configurable: true });
+  const result = await api.createCollector(fakeEnv(dom).env).exec('DETECT_PAGE', { visibilityProbe: true });
+
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.blockedReason, 'TAB_NOT_VISIBLE');
+  assert.equal(result.data.visibilityState, 'hidden');
+});
+
 test('页面被判为不可见时报 TAB_NOT_VISIBLE，不白等就绪门也不误报页面改版', async () => {
   // 真机：采集窗口在另一个桌面上，Chromium 节流渲染，资料头部始终没渲染出来
   // （正文 3923 字符全在、标题已是这个人的名字，h1 却是空的）。

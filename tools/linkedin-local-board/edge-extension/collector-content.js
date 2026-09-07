@@ -2398,7 +2398,12 @@
       };
     }
 
-    async function detectPage() {
+    async function detectPage(input = {}) {
+      // 调度器用同一个 DETECT_PAGE 入口轮询页面可见性；只在显式探针请求时读取
+      // hidden，避免把临时窗口状态混进普通页面识别和导航落点判定。
+      if (input?.visibilityProbe === true && document?.visibilityState === 'hidden') {
+        return blocked('DETECT_PAGE', 'TAB_NOT_VISIBLE', { visibilityState: document?.visibilityState ?? null });
+      }
       const currentUrl = href();
       const pageType = detectPageType(document, currentUrl);
       const loggedIn = pageType !== 'LOGIN' && pageType !== 'CHECKPOINT' && isAuthenticated(document);
@@ -2763,7 +2768,7 @@
       const timeout = makeTick(stepTimeoutMs, false);
       const operation = Promise.resolve().then(() => {
         switch (step) {
-          case 'DETECT_PAGE': return detectPage();
+          case 'DETECT_PAGE': return detectPage(input);
           case 'READ_RESULT_CARDS': return readCards();
           case 'OPEN_PROFILE': return openProfile(input);
           case 'READ_PROFILE': return readProfileStep();
