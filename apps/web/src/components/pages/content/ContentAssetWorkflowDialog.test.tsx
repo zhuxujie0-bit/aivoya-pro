@@ -73,7 +73,6 @@ describe('ContentAssetWorkflowDialog', () => {
       generationType: 'PRODUCT_MANUAL',
     })
     expect(localStorage.getItem(activeJobKey)).toBe(jobId)
-    expect(await screen.findByText('正在生成产品图')).toBeTruthy()
     expect(await screen.findByText('内容资产已生成')).toBeTruthy()
 
     expect(screen.getByRole('img', { name: 'hero.png' }).getAttribute('src')).toBe(

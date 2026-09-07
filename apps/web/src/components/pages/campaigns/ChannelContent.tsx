@@ -100,7 +100,7 @@ function EmailPreview({ version }: { version: ContentVersion }) {
       <div className="space-y-1.5 border-b border-sand-200 bg-white px-4 py-3 text-caption">
         <p className="flex gap-2">
           <span className="w-14 shrink-0 text-sand-500">发件人</span>
-          <span className="text-sand-800">张睿 · 宁波精成 <span className="font-mono text-sand-500">&lt;zhangrui@jingcheng-auto.com&gt;</span></span>
+          <span className="text-sand-500">发件人信息尚未接入</span>
         </p>
         <p className="flex gap-2">
           <span className="w-14 shrink-0 text-sand-500">收件人</span>
@@ -126,10 +126,9 @@ function LinkedInPreview({ version }: { version: ContentVersion }) {
   return (
     <PreviewShell>
       <div className="flex items-center gap-3 border-b border-sand-200 bg-white px-4 py-3">
-        <span className="flex h-10 w-10 items-center justify-center rounded-full bg-pine-800 text-body-sm font-semibold text-white">睿</span>
+        <span className="flex h-10 w-10 items-center justify-center rounded-full bg-pine-800 text-body-sm font-semibold text-white">?</span>
         <div className="min-w-0">
-          <p className="text-body-sm font-semibold text-sand-900">Zhang Rui <span className="font-normal text-sand-500">· 1st</span></p>
-          <p className="truncate text-caption text-sand-500">International Sales Director · Ningbo Jingcheng Auto Parts</p>
+          <p className="text-body-sm font-semibold text-sand-900">发件人信息尚未接入</p>
         </div>
         <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-[#2B6C9C]/10 px-2 py-0.5 text-caption font-medium text-[#2B6C9C]">
           <ThumbsUp size={11} />
@@ -164,9 +163,9 @@ function WhatsAppPreview({ version }: { version: ContentVersion }) {
   return (
     <PreviewShell>
       <div className="flex items-center gap-2 border-b border-sand-200 bg-pine-800 px-4 py-2.5 text-white">
-        <span className="flex h-7 w-7 items-center justify-center rounded-full bg-pine-600 text-caption font-semibold">睿</span>
+        <span className="flex h-7 w-7 items-center justify-center rounded-full bg-pine-600 text-caption font-semibold">?</span>
         <div className="text-caption leading-tight">
-          <p className="font-medium">宁波精成 · Zhang Rui</p>
+          <p className="font-medium">发件人信息尚未接入</p>
           <p className="flex items-center gap-1 text-pine-200">
             <BadgeCheck size={11} className="text-[#7BD3A2]" />
             商务账号已认证

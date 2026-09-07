@@ -346,7 +346,7 @@ export default function Search() {
       {/* Section 0 — PageHeader */}
       <PageHeader
         title="客户搜索"
-        description="猎影 Agent 调度买家信号、企业核验、联系人补全与触达建议 · 累计发现 12,847 家"
+        description="猎影 Agent 调度买家信号、企业核验、联系人补全与触达建议"
         actions={
           <>
             <DropdownMenu>

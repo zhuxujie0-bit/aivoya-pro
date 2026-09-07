@@ -3,7 +3,7 @@ import { Loader2, Pause, Play, Plus, RefreshCw, Settings2, ShieldCheck, X } from
 import type { MemberView } from '@aivoya/contracts'
 
 import { SettingsSection } from './Section'
-import { getSession, ownerSession } from '@/lib/team/session'
+import { getSession, type WorkspaceSession } from '@/lib/team/session'
 import { createMember, listMembers, updateMember } from '@/lib/team/members-client'
 import { createWorkspaceMember } from '@/lib/crm/client'
 import {
@@ -19,7 +19,7 @@ import {
  * 保证普通成员与离线场景仍能看到自己的身份与权限。
  */
 export function TeamSection() {
-  const fallback = useMemo(() => getSession() ?? ownerSession(), [])
+  const fallback = useMemo(() => getSession(), [])
   const [members, setMembers] = useState<MemberView[] | null>(null)
   const [loading, setLoading] = useState(true)
   const [dialog, setDialog] = useState<DialogState | null>(null)
@@ -37,7 +37,7 @@ export function TeamSection() {
   }, [])
 
   useEffect(() => {
-    void refresh()
+    void Promise.resolve().then(refresh)
   }, [refresh])
 
   const canManage = members !== null
@@ -436,7 +436,16 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 /** Read-only fallback: shown while loading and for non-admin accounts (API returns 403). */
-function ReadOnlyCard({ session, pending }: { session: ReturnType<typeof ownerSession>; pending: boolean }) {
+function ReadOnlyCard({ session, pending }: { session: WorkspaceSession | null; pending: boolean }) {
+  if (!session) {
+    return (
+      <SettingsSection id="team" title="团队与权限" description="当前账户与功能权限">
+        <p className="rounded-md border border-dashed border-sand-200 px-3 py-6 text-center text-caption text-sand-500">
+          {pending ? '正在读取当前账户…' : '未读取到已登录账户。'}
+        </p>
+      </SettingsSection>
+    )
+  }
   const isAdmin = session.role === 'admin'
   const roleLabel = isAdmin ? '管理员' : '成员'
   const accessLabel = isAdmin ? '全部功能' : `已分配 ${session.functions.length} 项功能`

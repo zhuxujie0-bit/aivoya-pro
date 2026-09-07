@@ -8,8 +8,8 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { PageHeader, SectionCard, WorldMapPanel } from '@/components/shared'
-import { CURRENT_USER, TENANT, fmtNum } from '@/data/mock'
-import { getSession } from '@/lib/team/session'
+import { fmtNum } from '@/data/mock'
+import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -71,7 +71,8 @@ function Section({ i, className, children }: { i: number; className?: string; ch
 
 export default function Dashboard() {
   const navigate = useNavigate()
-  const currentUserName = getSession()?.displayName ?? CURRENT_USER.name
+  const session = useWorkspaceSession()
+  const currentUserName = session?.displayName
   const [range, setRange] = useState('30d')
   const [compare, setCompare] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -84,7 +85,7 @@ export default function Dashboard() {
   const inquiryStage = findFunnelStage(analytics, 'inquiry')
   const deals = analytics?.summary.deals ?? null
 
-  /** 时间范围切换：全页 250ms opacity 0.4→1 过渡刷新（数据不变仅演示状态） */
+  /** 时间范围切换：全页 250ms opacity 0.4→1 过渡刷新。 */
   const onRangeChange = (v: string) => {
     setRange(v)
     setRefreshing(true)
@@ -101,7 +102,7 @@ export default function Dashboard() {
       const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>Aivoya 增长周报 ${dateStr}</title>
 <style>body{font-family:-apple-system,"PingFang SC",sans-serif;max-width:720px;margin:40px auto;padding:0 24px;color:#1a1a1a;line-height:1.8}h1{font-size:22px;border-bottom:2px solid #265947;padding-bottom:10px}h2{font-size:16px;color:#265947;margin-top:28px}table{border-collapse:collapse;width:100%;font-size:14px}td{border:1px solid #ddd;padding:8px 10px}td:first-child{background:#f6f9f7;font-weight:600;width:40%}.meta{color:#888;font-size:12px}</style></head><body>
 <h1>Aivoya 增长周报</h1>
-<p class="meta">生成时间:${now.toLocaleString('zh-CN')} · 统计范围:${range === 'today' ? '今天' : range === '7d' ? '近 7 天' : range === '30d' ? '近 30 天' : '近 90 天'} · ${TENANT.name}</p>
+<p class="meta">生成时间:${now.toLocaleString('zh-CN')} · 统计范围:${range === 'today' ? '今天' : range === '7d' ? '近 7 天' : range === '30d' ? '近 30 天' : '近 90 天'}${session?.tenantName ? ` · ${session.tenantName}` : ''}</p>
 <h2>核心指标</h2>
 <table>
 <tr><td>累计发现客户</td><td>${reportNumber(leadsError ? null : kpis.leadCount)}</td></tr>
@@ -153,7 +154,7 @@ export default function Dashboard() {
       >
         <PageHeader
           title="增长工作台"
-          description={`早安，${currentUserName}`}
+          description={currentUserName ? `早安，${currentUserName}` : '正在读取当前账户…'}
           actions={
             <>
               <Select value={range} onValueChange={onRangeChange}>
@@ -338,7 +339,7 @@ export default function Dashboard() {
             title={
               <span className="inline-flex items-center gap-1.5">
                 触达渠道构成
-                <InfoTip text="本月触达 1,842 的三渠道构成及各渠道回复率" />
+                <InfoTip text="当前统计范围内的渠道触达构成及各渠道回复率" />
               </span>
             }
           >
@@ -356,17 +357,16 @@ export default function Dashboard() {
             title={
               <span className="inline-flex items-center gap-1.5">
                 世界地图客户分布
-                <InfoTip text="累计发现客户的市场分布（合计 12,847），动点大小按客户数" />
+                <InfoTip text="线索所关联公司的市场分布，动点大小按客户数" />
               </span>
             }
-            description="宁波出发 · 按线索关联公司的国家字段聚合"
+            description="按线索关联公司的国家字段聚合"
           >
             <WorldMapPanel
               markets={dashboardAnalytics.analytics?.markets ?? []}
               loading={dashboardAnalytics.loading}
               error={dashboardAnalytics.error}
               showList
-              showArcs
             />
           </SectionCard>
         </Section>

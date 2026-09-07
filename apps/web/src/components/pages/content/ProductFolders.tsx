@@ -1,14 +1,13 @@
 /**
  * 产品文件夹视图（自动分组）：文件夹按「资产里实际出现的 productId」动态生成，
- * 不再只对写死的 mock PRODUCTS 建文件夹——析微分析产品 / 服务端下发的任意 productId
+ * 析微分析产品 / 服务端下发的任意 productId
  * 都会聚成自己的文件夹（同一 productId 多张资产自动聚合，按资产数倒序）。
- * 标签解析顺序：mock PRODUCTS → 析微分析产品（productName）→ 原始 id。
+ * 标签解析顺序：已加载产品名 → 析微分析产品（productName）→ 原始 id。
  * 点击文件夹 = 设置 product 筛选（复用 Content.tsx 的 product state / setProduct）。
  */
 import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { FolderOpen, Layers } from 'lucide-react'
-import { PRODUCTS } from '@/data/mock'
 import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 import { cn } from '@/lib/utils'
 import type { ContentAsset } from './data'
@@ -45,21 +44,19 @@ export function ProductFolders({ assets, product, onSelect, onAssetDrop, product
   const { counts, unclassified } = countByProduct(assets)
   const total = assets.length
 
-  // 文件夹集合 = mock PRODUCTS ∪ 析微分析产品 ∪ 资产里实际出现的 productId，按资产数倒序（计数相同按标签排序保证稳定）。
-  // 析微产品即使 0 资产也要有文件夹——否则「资料库里有、内容资产里找不到」。
+  // 文件夹集合 = canonical 产品档案 ∪ 析微分析产品 ∪ 资产里实际出现的 productId。
+  // 产品档案与析微产品即使 0 资产也要有文件夹——否则「资料库里有、内容资产里找不到」。
   const folderIds = new Set<string>([
-    ...PRODUCTS.map((p) => p.id),
-    ...analyzedProducts.map((p) => p.id),
     ...Object.keys(productNames),
+    ...analyzedProducts.map((p) => p.id),
     ...Object.keys(counts),
   ])
   const folders: FolderEntry[] = [...folderIds]
     .map((id) => {
-      const mock = PRODUCTS.find((p) => p.id === id)
       const analyzed = analyzedProducts.find((p) => p.id === id)
       return {
         id,
-        label: productNames[id] ?? mock?.name ?? analyzed?.productName ?? '未知产品',
+        label: productNames[id] ?? analyzed?.productName ?? id,
         count: counts[id] ?? 0,
         // 该产品第一份「带缩略图」的生成资产（不限类型——视频/手册/数字人资产同样可能有生成的封面图），
         // 没有资产或都没有缩略图时 cover 为 undefined，FolderCard 回退到默认 Layers 图标。
@@ -92,7 +89,7 @@ export function ProductFolders({ assets, product, onSelect, onAssetDrop, product
           onClick={() => onSelect('all')}
         />
 
-        {/* 动态产品文件夹（mock + 实际出现的 productId，按资产数倒序） */}
+        {/* 动态产品文件夹（按资产数倒序） */}
         {folders.map((f) => (
           <FolderCard
             key={f.id}

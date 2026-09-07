@@ -1,16 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Plus, Upload } from 'lucide-react'
-import { Toaster, toast } from 'sonner'
+import { Toaster } from 'sonner'
 import { PageHeader } from '@/components/shared'
 import { Button } from '@/components/ui/button'
-import { PRODUCTS } from '@/data/mock'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
 import { CanonicalProductCard } from '@/components/pages/products/CanonicalProductCard'
-import { ProductCard } from '@/components/pages/products/ProductCard'
-import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
-import { removeAnalyzedProduct } from '@/lib/products/analyzed-store'
-import { analyzedDimensionScores, analyzedToProfile, relativeTime } from '@/components/pages/products/analyzed-card'
 import { listProducts, type ProductView } from '@/lib/products/client'
 
 const container = {
@@ -73,7 +68,6 @@ function useCanonicalProducts(): CanonicalProductsState {
 
 /** 产品资料库（products.md 视图 A：上传解析队列 + 产品档案网格） */
 export default function Products() {
-  const analyzed = useAnalyzedProducts()
   const canonical = useCanonicalProducts()
   const uploadRef = useRef<HTMLDivElement>(null)
   const openPicker = useRef<() => void>(() => {})
@@ -89,10 +83,10 @@ export default function Products() {
         <PageHeader
           title="产品资料库"
           description={canonical.loading
-            ? '正在加载真实产品知识档案…'
+            ? '正在加载产品知识档案…'
             : canonical.error
-              ? `${canonical.error}；演示数据仍可查看`
-              : `${canonical.products.length} 个真实产品知识档案 · 演示数据另列`}
+              ? canonical.error
+              : `${canonical.products.length} 个产品知识档案`}
           actions={
             <>
               <Button variant="outline" className="border-sand-300 text-sand-700 hover:bg-sand-100" onClick={triggerUpload}>
@@ -121,15 +115,15 @@ export default function Products() {
         data-testid="canonical-products-section"
       >
         <div className="mb-3 flex items-center justify-between gap-3">
-          <h2 id="canonical-products-heading" className="text-h2 text-sand-900">真实产品</h2>
+          <h2 id="canonical-products-heading" className="text-h2 text-sand-900">产品档案</h2>
           <span className="text-caption text-sand-500">来自产品 API</span>
         </div>
-        {canonical.loading && <p className="rounded-lg border border-dashed border-sand-300 p-6 text-body-sm text-sand-600">正在加载真实产品…</p>}
+        {canonical.loading && <p className="rounded-lg border border-dashed border-sand-300 p-6 text-body-sm text-sand-600">正在加载产品档案…</p>}
         {!canonical.loading && canonical.error && (
           <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-6 text-body-sm text-red-700">{canonical.error}</p>
         )}
         {!canonical.loading && !canonical.error && canonical.products.length === 0 && (
-          <p className="rounded-lg border border-dashed border-sand-300 p-6 text-body-sm text-sand-600">暂无真实产品，请上传资料创建。</p>
+          <p className="rounded-lg border border-dashed border-sand-300 p-6 text-body-sm text-sand-600">暂无产品档案，请上传资料创建。</p>
         )}
         {!canonical.loading && !canonical.error && canonical.products.length > 0 && (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -140,42 +134,6 @@ export default function Products() {
         )}
       </motion.section>
 
-      {/* Section A3 — legacy local analysis and static demo cards, explicitly non-canonical */}
-      <motion.section variants={section} className="mt-8" aria-labelledby="demo-products-heading">
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <h2 id="demo-products-heading" className="text-h2 text-sand-900">演示产品</h2>
-          <span className="text-caption text-sand-500">非真实产品数据</span>
-        </div>
-        {analyzed.length > 0 && (
-          <div className="mb-6">
-            <h3 className="mb-3 text-body-sm font-medium text-sand-700">本地分析记录</h3>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-              {analyzed.map((a, i) => (
-                <ProductCard
-                  key={a.id}
-                  product={analyzedToProfile(a)}
-                  index={i}
-                  analyzedTag
-                  scores={analyzedDimensionScores(a)}
-                  updatedAtLabel={relativeTime(a.analyzedAt)}
-                  onDelete={() => {
-                    // 删除只影响知识档案本身；已生成的资产保留其 productId（文件夹回落为显示原始 id，可用拖拽重新归类）
-                    if (window.confirm(`确定删除产品档案「${a.productName}」？此操作不可撤销。`)) {
-                      removeAnalyzedProduct(a.id)
-                      toast.success(`已删除「${a.productName}」`)
-                    }
-                  }}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {PRODUCTS.map((p, i) => (
-            <ProductCard key={p.id} product={p} index={analyzed.length + i} serviceTag={p.id === 'mold'} />
-          ))}
-        </div>
-      </motion.section>
     </motion.div>
   )
 }

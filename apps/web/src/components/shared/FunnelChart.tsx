@@ -1,6 +1,6 @@
 import { motion } from 'framer-motion'
 import { MoveDown } from 'lucide-react'
-import { FUNNEL, fmtNum, type FunnelStage } from '@/data/mock'
+import { fmtNum, type FunnelStage } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 
@@ -18,15 +18,18 @@ interface FunnelChartProps {
 }
 
 /** 增长漏斗（design.md §7.6：7 阶段横条，对数宽度 + min 64px，转化率 caption，stagger 90ms） */
-export function FunnelChart({ stages = FUNNEL, className }: FunnelChartProps) {
-  const max = Math.max(...stages.map((s) => s.value))
-  const logMax = Math.log(max)
+export function FunnelChart({ stages = [], className }: FunnelChartProps) {
+  if (stages.length === 0) {
+    return <p className={cn('text-body-sm text-sand-500', className)}>暂无漏斗数据</p>
+  }
+  const max = Math.max(1, ...stages.map((s) => s.value))
+  const logMax = Math.log(max + 1)
   return (
     <TooltipProvider delayDuration={150}>
       <div className={cn('flex flex-col', className)}>
         {stages.map((stage, i) => {
           const t = stages.length > 1 ? i / (stages.length - 1) : 0
-          const widthPct = Math.max((Math.log(stage.value) / logMax) * 100, 10)
+          const widthPct = Math.max((Math.log(Math.max(0, stage.value) + 1) / logMax) * 100, 10)
           const dark = t < 0.55
           return (
             <div key={stage.key}>

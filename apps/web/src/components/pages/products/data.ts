@@ -240,7 +240,7 @@ const GEAR_KNOWLEDGE: Record<DimensionKey, readonly KnowledgeEntry[]> = {
     },
     {
       id: 'g-c2', confidence: 95, title: '人工复核完成 122/128 条',
-      body: '张睿团队已完成 122 条人工复核，6 条待复核，复核通过率 98.4%。',
+      body: '人工复核状态应以实际审核记录为准。',
       evidence: [
         { file: '《IATF16949 证书扫描件.pdf》', type: 'pdf', summary: '人工复核台账：122/128 条完成，通过率 98.4%。', confidence: 95, time: '2025-01-14 09:33' },
       ],
@@ -290,7 +290,7 @@ function buildGenericKnowledge(productId: string, focus: string): Record<Dimensi
     ],
     credibility: [
       { id: `${productId}-c1`, confidence: s.credibility, title: `证据覆盖率 ${s.credibility + 4 > 100 ? 100 : s.credibility + 4}%`, body: '知识点均已绑定原始资料证据，未绑定条目已标记待补全。', evidence: ev(s.credibility).slice(0, 1) },
-      { id: `${productId}-c2`, confidence: s.credibility - 3, title: '人工复核进行中', body: '张睿团队按周复核新增知识点，复核通过率 98.4%。', evidence: ev(s.credibility - 3).slice(0, 1) },
+      { id: `${productId}-c2`, confidence: s.credibility - 3, title: '人工复核进行中', body: '人工复核状态应以实际审核记录为准。', evidence: ev(s.credibility - 3).slice(0, 1) },
     ],
   }
 }

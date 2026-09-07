@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react'
 import { Loader2, Upload } from 'lucide-react'
 import type { BrandProfileResponse } from '@aivoya/contracts'
 import { toast } from 'sonner'
-import { CURRENT_USER } from '@/data/mock'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { SettingsSection } from './Section'
+import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 
 interface BrandForm {
   companyName: string
@@ -41,6 +41,7 @@ class BrandProfileRejected extends Error {}
 
 /** Section 4 — 品牌与签名 */
 export function BrandSection() {
+  const session = useWorkspaceSession()
   const [form, setForm] = useState<BrandForm>(EMPTY_FORM)
   const [profileVersion, setProfileVersion] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -130,9 +131,9 @@ export function BrandSection() {
   }
 
   /* 签名预览：占位符替换为当前用户 */
-  const preview = form.signature
-    .replaceAll('{姓名}', CURRENT_USER.name)
-    .replaceAll('{职位}', CURRENT_USER.title)
+  const preview = session?.displayName
+    ? form.signature.replaceAll('{姓名}', session.displayName)
+    : form.signature
 
   return (
     <div className="flex flex-col gap-4">

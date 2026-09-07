@@ -15,11 +15,11 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { roleLabelsFor, CAMPAIGN_ROLE_KEYS } from '@/lib/audience/buyer-roles'
-import { ChannelIcon, EvidenceChip } from '@/components/shared'
-import { CHANNEL_MAP, PRODUCTS, fmtNum, type ChannelKey } from '@/data/mock'
+import { ChannelIcon } from '@/components/shared'
+import { CHANNEL_MAP, fmtNum, type ChannelKey } from '@/data/mock'
 import { createCampaign, materializeCampaign } from '@/lib/campaigns/client'
 import { generateCampaignContent, type CampaignContentChannel } from '@/lib/campaigns/content-client'
-import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
+import { listProducts, type ProductView } from '@/lib/products/client'
 import { cn } from '@/lib/utils'
 import { RhythmTimeline } from './RhythmTimeline'
 import { useAudienceLeads, type AudienceLead } from './useAudienceLeads'
@@ -72,7 +72,10 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   const [step, setStep] = useState(0)
   const [source, setSource] = useState('pool')
   const [channels, setChannels] = useState<Outbound[]>(['email', 'linkedin'])
-  const [product, setProduct] = useState('gear')
+  const [product, setProduct] = useState('')
+  const [productOptions, setProductOptions] = useState<readonly ProductView[]>([])
+  const [productsLoading, setProductsLoading] = useState(false)
+  const [productsError, setProductsError] = useState(false)
   const [role, setRole] = useState('采购负责人')
   const [tone, setTone] = useState('正式商务')
   const [generating, setGenerating] = useState(false)
@@ -121,19 +124,24 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
     return extras.length > 0 ? [...extras, ...leads] : leads
   }, [leads, preselectLeads])
 
-  // 真实产品：优先使用用户上传析微分析产品，空则回退 mock。
-  const analyzedProducts = useAnalyzedProducts()
-  const productOptions = useMemo(
-    () =>
-      analyzedProducts.length > 0
-        ? analyzedProducts.map((p) => ({ id: p.id, name: p.productName }))
-        : PRODUCTS.map((p) => ({ id: p.id, name: p.name })),
-    [analyzedProducts],
-  )
-  const selectedAnalyzed = useMemo(
-    () => analyzedProducts.find((p) => p.id === product),
-    [analyzedProducts, product],
-  )
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    setProductsLoading(true)
+    setProductsError(false)
+    void listProducts().then((page) => {
+      if (cancelled) return
+      setProductOptions(page.items)
+      setProductsError(false)
+    }).catch(() => {
+      if (cancelled) return
+      setProductOptions([])
+      setProductsError(true)
+    }).finally(() => {
+      if (!cancelled) setProductsLoading(false)
+    })
+    return () => { cancelled = true }
+  }, [open])
 
   // 产品来源变化时，把选中项对齐到当前可用选项，避免空选。
   useEffect(() => {
@@ -169,8 +177,8 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   )
   const audienceCount = selectedIds.size
 
-  const productName = productOptions.find((p) => p.id === product)?.name ?? '触达活动'
-  const canNext = step !== 1 || channels.length > 0
+  const productName = productOptions.find((p) => p.id === product)?.name ?? ''
+  const canNext = step !== 1 || (channels.length > 0 && Boolean(product))
 
   const toggleLead = (id: string) => {
     setSelectedIds((prev) => {
@@ -208,8 +216,6 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
 
     const productInput = {
       productName,
-      summary: selectedAnalyzed?.summary,
-      knowledge: selectedAnalyzed?.knowledge,
     }
     // 预览：取首个选中线索为每个渠道各生成 1 条真实文案。
     const lead = selectedLeads[0]
@@ -329,8 +335,6 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       if (lead) {
         const productInput = {
           productName,
-          summary: selectedAnalyzed?.summary,
-          knowledge: selectedAnalyzed?.knowledge,
         }
         const leadInput = {
           company: lead.company,
@@ -681,14 +685,16 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                     <div>
                       <p className="mb-1.5 text-caption text-sand-600">价值点来源产品</p>
-                      <Select value={product} onValueChange={setProduct}>
-                        <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                      <Select value={product} onValueChange={setProduct} disabled={productsLoading || productsError || productOptions.length === 0}>
+                        <SelectTrigger className="w-full"><SelectValue placeholder={productsLoading ? '加载中…' : '请选择产品'} /></SelectTrigger>
                         <SelectContent>
                           {productOptions.map((p) => (
                             <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
                           ))}
                         </SelectContent>
                       </Select>
+                      {productsError && <p role="alert" className="mt-1 text-caption text-danger">产品档案加载失败</p>}
+                      {!productsLoading && !productsError && productOptions.length === 0 && <p className="mt-1 text-caption text-sand-500">暂无产品档案</p>}
                     </div>
                     <div>
                       <p className="mb-1.5 text-caption text-sand-600">目标角色</p>
@@ -770,13 +776,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                                 <p className="text-body-sm font-medium text-sand-900">主题：{preview.subject}</p>
                               )}
                               <p className="mt-1.5 whitespace-pre-wrap text-caption leading-5 text-sand-600">{preview.body}</p>
-                              <div className="mt-2.5 flex items-center gap-2">
-                                <EvidenceChip count={3} />
-                                <span className="inline-flex items-center gap-1 rounded-full bg-success-bg px-2 py-0.5 text-[11px] font-medium text-success">
-                                  <ShieldCheck size={10} />
-                                  守衡预检通过
-                                </span>
-                              </div>
+                              <p className="mt-2.5 text-[11px] text-sand-500">已生成预览，提交后进入审核流程。</p>
                             </motion.div>
                           ) : (
                             <p className="pt-5 text-center text-caption text-sand-400">配置产品 / 角色 / 语气后点击生成</p>

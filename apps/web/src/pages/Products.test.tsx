@@ -70,7 +70,8 @@ describe('Products canonical products', () => {
     expect(within(card).getByText('状态：ACTIVE')).toBeTruthy()
     expect(within(card).queryByText(/可信度/)).toBeNull()
     expect(within(card).queryByText(/事实证据/)).toBeNull()
-    expect(screen.getByRole('heading', { name: '演示产品' })).toBeTruthy()
+    expect(screen.getByText('1 个产品知识档案')).toBeTruthy()
+    expect(screen.queryByText(/非真实产品数据/)).toBeNull()
   })
 
   it('clicking a canonical card navigates to its real product detail route', async () => {

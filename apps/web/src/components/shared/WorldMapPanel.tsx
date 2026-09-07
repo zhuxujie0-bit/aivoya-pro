@@ -12,27 +12,8 @@ const CH = VH / WORLD_DOTS_ROWS
 
 const gx = (c: number) => (c + 0.5) * CW
 const gy = (r: number) => (r + 0.5) * CH
-const ORIGIN_NINGBO = { name: '宁波', grid: [78, 14] as const }
 const MARKET_GRID_BY_ISO: Record<string, readonly [number, number]> = {
   DE: [48, 8], US: [20, 12], MX: [18, 16], PL: [50, 8], AE: [60, 16], VN: [74, 19], BR: [31, 27],
-}
-
-/** 五角星 path（宁波出发点标记） */
-function starPath(cx: number, cy: number, r: number): string {
-  const pts: string[] = []
-  for (let i = 0; i < 10; i++) {
-    const rad = i % 2 === 0 ? r : r * 0.45
-    const a = (Math.PI / 5) * i - Math.PI / 2
-    pts.push(`${(cx + rad * Math.cos(a)).toFixed(1)},${(cy + rad * Math.sin(a)).toFixed(1)}`)
-  }
-  return `M${pts.join('L')}Z`
-}
-
-/** 市场间弧线（宁波 → 各市场，向上弯曲的二次贝塞尔） */
-function arcPath(x1: number, y1: number, x2: number, y2: number): string {
-  const mx = (x1 + x2) / 2
-  const my = Math.min(y1, y2) - Math.abs(x2 - x1) * 0.22 - 16
-  return `M${x1},${y1} Q${mx},${my} ${x2},${y2}`
 }
 
 interface WorldMapPanelProps {
@@ -41,8 +22,6 @@ interface WorldMapPanelProps {
   error?: string | null
   /** 右侧 Top 市场列表 */
   showList?: boolean
-  /** 宁波 → 各市场浅弧虚线（dash 流动） */
-  showArcs?: boolean
   /** 兜底静态底图（empty-map.png）替代 SVG 点阵 */
   fallbackImage?: boolean
   className?: string
@@ -57,9 +36,9 @@ export interface WorldMarket {
 
 /**
  * 世界地图客户分布（design.md §7.7）：SVG 点阵（陆地 sand-300）+ 目标市场 amber 脉冲动点
- * + 宁波出发点 pine-600 星标 + 右侧 Top 市场列表。
+ * + 右侧 Top 市场列表。租户所在地未由当前会话提供，不画出发点或连线。
  */
-export function WorldMapPanel({ markets, loading = false, error, showList = true, showArcs = true, fallbackImage = false, className }: WorldMapPanelProps) {
+export function WorldMapPanel({ markets, loading = false, error, showList = true, fallbackImage = false, className }: WorldMapPanelProps) {
   const [hover, setHover] = useState<WorldMarket | null>(null)
   const sorted = [...markets].sort((a, b) => b.customers - a.customers)
   const maxCustomers = sorted[0]?.customers ?? 1
@@ -81,24 +60,6 @@ export function WorldMapPanel({ markets, loading = false, error, showList = true
             {WORLD_DOTS.map(([c, r]) => (
               <circle key={`${c}-${r}`} cx={gx(c)} cy={gy(r)} r={2.3} fill="#D6CFC0" />
             ))}
-            {/* 宁波 → 市场弧线（dash 流动 3s 由 animate-dash 近似，design §7.7） */}
-            {showArcs &&
-              sorted.map((m) => {
-                const grid = MARKET_GRID_BY_ISO[m.iso]
-                if (!grid) return null
-                return (
-                <path
-                  key={`arc-${m.iso}`}
-                  d={arcPath(gx(ORIGIN_NINGBO.grid[0]), gy(ORIGIN_NINGBO.grid[1]), gx(grid[0]), gy(grid[1]))}
-                  fill="none"
-                  stroke="#7AAE97"
-                  strokeWidth={1}
-                  strokeDasharray="6 6"
-                  className="animate-dash"
-                  opacity={0.7}
-                />
-                )
-              })}
             {/* 市场脉冲动点 */}
             {sorted.map((m) => {
               const grid = MARKET_GRID_BY_ISO[m.iso]
@@ -120,13 +81,6 @@ export function WorldMapPanel({ markets, loading = false, error, showList = true
                 </g>
               )
             })}
-            {/* 宁波出发点 */}
-            <path
-              d={starPath(gx(ORIGIN_NINGBO.grid[0]), gy(ORIGIN_NINGBO.grid[1]), 7)}
-              fill="#265947"
-              stroke="#fff"
-              strokeWidth={1.2}
-            />
           </svg>
         )}
         {/* hover tooltip */}
@@ -150,9 +104,6 @@ export function WorldMapPanel({ markets, loading = false, error, showList = true
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> 目标市场
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-2 w-2 rounded-[2px] bg-pine-600" /> 宁波 · 出发点
           </span>
         </div>
       </div>

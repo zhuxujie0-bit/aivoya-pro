@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Boxes, Download, LoaderCircle, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowLeft, Boxes, LoaderCircle, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import type { KnowledgeEntryView, ProductFileView, ProductParseJobView, ProductView } from '@aivoya/contracts/products'
 import { AgentAvatar, EmptyState, SectionCard } from '@/components/shared'
@@ -11,13 +11,6 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { EVIDENCE_SOURCES, PRODUCTS } from '@/data/mock'
-import {
-  PRODUCT_SOURCE_COUNT, PRODUCT_TAGS, PRODUCT_UPDATED_AT, type DimensionKey,
-} from '@/components/pages/products/data'
-import { KnowledgePanel } from '@/components/pages/products/KnowledgePanel'
-import { ProductManualPanel } from '@/components/pages/products/ProductManualPanel'
-import { ValueGeneratorModal } from '@/components/pages/products/ValueGeneratorModal'
 import { AnalyzedKnowledgePanel } from '@/components/pages/products/AnalyzedKnowledgePanel'
 import { useAnalyzedProduct } from '@/lib/products/useAnalyzedProducts'
 import type { AnalyzedProduct } from '@/lib/products/analyzed-store'
@@ -37,7 +30,6 @@ import { CanonicalKnowledgePanel } from '@/components/pages/products/CanonicalKn
 export default function ProductDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
-  const product = PRODUCTS.find((p) => p.id === id)
   const analyzed = useAnalyzedProduct(id)
   const [canonicalProduct, setCanonicalProduct] = useState<ProductView | null>(null)
   const [canonicalFiles, setCanonicalFiles] = useState<readonly ProductFileView[]>([])
@@ -49,8 +41,6 @@ export default function ProductDetail() {
   const [canonicalLoading, setCanonicalLoading] = useState(Boolean(id && isCanonicalId(id)))
   const [canonicalRequestId, setCanonicalRequestId] = useState<string | undefined>()
   const [canonicalError, setCanonicalError] = useState('')
-  const [dim, setDim] = useState<DimensionKey>('advantages')
-  const [genOpen, setGenOpen] = useState(false)
 
   useEffect(() => {
     const canonicalId = id && isCanonicalId(id) ? id : undefined
@@ -111,11 +101,11 @@ export default function ProductDetail() {
 
   const canonicalPending = Boolean(id && isCanonicalId(id) && (canonicalLoading || canonicalRequestId !== id))
 
-  if (!product && canonicalPending) {
+  if (canonicalPending) {
     return <SectionCard noPadding><div className="p-8 text-body-sm text-sand-500">正在读取产品档案…</div></SectionCard>
   }
 
-  if (!product && canonicalProduct && canonicalRequestId === id && canonicalProduct.id === id && canonicalProduct.status !== 'ACTIVE') {
+  if (canonicalProduct && canonicalRequestId === id && canonicalProduct.id === id && canonicalProduct.status !== 'ACTIVE') {
     return (
       <SectionCard noPadding>
         <EmptyState
@@ -129,7 +119,7 @@ export default function ProductDetail() {
     )
   }
 
-  if (!product && canonicalProduct && canonicalRequestId === id && canonicalProduct.id === id) {
+  if (canonicalProduct && canonicalRequestId === id && canonicalProduct.id === id) {
     return <CanonicalProductDetail
       product={canonicalProduct}
       files={canonicalFiles}
@@ -149,133 +139,21 @@ export default function ProductDetail() {
     />
   }
 
-  // 析微分析产品（不在 data.ts demo 中）：渲染实时分析详情视图，避免 demo 数据假设导致崩溃
-  if (!product && analyzed) {
+  // 析微分析产品保留本次实时分析详情视图。
+  if (analyzed) {
     return <AnalyzedDetail analyzed={analyzed} onBack={() => navigate('/products')} />
   }
 
-  if (!product) {
-    return (
-      <SectionCard noPadding>
-        <EmptyState
-          icon={Boxes}
-          title="未找到该产品档案"
-          description="档案可能已被移除，返回产品资料库查看全部 4 个产品知识档案。"
-          actionLabel="返回资料库"
-          onAction={() => navigate('/products')}
-        />
-      </SectionCard>
-    )
-  }
-
-  const tags = PRODUCT_TAGS[product.id] ?? []
-  const updatedAt = PRODUCT_UPDATED_AT[product.id] ?? '2 小时前'
-  const sourceCount = PRODUCT_SOURCE_COUNT[product.id] ?? 12
-
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-    >
-      <Toaster position="top-right" richColors closeButton />
-
-      {/* 返回 */}
-      <button
-        type="button"
-        onClick={() => navigate('/products')}
-        className="mb-3 inline-flex cursor-pointer items-center gap-1 text-body-sm text-sand-500 transition-colors duration-fast hover:text-pine-700"
-      >
-        <ArrowLeft size={14} />
-        返回产品资料库
-      </button>
-
-      {/* Section B0 — 档案头 */}
-      <motion.section
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-        className="rounded-lg border border-sand-200 bg-white p-6 shadow-card"
-      >
-        <div className="flex flex-wrap items-start gap-5">
-          <img
-            src={product.cover}
-            alt={product.name}
-            className="h-24 w-24 shrink-0 rounded-md border border-sand-200 object-cover"
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-h1 text-sand-900">{product.name}</h1>
-              <span className="rounded-full bg-success px-2 py-0.5 text-caption font-medium text-white">
-                可信度 {product.confidence}%
-              </span>
-            </div>
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {tags.map((t, i) => (
-                <motion.span
-                  key={t}
-                  initial={{ scale: 0.8, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  transition={{ duration: 0.25, ease: [0.34, 1.56, 0.64, 1], delay: 0.15 + 0.04 * i }}
-                  className="rounded-full bg-sand-100 px-2.5 py-0.5 text-caption text-sand-700"
-                >
-                  {t}
-                </motion.span>
-              ))}
-            </div>
-            <p className="mt-2.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-sand-500">
-              <span className="inline-flex items-center gap-1.5">
-                <AgentAvatar agent="xiwei" size={16} />
-                由 析微 Agent 基于 {sourceCount} 份资料构建
-              </span>
-              <span className="text-sand-300">·</span>
-              <span>最近更新 {updatedAt}</span>
-              <span className="text-sand-300">·</span>
-              <span className="text-pine-700">{product.knowledgePoints} 条知识点全部可溯源</span>
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button
-              variant="outline"
-              className="border-sand-300 text-sand-700 hover:bg-sand-100"
-              onClick={() =>
-                toast.info('导出任务已创建', { description: '档案 PDF 生成后将发送至 zhangrui@jingcheng-auto.com' })
-              }
-            >
-              <Download size={15} />
-              导出档案
-            </Button>
-            <Button className="bg-amber-500 text-pine-950 hover:bg-amber-400" onClick={() => setGenOpen(true)}>
-              <Sparkles size={15} />
-              按角色生成价值主张
-            </Button>
-          </div>
-        </div>
-      </motion.section>
-
-      {/* Section B1 — 七维价值结构 */}
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: 0.1 }}
-        className="mt-4"
-      >
-        <KnowledgePanel productId={product.id} active={dim} onChange={setDim} />
-      </motion.div>
-
-      {/* Section B2 — 产品手册 / 档案资料（PDF） */}
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1], delay: 0.2 }}
-        className="mt-4"
-      >
-        <ProductManualPanel sources={EVIDENCE_SOURCES} />
-      </motion.div>
-
-      {/* Section B3 — 价值主张生成器 Modal */}
-      <ValueGeneratorModal open={genOpen} onOpenChange={setGenOpen} productName={product.name} />
-    </motion.div>
+    <SectionCard noPadding>
+      <EmptyState
+        icon={Boxes}
+        title="未找到该产品档案"
+        description="档案可能已被移除，请返回产品资料库查看当前档案。"
+        actionLabel="返回资料库"
+        onAction={() => navigate('/products')}
+      />
+    </SectionCard>
   )
 }
 
@@ -284,7 +162,6 @@ export default function ProductDetail() {
 /** 析微实时分析出的产品详情（档案头 + summary + 七维字符串列表）。 */
 function AnalyzedDetail({ analyzed, onBack }: { analyzed: AnalyzedProduct; onBack: () => void }) {
   const cover = analyzed.thumbnailDataUrl ?? ANALYZED_FALLBACK_COVER
-  const [genOpen, setGenOpen] = useState(false)
   const growthRun = useGrowthRunRef(analyzed.id)
 
   return (
@@ -339,22 +216,6 @@ function AnalyzedDetail({ analyzed, onBack }: { analyzed: AnalyzedProduct; onBac
               <span className="text-pine-700">{analyzed.knowledgeCount} 条七维知识点</span>
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button
-              variant="outline"
-              className="border-sand-300 text-sand-700 hover:bg-sand-100"
-              onClick={() =>
-                toast.info('导出任务已创建', { description: '档案 PDF 生成后将发送至 zhangrui@jingcheng-auto.com' })
-              }
-            >
-              <Download size={15} />
-              导出档案
-            </Button>
-            <Button className="bg-amber-500 text-pine-950 hover:bg-amber-400" onClick={() => setGenOpen(true)}>
-              <Sparkles size={15} />
-              按角色生成价值主张
-            </Button>
-          </div>
         </div>
       </motion.section>
 
@@ -379,7 +240,6 @@ function AnalyzedDetail({ analyzed, onBack }: { analyzed: AnalyzedProduct; onBac
         </motion.div>
       )}
 
-      <ValueGeneratorModal open={genOpen} onOpenChange={setGenOpen} productName={analyzed.productName} />
     </motion.div>
   )
 }

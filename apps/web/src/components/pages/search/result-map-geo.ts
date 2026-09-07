@@ -1,5 +1,4 @@
 import type { Customer } from '@/data/mock'
-import { MARKETS, ORIGIN_NINGBO } from '@/data/mock'
 import { WORLD_DOTS_COLS, WORLD_DOTS_ROWS } from '@/data/worldDots'
 
 export const WORLD_MAP_WIDTH = 970
@@ -27,14 +26,18 @@ export interface MarketCluster {
 }
 
 /**
- * 额外国家的近似点阵坐标（97×38 网格，与 MARKETS.grid / worldDots 同源）。
+ * 国家的近似点阵坐标（97×38 网格，与 worldDots 同源）。
  * 由经纬度线性映射到网格：col ≈ 20 + (lon+98)*0.259，row ≈ 8 + (51-lat)*0.333，
- * 再对照 worldDots 微调，使气泡落在陆地点上。MARKETS 已覆盖的国家不重复列出。
+ * 再对照 worldDots 微调，使气泡落在陆地点上。
  */
 const EXTRA_GRID_BY_ISO: ReadonlyArray<readonly [string, readonly [number, number]]> = [
   // North America
+  ['US', [20, 12]],
+  ['MX', [18, 16]],
   ['CA', [21, 6]],
   // Europe
+  ['DE', [48, 8]],
+  ['PL', [50, 8]],
   ['GB', [45, 7]],
   ['FR', [46, 9]],
   ['IT', [49, 11]],
@@ -50,6 +53,7 @@ const EXTRA_GRID_BY_ISO: ReadonlyArray<readonly [string, readonly [number, numbe
   ['RU', [69, 5]],
   ['TR', [54, 12]],
   // Middle East / Africa
+  ['AE', [60, 16]],
   ['SA', [57, 17]],
   ['EG', [53, 16]],
   ['ZA', [52, 34]],
@@ -64,6 +68,7 @@ const EXTRA_GRID_BY_ISO: ReadonlyArray<readonly [string, readonly [number, numbe
   ['TW', [77, 17]],
   ['HK', [75, 18]],
   ['TH', [72, 20]],
+  ['VN', [74, 19]],
   ['ID', [75, 26]],
   ['MY', [72, 24]],
   ['SG', [72, 25]],
@@ -72,16 +77,13 @@ const EXTRA_GRID_BY_ISO: ReadonlyArray<readonly [string, readonly [number, numbe
   ['AU', [80, 32]],
   ['NZ', [91, 35]],
   // South America
+  ['BR', [31, 27]],
   ['AR', [29, 36]],
   ['CL', [27, 35]],
   ['CO', [26, 24]],
 ]
 
-// MARKETS.grid 优先（保留原有精确坐标），再叠加扩展国家坐标。
-const MARKET_GRID_BY_ISO = new Map<string, readonly [number, number]>([
-  ...EXTRA_GRID_BY_ISO,
-  ...MARKETS.map((market) => [market.iso, market.grid] as const),
-])
+const MARKET_GRID_BY_ISO = new Map<string, readonly [number, number]>(EXTRA_GRID_BY_ISO)
 const SEARCH_REGION_GRID: Array<{ pattern: RegExp; grid: readonly [number, number] }> = [
   { pattern: /\bchicago\b/i, grid: [22, 10] },
   { pattern: /\btoronto\b/i, grid: [21, 9] },
@@ -146,7 +148,7 @@ export function defaultZoomIndexForMarketCount(marketCount: number): number {
 }
 
 export function centroid(points: readonly MapPoint[]): MapPoint {
-  if (points.length === 0) return gridToMapPoint(MARKET_GRID_BY_ISO.get('US') ?? ORIGIN_NINGBO.grid)
+  if (points.length === 0) return { x: WORLD_MAP_WIDTH / 2, y: WORLD_MAP_HEIGHT / 2 }
   return points.reduce(
     (sum, point) => ({ x: sum.x + point.x / points.length, y: sum.y + point.y / points.length }),
     { x: 0, y: 0 },

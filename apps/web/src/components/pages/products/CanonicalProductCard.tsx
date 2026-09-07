@@ -88,6 +88,7 @@ export function CanonicalProductCard({ product, index }: CanonicalProductCardPro
       </dl>
 
       <p className="mt-4 border-t border-sand-200 pt-3 text-caption text-sand-600">
+        状态：{product.status}
       </p>
     </Link>
   )

@@ -196,7 +196,7 @@ describe("production login", () => {
     await waitFor(() => {
       expect(JSON.parse(String(window.localStorage.getItem("aivoya.team.session.v1")))).toMatchObject({
         role: "member",
-        functions: ["leads", "discovery", "campaigns", "inbox", "content", "analytics"],
+        functions: ["leads", "discovery", "campaigns", "inbox", "analytics"],
       })
     })
   })

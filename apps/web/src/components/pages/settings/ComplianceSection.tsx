@@ -1,22 +1,13 @@
 import { useEffect, useState } from 'react'
-import { motion } from 'framer-motion'
 import { Bot, Download, FileBadge, Loader2, Lock, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { AUDIT_LOG, COMPLIANCE_SWITCHES, DATA_COMPLIANCE } from './data'
+import { COMPLIANCE_SWITCHES, DATA_COMPLIANCE } from './data'
 import { SettingsSection } from './Section'
 import { cn } from '@/lib/utils'
 import { getAutomationSettings, setInboxAutonomousReply } from '@/lib/settings/automation-client'
-
-const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
-
-const RESULT_BADGE: Record<string, string> = {
-  成功: 'bg-success-bg text-success',
-  已记录: 'bg-sand-100 text-sand-600',
-  已回滚: 'bg-warning-bg text-warning',
-}
 
 /** Section 3 — 合规与安全（外发管控 / 数据合规 / 审计日志） */
 export function ComplianceSection() {
@@ -195,26 +186,9 @@ export function ComplianceSection() {
               </tr>
             </thead>
             <tbody>
-              {AUDIT_LOG.map((row, i) => (
-                <motion.tr
-                  key={`${row.time}-${row.action}`}
-                  initial={{ opacity: 0, y: 6 }}
-                  whileInView={{ opacity: 1, y: 0 }}
-                  viewport={{ once: true }}
-                  transition={{ duration: 0.25, delay: i * 0.04, ease: EASE }}
-                  className="border-b border-sand-200 last:border-0 hover:bg-sand-50"
-                >
-                  <td className="px-3 py-2.5 font-mono text-caption text-sand-500">{row.time}</td>
-                  <td className="px-3 py-2.5 text-body-sm text-sand-800">{row.operator}</td>
-                  <td className="px-3 py-2.5 text-body-sm text-sand-700">{row.action}</td>
-                  <td className="max-w-[260px] truncate px-3 py-2.5 text-body-sm text-sand-700">{row.object}</td>
-                  <td className="px-3 py-2.5 text-right">
-                    <span className={cn('rounded-full px-2 py-0.5 text-caption font-medium', RESULT_BADGE[row.result])}>
-                      {row.result}
-                    </span>
-                  </td>
-                </motion.tr>
-              ))}
+              <tr>
+                <td colSpan={5} className="px-3 py-8 text-center text-caption text-sand-500">审计日志尚未接入</td>
+              </tr>
             </tbody>
           </table>
         </div>

@@ -50,8 +50,8 @@ export const INTEGRATIONS: readonly Integration[] = [
   },
   {
     id: 'linkedin', name: 'LinkedIn 触达账号', icon: Linkedin, iconBg: '#E3EDF5', iconFg: '#2B6C9C',
-    connected: true, purpose: '触达与资料获取',
-    details: ['账号 Zhang Rui（宁波精成）', '每日互动上限 40，由 拾节 Agent 自动控制'],
+    connected: false, purpose: '触达与资料获取',
+    details: ['正在读取 LinkedIn 连接状态'],
   },
   {
     id: 'whatsapp', name: '即时通讯商务账号', icon: MessageCircle, iconBg: '#E4F2EA', iconFg: '#3D9A63',
@@ -110,14 +110,3 @@ export interface AuditRow {
   object: string
   result: '成功' | '已记录' | '已回滚'
 }
-
-export const AUDIT_LOG: readonly AuditRow[] = [
-  { time: '01-14 10:20', operator: '张睿', action: '授权外发', object: '德国活动第 2 批（32 封）', result: '成功' },
-  { time: '01-14 09:48', operator: '王珂', action: '驳回内容', object: 'WhatsApp 西语模板 #3（理由：价格表述）', result: '已记录' },
-  { time: '01-13 17:02', operator: '陈曦', action: '导出线索', object: '德国 412 条 CSV', result: '成功' },
-  { time: '01-13 15:26', operator: '系统（守衡）', action: '自动拦截', object: '夸大表述内容 ×2', result: '已回滚' },
-  { time: '01-13 11:40', operator: '张睿', action: '修改设置', object: '开启「新市场首次触达需合规复核」', result: '成功' },
-  { time: '01-12 18:05', operator: 'Sofia Zhang', action: '更新签名', object: 'Email 签名模板 v4', result: '成功' },
-  { time: '01-12 09:31', operator: '系统（拾节）', action: '暂停发送', object: 'LinkedIn 互动达日上限 40', result: '已记录' },
-  { time: '01-11 16:47', operator: '李牧', action: '编辑后授权', object: '墨西哥 WhatsApp 开场白 ×24', result: '成功' },
-] as const

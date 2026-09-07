@@ -16,7 +16,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { EmptyState, FilterBar, PageHeader } from '@/components/shared'
 import type { FilterChip } from '@/components/shared'
-import { CHANNELS, CHANNEL_MAP, PRODUCTS, type ChannelKey } from '@/data/mock'
+import { CHANNELS, CHANNEL_MAP, type ChannelKey } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
   LANGUAGE_OPTIONS, MARKET_OPTIONS, SORT_OPTIONS,
@@ -351,16 +351,15 @@ export default function Content() {
     })),
     ...(market !== 'all' ? [{ key: 'market', label: market, onRemove: () => setMarket('all') }] : []),
     ...(language !== 'all' ? [{ key: 'lang', label: language, onRemove: () => setLanguage('all') }] : []),
-    // 产品 chip 标签解析顺序：mock PRODUCTS → 析微分析产品（productName）→ 原始 id；未归类特例
+    // 产品 chip 标签解析顺序：真实产品 → 析微分析产品（productName）→ 未知产品；未归类特例
     ...(product !== 'all'
       ? [{
           key: 'prod',
           label: product === UNCLASSIFIED_PRODUCT
             ? '未归类'
             : productNames[product]
-              ?? PRODUCTS.find((p) => p.id === product)?.name
               ?? analyzedProducts.find((p) => p.id === product)?.productName
-              ?? '未知产品',
+              ?? product,
           onRemove: () => setProduct('all'),
         }]
       : []),
@@ -553,17 +552,14 @@ export default function Content() {
                       <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
                     ))}
                     {/* 析微分析产品 + 动态文件夹选中项的回显（与 chip 标签同一解析顺序） */}
-                    {analyzedProducts
-                      .filter((a) => !PRODUCTS.some((p) => p.id === a.id))
-                      .map((a) => (
+                    {analyzedProducts.map((a) => (
                         <SelectItem key={a.id} value={a.id}>{a.productName} · 本次分析</SelectItem>
                       ))}
                     {product !== 'all'
                       && product !== UNCLASSIFIED_PRODUCT
                       && !canonicalProducts.some((p) => p.id === product)
-                      && !PRODUCTS.some((p) => p.id === product)
                       && !analyzedProducts.some((a) => a.id === product) && (
-                        <SelectItem value={product}>未知产品</SelectItem>
+                        <SelectItem value={product}>{product}</SelectItem>
                     )}
                     <SelectItem value={UNCLASSIFIED_PRODUCT}>未归类</SelectItem>
                   </SelectContent>

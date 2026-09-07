@@ -58,6 +58,7 @@ export function canAccessPath(
 /** The shape of GET /api/v1/me this module consumes. */
 export interface MeSnapshot {
   user: { id: string; email: string; displayName: string }
+  tenant?: { name: string }
   membership: { roles: string[] }
   permissions?: string[]
 }
@@ -82,5 +83,6 @@ export function sessionFromMe(me: MeSnapshot): WorkspaceSession {
       ? allFunctionIds()
       : sanitizeGrantedFunctions(functionsForPermissions(me.permissions ?? [])),
     authMethod: "password",
+    ...(me.tenant?.name ? { tenantName: me.tenant.name } : {}),
   }
 }

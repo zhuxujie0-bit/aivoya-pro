@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { BrandSection } from './BrandSection'
+import { setSession } from '@/lib/team/session'
 
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
@@ -25,11 +26,33 @@ vi.mock('framer-motion', async () => {
 
 afterEach(() => {
   cleanup()
+  window.localStorage.clear()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
 })
 
 describe('BrandSection', () => {
+  it('只用真实会话姓名替换签名占位符，无职位数据时保留原文', async () => {
+    setSession({
+      userId: '11111111-1111-4111-8111-111111111111',
+      email: 'real@example.com',
+      displayName: '真实用户',
+      role: 'admin',
+      functions: [],
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      id: '22222222-2222-4222-8222-222222222222',
+      version: 1,
+      companyName: '库中公司', nameEn: 'Stored', site: 'stored.example', business: '业务', address: '地址',
+      signature: '{姓名}\n{职位}',
+    }))))
+
+    render(<BrandSection />)
+
+    expect(await screen.findByText('真实用户')).toBeTruthy()
+    expect(screen.getByText('{职位}')).toBeTruthy()
+  })
+
   it('loads persisted brand fields instead of showing hardcoded company data', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
       id: '11111111-1111-4111-8111-111111111111',

@@ -49,7 +49,6 @@ import { createComposerAssetsRuntime, isComposerAssetsApiPath } from "./src/serv
 import { createDashboardAnalyticsRuntime, isDashboardAnalyticsApiPath } from "./src/server/dashboard-analytics-runtime"
 import { createAnalyticsRuntime, isAnalyticsApiPath } from "./src/server/analytics-runtime"
 import { createAutonomousReplyRunsRuntime, isAutonomousReplyRunsApiPath } from "./src/server/autonomous-reply-runs-runtime"
-import { PRODUCTS } from "./src/data/mock"
 import {
   createAuthenticatedActorResolver,
   createDevelopmentActorResolver,
@@ -270,7 +269,9 @@ function buyerIntelligenceApiPlugin(
     },
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
     storageDir: mediaStorageDirFromEnvironment(env),
-    productName: (productId) => PRODUCTS.find((product) => product.id === productId)?.name ?? productId,
+    // 生成提示词里的「产品：」取这里。回调是同步签名、拿不到库，所以只能回落到 productId；
+    // 真实产品名接入需要把签名改成异步并查 webPrismaClient，属于单独一件事。
+    productName: (productId) => productId,
   })
   const productAnalysisRuntime = createProductAnalysisRuntime({
     env: {
