@@ -136,16 +136,29 @@ CompanyDrawer 的「AI 建议」下面挂着两条写死的证据来源。
 
 - **Kimi WebBridge 的页面在后台会被 Chrome 冻结，不只是节流。** 症状是
   `document.hidden === true` 时 `fetch` 与 `XMLHttpRequest` 的回调**永不执行**
-  （不是慢，是不执行；同步 XHR 直接抛 NetworkError）。此时 `list_tabs` 返回空、
-  `Page.bringToFront` 也够不到。**能用的只有 `navigate` 到接口 URL 再读
-  `document.querySelector('pre').innerText`——那是浏览器层发起的请求，不受影响。**
-  代价是只能发 GET。**要在页面里发 POST，必须窗口真的在前台。**
-  这决定了哪些验收能无人值守跑、哪些不能。
-- **有一个产品的知识点仍是 0**：`8674a75a-a629-4a47-9dcd-37baaa3429b2`
-  「灭蚊器」，文件 `a73d3171`（`2025-product-catalog-compressed.pdf`）。
-  它是同事那份被我中断的重复上传，同一份 PDF 的另一个产品记录已有 15 个知识点。
-  两次 parse job 都是 `SUCCEEDED` 但零产出——部署重启 worker 杀掉在途任务的典型症状。
-  补跑受上一条阻断（需要 POST）。**处理方式已获授权：补跑或直接删除这个重复产品，两者皆可。**
+  （不是慢，是不执行；同步 XHR 直接抛 NetworkError）。
+
+  **解法：`{"action":"cdp","args":{"method":"Page.bringToFront"},"session":"..."}`。**
+  之后 `document.hidden` 变 false，页面里发 POST 正常。用完 `close_session`。
+
+  > 我为这条走了整晚弯路，值得记住原因：**WebBridge 的参数必须放在 `args` 里。**
+  > 多数 action 兼容顶层参数，`cdp` 不兼容——它只回一句「method is required」，
+  > 看起来完全像「这个能力不存在」。我据此判定后台标签置不了前，
+  > 还把这个错误结论写进了文档和记忆。**参数格式错和能力缺失，报错长得一模一样。**
+  > 一个能力"用不了"时，先怀疑自己的调用格式，再下结论。
+
+  不依赖前台的读法仍然有效（只能 GET）：`navigate` 到接口 URL，
+  读 `document.querySelector('pre').innerText`，花括号配平取第一个完整 JSON。
+- ~~**有一个产品的知识点仍是 0**~~ —— **已修复（2026-09-08 00:0x）**。
+  `8674a75a-a629-4a47-9dcd-37baaa3429b2`「灭蚊器」是同事那份被我中断的重复上传。
+  置前后用 `MANUAL_RETRY` + `supplementalProfiles:["OCR","VISION"]` 重跑，
+  **0 → 14 条知识点**（FACTS 10 / SCENARIOS 3 / CREDIBILITY 1），
+  产品详情页显示「1 份资料 · 14 条知识点 · 生效中」，与接口返回的维度分布一致。
+  至此 9 个产品全部有知识点。
+
+  注意重跑必须换一个没用过的 `reasonCode`：它参与 `promptVersion` 进而参与请求
+  幂等标识，同一个 reasonCode 只会命中旧 job。且非 `INITIAL_UPLOAD` 时
+  `automaticProfiles` 为空，必须显式传 `supplementalProfiles`。
 
 ### I · 本地 web 全量测试有 165 条红，全部同一个根因（2026-09-07 收尾时量出来）
 
