@@ -88,12 +88,13 @@ describe('AgentGrid', () => {
     const xiweiCard = screen.getByTestId('agent-card-xiwei')
     const zhibiCard = screen.getByTestId('agent-card-zhibi')
     expect(xiweiCard.getAttribute('data-running')).toBe('true')
-    // running 卡片改用 growth-run-visuals 的辉光呼吸，而不是通用的 info 蓝；
-    // 边框直接取析微（xiwei）自己的主题色 #265947 = rgb(38, 89, 71)。
-    expect(xiweiCard.className).toContain('animate-growth-node-glow')
+    // 卡片是完全静态的（铭哥明确要求"下方模块保持不动"）：running 只用
+    // 析微（xiwei）自己的主题色 #265947 = rgb(38, 89, 71) 描一个实边框，
+    // 不带任何动画 class——这条断言就是防止有人把辉光动效重新加回卡片。
+    expect(xiweiCard.className).not.toContain('animate-growth-node-glow')
     expect(xiweiCard.style.borderColor).toBe('rgb(38, 89, 71)')
     expect(zhibiCard.getAttribute('data-running')).toBeNull()
-    expect(zhibiCard.className).not.toContain('animate-growth-node-glow')
+    expect(zhibiCard.style.borderColor).toBe('')
   })
 
   it('shows a failure state instead of an empty-record state when stats fail', () => {

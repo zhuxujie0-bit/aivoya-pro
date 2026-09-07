@@ -5,7 +5,7 @@ import { RotateCcw } from 'lucide-react'
 import { AGENT_MAP, type AgentKey } from '@/data/mock'
 import type { GrowthRunRecord, GrowthRunStepStatus } from '@/lib/products/client'
 import { cn } from '@/lib/utils'
-import { canvasNodeStyle, edgeTier, nodeTextClassName } from './growth-run-visuals'
+import { canvasNodeStyle, edgeTier } from './growth-run-visuals'
 
 /* ============================== 画布几何（stage 1040×360，snake 三行流向） ============================== */
 
@@ -254,10 +254,10 @@ export function OrchestrationCanvas({
           */}
           <svg width={STAGE_W} height={STAGE_H} className="absolute inset-0" aria-hidden>
             <defs>
-              <filter id="growth-edge-glow" x="-120%" y="-120%" width="340%" height="340%">
-                <feGaussianBlur in="SourceGraphic" stdDeviation="2.4" result="blur" />
+              {/* 活跃边是次要音，glow 强度收一档：更小的模糊半径、单层叠加（不再重复 blur 节点加倍强度）。 */}
+              <filter id="growth-edge-glow" x="-80%" y="-80%" width="260%" height="260%">
+                <feGaussianBlur in="SourceGraphic" stdDeviation="1.4" result="blur" />
                 <feMerge>
-                  <feMergeNode in="blur" />
                   <feMergeNode in="blur" />
                   <feMergeNode in="SourceGraphic" />
                 </feMerge>
@@ -349,7 +349,7 @@ export function OrchestrationCanvas({
                         >
                           {def.char}
                         </span>
-                        <span className={cn('text-[11px] font-medium leading-none transition-colors duration-base', nodeTextClassName(stepStatus))}>{def.codename}</span>
+                        <span className="text-[11px] font-medium leading-none text-sand-800">{def.codename}</span>
                       </span>
                     </span>
                     {pendingCount > 0 && (
@@ -396,7 +396,7 @@ export function OrchestrationCanvas({
                   >
                     {def.char}
                   </span>
-                  <span className={cn('relative z-10 text-caption font-medium leading-none transition-colors duration-base', nodeTextClassName(stepStatus))}>{def.codename}</span>
+                  <span className="relative z-10 text-caption font-medium leading-none text-sand-800">{def.codename}</span>
                   {taken && (
                     <span className="absolute -top-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-amber-500 px-1.5 py-px text-[9px] font-semibold leading-tight text-pine-950">
                       已接管

@@ -5,7 +5,7 @@ import { AGENTS, AGENT_MAP, type AgentKey } from '@/data/mock'
 import { AgentAvatar, type AgentStatus } from '@/components/shared'
 import { cn } from '@/lib/utils'
 import type { GrowthRunAgentStats } from '@/lib/products/client'
-import { gridCardStyle } from './growth-run-visuals'
+import { gridCardRunningStyle } from './growth-run-visuals'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -90,9 +90,11 @@ function AgentCard({
       className={cn(
         'group cursor-pointer rounded-lg border bg-white p-4 shadow-card transition-all duration-fast',
         'hover:-translate-y-0.5 hover:shadow-raised',
-        taken ? 'border-amber-400' : status === 'running' ? 'animate-growth-node-glow' : 'border-sand-200',
+        taken ? 'border-amber-400' : status !== 'running' && 'border-sand-200',
       )}
-      style={!taken ? gridCardStyle(def.color, status === 'running') : undefined}
+      /* 铭哥明确要求：下方 Agent 卡片保持静态，不带任何动效——只留一个
+         实边框 + 极浅底色区分 running，状态数字照常刷新即可。 */
+      style={!taken && status === 'running' ? gridCardRunningStyle(def.color) : undefined}
     >
       {/* 顶行：头像 + 名称 + 状态 */}
       <div className="flex items-start justify-between gap-2">
