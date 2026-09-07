@@ -144,6 +144,9 @@ const SETTLE_RETRY_MS = 700;
 // 搜索链的就绪门要等一次真实导航落地，比 settle 的重注入预算长：4×700ms 不够，
 // 真机上导航提交本身就要 569ms，之后新页面还要注册接收端。
 const SEARCH_BRIDGE_ATTEMPTS = 10;
+/** 按地址打开资料页后，最多核对多少次答话页面确实是目标那一位。
+ * 真正的等待由 settle() 的重注入循环承担，这里只是给导航提交留出确认窗口。 */
+const PROFILE_NAV_ATTEMPTS = 3;
 /** 导航后重新注入的内容脚本清单，顺序与 manifest 一致。 */
 const COLLECTOR_FILES = ['content-auth.js', 'collector-content.js', 'search-content.js', 'linkedin-content.js', 'panel.bundle.js'];
 const PORT_STEPS = new Set(['READ_PROFILE', 'READ_RESULT_CARDS', 'OPEN_PROFILE', 'NEXT_RESULTS_PAGE']);
@@ -858,7 +861,29 @@ async function navigateStep(tabId, step, input = {}) {
 async function openProfileByUrl(tabId, profileUrl) {
   await chrome.tabs.update(tabId, { url: profileUrl }).catch(() => undefined);
   await trace('OPEN_PROFILE_BY_URL', { tabId, step: 'OPEN_PROFILE' });
-  return settle(tabId);
+  const wanted = profileSlug(profileUrl);
+  let landed = await settle(tabId);
+  // chrome.tabs.update 不等导航提交：旧的搜索结果页还会正常应答几百毫秒，
+  // settle() 问「你是什么页」，它照答「搜索结果页」，兜底于是看起来 20 毫秒就失败。
+  // 和搜索链的就绪门是同一个道理——必须核对答话的是不是导航目标那一页。
+  // 页面没报出地址时（只有测试桩会这样）退回按页型判断。
+  for (let attempt = 0; attempt < PROFILE_NAV_ATTEMPTS; attempt += 1) {
+    // 页面压根没报出地址就无从核对，按原样接受——真机上 DETECT_PAGE 一定带地址，
+    // 这一条只兜住不提供地址的测试夹具，不会放松真机上的判定。
+    if (landed.currentUrl === null) return landed;
+    if (wanted === null || profileSlug(landed.currentUrl) === wanted) return landed;
+    await new Promise((resolve) => { setTimeout(resolve, SETTLE_RETRY_MS); });
+    landed = await settle(tabId);
+  }
+  return landed;
+}
+
+/** 从资料页地址里取出 /in/<slug>，用来核对导航是否真的到位；取不到返回 null。 */
+function profileSlug(url) {
+  try {
+    const matched = new URL(String(url)).pathname.match(/\/in\/([^/]+)/u);
+    return matched ? decodeURIComponent(matched[1]).toLocaleLowerCase('en') : null;
+  } catch { return null; }
 }
 
 /** 导航后 content script 需要重新注入才能继续通信，注入后再问一次落点。 */

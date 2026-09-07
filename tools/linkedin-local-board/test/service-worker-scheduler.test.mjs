@@ -657,9 +657,9 @@ test('点击没生效（仍停在列表页）时记一次失败并跳到下一�
   const scheduler = await loadScheduler(stub);
 
   await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 2 } }, { tab: { id: 7 } });
-  await new Promise((resolve) => setTimeout(resolve, 250));
+  // 点不到卡片时会再按地址导航一次并核对落点，比原来慢；等状态而不是等固定时长。
+  const state = await waitForTaskState(scheduler, (current) => (current.counts?.failed ?? 0) >= 1 && (current.counts?.completed ?? 0) >= 1, 12_000);
 
-  const state = await scheduler.projectState();
   assert.equal(state.counts.failed, 1);
   assert.equal(state.counts.completed, 1);
   assert.equal(stub.sent.filter((item) => item.step === 'OPEN_PROFILE' && item.input.profileUrl.includes('stuck')).length, 1);
@@ -1744,7 +1744,8 @@ test('访问计数口径：打开后落点不是资料页也计入 visitedProfil
   const scheduler = await loadScheduler(stub);
 
   await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 5 } }, { tab: { id: 7 } });
-  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED');
+  // 落点不是资料页时会再按地址试一次并核对答话页面，比原来慢，等待窗口要放宽。
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED', 12_000);
 
   assert.equal(state.visitedProfiles, 1);
   assert.equal(state.counts.failed, 1);
@@ -1787,7 +1788,8 @@ test('连续失败：落点不是资料页这条路径也会累计并停止', as
   // targetCount 10 → 访问预算 15，远未触顶；卡片非空，空页计数不前进。
   // 五次连续失败是此处唯一可能生效的停止条件。
   await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 10 } }, { tab: { id: 7 } });
-  const state = await waitForTaskState(scheduler, (current) => current.status === 'STOPPED');
+  // 五位候选每一位都会多走一次「按地址导航并核对落点」，等待窗口要够装下全部五次。
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'STOPPED', 25_000);
 
   assert.equal(state.stopReason, 'CONSECUTIVE_FAILURES');
   assert.equal(state.consecutiveFailures, 5);
@@ -1943,11 +1945,19 @@ test('结果卡不在当前页面时改为按地址直接打开资料页，不�
   // 真机：队列里的候选来自更早那个检索词的结果页，点击在当前 DOM 里找不到锚点，
   // 5 位候选全在 4 毫秒内失败，连续失败上限直接把任务停掉，入库 0 条。
   let pageType = 'SEARCH_RESULTS';
+  let currentUrl = 'https://www.linkedin.com/search/results/people/?keywords=x';
+  let pendingUrl = null;
   let cardReads = 0;
   const navigations = [];
   const stub = createChromeStub({
     steps: {
-      DETECT_PAGE: () => ok({ pageType, loggedIn: true }),
+      // 真机现实：chrome.tabs.update 不等导航提交，旧页面还会先正常应答一次。
+      // 夹具必须复现这一次「旧页面的应答」，否则测不出就绪门有没有核对答话页面。
+      DETECT_PAGE: () => {
+        const answer = ok({ pageType, loggedIn: true }, { currentUrl });
+        if (pendingUrl) { currentUrl = pendingUrl; pageType = 'PROFILE'; pendingUrl = null; }
+        return answer;
+      },
       READ_RESULT_CARDS: () => (cardReads++ === 0
         ? ok({ cards: [{ profileUrl: 'https://www.linkedin.com/in/stale-card/' }] })
         : ok({ cards: [] })),
@@ -1955,14 +1965,15 @@ test('结果卡不在当前页面时改为按地址直接打开资料页，不�
       // 卡片已经不在页面上：点击找不到锚点，页面仍停在列表页。
       OPEN_PROFILE: () => ({ ok: false, step: 'OPEN_PROFILE', status: 'BLOCKED', blockedReason: 'ANCHOR_NOT_FOUND', data: {} }),
       READ_PROFILE: ok({ profileUrl: 'https://www.linkedin.com/in/stale-card/', fullName: '按地址打开的候选' }),
-      GO_BACK: () => { pageType = 'SEARCH_RESULTS'; return ok({}); },
+      GO_BACK: () => { pageType = 'SEARCH_RESULTS'; currentUrl = 'https://www.linkedin.com/search/results/people/?keywords=x'; return ok({}); },
     },
   });
   // 直接导航到资料页地址时，落点才变成资料页——只有走了兜底这条路才读得到人。
+  // 导航排队到 pendingUrl：下一次 DETECT_PAGE 仍然由旧页面应答，再下一次才是新页面。
   stub.setUpdateHook(async (_id, patch) => {
     if (typeof patch?.url === 'string') {
       navigations.push(patch.url);
-      if (patch.url.includes('/in/')) pageType = 'PROFILE';
+      if (patch.url.includes('/in/')) pendingUrl = patch.url;
     }
   });
   const scheduler = await loadScheduler(stub);
