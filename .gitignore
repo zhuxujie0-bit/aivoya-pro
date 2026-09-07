@@ -45,3 +45,10 @@ node_modules [0-9][0-9]
 # macOS 在共享目录复制时生成的重名副本（形如 "client 2.ts"）。
 # 它们不是源码，误提交会直接打断 tsc -b。
 * 2.*
+
+# 人工验收留下的界面截图。是验收凭证不是源码，留在本地即可。
+item_fille/
+
+# pk_handoff.py 落盘的转发副本。事实源在别处，这里只是本机的一份拷贝。
+# 注意不要写成 reports/ —— reports/feedback.jsonl 是要进 git 的维护数据。
+reports/handoff/
