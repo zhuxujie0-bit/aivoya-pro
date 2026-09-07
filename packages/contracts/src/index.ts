@@ -38,6 +38,7 @@ export * from './idempotency.js'
 export * from './jobs.js'
 export * from './lead-import.js'
 export * from './lead-search.js'
+export * from './pricing/catalog.js'
 // Lieying is organized differently on the two sides that merged here: Owner keeps
 // discover and enrich in one module, we split them in two. Their export sets overlap
 // by 18 names but neither contains the other, so a union double-exports (TS2308) and

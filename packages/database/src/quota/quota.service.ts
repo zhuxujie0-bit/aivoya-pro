@@ -21,6 +21,15 @@ export type SettleQuotaInput = Readonly<{
   reserveOperationKey: string
 }>
 
+export type AdjustQuotaInput = Readonly<{
+  entitlementKey: string
+  periodKey: string
+  /** Signed change to the bucket's limit: positive to grant/top-up, negative to deduct. */
+  delta: bigint
+  operationKey: string
+  reason?: string
+}>
+
 type LockedBucket = Readonly<{
   id: string
   limit_value: bigint
@@ -49,7 +58,7 @@ export class QuotaService {
     })
     if (existing) return this.replayReserve(tx, context, input, existing)
 
-    const bucket = await this.lockBucketForReserve(tx, context, input)
+    const bucket = await this.lockBucketForKey(tx, context, input)
     const raced = await tx.usageLedger.findUnique({
       where: { tenantId_operationKey: { tenantId: context.tenantId, operationKey: input.operationKey } },
     })
@@ -71,6 +80,77 @@ export class QuotaService {
       }),
     })
     return balance
+  }
+
+  /**
+   * Directly grant (positive delta) or deduct (negative delta) a bucket's limit — the
+   * primitive behind operator "调额度" and top-up fulfilment. Writes an immutable ADJUST
+   * ledger entry. Idempotent on `operationKey`. Never touches used/reserved, so it cannot
+   * strand in-flight reservations; a deduction that would push the limit below current
+   * used+reserved is rejected.
+   */
+  async adjust(
+    tx: Prisma.TransactionClient,
+    context: TenantTransactionContext,
+    input: AdjustQuotaInput,
+  ): Promise<QuotaBalance> {
+    if (input.delta === 0n) throw new QuotaError('QUOTA_INVALID_AMOUNT')
+
+    await this.lockOperation(tx, context, input.operationKey)
+    const existing = await tx.usageLedger.findUnique({
+      where: { tenantId_operationKey: { tenantId: context.tenantId, operationKey: input.operationKey } },
+    })
+    if (existing) return this.replayAdjust(tx, context, input, existing)
+
+    const bucket = await this.lockBucketForKey(tx, context, input)
+    const raced = await tx.usageLedger.findUnique({
+      where: { tenantId_operationKey: { tenantId: context.tenantId, operationKey: input.operationKey } },
+    })
+    if (raced) return this.replayAdjust(tx, context, input, raced)
+
+    const newLimit = bucket.limit_value + input.delta
+    if (newLimit < bucket.used_value + bucket.reserved_value) {
+      throw new QuotaError('QUOTA_ADJUST_BELOW_USAGE')
+    }
+    const balance: QuotaBalance = {
+      bucketId: bucket.id,
+      limit: newLimit,
+      used: bucket.used_value,
+      reserved: bucket.reserved_value,
+    }
+    await tx.quotaBucket.update({
+      data: { limitValue: newLimit },
+      where: { tenantId_id: { tenantId: context.tenantId, id: bucket.id } },
+    })
+    await tx.usageLedger.create({
+      data: {
+        ...ledgerData(context, balance, {
+          action: UsageAction.ADJUST,
+          operationKey: input.operationKey,
+          amount: input.delta,
+        }),
+        reason: input.reason ?? null,
+      },
+    })
+    return balance
+  }
+
+  private async replayAdjust(
+    tx: Prisma.TransactionClient,
+    context: TenantTransactionContext,
+    input: AdjustQuotaInput,
+    entry: { action: UsageAction; amount: bigint; bucketId: string; balanceAfterUsed: bigint; balanceAfterReserved: bigint },
+  ): Promise<QuotaBalance> {
+    const bucket = await tx.quotaBucket.findFirst({
+      where: {
+        id: entry.bucketId, tenantId: context.tenantId,
+        entitlementKey: input.entitlementKey, periodKey: input.periodKey,
+      },
+    })
+    if (!bucket || entry.action !== UsageAction.ADJUST || entry.amount !== input.delta) {
+      throw new QuotaError('QUOTA_OPERATION_CONFLICT')
+    }
+    return { bucketId: bucket.id, limit: bucket.limitValue, used: entry.balanceAfterUsed, reserved: entry.balanceAfterReserved }
   }
 
   async commit(
@@ -169,10 +249,10 @@ export class QuotaService {
     return { bucketId: bucket.id, limit: bucket.limitValue, used: entry.balanceAfterUsed, reserved: entry.balanceAfterReserved }
   }
 
-  private async lockBucketForReserve(
+  private async lockBucketForKey(
     tx: Prisma.TransactionClient,
     context: TenantTransactionContext,
-    input: ReserveQuotaInput,
+    input: { entitlementKey: string; periodKey: string },
   ): Promise<LockedBucket> {
     const rows = await tx.$queryRaw<LockedBucket[]>`
       SELECT id, limit_value, used_value, reserved_value
