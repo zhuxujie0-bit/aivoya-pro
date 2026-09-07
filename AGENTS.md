@@ -2,6 +2,14 @@
 
 B2B outbound/sales-engagement platform: lead search, buyer intelligence, email + WhatsApp + LinkedIn outreach, unified inbox (Unibox), campaigns, analytics.
 
+**Open work lives in [`docs/OPEN-WORK.md`](docs/OPEN-WORK.md)** — the single active backlog,
+with stable IDs, current-state evidence, and dependencies. Plans under
+`docs/superpowers/plans/` are historical and do not authorize work; the three-phase
+plan sketched around 2026-09-04 is void and is not a planning frame.
+
+**Internal identifiers never reach the UI.** Provider names, enum values, stage codes,
+and error codes must go through a copy mapping before a user sees them.
+
 ## Stack
 
 - **Frontend**: React 19 + TypeScript + Vite 7, Tailwind CSS v3 + shadcn/ui (40+ components in `src/components/ui`), react-router 7, react-hook-form + zod, recharts, framer-motion. Path alias `@/` → `src/`.
