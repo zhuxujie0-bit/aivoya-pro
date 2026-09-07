@@ -47,10 +47,6 @@ const TYPE_TINT: Record<AssetType, string> = {
   document: 'bg-pine-100 text-pine-700',
 }
 
-function displayLanguage(language: string): string {
-  return /^(?:en)(?:[-_].*)?$/iu.test(language) || language === '英语' ? 'en-US' : language
-}
-
 interface AssetCardProps {
   asset: ContentAsset
   index: number
@@ -79,9 +75,9 @@ export function AssetCard({
   const canLightbox = LIGHTBOX_TYPES.has(asset.type)
   const ownClient = useMemo(() => createAssetClient(), [])
   const assetClient = injectedClient ?? ownClient
-  // 已有生成封面/渐变占位时优先用它们；只有真的没有封面、且是 mp4 视频，才取 inline 签名 URL
+  // 已有生成封面时优先用它；只有真的没有封面、且是 mp4 视频，才取 inline 签名 URL
   // 让浏览器用首帧当封面——已归档资产不再签发下载地址，跳过请求。
-  const needsVideoCover = !asset.cover && !asset.gradientCover
+  const needsVideoCover = !asset.cover
     && asset.mimeType === 'video/mp4' && asset.assetStatus !== 'ARCHIVED'
 
   const handleImageError = (event: SyntheticEvent<HTMLImageElement>) => {
@@ -205,14 +201,6 @@ export function AssetCard({
             <ImageIcon size={24} aria-hidden="true" />
             <span className="text-caption">图片暂时无法加载</span>
           </div>
-        ) : asset.gradientCover ? (
-          <div className="flex h-full w-full flex-col justify-between bg-gradient-to-br from-pine-800 to-pine-600 p-4 transition-transform duration-slow group-hover:scale-[1.04]">
-            <Frame size={20} className="text-pine-200" />
-            <div>
-              <p className="text-micro uppercase tracking-wider text-pine-300">Poster · VN</p>
-              <p className="mt-1 text-body-sm font-semibold leading-5 text-white">越南制造展<br />邀请函海报</p>
-            </div>
-          </div>
         ) : videoCoverUrl ? (
           // 没有生成封面时，用 mp4 首帧兜底当封面：preload=metadata 只拉元数据 + 首帧，不整段下载，
           // 不加 autoPlay/hover 播放——纯当静态封面用。
@@ -315,7 +303,7 @@ export function AssetCard({
           {asset.channel === 'general' ? <span>通用</span> : <ChannelIcon channel={asset.channel} size={12} />}
           {asset.market && <span>{asset.market}</span>}
           {asset.market && asset.language && <span className="text-sand-300">·</span>}
-          {asset.language && <span>{displayLanguage(asset.language)}</span>}
+          {asset.language && <span>{asset.language}</span>}
         </div>
         <p className="mt-auto border-t border-sand-200 pt-2 font-mono text-[11px] text-sand-600">{asset.perf}</p>
       </div>

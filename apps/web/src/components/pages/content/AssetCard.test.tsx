@@ -25,6 +25,20 @@ const asset: ContentAsset = {
 }
 
 describe('AssetCard', () => {
+  it('语言显示中文名，不显示语言代码', () => {
+    // mapCanonicalAsset 早就把语言统一成中文名了，但这张卡自己还留着第二份
+    // displayLanguage，会把「英语」又转回 en-US——于是映射函数的单测全绿，
+    // 界面上照旧是代码。这条断言看的是渲染结果，不是映射函数的返回值。
+    render(
+      <AssetCard
+        asset={asset} index={0} selected={false}
+        onToggleSelect={() => {}} onPreview={() => {}} onArchive={() => {}}
+      />,
+    )
+    expect(screen.getByText('英语')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('en-US')
+  })
+
   it('opens preview from the card body and renders a fixed missing-cover placeholder', () => {
     const onPreview = vi.fn()
     render(
@@ -42,7 +56,7 @@ describe('AssetCard', () => {
 
     expect(onPreview).toHaveBeenCalledWith(asset)
     expect(screen.getByText('暂无预览图')).toBeTruthy()
-    expect(screen.getByText('en-US')).toBeTruthy()
+    expect(screen.getByText('英语')).toBeTruthy()
     expect(screen.getByRole('article').className).toContain('h-full')
   })
 
