@@ -43,77 +43,6 @@ export interface CampaignItem {
   /** 待审核条数 */
   reviewCount?: number
 }
-
-export const CAMPAIGN_ITEMS: readonly CampaignItem[] = [
-  {
-    id: 'de-seat-q1',
-    name: '德国座椅系统 Q1 触达',
-    status: 'active',
-    statusLabel: '进行中',
-    meta: '受众 500 家 · 德国座椅系统制造商 · 创建于 01-06',
-    channels: ['email', 'linkedin', 'whatsapp'],
-    reached: 342,
-    total: 500,
-    metrics: { open: '56.1%', reply: '17.8%', inquiry: 12, bounce: '0.9%' },
-    rhythm: [
-      { day: 'D0', waitDays: 0, channel: 'email', label: 'Email 首轮', done: true },
-      { day: 'D3', waitDays: 3, channel: 'linkedin', label: 'LinkedIn 连接', done: true },
-      { day: 'D7', waitDays: 4, channel: 'whatsapp', label: 'WhatsApp 跟进', done: true },
-      { day: 'D14', waitDays: 7, channel: 'email', label: 'Email 随访', done: false },
-    ],
-  },
-  {
-    id: 'us-tier1',
-    name: '美国 Tier1 内饰开发',
-    status: 'active',
-    statusLabel: '进行中',
-    meta: '受众 300 家 · 美国 Tier1 内饰供应商 · 创建于 01-09',
-    channels: ['email', 'linkedin'],
-    reached: 128,
-    total: 300,
-    metrics: { open: '51.2%', reply: '19.4%', inquiry: 8, bounce: '1.1%' },
-    rhythm: [
-      { day: 'D0', waitDays: 0, channel: 'email', label: 'Email 首轮', done: true },
-      { day: 'D4', waitDays: 4, channel: 'linkedin', label: 'LinkedIn 连接', done: true },
-      { day: 'D10', waitDays: 6, channel: 'email', label: 'Email 案例随访', done: false },
-    ],
-  },
-  {
-    id: 'mx-dist',
-    name: '墨西哥经销商网络拓展',
-    status: 'review',
-    statusLabel: '待审核',
-    meta: '受众 200 家 · 墨西哥汽配经销商 · 创建于 01-12',
-    channels: ['email', 'whatsapp'],
-    reached: 0,
-    total: 200,
-    metrics: {},
-    reviewCount: 12,
-    rhythm: [
-      { day: 'D0', waitDays: 0, channel: 'email', label: 'Email 首轮', done: false },
-      { day: 'D3', waitDays: 3, channel: 'whatsapp', label: 'WhatsApp 破冰', done: false },
-      { day: 'D9', waitDays: 6, channel: 'email', label: 'Email 随访', done: false },
-    ],
-  },
-  {
-    id: 'mideast-ice',
-    name: '中东贸易商首轮破冰',
-    status: 'done',
-    statusLabel: '已完成',
-    meta: '受众 200 家 · 阿联酋汽配贸易商 · 创建于 12-02',
-    channels: ['email', 'whatsapp'],
-    reached: 200,
-    total: 200,
-    metrics: { open: '48.6%', reply: '22.5%', inquiry: 9, bounce: '1.4%' },
-    roi: 'ROI 8.2x',
-    rhythm: [
-      { day: 'D0', waitDays: 0, channel: 'email', label: 'Email 首轮', done: true },
-      { day: 'D3', waitDays: 3, channel: 'whatsapp', label: 'WhatsApp 跟进', done: true },
-      { day: 'D10', waitDays: 7, channel: 'email', label: 'Email 成交随访', done: true },
-    ],
-  },
-]
-
 /* ============================== 活动详情（视图 B） ============================== */
 
 /** 30 天效果趋势（隔 2 天采样，累计口径：触达 342 / 打开 192 ≈ 56.1% / 回复 61 ≈ 17.8%） */
@@ -272,14 +201,6 @@ export const WHATSAPP_VERSIONS: readonly ContentVersion[] = [
 ]
 
 /* ---------- 发送节奏（B3） ---------- */
-
-export const RHYTHM_DETAIL: readonly RhythmStep[] = [
-  { day: 'D0', waitDays: 0, channel: 'email', label: 'Email 首轮', done: true, stat: '已发 342 · 打开 56.1%' },
-  { day: 'D3', waitDays: 3, channel: 'linkedin', label: 'LinkedIn 连接+备注', done: true, stat: '已发 186 · 通过 41%' },
-  { day: 'D7', waitDays: 4, channel: 'whatsapp', label: 'WhatsApp 跟进', done: true, stat: '已发 64 · 回复 24.8%' },
-  { day: 'D14', waitDays: 7, channel: 'email', label: 'Email 价值随访', done: false, stat: '待执行 · 条件：未回复且已打开' },
-]
-
 /* ---------- 受众摘要 + 发送日志（B4） ---------- */
 
 export const AUDIENCE_COUNTRIES = [

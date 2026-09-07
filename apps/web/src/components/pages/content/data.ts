@@ -81,6 +81,3 @@ export const DIGITAL_HUMANS = [
     script: 'Hello, I\'m Marco from Ningbo Jingcheng. Let me walk you through our IATF16949-certified fineblanking line……',
   },
 ] as const
-
-/** 资产预览 Drawer：近 30 天使用 mini 柱图（10 根） */
-export const USAGE_BARS = [3, 5, 4, 7, 6, 9, 8, 11, 9, 12] as const

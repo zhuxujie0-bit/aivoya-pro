@@ -45,19 +45,6 @@ export const PRODUCT_UPDATED_AT: Record<string, string> = {
   mold: '3 天前',
 }
 
-/** 档案头标签 chips（products.md B0，按产品给） */
-export const PRODUCT_TAGS: Record<string, readonly string[]> = {
-  gear: ['精密冲压', 'DC04 钢', 'IATF16949', '月产能 800 万件'],
-  buckle: ['精密冲压', 'SAPH440 钢', 'IATF16949', '零缺陷交付'],
-  busbar: ['新能源', '铜铝复合', '绝缘涂层', '折弯成型'],
-  mold: ['服务类', '级进模', '48h 打样', '模具寿命 1,200 万次'],
-}
-
-/** 档案头 caption 的来源资料份数 */
-export const PRODUCT_SOURCE_COUNT: Record<string, number> = {
-  gear: 12, buckle: 9, busbar: 8, mold: 7,
-}
-
 /* ============================== 知识条目 ============================== */
 
 export interface KnowledgeEntry {

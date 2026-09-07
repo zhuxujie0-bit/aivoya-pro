@@ -558,8 +558,10 @@ describe('Autonomous reply run disclosure', () => {
 
     expect(await screen.findByText('reply-sent')).toBeTruthy()
     expect(screen.getByText('key-node:pricing(报价/价格)')).toBeTruthy()
-    expect(screen.getByText(/已发送（sent）/)).toBeTruthy()
-    expect(screen.getByText(/已拦截（held）/)).toBeTruthy()
+    // 状态过去是「已发送（sent）」，中文标签后面还跟着枚举原值；括号那截已删。
+    expect(screen.getByText(/已发送/)).toBeTruthy()
+    expect(screen.getByText(/已拦截/)).toBeTruthy()
+    expect(document.body.textContent).not.toContain('（sent）')
     expect(emailApi.listAutonomousReplyRuns).toHaveBeenCalledWith('conversation-1')
   })
 
@@ -574,7 +576,7 @@ describe('Autonomous reply run disclosure', () => {
 
     renderInbox()
 
-    const summary = await screen.findByText('draftBody · 草稿正文')
+    const summary = await screen.findByText('草稿正文')
     expect(summary.closest('details')?.open).toBe(false)
     await user.click(summary)
     expect(screen.getByText(draftBody)).toBeTruthy()

@@ -28,54 +28,6 @@ export interface ReviewItem {
   /** 详细大卡展示 */
   featured?: boolean
 }
-export const REVIEW_ITEMS: readonly ReviewItem[] = [
-  {
-    id: 'r1', type: 'content', featured: true,
-    title: '德国活动 · 第 2 批 32 封 Email（版本 A）',
-    submittedBy: 'zhibi', submittedAt: '20 分钟前',
-    preview: {
-      subject: 'IATF16949 精冲齿板 · 21 天稳定交付 — 宁波精成',
-      body: 'Wagner 先生您好，注意到 Bayern Sitzsysteme 正在扩展座椅调角器产品线。我们的精冲齿板采用 DC04 钢、齿形精度 IT7 级，2023-2024 年对德出口 48 批次零质量索赔……',
-    },
-    compliance: { level: 'pass', text: '合规预检通过 · 无夸大表述 · 退订链接已附' },
-    evidenceCount: 3,
-    impact: '将发送至 32 位德国采购负责人，预计 15:00 送达窗口',
-  },
-  {
-    id: 'r2', type: 'content', featured: true,
-    title: '墨西哥 WhatsApp 西语开场白 ×24',
-    submittedBy: 'zhibi', submittedAt: '35 分钟前',
-    preview: {
-      body: 'Estimado Sr. Fernández: somos un fabricante certificado IATF16949 de piezas de estampado fino. Nos gustaría presentar nuestra capacidad de entrega en 21 días para componentes de hebilla……',
-    },
-    compliance: { level: 'warn', text: '守衡建议：#3 模板「价格承诺」表述需软化后再发' },
-    evidenceCount: 2,
-    impact: '将发送至 24 位墨西哥经销商联系人，模板 #3 建议修改后授权',
-  },
-  {
-    id: 'r3', type: 'strategy', featured: true,
-    title: '将波兰市场触达优先级阈值 80 → 75',
-    submittedBy: 'fupan', submittedAt: '1 小时前',
-    compliance: { level: 'pass', text: '策略变更预检通过 · 不涉及外发内容' },
-    impact: '新增覆盖 46 家波兰汽配经销商，预计月增触达 +120',
-  },
-  {
-    id: 'r4', type: 'data', featured: true, sensitive: true,
-    title: '导出 412 条德国客户名单 CSV',
-    submittedBy: 'human', submitterName: '陈曦 · 销售', submittedAt: '2 小时前',
-    compliance: { level: 'pass', text: '数据出境授权备案已提交 · GDPR 范围内字段' },
-    impact: '含联系人姓名、职务、邮箱共 412 行 · 敏感数据操作，需二次确认并填写理由',
-  },
-  { id: 'r5',  type: 'content', title: '美国 Tier1 内饰 · LinkedIn 私信模板 ×12',     submittedBy: 'zhibi',    submittedAt: '48 分钟前', compliance: { level: 'pass', text: '合规预检通过' }, evidenceCount: 2, impact: '将发送至 12 位美国采购联系人' },
-  { id: 'r6',  type: 'content', title: '德国座椅系统 Q1 · 跟进邮件 v2（48 封）',        submittedBy: 'zhibi',    submittedAt: '1 小时前',  compliance: { level: 'pass', text: '合规预检通过' }, evidenceCount: 3, impact: '将发送至 48 位已打开未回复客户' },
-  { id: 'r7',  type: 'content', title: '中东新能源推广 · Landing Page 阿语版文案',      submittedBy: 'zhibi',    submittedAt: '1 小时前',  compliance: { level: 'pass', text: '合规预检通过' }, evidenceCount: 2, impact: '发布至中东推广落地页' },
-  { id: 'r8',  type: 'content', title: '越南制造商 · Email 开场白 ×18',                submittedBy: 'zhibi',    submittedAt: '2 小时前',  compliance: { level: 'pass', text: '合规预检通过' }, evidenceCount: 2, impact: '将发送至 18 位越南工程师' },
-  { id: 'r9',  type: 'content', title: '波兰经销商 · 产品手册节选邮件 ×22',             submittedBy: 'zhibi',    submittedAt: '2 小时前',  compliance: { level: 'pass', text: '合规预检通过' }, evidenceCount: 3, impact: '将发送至 22 位波兰采购负责人' },
-  { id: 'r10', type: 'content', title: '巴西家居品牌 · WhatsApp 葡语开场白 ×9',         submittedBy: 'zhibi',    submittedAt: '3 小时前',  compliance: { level: 'warn', text: '守衡建议：#2 模板认证表述补充编号' }, evidenceCount: 2, impact: '将发送至 9 位巴西供应链负责人' },
-  { id: 'r11', type: 'strategy', title: '德国活动发送窗口调整 14:00 → 15:00（CET）',    submittedBy: 'fupan',    submittedAt: '3 小时前',  compliance: { level: 'pass', text: '策略变更预检通过' }, impact: '按复盘归因，预计打开率 +1.8pt' },
-  { id: 'r12', type: 'strategy', title: 'LinkedIn 每日互动上限 40 → 36',               submittedBy: 'fupan',    submittedAt: '4 小时前',  compliance: { level: 'pass', text: '策略变更预检通过' }, impact: '降低账号风控概率，月互动量 -8%' },
-] as const
-
 export const REVIEW_TYPE_LABEL: Record<ReviewType, string> = {
   content: '内容外发',
   strategy: '策略变更',
