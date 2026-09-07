@@ -41,3 +41,7 @@ node_modules [0-9][0-9]
 # 本地辅助工具的记忆文件与会话转录残留，与构建无关。
 .workbuddy/
 *-this-session-is-being-continued-from-a-previous-c.txt
+
+# macOS 在共享目录复制时生成的重名副本（形如 "client 2.ts"）。
+# 它们不是源码，误提交会直接打断 tsc -b。
+* 2.*
