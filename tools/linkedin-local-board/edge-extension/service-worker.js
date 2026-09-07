@@ -834,6 +834,28 @@ async function settle(tabId) {
 }
 
 /**
+ * 搜索链专用的就绪门。settle() 探的是 collector-content 的 AIVOYA_EXEC_STEP，
+ * 而搜索步骤住在 search-content，是另一次独立注册——前者通了不代表后者通。
+ * 探针必须走 Port，因为 runSearchSteps 从头到尾用的就是 execStepViaPort；
+ * 真机上用一次性消息探针 662ms 就「探通」了，紧接着第一步仍然报连接断开。
+ */
+async function settleSearchBridge(tabId) {
+  for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await execStepViaPort(tabId, 'SEARCH_PING', {});
+      if (response?.status === 'OK') {
+        await trace('SEARCH_BRIDGE_READY', { tabId, attempt });
+        return true;
+      }
+    } catch { /* 还没注册，下面重注入再试 */ }
+    await chrome.scripting.executeScript({ target: { tabId }, files: COLLECTOR_FILES }).catch(() => undefined);
+    await new Promise((resolve) => { setTimeout(resolve, SETTLE_RETRY_MS); });
+  }
+  await trace('SEARCH_BRIDGE_UNAVAILABLE', { tabId, attempts: SETTLE_ATTEMPTS });
+  return false;
+}
+
+/**
  * 自动搜索（任务二）的输入清洗：去控制字符、掐长度上限，空字符串按「未填写」处理。
  * 逐字符过滤（含 NUL~US 与 DEL），不用正则字面量里嵌控制字节，避免源码里混进不可见字节。
  */
@@ -928,7 +950,18 @@ async function navigateToSearchThenRunExclusive(tabId, keyword, searchInput = {}
   }, null, 'SEARCHING', `正在跳转到搜索结果页：${clean}`));
   if (!alreadyOnPeopleResults) {
     await chrome.tabs.update(tabId, { url }).catch(() => undefined);
-    await settle(tabId);
+    const settled = await settle(tabId);
+    // settle 的失败以前被整个丢弃，代码照跑不误。它明确说了「页面执行层未恢复」就该停。
+    if (settled?.ok === false && settled?.note) {
+      await trace('SETTLE_FAILED', { tabId, note: settled.note });
+      await blockTask('DETECT_PAGE', 'CONTENT_BRIDGE_UNAVAILABLE');
+      return { status: 'BLOCKED', failedStep: 'DETECT_PAGE', blockedReason: 'CONTENT_BRIDGE_UNAVAILABLE' };
+    }
+  }
+  const searchReady = await settleSearchBridge(tabId);
+  if (!searchReady) {
+    await blockTask('SEARCH_FOCUS_GLOBAL', 'CONTENT_BRIDGE_UNAVAILABLE');
+    return { status: 'BLOCKED', failedStep: 'SEARCH_FOCUS_GLOBAL', blockedReason: 'CONTENT_BRIDGE_UNAVAILABLE' };
   }
   const search = await runSearchSteps(tabId, { ...searchInput, query: clean });
   if (search.status === 'BLOCKED') {
@@ -1314,7 +1347,10 @@ async function resolveTabId(sender) {
 }
 
 async function resolveLinkedInTabId() {
-  const tabs = await chrome.tabs.query({ url: 'https://www.linkedin.com/*', lastFocusedWindow: false }).catch(() => []);
+  // 不要加 lastFocusedWindow：它的语义是「筛选出（不）在最后聚焦窗口里的标签」，
+  // 不是「不限定窗口」。写 false 会把当前聚焦窗口里的 LinkedIn 标签全部排除掉，
+  // 于是正常使用场景 100% 报「找不到 LinkedIn 标签页」。真机实测过。
+  const tabs = await chrome.tabs.query({ url: 'https://www.linkedin.com/*' }).catch(() => []);
   if (!Array.isArray(tabs) || tabs.length === 0) return null;
   // 优先当前窗口里正激活的那个 LinkedIn 标签；这本身就是「最近活跃」。
   const active = tabs.find((tab) => tab.active === true && typeof tab.id === 'number');
@@ -1637,7 +1673,7 @@ async function handleActionClick(tab) {
 }
 
 globalThis.AivoyaScheduler = {
-  runLoop, handleTaskMessage, projectState, readTask, writeTask, readRecords, saveRecord, sanitizeRecord, triState, mergeRecord, emptyTask, readQuota, localDateKey, settle,
+  runLoop, handleTaskMessage, projectState, readTask, writeTask, readRecords, saveRecord, sanitizeRecord, triState, mergeRecord, emptyTask, readQuota, localDateKey, settle, settleSearchBridge,
   execStep, execStepViaPort, navigateStep, activateCollectionTab,
   getServiceWorkerGeneration,
   recoverPendingStepTimeout, expireStepTimeout, readStepTimeoutState,

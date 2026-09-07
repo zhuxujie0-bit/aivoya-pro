@@ -57,12 +57,26 @@ function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows =
     tabs: {
       onUpdated: { addListener() {} },
       onActivated: { addListener() {} },
-      query: async () => [{ id: tabId, active: true, url: 'https://www.linkedin.com/in/a/' }],
+      // 真实 chrome.tabs.query 会按 lastFocusedWindow 过滤：true 只留最后聚焦窗口里的，
+      // false 只留不在最后聚焦窗口里的。stub 以前忽略这个参数，于是把标签页误排除的
+      // 缺陷在仿真里完全不可见（真机上它让每次启动都报「找不到 LinkedIn 标签页」）。
+      query: async (criteria = {}) => {
+        const all = [{ id: tabId, active: true, url: 'https://www.linkedin.com/in/a/', inLastFocusedWindow: true }];
+        return all
+          .filter((tab) => criteria.lastFocusedWindow === undefined || tab.inLastFocusedWindow === criteria.lastFocusedWindow)
+          .map(({ inLastFocusedWindow, ...tab }) => tab);
+      },
       get: async () => ({ id: tabId, url: 'https://www.linkedin.com/in/a/' }),
       update: async () => undefined,
       create: async () => ({ id: tabId }),
       sendMessage: async (id, message) => {
         sent.push({ tabId: id, step: message.step, input: message.input });
+        // 一次性消息通道故意不应答就绪探针。search-content 里 onMessage 与 onConnect 是两次
+        // 独立注册，探一个不代表另一个通；真机上用 sendMessage 探针 662ms 就「探通」了，
+        // 紧接着第一步仍然报连接断开。探针必须走 runSearchSteps 实际使用的 Port。
+        if (message.step === 'SEARCH_PING') {
+          throw new Error('SEARCH_PING 不走一次性消息通道');
+        }
         const handler = steps[message.step];
         if (!handler) throw new Error(`unknown step ${message.step}`);
         const call = sent.filter((item) => item.step === message.step).length - 1;
@@ -81,6 +95,13 @@ function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows =
             portRequests.push({ tabId: id, name, message: structuredClone(message) });
             if (!message?.step) return;
             sent.push({ tabId: id, step: message.step, input: message.input, via: 'port' });
+            // 搜索链就绪探针：Port 通道默认应答 OK。夹具传 SEARCH_PING 可覆盖成「还没注册」。
+            if (message.step === 'SEARCH_PING' && !steps.SEARCH_PING) {
+              const ready = { ok: true, step: 'SEARCH_PING', status: 'OK', blockedReason: null, data: { ready: true } };
+              portEvents.push({ stepId: message.stepId, response: structuredClone(ready) });
+              messageListeners.forEach((fn) => fn({ stepId: message.stepId, response: ready }));
+              return;
+            }
             const handler = steps[message.step];
             const behavior = typeof portBehaviors[message.step] === 'string'
               ? { type: portBehaviors[message.step] }
@@ -899,13 +920,18 @@ test('新增 Contact/WeChat/顶部卡字段按白名单放行并有界清洗', a
   assert.doesNotMatch(JSON.stringify(record), /never-store/u);
 });
 
-test('调度器只编排契约内的六个 step，不发明新动作', async () => {
+test('调度器只编排契约内的 step，不发明新动作', async () => {
   const source = await readFile(SOURCE_URL, 'utf8');
   const steps = new Set([
-    ...[...source.matchAll(/(?:execStep|navigateStep)\(\s*tabId\s*,\s*'([A-Z_]+)'/gu)].map((match) => match[1]),
+    // execStep\w* 覆盖 execStep 与 execStepViaPort：两条通道都要进契约，
+    // 否则「只在 Port 上下发的 step」会绕过这条检查。
+    ...[...source.matchAll(/(?:execStep\w*|navigateStep)\(\s*tabId\s*,\s*'([A-Z_]+)'/gu)].map((match) => match[1]),
     ...[...source.matchAll(/step:\s*'([A-Z_]+)'/gu)].map((match) => match[1]),
   ]);
-  assert.deepEqual([...steps].sort(), ['DETECT_PAGE', 'GO_BACK', 'NEXT_RESULTS_PAGE', 'OPEN_PROFILE', 'READ_PROFILE', 'READ_RESULT_CARDS']);
+  // SEARCH_PING 是只读就绪探针，不碰页面，只回一句「search-content 的接收端注册好了」。
+  // 它必须存在：settle() 探的是 collector-content，两者是独立注册，
+  // 导航后前者已通、后者未注册的窗口真实存在（真机实测约 700ms 内第一步就报连接断开）。
+  assert.deepEqual([...steps].sort(), ['DETECT_PAGE', 'GO_BACK', 'NEXT_RESULTS_PAGE', 'OPEN_PROFILE', 'READ_PROFILE', 'READ_RESULT_CARDS', 'SEARCH_PING']);
   // 任务状态不得写进 storage.session：扩展重载即清空。
   assert.doesNotMatch(source, /storage\.session\.set\(\{\s*\[?(?:TASK_KEY|RECORDS_KEY|QUOTA_KEY)/u);
   // 调度器里不做节奏停顿；setTimeout 只允许用作导航守卫与重注入间隔。
@@ -1663,4 +1689,90 @@ test('预算计数存储失败时保守降级、不抛异常，并保留诊断�
   assert.equal(task.budgetDegraded, true);
   assert.equal(task.budgetDegradedReason, 'TASK_STORAGE_READ_FAILED');
   assert.equal(scheduler.sanitizeKeyword('仍可执行其它调度功能'), '仍可执行其它调度功能');
+});
+
+test('找 LinkedIn 标签页时不得按 lastFocusedWindow 过滤（真机上它会排除掉当前窗口）', async () => {
+  // 真机复现：chrome.tabs.query({ lastFocusedWindow: false }) 的语义是「只要不在
+  // 最后聚焦窗口里的标签」，不是「不限定窗口」。用户正在看的那个 LinkedIn 页面
+  // 恰恰就在聚焦窗口里，于是被整个排除，任务启动时直接报「找不到 LinkedIn 标签页」。
+  const stub = createChromeStub({ steps: {} });
+  const scheduler = await loadScheduler(stub);
+
+  const resolved = await scheduler.resolveLinkedInTabId();
+  assert.equal(resolved, 7, '聚焦窗口里的 LinkedIn 标签必须能被找到');
+
+  // 同时锁住调用形状：查询条件里不允许出现 lastFocusedWindow。
+  const seen = [];
+  const originalQuery = stub.chrome.tabs.query;
+  stub.chrome.tabs.query = async (criteria = {}) => { seen.push(criteria); return originalQuery(criteria); };
+  await scheduler.resolveLinkedInTabId();
+  stub.chrome.tabs.query = originalQuery;
+  assert.ok(seen.length > 0, '应当查询过标签页');
+  for (const criteria of seen) {
+    assert.ok(!('lastFocusedWindow' in criteria), `查询条件不应包含 lastFocusedWindow，实际 ${JSON.stringify(criteria)}`);
+  }
+});
+
+test('导航后搜索链接收端没就绪时必须阻断，不能带着断开的桥往下跑第一步', async () => {
+  // 真机复现：settle() 探的是 collector-content 的 AIVOYA_EXEC_STEP，它第一次就通了；
+  // 但搜索链的接收端在 search-content，是另一次独立注册。导航后两者之间有真实时间差，
+  // 结果第一步 SEARCH_FOCUS_GLOBAL 在 719ms 处直接报 CONTENT_BRIDGE_UNAVAILABLE。
+  const stub = createChromeStub({
+    steps: {
+      DETECT_PAGE: () => ({ ok: true, step: 'DETECT_PAGE', status: 'OK', pageType: 'SEARCH_RESULTS', data: {} }),
+      SEARCH_PING: () => { throw new Error('search-content 尚未注册'); },
+    },
+  });
+  const scheduler = await loadScheduler(stub);
+
+  const ready = await scheduler.settleSearchBridge(7);
+  assert.equal(ready, false, '接收端没注册时不得报告就绪');
+
+  // 探针失败后不允许再下发任何搜索步骤。
+  const searchStepsSent = stub.sent.filter((item) => String(item.step).startsWith('SEARCH_') && item.step !== 'SEARCH_PING');
+  assert.deepEqual(searchStepsSent, [], `探针失败后不应下发搜索步骤，实际 ${JSON.stringify(searchStepsSent)}`);
+});
+
+test('搜索链接收端没就绪时，带关键词启动必须停在阻断，不下发第一步', async () => {
+  // 上一条只验了探针函数本身；这条走完整启动路径，锁住「调用方真的会因为探针失败而停」。
+  // 少了这条，把就绪门整个摘掉也不会有任何测试转红。
+  const stub = createChromeStub({
+    steps: {
+      DETECT_PAGE: () => ({ ok: true, step: 'DETECT_PAGE', status: 'OK', pageType: 'SEARCH_RESULTS', data: {} }),
+      SEARCH_PING: () => { throw new Error('search-content 尚未注册'); },
+    },
+  });
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage(
+    { type: 'AIVOYA_TASK_START', input: { keyword: '灭蚊器', targetCount: 3 } },
+    {}
+  );
+  // 就绪探针要跑满 SETTLE_ATTEMPTS × SETTLE_RETRY_MS（约 2.8 秒），默认 1 秒等待器不够。
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'BLOCKED' && Boolean(current.blockedReason), 8_000);
+
+  assert.equal(state.blockedReason, 'CONTENT_BRIDGE_UNAVAILABLE');
+  const sentSearchSteps = stub.sent.filter((item) => String(item.step).startsWith('SEARCH_') && item.step !== 'SEARCH_PING');
+  assert.deepEqual(sentSearchSteps, [], `探针失败后不得下发任何搜索步骤，实际 ${JSON.stringify(sentSearchSteps)}`);
+});
+
+test('搜索链就绪探针必须走 Port，不能走一次性消息通道', async () => {
+  // 同一个错误犯过两次：原代码的 settle() 探 collector-content，我的第一版探针探
+  // search-content 的 onMessage——而 runSearchSteps 从头到尾用的是 execStepViaPort。
+  // 探针只要退回 sendMessage，这条就转红。
+  const stub = createChromeStub({
+    steps: {
+      DETECT_PAGE: () => ({ ok: true, step: 'DETECT_PAGE', status: 'OK', pageType: 'SEARCH_RESULTS', data: {} }),
+    },
+  });
+  const scheduler = await loadScheduler(stub);
+
+  const ready = await scheduler.settleSearchBridge(7);
+  assert.equal(ready, true, 'Port 通道应答 OK 时应当报告就绪');
+
+  const pings = stub.sent.filter((item) => item.step === 'SEARCH_PING');
+  assert.ok(pings.length > 0, '应当发出过就绪探针');
+  for (const ping of pings) {
+    assert.equal(ping.via, 'port', `探针必须走 Port 通道，实际 ${JSON.stringify(ping)}`);
+  }
 });

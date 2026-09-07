@@ -977,6 +977,11 @@
 
     async function exec(step, input = {}) {
       switch (step) {
+        // 只读就绪探针：不碰页面，只回一句「搜索链的接收端已经注册好了」。
+        // 必须单独有这一条——settle() 探的是 collector-content 的 AIVOYA_EXEC_STEP，
+        // 它就绪不代表这里就绪，导航后两者之间有真实的时间差（真机实测约 700ms 内
+        // 前者已通、后者还没注册，于是第一步直接报连接断开）。
+        case 'SEARCH_PING': return envelope('SEARCH_PING', 'OK', null, { ready: true });
         case 'SEARCH_FOCUS_GLOBAL': return focusGlobal();
         case 'SEARCH_TYPE_QUERY': return typeQuery(input);
         case 'SEARCH_SUBMIT': return submit(input);
