@@ -74,6 +74,9 @@
   ]);
 
   const RATE_LIMIT_RE = /(commercial\s+use\s+limit|you'?ve\s+reached\s+(?:the\s+)?(?:monthly|weekly|daily)?\s*limit|too\s+many\s+requests|try\s+again\s+later|访问过于频繁|操作过于频繁|请稍后再试)/iu;
+  /** 窗口从最小化恢复后，页面变成 visible 的确认窗口。真机实测约 435 毫秒，这里留四倍余量。 */
+  const VISIBILITY_SETTLE_TIMEOUT_MS = 2000;
+
   const CAPTCHA_RE = /(captcha|verify\s+(?:you'?re|that\s+you\s+are)\s+human|security\s+check|challenge)/iu;
   const SEARCH_NAME_RE = /search|搜索|搜尋|検索|검색/iu;
   const LOCATION_INPUT_RE = /^(?:add\s+(?:a\s+)?location|add\s+a\s+country\/?region|filter\s+by\s+location|添加地点|新增地點)/iu;
@@ -975,7 +978,21 @@
       return envelope(step, 'OK', null, { applied });
     }
 
+    /**
+     * 调度器在窗口最小化时会无声恢复它，但恢复调用返回后页面还要约 435 毫秒才变成
+     * visible（真机三轮 443/433/436），而下一步是紧接着下发的。safetyStop 直接判死
+     * 会把那条兜底作废掉——窗口回来了，任务却被打断。这里先等一个确认窗口。
+     */
+    async function settleVisibility() {
+      const started = clock();
+      while (document?.visibilityState === 'hidden' && clock() - started < VISIBILITY_SETTLE_TIMEOUT_MS) {
+        await sleep(POLL_INTERVAL_MS);
+      }
+    }
+
     async function exec(step, input = {}) {
+      // SEARCH_PING 除外：它是只读就绪探针，不碰页面，不该在这里等。
+      if (step !== 'SEARCH_PING' && document?.visibilityState === 'hidden') await settleVisibility();
       switch (step) {
         // 只读就绪探针：不碰页面，只回一句「搜索链的接收端已经注册好了」。
         // 必须单独有这一条——settle() 探的是 collector-content 的 AIVOYA_EXEC_STEP，

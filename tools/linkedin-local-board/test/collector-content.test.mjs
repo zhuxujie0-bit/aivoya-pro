@@ -1653,6 +1653,30 @@ test('标题不带括号昵称、页面姓名带昵称时仍认得出身份，�
   assert.equal(result.data.fullName, 'Lucena (Lucie) Z.');
 });
 
+test('窗口刚从最小化恢复、可见性还没生效时要等它，不能直接判成看不见', async () => {
+  // 真机三轮实测：恢复窗口的调用返回后，页面还要 443/433/436 毫秒才变成 visible，
+  // 而下一步是紧接着下发的。这里若直接判死，等于把「最小化时自动恢复」那条兜底
+  // 作废掉——窗口回来了，任务却被打断，采集永远走不下去。
+  const api = await loadCollectorApi();
+  const dom = new JSDOM(`<!doctype html><title>Restored Tab | LinkedIn</title>${NAV}<main>
+    <section><div><div><div><h2>Restored Tab</h2></div></div>
+      <div>Procurement Lead</div><div>Shanghai, China</div>
+    </div></section>
+    <section><h2>About</h2><p>恢复之后内容照常渲染。</p></section>
+  </main>`, { url: 'https://www.linkedin.com/in/restored-tab/' });
+  let reads = 0;
+  Object.defineProperty(dom.window.document, 'visibilityState', {
+    get() { reads += 1; return reads <= 3 ? 'hidden' : 'visible'; },
+    configurable: true,
+  });
+  const { env } = fakeEnv(dom, { random: () => 0, navigationTimeoutMs: 240, stepTimeoutMs: 3000 });
+
+  const result = await api.createCollector(env).exec('READ_PROFILE', {});
+
+  assert.notEqual(result.blockedReason, 'TAB_NOT_VISIBLE', '可见性只是还没生效，不该判成看不见');
+  assert.equal(result.status, 'OK');
+});
+
 test('页面被判为不可见时报 TAB_NOT_VISIBLE，不白等就绪门也不误报页面改版', async () => {
   // 真机：采集窗口在另一个桌面上，Chromium 节流渲染，资料头部始终没渲染出来
   // （正文 3923 字符全在、标题已是这个人的名字，h1 却是空的）。

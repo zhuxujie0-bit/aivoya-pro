@@ -26,6 +26,8 @@
   const NAVIGATION_TIMEOUT_MS = 15000;
   const OVERLAY_TIMEOUT_MS = 8000;
   const POLL_INTERVAL_MS = 120;
+  /** 窗口从最小化恢复后，页面变成 visible 的确认窗口。真机实测约 435 毫秒，这里留四倍余量。 */
+  const VISIBILITY_SETTLE_TIMEOUT_MS = 2000;
   const MAX_SCROLL_STEPS = 14;
   const LAZY_LOAD_BUDGET_MS = 30000;
   const SCROLL_STABLE_LIMIT = 2;
@@ -2629,10 +2631,17 @@
       // visible / hidden 两种，两种写法在真机上等价，但后者会把没实现该属性的
       // 环境一并判成不可见。
       if (document?.visibilityState === 'hidden') {
-        return blocked('READ_PROFILE', 'TAB_NOT_VISIBLE', {
-          profileUrl: targetProfileUrl,
-          visibilityState: document?.visibilityState ?? null,
-        });
+        // 调度器在窗口最小化时会无声恢复它，但恢复调用返回后页面还要约 435 毫秒
+        // 才变成 visible（真机三轮 443/433/436），而下一步是紧接着下发的。
+        // 在这里直接判死，等于把「最小化时自动恢复」那条兜底作废掉：窗口回来了，
+        // 任务却被打断。所以先给一个确认窗口，等满仍然 hidden 才算真的看不见。
+        const becameVisible = await waitFor(() => document?.visibilityState !== 'hidden', VISIBILITY_SETTLE_TIMEOUT_MS);
+        if (!becameVisible) {
+          return blocked('READ_PROFILE', 'TAB_NOT_VISIBLE', {
+            profileUrl: targetProfileUrl,
+            visibilityState: document?.visibilityState ?? null,
+          });
+        }
       }
       try { recordPartial({ snapshots: [readSectionsSnapshot(document)] }); } catch { /* 初始快照失败不阻断就绪等待 */ }
       const readyGate = await waitForProfileReady();
