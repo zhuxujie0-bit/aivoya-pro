@@ -1899,6 +1899,46 @@ test('连续零卡片：单页为空后下一页有卡片则继续', async () =>
   assert.equal(state.counts.completed, 1);
 });
 
+test('翻到底时先把已聚齐的候选开完，不能带着队列直接停', async () => {
+  // 真机上聚齐了 8 位候选，随后两页不可访问就整批丢掉、一个没打开。
+  // 停止必须是最后手段：撞上空页上限时先换词，没词了先排空队列，最后才停。
+  // 夹具必须带搜索变体：有变体时读完卡片是留在 NEXT_PAGE 攒候选，
+  // 没变体则直接转 ITEM 边搜边采，队列在遇到空页前就空了，测不到这个缺陷。
+  let cardReads = 0;
+  let opened = 0;
+  let pageType = 'SEARCH_RESULTS';
+  const stub = createChromeStub({
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ variants: [
+      { query: '原词', lang: 'zh', kind: 'ORIGINAL' },
+      { query: '第二个词', lang: 'zh', kind: 'RELATED' },
+    ], degraded: false }) }),
+    initialSession: { aivoyaBridge: { origin: 'http://127.0.0.1:3377/', sessionToken: 'bridge-session-token', sequence: 0 } },
+    steps: {
+      DETECT_PAGE: () => ok({ pageType, loggedIn: true }),
+      READ_RESULT_CARDS: () => (cardReads++ === 0
+        ? ok({ cards: [
+          { profileUrl: 'https://www.linkedin.com/in/queued-one/' },
+          { profileUrl: 'https://www.linkedin.com/in/queued-two/' },
+        ] })
+        : ok({ cards: [], resultState: 'NO_ACCESSIBLE_PROFILES' })),
+      NEXT_RESULTS_PAGE: ok({ hasNext: true }),
+      OPEN_PROFILE: () => { pageType = 'PROFILE'; return ok({}); },
+      READ_PROFILE: () => { opened += 1; return ok({ profileUrl: `https://www.linkedin.com/in/queued-${opened}/`, fullName: `队列候选 ${opened}` }); },
+      GO_BACK: () => { pageType = 'SEARCH_RESULTS'; return ok({}); },
+    },
+  });
+  const scheduler = await loadScheduler(stub);
+
+  // 目标定成 5，让「已发现候选够不够完成目标」那道提前分流不生效，
+  // 必须真的走到空页上限这条路径上来。
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 5, keyword: '原词' } }, { tab: { id: 7 } });
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'STOPPED' || current.status === 'COMPLETED');
+
+  assert.equal(state.counts.completed, 2, '两位已进队列的候选必须被打开并入库，不能随停止一起丢掉');
+  assert.deepEqual(state.queue ?? [], [], '停止时队列应该已经排空');
+  assert.equal(state.stopReason, 'NO_ACCESSIBLE_PROFILES');
+});
+
 test('停止原因枚举：正常完成、无更多页、每日配额、阻断与三种预算异常分别透出', async () => {
   const targetStub = createChromeStub({
     steps: { DETECT_PAGE: ok({ pageType: 'PROFILE', loggedIn: true }), READ_PROFILE: ok({ profileUrl: 'https://www.linkedin.com/in/target/', fullName: '目标达成' }) },

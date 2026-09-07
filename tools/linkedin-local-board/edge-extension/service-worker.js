@@ -1476,6 +1476,14 @@ async function runPhase(task) {
       return withLog(appendFeedbackVariants(next, cards), 'READ_RESULT_CARDS', result.status, `读到 ${cards.length} 张卡片，新增 ${added.length} 位候选`);
     });
     if (cardsState.consecutiveEmptyPages >= EMPTY_PAGE_LIMIT) {
+      // 空页计数由 advanceSearchVariant 清零，所以它是「按检索词」算的：撞上限只说明
+      // 最后一个词也翻到底了（单页为空时下面那段就已经换过词），不等于任务没东西可做。
+      // 队列里攒着的候选必须先开完，和 NO_MORE_PAGES 那条健康路径一样，停止是最后手段。
+      // 原来这里直接 stopWithReason，真机上把已聚齐的 8 位候选整批丢掉、一个没打开。
+      if ((await readTask()).queue?.length > 0) {
+        await commit((fresh) => ({ ...fresh, phase: 'ITEM' }));
+        return false;
+      }
       const reason = resultState === 'NO_ACCESSIBLE_PROFILES' ? 'NO_ACCESSIBLE_PROFILES' : 'EMPTY_PAGES';
       await stopWithReason(reason, resultState === 'NO_ACCESSIBLE_PROFILES'
         ? `连续 ${cardsState.consecutiveEmptyPages} 页结果对当前账号不可访问`
