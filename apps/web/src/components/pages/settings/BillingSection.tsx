@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Bot, Plus } from 'lucide-react'
 import { toast } from 'sonner'
+import { CREDITS, CREDIT_DISPLAY_ORDER, creditLabel } from '@aivoya/contracts'
 import { fmtNum } from '@/data/mock'
 import { Button } from '@/components/ui/button'
 import { SettingsSection } from './Section'
@@ -33,31 +34,28 @@ interface MeResponse {
 interface QuotaBar {
   key: string
   label: string
+  desc: string
   used: string | null
   limit: string | null
   reserved: string | null
-  amber: boolean
 }
 
-const ENTITLEMENT_LABELS: Record<string, string> = {
-  'phase0.test.jobs': 'Agent 任务额度',
-  'product.parse': '产品资料解析额度',
-  'content.generate-text': '内容生成额度',
-  'buyer.discovery.runs': '客户搜索额度',
-  'buyer.discovery.provider_requests': '客户搜索调用额度',
-}
+// Order the meters the way the pricing catalog does, and label them from the same
+// single source of truth so the billing screen stays in sync with plans/prices.
+const CREDIT_ORDER = new Map(CREDIT_DISPLAY_ORDER.map((key, index) => [key as string, index]))
 
 function toQuotaBars(entitlements: readonly MeEntitlement[]): QuotaBar[] {
   return entitlements
     .filter((entitlement) => entitlement.kind === 'QUOTA' && entitlement.enabled)
     .map((entitlement) => ({
       key: entitlement.key,
-      label: ENTITLEMENT_LABELS[entitlement.key] ?? entitlement.key,
+      label: creditLabel(entitlement.key),
+      desc: CREDITS[entitlement.key as keyof typeof CREDITS]?.desc ?? '',
       used: entitlement.used,
       limit: entitlement.limit,
       reserved: entitlement.reserved,
-      amber: entitlement.key === 'phase0.test.jobs',
     }))
+    .sort((left, right) => (CREDIT_ORDER.get(left.key) ?? 99) - (CREDIT_ORDER.get(right.key) ?? 99))
 }
 
 function countValue(value: string | null): number | null {
@@ -169,26 +167,29 @@ export function BillingSection() {
             const pct = used !== null && limit !== null && limit > 0
               ? Math.min(100, (used / limit) * 100)
               : 0
+            const remaining = used !== null && limit !== null ? Math.max(0, limit - used) : null
+            const barColor = pct >= 95 ? 'bg-red-500' : pct >= 80 ? 'bg-amber-500' : 'bg-pine-400'
             return (
               <div key={bar.key}>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <span className="text-body-sm font-medium text-sand-800">{bar.label}</span>
-                  <span className="font-mono text-caption text-sand-600">
-                    {displayCount(bar.used)} / {displayCount(bar.limit)}
+                <div className="mb-1.5 flex items-baseline justify-between">
+                  <span className="text-body-sm font-medium text-sand-800" title={bar.desc}>{bar.label}</span>
+                  <span className="text-caption text-sand-600">
+                    还剩 <span className="font-mono font-medium text-sand-800">{remaining === null ? '—' : fmtNum(remaining)}</span>
+                    <span className="ml-1 font-mono text-[11px] text-sand-500">（{displayCount(bar.used)}/{displayCount(bar.limit)}）</span>
                   </span>
                 </div>
                 <div className="h-1.5 overflow-hidden rounded-full bg-sand-200">
                   <motion.div
-                    className={cn('h-full rounded-full', bar.amber ? 'bg-amber-500' : 'bg-pine-400')}
+                    className={cn('h-full rounded-full', barColor)}
                     initial={{ width: 0 }}
                     whileInView={{ width: `${pct}%` }}
                     viewport={{ once: true, amount: 0.6 }}
                     transition={{ duration: 0.8, delay: i * 0.1, ease: EASE }}
                   />
                 </div>
-                {bar.reserved !== null && (
+                {bar.reserved !== null && countValue(bar.reserved) ? (
                   <p className="mt-1 text-right font-mono text-[11px] text-sand-500">已预留 {displayCount(bar.reserved)}</p>
-                )}
+                ) : null}
               </div>
             )
           })}
