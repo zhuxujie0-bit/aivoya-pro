@@ -147,6 +147,34 @@ CompanyDrawer 的「AI 建议」下面挂着两条写死的证据来源。
   两次 parse job 都是 `SUCCEEDED` 但零产出——部署重启 worker 杀掉在途任务的典型症状。
   补跑受上一条阻断（需要 POST）。**处理方式已获授权：补跑或直接删除这个重复产品，两者皆可。**
 
+### I · 本地 web 全量测试有 165 条红，全部同一个根因（2026-09-07 收尾时量出来）
+
+**先纠正一个我一直用错的基线认识**：以为本地只剩 search 那 3 条红。实际跑一次
+`vitest run` 全量是 **21 个文件红 / 165 条测试红**（1578 通过、116 跳过）。
+之前没发现，是因为一直只跑改动涉及的那几个文件。
+
+**根因**：`prisma/migrations` 在 2026-08-24 被压平成一个
+`20260824200000_postgresql_baseline`（PostgreSQL-only，47 张表），
+但 `src/server` 下 6 个用 `node:sqlite` 的 `DatabaseSync` 建库的测试仍在
+逐个 `readFileSync` 旧迁移文件。**它们引用的 15 个迁移里有 12 个已经不存在**，
+第一个就是 `20260723063040_init_task4`，报 ENOENT 后 `$disconnect` 再抛
+`Cannot read properties of undefined`。
+
+失败最集中的三个：`whatsapp-worker`、`whatsapp-prisma-repository`、
+`search-leads-prisma-repository`。
+
+**不能简单改成指向新 baseline**：新 baseline 是 PostgreSQL 语法
+（`CREATE SCHEMA`、PG 专有类型），这批测试跑的是 SQLite，DDL 不兼容。
+要修得换方案——用 testcontainers 起真 PG（环境变量见记忆里那条 colima 配置），
+或者为测试单独维护一份 SQLite baseline。**这是个设计选择，不是改路径。**
+
+`project_context/17-stage1-execution-log-20260904.md:154` 在 9-04 就记到过同一个
+ENOENT，说明它至少存在四天了。
+
+**这条的价值不在于修，在于知道基线是什么。** 165 条恒红会掩盖真实回归——
+今天差点因此漏判。在修好之前，判断"有没有引入回归"要**对比前后的失败清单**，
+不能看"有没有红"。
+
 ### 顺带修的既有红灯
 
 `search` 六条长期失败查清了三条并修好（详见 `88f46be4`）：`limit` 20→1000 是
@@ -472,7 +500,17 @@ LinkedIn 人物资料并落库。
 
 ### G1 · 合并时机 —— 已定：明天演示视频录完后合
 
-PR 已开在本机 forge 上（#15），base 指向集成主线，**未合并**。
+PR 已开在**本机 forge**（`127.0.0.1:3000`）上，编号 **#15**，base 指向集成主线，**未合并**。
+
+> ⚠️ **编号会撞车**：GitHub `hackcrr/aivoya-pro` 上另有一个 #15
+> （`feat(discovery): add durable scheduled discovery`，早已 MERGED），
+> 和这里说的完全不是一回事。提到它时一律写「forge #15」。
+> 2026-09-07 我自己就查错过一次。
+
+**2026-09-07 现状更新：forge 上的集成主线停在 `6ba0e24e`，落后本地 20 个提交**
+（纯快进关系，无分叉）。**没有推**——forge #15 的两处冲突是在旧 base 上解的，
+把 base 前推 20 个提交可能让它重新变成冲突状态。要推就在真正准备合并时一起做，
+届时重新确认 `mergeable`。
 合并后 183 领先 0 落后，`mergeable=true`。两处冲突已解，
 回退标签 `pre-merge-backup = 5e0154b8`。
 
