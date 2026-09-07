@@ -14,6 +14,7 @@ import Inbox from '@/pages/Inbox'
 import Analytics from '@/pages/Analytics'
 import Agents from '@/pages/Agents'
 import Settings from '@/pages/Settings'
+import AdminBilling from '@/pages/AdminBilling'
 
 export default function App() {
   useLenis()
@@ -34,6 +35,7 @@ export default function App() {
         <Route path="analytics" element={<Analytics />} />
         <Route path="agents" element={<Agents />} />
         <Route path="settings" element={<Settings />} />
+        <Route path="admin/billing" element={<AdminBilling />} />
       </Route>
     </Routes>
   )
