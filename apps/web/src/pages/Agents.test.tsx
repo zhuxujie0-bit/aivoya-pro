@@ -145,6 +145,27 @@ describe('Agents growth-run orchestration canvas', () => {
     expect(within(xiwei).queryByTestId('growth-run-running-ring-xiwei')).toBeNull()
   })
 
+  it('keeps all eight edge flow layers present without a run', async () => {
+    vi.mocked(listGrowthRuns).mockResolvedValue({ runs: [] })
+    renderAgents()
+
+    const flowLayers = await screen.findAllByTestId(/^growth-run-edge-flow-e[1-8]$/)
+
+    expect(flowLayers).toHaveLength(8)
+    expect(flowLayers.map((layer) => layer.getAttribute('data-testid'))).toEqual([
+      'growth-run-edge-flow-e1',
+      'growth-run-edge-flow-e2',
+      'growth-run-edge-flow-e3',
+      'growth-run-edge-flow-e4',
+      'growth-run-edge-flow-e5',
+      'growth-run-edge-flow-e6',
+      'growth-run-edge-flow-e7',
+      'growth-run-edge-flow-e8',
+    ])
+    expect(flowLayers.every((layer) => layer.className.baseVal.includes('animate-growth-edge-flow'))).toBe(true)
+    expect(screen.getByText('尚无运行记录')).toBeTruthy()
+  })
+
   it('shows a distinct failure state when the history request fails', async () => {
     vi.mocked(listGrowthRuns).mockRejectedValue(new Error('network down'))
     renderAgents()

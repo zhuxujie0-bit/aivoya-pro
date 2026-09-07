@@ -150,6 +150,15 @@ module.exports = {
           from: { strokeDashoffset: '12' },
           to: { strokeDashoffset: '0' },
         },
+        /* 编排画布连线的持续数据流：负方向沿 SVG path 前进 */
+        'growth-edge-flow': {
+          from: { strokeDashoffset: '0' },
+          to: { strokeDashoffset: '-20' },
+        },
+        'growth-edge-flow-dashed': {
+          from: { strokeDashoffset: '0' },
+          to: { strokeDashoffset: '-16' },
+        },
       },
       animation: {
         "accordion-down": "accordion-down 0.2s ease-out",
@@ -157,6 +166,8 @@ module.exports = {
         "caret-blink": "caret-blink 1.25s ease-out infinite",
         shimmer: 'shimmer 1.6s linear infinite',
         dash: 'dash 1.2s linear infinite',
+        'growth-edge-flow': 'growth-edge-flow 1.8s linear infinite',
+        'growth-edge-flow-dashed': 'growth-edge-flow-dashed 1.8s linear infinite',
       },
     },
   },

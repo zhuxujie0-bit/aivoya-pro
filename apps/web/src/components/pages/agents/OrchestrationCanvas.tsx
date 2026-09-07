@@ -245,7 +245,7 @@ export function OrchestrationCanvas({
           className="absolute left-0 top-0"
           style={{ width: STAGE_W, height: STAGE_H, transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})`, transformOrigin: '0 0' }}
         >
-          {/* 连线层（静态示意：不再轮换高亮、不再播放流动任务包动画） */}
+          {/* 连线层：底线保留，流动层持续表达系统中的数据流通 */}
           <svg width={STAGE_W} height={STAGE_H} className="absolute inset-0" aria-hidden>
             {EDGES.map((e, i) => {
               const color = e.dashed ? '#7AAE97' : AGENT_MAP[e.from].color
@@ -258,6 +258,17 @@ export function OrchestrationCanvas({
                     strokeWidth={1.5}
                     strokeDasharray={e.dashed ? '6 6' : undefined}
                     strokeLinecap="round"
+                  />
+                  <path
+                    d={e.d}
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={e.dashed ? 2.2 : 2.4}
+                    strokeOpacity={0.9}
+                    strokeDasharray={e.dashed ? '4 12' : '6 14'}
+                    strokeLinecap="round"
+                    className={e.dashed ? 'animate-growth-edge-flow-dashed' : 'animate-growth-edge-flow'}
+                    data-testid={`growth-run-edge-flow-${e.id}`}
                   />
                   <polygon points={e.arrow} fill={color} />
                 </motion.g>
