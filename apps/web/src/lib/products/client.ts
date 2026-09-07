@@ -82,6 +82,28 @@ export interface GrowthRunRecord {
   readonly steps: readonly GrowthRunStepRecord[]
 }
 
+export interface GrowthRunAgentStats {
+  readonly agentKey: string
+  readonly running: number
+  readonly succeededLast24Hours: number
+  readonly failedLast24Hours: number
+  readonly latest: {
+    readonly status: GrowthRunStepStatus
+    readonly summary: string | null
+    readonly finishedAt: string | null
+  } | null
+}
+
+export interface GrowthRunAgentStatsResponse {
+  readonly agents: readonly GrowthRunAgentStats[]
+  readonly today: {
+    readonly executionCount: number
+    readonly successRate: number | null
+    readonly averageDurationMs: number | null
+  }
+  readonly running: number
+}
+
 export interface GrowthRunHistoryOptions extends ProductsClientOptions {
   readonly limit?: number
 }
@@ -132,6 +154,26 @@ const growthRunHistorySchema = z.object({
       finishedAt: z.string().nullable(),
     }).strict()),
   }).strict()),
+}).strict()
+const growthRunAgentStatsSchema = z.object({
+  ok: z.literal(true),
+  agents: z.array(z.object({
+    agentKey: z.string().min(1),
+    running: z.number().int().nonnegative(),
+    succeededLast24Hours: z.number().int().nonnegative(),
+    failedLast24Hours: z.number().int().nonnegative(),
+    latest: z.object({
+      status: z.enum(['pending', 'running', 'done', 'failed']),
+      summary: z.string().nullable(),
+      finishedAt: z.string().nullable(),
+    }).strict().nullable(),
+  }).strict()),
+  today: z.object({
+    executionCount: z.number().int().nonnegative(),
+    successRate: z.number().min(0).max(1).nullable(),
+    averageDurationMs: z.number().nonnegative().nullable(),
+  }).strict(),
+  running: z.number().int().nonnegative(),
 }).strict()
 export type ProductJob = z.output<typeof productJobSchema> & {
   readonly productFileId?: string
@@ -255,6 +297,25 @@ export async function listGrowthRuns(
     (value) => {
       const body = growthRunHistorySchema.parse(value)
       return { runs: body.runs }
+    },
+    options,
+  )
+}
+
+/** Read tenant-scoped growth-run step statistics for the Agent center. */
+export async function getGrowthRunAgentStats(
+  options: ProductsClientOptions = {},
+): Promise<GrowthRunAgentStatsResponse> {
+  return request<GrowthRunAgentStatsResponse>(
+    '/growth-run/agent-stats',
+    { method: 'GET', cache: 'no-store' },
+    (value) => {
+      const body = growthRunAgentStatsSchema.parse(value)
+      return {
+        agents: body.agents,
+        today: body.today,
+        running: body.running,
+      }
     },
     options,
   )

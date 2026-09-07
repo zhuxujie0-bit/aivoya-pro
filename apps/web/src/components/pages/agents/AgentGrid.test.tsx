@@ -4,7 +4,6 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AgentGrid } from './AgentGrid'
-import { toKindSummaryMap } from './agent-run-helpers'
 import { AGENTS, type AgentKey } from '@/data/mock'
 
 const NO_TAKEOVER = Object.fromEntries(AGENTS.map((a) => [a.key, false])) as Record<AgentKey, boolean>
@@ -26,38 +25,17 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-describe('toKindSummaryMap', () => {
-  it('fills every AgentKey with zeroed counts when byKind only reports a subset (real "no record", not a guess)', () => {
-    const map = toKindSummaryMap([
-      { kind: 'zhibi', running: 2, succeededLast24Hours: 5, failedLast24Hours: 1 },
-    ])
-
-    expect(map.zhibi).toEqual({ kind: 'zhibi', running: 2, succeededLast24Hours: 5, failedLast24Hours: 1 })
-    // xiwei 在 byKind 中没有记录 —— 必须补零，而不是留空/编造。
-    // 今日执行数补 0（确实一次没跑），但成功率与平均耗时补 null：
-    // 零次执行算不出成功率，补 0 会被读成「今天全失败」。
-    expect(map.xiwei).toEqual({
-      running: 0,
-      succeededLast24Hours: 0,
-      failedLast24Hours: 0,
-      todayExecutionCount: 0,
-      todaySuccessRate: null,
-      todayAverageDurationMs: null,
-    })
-    for (const agent of AGENTS) {
-      expect(map[agent.key]).toBeTruthy()
-    }
-  })
-})
-
 describe('AgentGrid', () => {
-  it('renders 0 for kinds absent from byKind, instead of falling back to fixture numbers', () => {
+  it('renders 0 for kinds with no growth-run record, instead of falling back to fixture numbers', () => {
     render(
       <AgentGrid
         onSelect={() => {}}
         takeover={NO_TAKEOVER}
-        byKind={[{ kind: 'zhibi', running: 2, succeededLast24Hours: 5, failedLast24Hours: 1 }]}
-        recent={[]}
+        stats={[
+          { agentKey: 'zhibi', running: 2, succeededLast24Hours: 5, failedLast24Hours: 1, latest: { status: 'done', summary: '内容已生成', finishedAt: '2026-09-07T10:00:00.000Z' } },
+        ]}
+        loading={false}
+        error={false}
       />,
     )
 
@@ -76,5 +54,27 @@ describe('AgentGrid', () => {
     expect(zhibiScoped.getByText('2')).toBeTruthy()
     expect(zhibiScoped.getByText('5')).toBeTruthy()
     expect(zhibiScoped.getByText('1')).toBeTruthy()
+  })
+
+  it('shows the concrete growth-run summary in the card', () => {
+    render(
+      <AgentGrid
+        onSelect={() => {}}
+        takeover={NO_TAKEOVER}
+        stats={[{ agentKey: 'xiwei', running: 0, succeededLast24Hours: 1, failedLast24Hours: 0, latest: { status: 'done', summary: '这段摘要来自真实 growth-run', finishedAt: '2026-09-07T10:00:00.000Z' }}]}
+        loading={false}
+        error={false}
+      />,
+    )
+
+    expect(screen.getByText('[成功] 这段摘要来自真实 growth-run')).toBeTruthy()
+    expect(screen.queryByText('（无摘要）')).toBeNull()
+  })
+
+  it('shows a failure state instead of an empty-record state when stats fail', () => {
+    render(<AgentGrid onSelect={() => {}} takeover={NO_TAKEOVER} stats={[]} loading={false} error />)
+
+    expect(screen.getAllByText('运行记录加载失败，请稍后重试')).toHaveLength(AGENTS.length)
+    expect(screen.queryByText('近期暂无运行记录')).toBeNull()
   })
 })

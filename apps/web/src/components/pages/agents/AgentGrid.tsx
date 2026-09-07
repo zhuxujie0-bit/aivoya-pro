@@ -4,29 +4,21 @@ import { Settings2 } from 'lucide-react'
 import { AGENTS, AGENT_MAP, type AgentKey } from '@/data/mock'
 import { AgentAvatar, type AgentStatus } from '@/components/shared'
 import { cn } from '@/lib/utils'
-import {
-  RUN_STATUS_LABEL,
-  toKindSummaryMap,
-  toLatestRunByKind,
-  type AgentKindSummary,
-  type AgentRecentRunItem,
-} from './agent-run-helpers'
+import type { GrowthRunAgentStats } from '@/lib/products/client'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
 interface AgentGridProps {
   onSelect: (agent: AgentKey) => void
   takeover: Record<AgentKey, boolean>
-  /** 来自 /agent-runs/summary.byKind（真实数据，30s 轮询）。 */
-  byKind: readonly AgentKindSummary[]
-  /** 来自 /agent-runs（近期运行列表，真实数据，30s 轮询）。 */
-  recent: readonly AgentRecentRunItem[]
+  stats: readonly GrowthRunAgentStats[]
+  loading: boolean
+  error: boolean
 }
 
 /** 八 Agent 状态网格：真实运行中/近 24h 成功/近 24h 失败计数 + 最近一次运行摘要（无动画、无定时插入）。 */
-export function AgentGrid({ onSelect, takeover, byKind, recent }: AgentGridProps) {
-  const kindMap = toKindSummaryMap(byKind)
-  const latestMap = toLatestRunByKind(recent)
+export function AgentGrid({ onSelect, takeover, stats, loading, error }: AgentGridProps) {
+  const statsMap = new Map(stats.map((item) => [item.agentKey, item]))
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {AGENTS.map((a, i) => (
@@ -35,8 +27,9 @@ export function AgentGrid({ onSelect, takeover, byKind, recent }: AgentGridProps
           agentKey={a.key}
           index={i}
           taken={takeover[a.key]}
-          summary={kindMap[a.key]}
-          latest={latestMap[a.key]}
+          summary={statsMap.get(a.key)}
+          loading={loading}
+          error={error}
           onSelect={onSelect}
         />
       ))}
@@ -49,24 +42,38 @@ function AgentCard({
   index,
   taken,
   summary,
-  latest,
+  loading,
+  error,
   onSelect,
 }: {
   agentKey: AgentKey
   index: number
   taken: boolean
-  summary: Omit<AgentKindSummary, 'kind'>
-  latest: AgentRecentRunItem | undefined
+  summary: GrowthRunAgentStats | undefined
+  loading: boolean
+  error: boolean
   onSelect: (agent: AgentKey) => void
 }) {
   const def = AGENT_MAP[agentKey]
-  const status: AgentStatus = taken ? 'review' : summary.running > 0 ? 'running' : 'idle'
-  const statusText = taken ? '已接管' : summary.running > 0 ? '运行中' : '空闲'
+  const unavailable = loading || error
+  const resolvedSummary = summary ?? {
+    agentKey,
+    running: 0,
+    succeededLast24Hours: 0,
+    failedLast24Hours: 0,
+    latest: null,
+  }
+  const status: AgentStatus = taken ? 'review' : !unavailable && resolvedSummary.running > 0 ? 'running' : 'idle'
+  const statusText = taken ? '已接管' : loading ? '加载中' : error ? '加载失败' : !summary ? '暂无记录' : resolvedSummary.running > 0 ? '运行中' : '空闲'
   const [hover, setHover] = useState(false)
 
-  const latestText = latest
-    ? `[${RUN_STATUS_LABEL[latest.status]}] ${latest.summary?.trim() || '（无摘要）'}`
-    : '近期暂无运行记录'
+  const latestText = loading
+    ? '正在加载运行记录…'
+    : error
+      ? '运行记录加载失败，请稍后重试'
+      : resolvedSummary.latest
+        ? `[${resolvedSummary.latest.status === 'done' ? '成功' : resolvedSummary.latest.status === 'failed' ? '失败' : resolvedSummary.latest.status === 'running' ? '运行中' : '待执行'}] ${resolvedSummary.latest.summary?.trim() || '（无摘要）'}`
+        : '近期暂无运行记录'
 
   return (
     <motion.div
@@ -106,15 +113,15 @@ function AgentCard({
       {/* 指标行：真实运行中 / 近 24h 成功 / 近 24h 失败 */}
       <div className="mt-3 grid grid-cols-3 gap-1 text-center">
         <div>
-          <p className="font-mono text-[15px] font-medium leading-5 text-sand-900">{summary.running}</p>
+          <p className="font-mono text-[15px] font-medium leading-5 text-sand-900">{unavailable ? '—' : resolvedSummary.running}</p>
           <p className="mt-0.5 text-caption text-sand-500">运行中</p>
         </div>
         <div>
-          <p className="font-mono text-[15px] font-medium leading-5 text-success">{summary.succeededLast24Hours}</p>
+          <p className="font-mono text-[15px] font-medium leading-5 text-success">{unavailable ? '—' : resolvedSummary.succeededLast24Hours}</p>
           <p className="mt-0.5 text-caption text-sand-500">近 24h 成功</p>
         </div>
         <div>
-          <p className="font-mono text-[15px] font-medium leading-5 text-danger">{summary.failedLast24Hours}</p>
+          <p className="font-mono text-[15px] font-medium leading-5 text-danger">{unavailable ? '—' : resolvedSummary.failedLast24Hours}</p>
           <p className="mt-0.5 text-caption text-sand-500">近 24h 失败</p>
         </div>
       </div>

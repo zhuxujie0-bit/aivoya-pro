@@ -150,6 +150,9 @@ export async function handleGrowthRunRequest(
     if (pathname === "/api/v1/growth-run/runs" && request.method === "GET") {
       return await handleRunHistory(request, context)
     }
+    if (pathname === "/api/v1/growth-run/agent-stats" && request.method === "GET") {
+      return await handleAgentStats(request, context)
+    }
     const match = pathname.match(/^\/api\/v1\/growth-run\/jobs\/([^/]+)$/)
     if (match && request.method === "GET") {
       return await handleRunPoll(request, decodeURIComponent(match[1]!), context)
@@ -422,6 +425,108 @@ async function handleRunHistory(request: Request, context: GrowthRunContext): Pr
     console.error("[growth-run] history query failed:", error)
     return json({ ok: false, error: { message: "增长工作流运行记录暂时不可用，请稍后重试。" } }, 500)
   }
+}
+
+const GROWTH_AGENT_KEYS: readonly GrowthAgentKey[] = [
+  "xiwei",
+  "guanlan",
+  "lieying",
+  "zhiyin",
+  "zhibi",
+  "shouheng",
+  "feishu",
+  "fupan",
+]
+
+async function handleAgentStats(request: Request, context: GrowthRunContext): Promise<Response> {
+  const actor = await resolveActor(request, context)
+  if (!actor) {
+    return json({ ok: false, error: { message: "未识别到有效登录租户。" } }, 401)
+  }
+
+  try {
+    const steps = await context.prisma.growthRunStepRecord.findMany({
+      where: { tenantId: actor.tenantId },
+      select: {
+        agentKey: true,
+        status: true,
+        summary: true,
+        startedAt: true,
+        finishedAt: true,
+      },
+    })
+    const now = new Date(context.now())
+    const last24Hours = new Date(now.getTime() - 24 * 60 * 60 * 1_000)
+    const todayStart = new Date(now)
+    todayStart.setHours(0, 0, 0, 0)
+    const tomorrowStart = new Date(todayStart)
+    tomorrowStart.setDate(tomorrowStart.getDate() + 1)
+
+    const byAgent = new Map<GrowthAgentKey, typeof steps>()
+    for (const key of GROWTH_AGENT_KEYS) byAgent.set(key, [])
+    for (const step of steps) {
+      const key = step.agentKey as GrowthAgentKey
+      const list = byAgent.get(key)
+      if (list) list.push(step)
+    }
+
+    let running = 0
+    let todayExecutionCount = 0
+    let todaySucceeded = 0
+    const todayDurations: number[] = []
+
+    for (const step of steps) {
+      if (step.status === "running") running += 1
+      const finishedAt = step.finishedAt
+      if (!finishedAt || finishedAt < todayStart || finishedAt >= tomorrowStart) continue
+      todayExecutionCount += 1
+      if (step.status === "done") todaySucceeded += 1
+      if (step.startedAt) {
+        const durationMs = finishedAt.getTime() - step.startedAt.getTime()
+        if (durationMs >= 0) todayDurations.push(durationMs)
+      }
+    }
+
+    return json({
+      ok: true,
+      agents: GROWTH_AGENT_KEYS.map((agentKey) => {
+        const agentSteps = byAgent.get(agentKey) ?? []
+        const latest = [...agentSteps].sort((a, b) => stepSortTime(b) - stepSortTime(a))[0]
+        return {
+          agentKey,
+          running: agentSteps.filter((step) => step.status === "running").length,
+          succeededLast24Hours: agentSteps.filter(
+            (step) => step.status === "done" && step.finishedAt !== null && step.finishedAt >= last24Hours && step.finishedAt <= now,
+          ).length,
+          failedLast24Hours: agentSteps.filter(
+            (step) => step.status === "failed" && step.finishedAt !== null && step.finishedAt >= last24Hours && step.finishedAt <= now,
+          ).length,
+          latest: latest
+            ? {
+                status: latest.status,
+                summary: latest.summary,
+                finishedAt: latest.finishedAt?.toISOString() ?? null,
+              }
+            : null,
+        }
+      }),
+      today: {
+        executionCount: todayExecutionCount,
+        successRate: todayExecutionCount > 0 ? todaySucceeded / todayExecutionCount : null,
+        averageDurationMs: todayDurations.length > 0
+          ? todayDurations.reduce((sum, duration) => sum + duration, 0) / todayDurations.length
+          : null,
+      },
+      running,
+    })
+  } catch (error) {
+    console.error("[growth-run] agent stats query failed:", error)
+    return json({ ok: false, error: { message: "增长工作流 Agent 统计暂时不可用，请稍后重试。" } }, 500)
+  }
+}
+
+function stepSortTime(step: { finishedAt: Date | null; startedAt: Date | null }): number {
+  return (step.finishedAt ?? step.startedAt)?.getTime() ?? 0
 }
 
 function parseGrowthRunLimit(value: string | null): number {

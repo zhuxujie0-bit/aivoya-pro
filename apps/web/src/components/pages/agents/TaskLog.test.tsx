@@ -4,19 +4,19 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TaskLog } from './TaskLog'
-import type { AgentRecentRunItem } from './agent-run-helpers'
+import type { GrowthRunTaskItem } from './TaskLog'
 
 afterEach(() => {
   cleanup()
 })
 
-const RUN: AgentRecentRunItem = {
-  id: '10000000-0000-4000-8000-000000000001',
-  kind: 'zhibi',
-  status: 'SUCCEEDED',
-  createdAt: '2026-09-03T10:00:00.000Z',
-  updatedAt: '2026-09-03T10:00:05.000Z',
+const RUN: GrowthRunTaskItem = {
+  id: 'run-1:zhibi',
+  agentKey: 'zhibi',
+  status: 'done',
   summary: '生成 WhatsApp 西语开场白 ×6',
+  startedAt: '2026-09-03T10:00:00.000Z',
+  finishedAt: '2026-09-03T10:00:05.000Z',
 }
 
 describe('TaskLog', () => {

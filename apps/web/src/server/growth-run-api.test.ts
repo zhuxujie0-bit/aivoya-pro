@@ -741,3 +741,119 @@ describe("growth-run persistence and history", () => {
     expect(stepFindMany).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("growth-run Agent stats", () => {
+  it("scopes stats to the actor tenant and returns all eight Agent keys", async () => {
+    const rows = [
+      {
+        tenantId: "tenant-a",
+        agentKey: "xiwei",
+        status: "done",
+        summary: "今天完成产品分析",
+        startedAt: new Date("2026-09-07T09:00:00+08:00"),
+        finishedAt: new Date("2026-09-07T09:01:00+08:00"),
+      },
+      {
+        tenantId: "tenant-a",
+        agentKey: "lieying",
+        status: "failed",
+        summary: "买家搜索失败",
+        startedAt: new Date("2026-09-07T10:00:00+08:00"),
+        finishedAt: new Date("2026-09-07T10:02:00+08:00"),
+      },
+      {
+        tenantId: "tenant-a",
+        agentKey: "zhibi",
+        status: "running",
+        summary: null,
+        startedAt: new Date("2026-09-07T14:00:00+08:00"),
+        finishedAt: null,
+      },
+      {
+        tenantId: "tenant-a",
+        agentKey: "guanlan",
+        status: "done",
+        summary: "超过 24 小时的旧记录",
+        startedAt: new Date("2026-09-05T10:00:00+08:00"),
+        finishedAt: new Date("2026-09-05T10:01:00+08:00"),
+      },
+      {
+        tenantId: "tenant-b",
+        agentKey: "xiwei",
+        status: "done",
+        summary: "其他租户记录",
+        startedAt: new Date("2026-09-07T09:00:00+08:00"),
+        finishedAt: new Date("2026-09-07T09:01:00+08:00"),
+      },
+    ]
+    const findMany = vi.fn(async (input: { where: { tenantId: string } }) =>
+      rows.filter((row) => row.tenantId === input.where.tenantId),
+    )
+    const context = createGrowthRunContext({
+      now: () => "2026-09-07T15:00:00+08:00",
+      actorResolver: actorResolverForTenant("tenant-a"),
+      quota: growthRunQuotaStub(),
+      prisma: { growthRunStepRecord: { findMany } } as never,
+    })
+
+    const response = await handleGrowthRunRequest(request("/api/v1/growth-run/agent-stats"), context)
+    const body = await response.json() as {
+      agents: Array<{ agentKey: string; running: number; succeededLast24Hours: number; failedLast24Hours: number; latest: { summary: string | null } | null }>
+      today: { executionCount: number; successRate: number | null; averageDurationMs: number | null }
+      running: number
+    }
+
+    expect(response.status).toBe(200)
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { tenantId: "tenant-a" } }))
+    expect(body.agents.map((agent) => agent.agentKey)).toEqual([
+      "xiwei", "guanlan", "lieying", "zhiyin", "zhibi", "shouheng", "feishu", "fupan",
+    ])
+    expect(body.agents.find((agent) => agent.agentKey === "xiwei")).toMatchObject({
+      running: 0,
+      succeededLast24Hours: 1,
+      failedLast24Hours: 0,
+      latest: { summary: "今天完成产品分析" },
+    })
+    expect(body.agents.find((agent) => agent.agentKey === "lieying")).toMatchObject({
+      succeededLast24Hours: 0,
+      failedLast24Hours: 1,
+      latest: { summary: "买家搜索失败" },
+    })
+    expect(body.agents.find((agent) => agent.agentKey === "zhibi")).toMatchObject({ running: 1, latest: { summary: null } })
+    expect(body.agents.find((agent) => agent.agentKey === "fupan")).toEqual({
+      agentKey: "fupan",
+      running: 0,
+      succeededLast24Hours: 0,
+      failedLast24Hours: 0,
+      latest: null,
+    })
+    expect(body.running).toBe(1)
+    expect(body.today).toMatchObject({ executionCount: 2, successRate: 0.5, averageDurationMs: 90_000 })
+
+    const otherTenantResponse = await handleGrowthRunRequest(request("/api/v1/growth-run/agent-stats"), {
+      ...context,
+      actorResolver: actorResolverForTenant("tenant-b"),
+    })
+    const otherTenantBody = await otherTenantResponse.json() as typeof body
+    expect(otherTenantResponse.status).toBe(200)
+    expect(otherTenantBody.agents.find((agent) => agent.agentKey === "xiwei")).toMatchObject({
+      succeededLast24Hours: 1,
+      latest: { summary: "其他租户记录" },
+    })
+    expect(findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { tenantId: "tenant-b" } }))
+  })
+
+  it("returns null daily metrics when the tenant has no steps today", async () => {
+    const context = createGrowthRunContext({
+      now: () => "2026-09-07T15:00:00+08:00",
+      actorResolver: actorResolverForTenant("tenant-empty"),
+      quota: growthRunQuotaStub(),
+      prisma: { growthRunStepRecord: { findMany: vi.fn(async () => []) } } as never,
+    })
+
+    const response = await handleGrowthRunRequest(request("/api/v1/growth-run/agent-stats"), context)
+    const body = await response.json() as { today: { executionCount: number; successRate: number | null; averageDurationMs: number | null } }
+    expect(response.status).toBe(200)
+    expect(body.today).toEqual({ executionCount: 0, successRate: null, averageDurationMs: null })
+  })
+})

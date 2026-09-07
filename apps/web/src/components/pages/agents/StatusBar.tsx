@@ -10,7 +10,7 @@ const TOTAL_AGENT_KINDS = AGENTS.length
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
 interface StatusBarProps {
-  /** 运行中 Agent 数（来自 /agent-runs/summary.statusCounts.RUNNING，30s 轮询；无数据时为 0）。 */
+  /** 运行中步骤数（来自 growth-run/agent-stats，30s 轮询）。 */
   runningCount: number | null
   today: {
     executionCount: number
@@ -19,12 +19,15 @@ interface StatusBarProps {
   } | null
   pendingCount: number
   onGoReview: () => void
+  loading?: boolean
+  error?: boolean
 }
 
 /** 全局状态条（agents.md §Section 0：4 格横排，stagger 60ms + count-up） */
-export function StatusBar({ runningCount, today, pendingCount, onGoReview }: StatusBarProps) {
+export function StatusBar({ runningCount, today, pendingCount, onGoReview, loading = false, error = false }: StatusBarProps) {
   const allIdle = runningCount === 0
-  const unavailable = runningCount === null
+  const unavailable = loading || error || runningCount === null
+  const unavailableNote = error ? '数据加载失败' : loading ? '正在加载数据' : '数据暂不可用'
   const cells = [
     {
       key: 'agents',
@@ -41,7 +44,7 @@ export function StatusBar({ runningCount, today, pendingCount, onGoReview }: Sta
           </span>
         </span>
       ),
-      note: unavailable ? '数据暂不可用' : allIdle ? '当前无运行中任务' : `${TOTAL_AGENT_KINDS - runningCount} 个空闲`,
+      note: unavailable ? unavailableNote : allIdle ? '当前无运行中任务' : `${TOTAL_AGENT_KINDS - runningCount} 个空闲`,
       noteClass: unavailable ? 'text-danger' : allIdle ? 'text-sand-500' : 'text-success',
     },
     {
@@ -49,16 +52,16 @@ export function StatusBar({ runningCount, today, pendingCount, onGoReview }: Sta
       icon: Timer,
       label: '今日任务',
       value: <span className="font-display text-data-md text-sand-900">{today ? today.executionCount : '—'}</span>,
-      note: today ? `平均耗时 ${formatAgentDuration(today.averageDurationMs)}` : '数据暂不可用',
-      noteClass: today ? 'text-sand-500' : 'text-danger',
+      note: unavailable ? unavailableNote : today ? `平均耗时 ${formatAgentDuration(today.averageDurationMs)}` : '数据暂不可用',
+      noteClass: unavailable || !today ? 'text-danger' : 'text-sand-500',
     },
     {
       key: 'rate',
       icon: CircleCheck,
       label: '任务成功率',
       value: <span className="font-display text-data-md text-sand-900">{formatAgentSuccessRate(today?.successRate)}</span>,
-      note: today ? `平均耗时 ${formatAgentDuration(today.averageDurationMs)}` : '数据暂不可用',
-      noteClass: today ? 'text-sand-500' : 'text-danger',
+      note: unavailable ? unavailableNote : today ? `平均耗时 ${formatAgentDuration(today.averageDurationMs)}` : '数据暂不可用',
+      noteClass: unavailable || !today ? 'text-danger' : 'text-sand-500',
     },
     {
       key: 'review',

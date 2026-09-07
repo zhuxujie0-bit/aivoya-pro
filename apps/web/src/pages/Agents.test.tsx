@@ -2,11 +2,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { listGrowthRuns, type GrowthRunRecord } from '@/lib/products/client'
+import { getGrowthRunAgentStats, listGrowthRuns, type GrowthRunAgentStatsResponse, type GrowthRunRecord } from '@/lib/products/client'
 import Agents from './Agents'
 
 vi.mock('@/lib/products/client', () => ({
   listGrowthRuns: vi.fn(),
+  getGrowthRunAgentStats: vi.fn(),
 }))
 
 vi.mock('@/lib/agent-runs/use-agent-runs', () => ({
@@ -21,7 +22,11 @@ vi.mock('@/lib/campaigns/client', () => ({
 }))
 
 vi.mock('@/components/pages/agents/StatusBar', () => ({ StatusBar: () => null }))
-vi.mock('@/components/pages/agents/AgentGrid', () => ({ AgentGrid: () => null }))
+vi.mock('@/components/pages/agents/AgentGrid', () => ({ AgentGrid: (props: { stats: readonly { agentKey: string; latest: { summary: string | null } | null }[]; loading: boolean; error: boolean }) => (
+  <div data-testid="agent-grid-state">
+    {props.loading ? '正在加载运行统计' : props.error ? '运行统计加载失败' : props.stats.find((item) => item.agentKey === 'xiwei')?.latest?.summary ?? '近期暂无运行记录'}
+  </div>
+) }))
 vi.mock('@/components/pages/agents/TaskLog', () => ({ TaskLog: () => null }))
 vi.mock('@/components/pages/agents/ReviewQueue', () => ({ ReviewQueue: () => null }))
 vi.mock('@/components/pages/agents/AgentDrawer', () => ({ AgentDrawer: () => null }))
@@ -51,6 +56,11 @@ function renderAgents() {
 
 beforeEach(() => {
   vi.mocked(listGrowthRuns).mockResolvedValue({ runs: [RUN] })
+  vi.mocked(getGrowthRunAgentStats).mockResolvedValue({
+    agents: [{ agentKey: 'xiwei', running: 0, succeededLast24Hours: 1, failedLast24Hours: 0, latest: { status: 'done', summary: '页面拿到的真实 Agent 摘要', finishedAt: RUN.finishedAt } }],
+    today: { executionCount: 1, successRate: 1, averageDurationMs: 60_000 },
+    running: 0,
+  } satisfies GrowthRunAgentStatsResponse)
   vi.stubGlobal('IntersectionObserver', class {
     readonly root = null
     readonly rootMargin = '0px'
@@ -99,6 +109,7 @@ describe('Agents growth-run orchestration canvas', () => {
     fireEvent.pointerMove(within(xiwei).getByRole('button'), { clientX: 20, clientY: 20 })
     expect((await screen.findByTestId('growth-run-summary-xiwei')).textContent).toContain('产品分析已完成')
     expect(screen.queryByText(/演示数据/)).toBeNull()
+    expect(screen.getByTestId('agent-grid-state').textContent).toContain('页面拿到的真实 Agent 摘要')
   })
 
   it('shows a distinct failure state when the history request fails', async () => {
@@ -108,6 +119,14 @@ describe('Agents growth-run orchestration canvas', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('运行记录加载失败，请稍后重试')
     expect(screen.queryByText('尚无运行记录')).toBeNull()
     expect(screen.queryByText(/演示数据/)).toBeNull()
+  })
+
+  it('shows a distinct failure state when Agent stats request fails', async () => {
+    vi.mocked(getGrowthRunAgentStats).mockRejectedValue(new Error('stats unavailable'))
+    renderAgents()
+
+    expect(await screen.findByText('运行统计加载失败')).toBeTruthy()
+    expect(screen.queryByText('近期暂无运行记录')).toBeNull()
   })
 
   it('shows loading and empty states without inventing a run', async () => {

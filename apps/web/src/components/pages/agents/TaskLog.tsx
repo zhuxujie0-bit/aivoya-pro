@@ -1,30 +1,36 @@
 import { useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Loader2, TriangleAlert } from 'lucide-react'
-import type { AgentRunReadStatus } from '@aivoya/contracts/agent-runs'
 import { AGENTS, AGENT_MAP, type AgentKey } from '@/data/mock'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import type { AgentRecentRunItem } from './agent-run-helpers'
+import type { GrowthRunStepStatus } from '@/lib/products/client'
 import { cn } from '@/lib/utils'
 
-const STATUS_META: Record<AgentRunReadStatus, { label: string; className: string }> = {
-  RUNNING: { label: '运行中', className: 'bg-info-bg text-info' },
-  SUCCEEDED: { label: '成功', className: 'bg-success-bg text-success' },
-  FAILED: { label: '失败', className: 'bg-danger-bg text-danger' },
-  CANCELLED: { label: '已取消', className: 'bg-sand-100 text-sand-600' },
-  BLOCKED: { label: '待处理', className: 'bg-warning-bg text-warning' },
-  ABORTED: { label: '已中止', className: 'bg-sand-100 text-sand-600' },
+const STATUS_META: Record<GrowthRunStepStatus, { label: string; className: string }> = {
+  pending: { label: '待执行', className: 'bg-sand-100 text-sand-600' },
+  running: { label: '运行中', className: 'bg-info-bg text-info' },
+  done: { label: '成功', className: 'bg-success-bg text-success' },
+  failed: { label: '失败', className: 'bg-danger-bg text-danger' },
 }
 
-function formatTime(iso: string): string {
-  const ts = Date.parse(iso)
+export interface GrowthRunTaskItem {
+  readonly id: string
+  readonly agentKey: string
+  readonly status: GrowthRunStepStatus
+  readonly summary: string | null
+  readonly startedAt: string | null
+  readonly finishedAt: string | null
+}
+
+function formatTime(iso: string | null): string {
+  const ts = Date.parse(iso ?? '')
   if (Number.isNaN(ts)) return '--:--:--'
   return new Date(ts).toLocaleTimeString('zh-CN', { hour12: false })
 }
 
 interface TaskLogProps {
-  /** 来自 /agent-runs（真实数据，30s 轮询，上限 20 条）。 */
-  items: readonly AgentRecentRunItem[]
+  /** 来自 growth-run 历史的步骤，按 finishedAt 倒序。 */
+  items: readonly GrowthRunTaskItem[]
   loading: boolean
   /** 最近一次轮询失败。 */
   error: boolean
@@ -33,16 +39,16 @@ interface TaskLogProps {
   onGoReview: () => void
 }
 
-/** 实时任务流：真实 AgentRun 近期列表，30s 轮询刷新，无本地定时模拟插入。 */
-export function TaskLog({ items, loading, error, stale, onGoReview }: TaskLogProps) {
+/** 实时任务流：真实 growth-run 步骤，30s 轮询刷新，无本地定时模拟插入。 */
+export function TaskLog({ items, loading, error, stale }: TaskLogProps) {
   const [agentFilter, setAgentFilter] = useState<Set<AgentKey>>(new Set())
-  const [statusFilter, setStatusFilter] = useState<'all' | AgentRunReadStatus>('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | GrowthRunStepStatus>('all')
 
   const filtered = useMemo(
     () =>
       items.filter(
         (l) =>
-          (agentFilter.size === 0 || agentFilter.has(l.kind as AgentKey)) &&
+          (agentFilter.size === 0 || agentFilter.has(l.agentKey as AgentKey)) &&
           (statusFilter === 'all' || l.status === statusFilter),
       ),
     [items, agentFilter, statusFilter],
@@ -110,18 +116,16 @@ export function TaskLog({ items, loading, error, stale, onGoReview }: TaskLogPro
               </button>
             )}
           </div>
-          <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as 'all' | AgentRunReadStatus)}>
+          <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as 'all' | GrowthRunStepStatus)}>
             <SelectTrigger size="sm" className="h-8 w-[112px] border-sand-200 text-body-sm">
               <SelectValue placeholder="全部状态" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">全部状态</SelectItem>
-              <SelectItem value="RUNNING">运行中</SelectItem>
-              <SelectItem value="SUCCEEDED">成功</SelectItem>
-              <SelectItem value="FAILED">失败</SelectItem>
-              <SelectItem value="BLOCKED">待处理</SelectItem>
-              <SelectItem value="CANCELLED">已取消</SelectItem>
-              <SelectItem value="ABORTED">已中止</SelectItem>
+              <SelectItem value="pending">待执行</SelectItem>
+              <SelectItem value="running">运行中</SelectItem>
+              <SelectItem value="done">成功</SelectItem>
+              <SelectItem value="failed">失败</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -143,9 +147,8 @@ export function TaskLog({ items, loading, error, stale, onGoReview }: TaskLogPro
         {!loading && (!error || items.length > 0) && (
           <AnimatePresence initial={false}>
             {filtered.map((log) => {
-              const def = AGENT_MAP[log.kind as AgentKey]
+              const def = AGENT_MAP[log.agentKey as AgentKey]
               const meta = STATUS_META[log.status]
-              const clickable = log.status === 'BLOCKED'
               return (
                 <motion.div
                   key={log.id}
@@ -157,25 +160,20 @@ export function TaskLog({ items, loading, error, stale, onGoReview }: TaskLogPro
                   className="border-b border-sand-100 last:border-0"
                 >
                   <div className="flex min-h-9 items-center gap-2.5 py-1.5 transition-colors duration-fast hover:bg-sand-50">
-                    <span className="shrink-0 font-mono text-caption text-sand-500">{formatTime(log.updatedAt)}</span>
+                    <span className="shrink-0 font-mono text-caption text-sand-500">{formatTime(log.finishedAt ?? log.startedAt)}</span>
                     <span className="h-2 w-2 shrink-0 rounded-[3px]" style={{ backgroundColor: def?.color ?? '#948B77' }} />
-                    <span className="shrink-0 text-body-sm font-medium text-sand-800">{def?.codename ?? log.kind}</span>
+                    <span className="shrink-0 text-body-sm font-medium text-sand-800">{def?.codename ?? log.agentKey}</span>
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-body-sm text-sand-700">{log.summary?.trim() || '（无摘要）'}</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (clickable) onGoReview()
-                      }}
+                    <span
                       className={cn(
                         'shrink-0 rounded-full px-2 py-0.5 text-caption font-medium',
                         meta.className,
-                        clickable && 'cursor-pointer hover:opacity-80',
                       )}
                     >
                       {meta.label}
-                    </button>
+                    </span>
                   </div>
                 </motion.div>
               )
