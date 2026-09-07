@@ -707,14 +707,23 @@ async function persistGrowthRunCreated(run: GrowthRun, context: GrowthRunContext
       },
     })
     await context.prisma.growthRunStepRecord.createMany({
-      data: run.agents.map((agent, stepIndex) => ({
-        runId: run.id,
-        tenantId: run.tenantId,
-        agentKey: agent.key,
-        stepIndex,
-        status: agent.status === "unavailable" ? "failed" : agent.status,
-        summary: agent.summary ?? null,
-      })),
+      data: run.agents.map((agent, stepIndex) => {
+        // 析微在运行创建之前就已完成（产品解析阶段），不会再走 StepStarted / StepFinished，
+        // 所以它的时间要在这里补。记的是「进入本次运行时它已是完成态」的时刻，不是解析耗时。
+        // 不补的话它永远不计入近 24h 成功，任务流里也只能显示 --:--:--。
+        const terminal = agent.status === "done" || agent.status === "failed" || agent.status === "unavailable"
+        return {
+          runId: run.id,
+          tenantId: run.tenantId,
+          agentKey: agent.key,
+          stepIndex,
+          status: agent.status === "unavailable" ? "failed" : agent.status,
+          summary: agent.summary ?? null,
+          ...(terminal
+            ? { startedAt: new Date(run.startedAt), finishedAt: new Date(run.startedAt) }
+            : {}),
+        }
+      }),
     })
   } catch (error) {
     console.error("[growth-run] run record persistence failed:", error)

@@ -584,6 +584,15 @@ describe("growth-run persistence and history", () => {
     })
     expect(persisted.stepRecords.filter((step) => step.status === "pending")).toHaveLength(7)
 
+    // 析微不会再走 StepStarted / StepFinished，时间必须在创建时就补上——否则它永远
+    // 不计入近 24h 成功，任务流里也只能显示 --:--:--。pending 的步骤则不该有时间。
+    const xiweiStep = persisted.stepRecords.find((step) => step.agentKey === "xiwei")
+    expect(xiweiStep?.finishedAt).toBeInstanceOf(Date)
+    expect(xiweiStep?.startedAt).toBeInstanceOf(Date)
+    for (const step of persisted.stepRecords.filter((s) => s.status === "pending")) {
+      expect(step.finishedAt).toBeUndefined()
+    }
+
     releaseFirstFetch()
   })
 
