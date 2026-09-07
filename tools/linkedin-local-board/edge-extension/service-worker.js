@@ -622,10 +622,26 @@ async function activateCollectionTab(tabId) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const activated = await chrome.tabs.update(tabId, { active: true }).catch(() => null);
   const windowId = tab?.windowId ?? activated?.windowId;
+  let restoredFromMinimized = false;
   if (typeof windowId === 'number') {
-    try { await chrome.windows?.update?.(windowId, { focused: true }); } catch { /* 窗口聚焦失败不阻断采集 */ }
+    // 只有最小化会把页面变成 hidden。真机对照（2026-09-07，副屏 Edge）：normal、
+    // maximized、被另一个窗口完全盖住，三种都是 visible 且 hasFocus 为 false，
+    // 只有 minimized 才 hidden。所以这里只在最小化时恢复窗口，且必须带 focused:false。
+    // 原来那句无条件的 focused:true 是操作系统级窗口抬升，会切 Space、抢走用户的
+    // 鼠标键盘，而每下发一步就会调一次——它换来的可见性在上述三种状态下本来就有。
+    const win = await chrome.windows?.get?.(windowId).catch(() => null);
+    if (win?.state === 'minimized') {
+      try {
+        await chrome.windows.update(windowId, { state: 'normal', focused: false });
+        restoredFromMinimized = true;
+      } catch { /* 恢复失败不阻断采集，页面侧的可见性守卫会报 TAB_NOT_VISIBLE */ }
+    }
   }
-  await trace('COLLECT_TAB_ACTIVATED', { tabId, ...(typeof windowId === 'number' ? { windowId } : {}) });
+  await trace('COLLECT_TAB_ACTIVATED', {
+    tabId,
+    ...(typeof windowId === 'number' ? { windowId } : {}),
+    ...(restoredFromMinimized ? { restoredFromMinimized: true } : {}),
+  });
 }
 
 function contentBridgeUnavailable(step, note = '页面执行层连接已断开') {
@@ -924,10 +940,13 @@ function searchStepsFor(input = {}) {
   const wantsLocation = has(input.location);
   const wantsIndustry = has(input.industry);
   const wantsCompany = has(input.company);
+  // 我们是直接导航到带 keywords= 的结果页的，就绪门刚刚才核对过「这个页面就是
+  // 这个检索词的结果页」。此时再去搜索框重打一遍同样的词、再提交一次，拿到的
+  // 还是同一页——纯冗余，却白白多出一整类失败面（真机上第三轮就栽在
+  // SEARCH_TYPE_QUERY 的 VALUE_NOT_REFLECTED，前两轮同样的动作却成功，是偶发）。
+  const needsTyping = input.queryAlreadyApplied !== true;
   return [
-    'SEARCH_FOCUS_GLOBAL',
-    'SEARCH_TYPE_QUERY',
-    'SEARCH_SUBMIT',
+    ...(needsTyping ? ['SEARCH_FOCUS_GLOBAL', 'SEARCH_TYPE_QUERY', 'SEARCH_SUBMIT'] : []),
     ...(wantsLocation ? ['SEARCH_OPEN_LOCATIONS', 'SEARCH_TYPE_LOCATION', 'SEARCH_SELECT_LOCATION'] : []),
     // 行业与公司都住在「所有筛选条件」弹层里：开弹层和点「显示结果」只在真要设时才做。
     ...(wantsIndustry || wantsCompany ? ['SEARCH_OPEN_ALL_FILTERS'] : []),
@@ -1040,12 +1059,21 @@ async function runSearchVariant(tabId, variant, searchInput = {}) {
       return { status: 'BLOCKED', failedStep: 'DETECT_PAGE', blockedReason: 'CONTENT_BRIDGE_UNAVAILABLE' };
     }
   }
-  const searchReady = await settleSearchBridge(tabId, isPeopleSearchResultsUrl);
+  // 判据必须精确到「这一轮的检索词」，不能只判「是不是人物搜索结果页」。
+  // 换检索词时旧页和新页都是人物搜索结果页，宽判据会被旧页面骗过去：真机 trace 里
+  // 探针 14ms 就报就绪，800ms 后第一步撞上被导航销毁的旧脚本。
+  const searchReady = await settleSearchBridge(tabId, (href) => {
+    try {
+      const parsed = new URL(href);
+      return isPeopleSearchResultsUrl(parsed.href) && sanitizeKeyword(parsed.searchParams.get('keywords')) === clean;
+    } catch { return false; }
+  });
   if (!searchReady) {
     await blockTask('SEARCH_FOCUS_GLOBAL', 'CONTENT_BRIDGE_UNAVAILABLE');
     return { status: 'BLOCKED', failedStep: 'SEARCH_FOCUS_GLOBAL', blockedReason: 'CONTENT_BRIDGE_UNAVAILABLE' };
   }
-  const search = await runSearchSteps(tabId, { ...searchInput, query: clean });
+  // 走到这里，就绪门已经核对过页面 URL 的 keywords 就是 clean，检索词已经生效。
+  const search = await runSearchSteps(tabId, { ...searchInput, query: clean, queryAlreadyApplied: true });
   return search;
 }
 
@@ -2132,7 +2160,7 @@ let traceChain = Promise.resolve();
 
 function trace(stage, details = {}) {
   const allowed = {};
-  for (const key of ['tabId', 'step', 'statusCode', 'authStatus', 'accountPresent', 'errorCode', 'windowId', 'bounds', 'host', 'visible', 'reason']) if (Object.hasOwn(details, key)) allowed[key] = details[key];
+  for (const key of ['tabId', 'step', 'statusCode', 'authStatus', 'accountPresent', 'errorCode', 'windowId', 'bounds', 'host', 'visible', 'reason', 'restoredFromMinimized']) if (Object.hasOwn(details, key)) allowed[key] = details[key];
   const entry = { stage, observedAt: new Date().toISOString(), ...allowed };
   const run = traceChain.then(async () => {
     const stored = await chrome.storage.session.get('aivoyaDiagnostics').catch(() => ({}));

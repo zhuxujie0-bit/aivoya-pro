@@ -43,6 +43,8 @@ function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows =
       for (const item of (Array.isArray(key) ? key : [key])) map.delete(item);
     },
   });
+  let navigatedUrl = null;
+  let updateHook = null;
   const chrome = {
     runtime: {
       onMessage: { addListener: (fn) => listeners.push(fn) },
@@ -67,7 +69,12 @@ function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows =
           .map(({ inLastFocusedWindow, ...tab }) => tab);
       },
       get: async () => ({ id: tabId, url: 'https://www.linkedin.com/in/a/' }),
-      update: async () => undefined,
+      // 记住导航目标：真页面上内容脚本报的是自己的 URL，就绪门要靠它辨认
+      // 答话的是不是导航之后的那个页面。测试要改导航行为请设 stub.updateHook。
+      update: async (id, patch) => {
+        if (patch?.url) navigatedUrl = patch.url;
+        return updateHook ? updateHook(id, patch) : undefined;
+      },
       create: async () => ({ id: tabId }),
       sendMessage: async (id, message) => {
         sent.push({ tabId: id, step: message.step, input: message.input });
@@ -99,7 +106,7 @@ function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows =
             // （就绪门要靠它辨认答话的是不是导航之后的那个页面）。
             // 夹具传 SEARCH_PING 可覆盖成「还没注册」或「旧页面在答」。
             if (message.step === 'SEARCH_PING' && !steps.SEARCH_PING) {
-              const ready = { ok: true, step: 'SEARCH_PING', status: 'OK', blockedReason: null, currentUrl: 'https://www.linkedin.com/search/results/people/?keywords=x', data: { ready: true } };
+              const ready = { ok: true, step: 'SEARCH_PING', status: 'OK', blockedReason: null, currentUrl: navigatedUrl ?? 'https://www.linkedin.com/search/results/people/?keywords=x', data: { ready: true } };
               portEvents.push({ stepId: message.stepId, response: structuredClone(ready) });
               messageListeners.forEach((fn) => fn({ stepId: message.stepId, response: ready }));
               return;
@@ -188,7 +195,14 @@ function createChromeStub({ steps = {}, portBehaviors = {}, tabId = 7, windows =
       onBoundsChanged: { addListener: (fn) => windowListeners.onBoundsChanged.push(fn) },
     },
   };
-  return { chrome, local, session, sent, portRequests, portEvents, listeners, connectListeners, injections, storageChangeListeners, actionListeners, windowListeners, windowsMap, windowGetCalls, lastFocusedCalls, windowCreateCalls, windowUpdateCalls, alarmCalls, alarmListeners, fetchImpl };
+  const api = { setUpdateHook(fn) { updateHook = fn; } };
+  return { ...api, chrome, local, session, sent, portRequests, portEvents, listeners, connectListeners, injections, storageChangeListeners, actionListeners, windowListeners, windowsMap, windowGetCalls, lastFocusedCalls, windowCreateCalls, windowUpdateCalls, alarmCalls, alarmListeners, fetchImpl };
+}
+
+// 检索词现在由导航 URL 决定（页面已经是该词的结果页，就不再去搜索框重打一遍），
+// 所以夹具要从 URL 的 keywords 读「本轮在搜什么」，而不是从 SEARCH_TYPE_QUERY 读。
+function keywordOf(url) {
+  try { return new URL(url).searchParams.get('keywords'); } catch { return null; }
 }
 
 async function loadScheduler(stub) {
@@ -470,12 +484,17 @@ test('短步骤仍走 sendMessage，不建立 Port', async () => {
   assert.equal(stub.portRequests.length, 0);
 });
 
-test('长步骤执行前激活采集标签页并聚焦其窗口', async () => {
-  const stub = createChromeStub({ steps: { READ_PROFILE: ok({ fullName: 'Visible User' }) } });
+test('长步骤只在窗口内切到采集标签页，不抢操作系统焦点', async () => {
+  // 真机对照（2026-09-07）：窗口没最小化时，normal、maximized、被别的窗口完全盖住
+  // 三种状态页面都是 visible。所以这条路径上不该出现任何 windows.update——
+  // 它是操作系统级窗口抬升，会切 Space 抢走用户的鼠标键盘。
+  const stub = createChromeStub({
+    steps: { READ_PROFILE: ok({ fullName: 'Visible User' }) },
+    windows: [{ id: 88, state: 'maximized', focused: false }],
+  });
   const activationCalls = [];
   stub.chrome.tabs.get = async (id) => ({ id, windowId: 88, url: 'https://www.linkedin.com/in/visible-user/' });
-  stub.chrome.tabs.update = async (id, patch) => { activationCalls.push({ api: 'tabs.update', id, patch }); };
-  stub.chrome.windows.update = async (id, patch) => { activationCalls.push({ api: 'windows.update', id, patch }); };
+  stub.setUpdateHook(async (id, patch) => { activationCalls.push({ api: 'tabs.update', id, patch }); });
   const scheduler = await loadScheduler(stub);
 
   const result = await scheduler.execStep(7, 'READ_PROFILE');
@@ -483,15 +502,38 @@ test('长步骤执行前激活采集标签页并聚焦其窗口', async () => {
   assert.equal(result.status, 'OK');
   assert.deepEqual(JSON.parse(JSON.stringify(activationCalls)), [
     { api: 'tabs.update', id: 7, patch: { active: true } },
-    { api: 'windows.update', id: 88, patch: { focused: true } },
   ]);
+  assert.deepEqual(stub.windowUpdateCalls, []);
   assert.ok(stub.session.get('aivoyaDiagnostics')?.some((entry) => entry.stage === 'COLLECT_TAB_ACTIVATED'));
 });
 
-test('标签页激活或窗口聚焦失败时，长步骤仍继续执行', async () => {
-  const stub = createChromeStub({ steps: { READ_PROFILE: ok({ fullName: 'Still Runs' }) } });
+test('窗口被最小化时恢复窗口，但不聚焦', async () => {
+  // 最小化是唯一会让页面变 hidden 的状态，必须兜底恢复，否则页面侧守卫会一直
+  // 报 TAB_NOT_VISIBLE。恢复要带 focused:false：真机验证过这样窗口能回来而
+  // 焦点仍留在用户手里。
+  const stub = createChromeStub({
+    steps: { READ_PROFILE: ok({ fullName: 'Restored User' }) },
+    windows: [{ id: 88, state: 'minimized', focused: false }],
+  });
+  stub.chrome.tabs.get = async (id) => ({ id, windowId: 88, url: 'https://www.linkedin.com/in/restored-user/' });
+  const scheduler = await loadScheduler(stub);
+
+  const result = await scheduler.execStep(7, 'READ_PROFILE');
+
+  assert.equal(result.status, 'OK');
+  assert.deepEqual(stub.windowUpdateCalls, [{ id: 88, patch: { state: 'normal', focused: false } }]);
+  const entry = stub.session.get('aivoyaDiagnostics')?.find((item) => item.stage === 'COLLECT_TAB_ACTIVATED');
+  assert.equal(entry?.restoredFromMinimized, true);
+});
+
+test('标签页激活或窗口恢复失败时，长步骤仍继续执行', async () => {
+  // 窗口设成最小化，恢复分支才真的会被走到；否则这条断言测不到 windows.update 的失败。
+  const stub = createChromeStub({
+    steps: { READ_PROFILE: ok({ fullName: 'Still Runs' }) },
+    windows: [{ id: 88, state: 'minimized', focused: false }],
+  });
   stub.chrome.tabs.get = async (id) => ({ id, windowId: 88, url: 'https://www.linkedin.com/in/still-runs/' });
-  stub.chrome.tabs.update = async () => { throw new Error('tab activation denied'); };
+  stub.setUpdateHook(async () => { throw new Error('tab activation denied'); });
   stub.chrome.windows.update = async () => { throw new Error('window focus denied'); };
   const scheduler = await loadScheduler(stub);
 
@@ -1069,10 +1111,10 @@ test('搜索链开始前不在 /people/ 时先导航，已在 /people/ 时不重
   let firstUrl = 'https://www.linkedin.com/feed/';
   const firstUpdates = [];
   firstStub.chrome.tabs.get = async (id) => ({ id, url: firstUrl });
-  firstStub.chrome.tabs.update = async (id, patch) => {
+  firstStub.setUpdateHook(async (id, patch) => {
     firstUpdates.push({ id, patch });
     if (patch.url) firstUrl = patch.url;
-  };
+  });
   const firstScheduler = await loadScheduler(firstStub);
   await firstScheduler.navigateToSearchThenRun(7, 'buyer', { location: 'Hamburg' });
   assert.equal(firstUpdates.filter(({ patch }) => typeof patch.url === 'string').length, 1);
@@ -1081,10 +1123,10 @@ test('搜索链开始前不在 /people/ 时先导航，已在 /people/ 时不重
   let secondUrl = 'https://www.linkedin.com/search/results/people/?keywords=buyer';
   const secondUpdates = [];
   secondStub.chrome.tabs.get = async (id) => ({ id, url: secondUrl });
-  secondStub.chrome.tabs.update = async (id, patch) => {
+  secondStub.setUpdateHook(async (id, patch) => {
     secondUpdates.push({ id, patch });
     if (patch.url) secondUrl = patch.url;
-  };
+  });
   const secondScheduler = await loadScheduler(secondStub);
   await secondScheduler.navigateToSearchThenRun(7, 'buyer', { location: 'Hamburg' });
   assert.equal(secondUpdates.filter(({ patch }) => typeof patch.url === 'string').length, 0);
@@ -1095,7 +1137,7 @@ test('AIVOYA_TASK_START 带关键词时，先把目标标签页导航到搜索�
   const steps = listPageSteps(cards);
   const stub = createChromeStub(steps);
   const updateCalls = [];
-  stub.chrome.tabs.update = async (id, patch) => { updateCalls.push({ id, patch }); };
+  stub.setUpdateHook(async (id, patch) => { updateCalls.push({ id, patch }); });
   const scheduler = await loadScheduler(stub);
 
   await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1, keyword: '  质量经理  ' } }, { tab: { id: 7 } });
@@ -1117,7 +1159,7 @@ test('AIVOYA_TASK_START 不带关键词时维持原行为：不导航，直接�
     steps: { DETECT_PAGE: ok({ pageType: 'PROFILE', loggedIn: true }), READ_PROFILE: ok({ profileUrl: 'https://www.linkedin.com/in/a/', fullName: 'A' }) },
   });
   const updateCalls = [];
-  stub.chrome.tabs.update = async (id, patch) => { updateCalls.push({ id, patch }); };
+  stub.setUpdateHook(async (id, patch) => { updateCalls.push({ id, patch }); });
   const scheduler = await loadScheduler(stub);
 
   await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1 } }, { tab: { id: 7 } });
@@ -1147,7 +1189,7 @@ test('搜索意图变体按顺序执行，跨变体复用 seen 去重并回显�
     initialSession: { aivoyaBridge: { origin: 'http://127.0.0.1:3377/', sessionToken: 'bridge-session-token', sequence: 0 } },
     steps: {
       DETECT_PAGE: () => ok({ pageType, loggedIn: true }, { currentUrl }),
-      SEARCH_TYPE_QUERY: (call, input) => { activeQuery = input.query; searchQueries.push(input.query); return ok({ query: input.query }); },
+      SEARCH_TYPE_QUERY: (call, input) => ok({ query: input.query }),
       SEARCH_SUBMIT: () => ok({}),
       READ_RESULT_CARDS: () => ok({ cards: activeQuery === '原词' ? [one] : [one, two] }),
       OPEN_PROFILE: (call, input) => { pageType = 'PROFILE'; currentProfile = input.profileUrl; return ok({}); },
@@ -1157,7 +1199,13 @@ test('搜索意图变体按顺序执行，跨变体复用 seen 去重并回显�
     },
   });
   stub.chrome.tabs.get = async (id) => ({ id, url: currentUrl });
-  stub.chrome.tabs.update = async (id, patch) => { if (patch.url) { currentUrl = patch.url; pageType = 'SEARCH_RESULTS'; } };
+  stub.setUpdateHook(async (id, patch) => {
+    if (!patch.url) return;
+    currentUrl = patch.url;
+    pageType = 'SEARCH_RESULTS';
+    activeQuery = keywordOf(patch.url);
+    searchQueries.push(activeQuery);
+  });
   const scheduler = await loadScheduler(stub);
 
   await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 2, keyword: '原词' } }, { tab: { id: 7 } });
@@ -1173,7 +1221,7 @@ test('搜索意图变体按顺序执行，跨变体复用 seen 去重并回显�
 });
 
 test('达到目标数量后不再切换下一个检索词', async () => {
-  let searchQueryCount = 0;
+  const searchNavigations = [];
   let pageType = 'SEARCH_RESULTS';
   const stub = createChromeStub({
     fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ variants: [
@@ -1183,19 +1231,21 @@ test('达到目标数量后不再切换下一个检索词', async () => {
     initialSession: { aivoyaBridge: { origin: 'http://127.0.0.1:3377/', sessionToken: 'bridge-session-token', sequence: 0 } },
     steps: {
       DETECT_PAGE: () => ok({ pageType, loggedIn: true }),
-      SEARCH_TYPE_QUERY: () => { searchQueryCount += 1; return ok({}); },
+      SEARCH_TYPE_QUERY: () => ok({}),
       SEARCH_SUBMIT: ok({}),
       READ_RESULT_CARDS: ok({ cards: [{ profileUrl: 'https://www.linkedin.com/in/only/', fullName: '唯一' }] }),
       OPEN_PROFILE: () => { pageType = 'PROFILE'; return ok({}); },
       READ_PROFILE: ok({ profileUrl: 'https://www.linkedin.com/in/only/', fullName: '唯一' }),
     },
   });
+  // 检索词由导航 URL 决定，所以「换没换词」看的是有没有第二次跳搜索结果页。
+  stub.setUpdateHook(async (id, patch) => { if (patch.url) searchNavigations.push(keywordOf(patch.url)); });
   const scheduler = await loadScheduler(stub);
 
   await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 1, keyword: '原词' } }, { tab: { id: 7 } });
   const state = await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED');
 
-  assert.equal(searchQueryCount, 1);
+  assert.deepEqual(searchNavigations, ['原词'], '达到目标后不得再跳到第二个检索词');
   assert.equal(state.counts.completed, 1);
   assert.equal(state.searchRounds.length, 1);
   assert.equal(state.searchRounds[0].query, '原词');
@@ -1215,7 +1265,7 @@ test('模型不可用时仍由原词和真实结果反馈继续扩展，并回�
     initialSession: { aivoyaBridge: { origin: 'http://127.0.0.1:3377/', sessionToken: 'bridge-session-token', sequence: 0 } },
     steps: {
       DETECT_PAGE: () => ok({ pageType, loggedIn: true }, { currentUrl }),
-      SEARCH_TYPE_QUERY: (call, input) => { activeQuery = input.query; searchQueries.push(input.query); return ok({ query: input.query }); },
+      SEARCH_TYPE_QUERY: (call, input) => ok({ query: input.query }),
       SEARCH_SUBMIT: ok({}),
       READ_RESULT_CARDS: () => ok({ cards: activeQuery === '原词' ? [one] : [two] }),
       OPEN_PROFILE: (call, input) => { pageType = 'PROFILE'; return ok({ profileUrl: input.profileUrl }); },
@@ -1225,7 +1275,13 @@ test('模型不可用时仍由原词和真实结果反馈继续扩展，并回�
     },
   });
   stub.chrome.tabs.get = async (id) => ({ id, url: currentUrl });
-  stub.chrome.tabs.update = async (id, patch) => { if (patch.url) { currentUrl = patch.url; pageType = 'SEARCH_RESULTS'; } };
+  stub.setUpdateHook(async (id, patch) => {
+    if (!patch.url) return;
+    currentUrl = patch.url;
+    pageType = 'SEARCH_RESULTS';
+    activeQuery = keywordOf(patch.url);
+    searchQueries.push(activeQuery);
+  });
   const scheduler = await loadScheduler(stub);
 
   await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 2, keyword: '原词' } }, { tab: { id: 7 } });
@@ -1252,13 +1308,17 @@ test('检索词总数超过八个时按上限截断', async () => {
     initialSession: { aivoyaBridge: { origin: 'http://127.0.0.1:3377/', sessionToken: 'bridge-session-token', sequence: 0 } },
     steps: {
       DETECT_PAGE: () => ok({ pageType, loggedIn: true }),
-      SEARCH_TYPE_QUERY: (call, input) => { activeQuery = input.query; return ok({ query: input.query }); },
+      SEARCH_TYPE_QUERY: (call, input) => ok({ query: input.query }),
       SEARCH_SUBMIT: ok({}),
       READ_RESULT_CARDS: () => ok({ cards: activeQuery === '原词' ? cards : [] }),
       NEXT_RESULTS_PAGE: () => ok({ hasNext: false }),
     },
   });
-  stub.chrome.tabs.update = async (id, patch) => { if (patch.url) pageType = 'SEARCH_RESULTS'; };
+  stub.setUpdateHook(async (id, patch) => {
+    if (!patch.url) return;
+    pageType = 'SEARCH_RESULTS';
+    activeQuery = keywordOf(patch.url);
+  });
   const scheduler = await loadScheduler(stub);
 
   await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 4, keyword: '原词' } }, { tab: { id: 7 } });
@@ -1285,7 +1345,7 @@ test('多个检索词命中的候选优先开资料页，同次数保持首次�
     initialSession: { aivoyaBridge: { origin: 'http://127.0.0.1:3377/', sessionToken: 'bridge-session-token', sequence: 0 } },
     steps: {
       DETECT_PAGE: () => ok({ pageType, loggedIn: true }),
-      SEARCH_TYPE_QUERY: (call, input) => { activeQuery = input.query; return ok({ query: input.query }); },
+      SEARCH_TYPE_QUERY: (call, input) => ok({ query: input.query }),
       SEARCH_SUBMIT: ok({}),
       // 第一轮故意把「低命中」排在「高命中」前面：插入顺序与命中次数顺序必须不一致，
       // 否则排序是不是被摘掉都看不出来（原夹具两者恰好一致，把排序整个删掉也不转红）。
@@ -1296,7 +1356,11 @@ test('多个检索词命中的候选优先开资料页，同次数保持首次�
       NEXT_RESULTS_PAGE: () => ok({ hasNext: false }),
     },
   });
-  stub.chrome.tabs.update = async (id, patch) => { if (patch.url) pageType = 'SEARCH_RESULTS'; };
+  stub.setUpdateHook(async (id, patch) => {
+    if (!patch.url) return;
+    pageType = 'SEARCH_RESULTS';
+    activeQuery = keywordOf(patch.url);
+  });
   const scheduler = await loadScheduler(stub);
 
   await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 3, keyword: '原词' } }, { tab: { id: 7 } });
@@ -1966,6 +2030,44 @@ test('没要求的筛选不下发：只给关键词时不去碰地点与所有�
   for (const step of scheduler.searchStepsFor({ query: 'x', location: 'a', industry: 'b', company: 'c' })) {
     assert.ok([...scheduler.SEARCH_STEPS].includes(step), `${step} 不在 SEARCH_STEPS 契约里`);
   }
+
+  // 页面已经是该检索词的结果页时，不再去搜索框重打一遍：拿到的是同一页，
+  // 却多出一整类失败面（真机上就栽在 SEARCH_TYPE_QUERY 的 VALUE_NOT_REFLECTED）。
+  assert.deepEqual(
+    [...scheduler.searchStepsFor({ query: '灭蚊器', queryAlreadyApplied: true })],
+    [],
+    '检索词已经生效时不该再有任何输入动作'
+  );
+  assert.deepEqual(
+    [...scheduler.searchStepsFor({ query: '灭蚊器', queryAlreadyApplied: true, location: '墨西哥' })],
+    ['SEARCH_OPEN_LOCATIONS', 'SEARCH_TYPE_LOCATION', 'SEARCH_SELECT_LOCATION'],
+    '跳过打字不影响筛选步骤'
+  );
+});
+
+test('检索词已由导航生效时，整轮不再下发搜索框输入动作', async () => {
+  // 上一条只测了规划函数；这条走完整路径，锁住调用方真的把「已生效」传下去了。
+  const stub = createChromeStub({
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ variants: [
+      { query: '原词', lang: 'zh', kind: 'ORIGINAL' },
+    ], degraded: false }) }),
+    initialSession: { aivoyaBridge: { origin: 'http://127.0.0.1:3377/', sessionToken: 'bridge-session-token', sequence: 0 } },
+    steps: {
+      DETECT_PAGE: () => ok({ pageType: 'SEARCH_RESULTS', loggedIn: true }),
+      SEARCH_FOCUS_GLOBAL: ok({}),
+      SEARCH_TYPE_QUERY: ok({}),
+      SEARCH_SUBMIT: ok({}),
+      READ_RESULT_CARDS: ok({ cards: [] }),
+      NEXT_RESULTS_PAGE: () => ok({ hasNext: false }),
+    },
+  });
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage({ type: 'AIVOYA_TASK_START', input: { targetCount: 2, keyword: '原词' } }, { tab: { id: 7 } });
+  await waitForTaskState(scheduler, (current) => current.status === 'COMPLETED', 12_000);
+
+  const typed = stub.sent.filter((item) => ['SEARCH_FOCUS_GLOBAL', 'SEARCH_TYPE_QUERY', 'SEARCH_SUBMIT'].includes(item.step));
+  assert.deepEqual(typed, [], `导航已经带上检索词时不得再下发输入动作，实际 ${JSON.stringify(typed)}`);
 });
 
 test('搜索链就绪探针必须核对答话页面，旧页面的应答不算就绪', async () => {
@@ -1984,6 +2086,34 @@ test('搜索链就绪探针必须核对答话页面，旧页面的应答不算�
 
   const ready = await scheduler.settleSearchBridge(7, (href) => String(href).includes('/search/results/people/'));
   assert.equal(ready, false, '答话的还是导航前的旧页面，不得报告就绪');
+});
+
+test('就绪探针答的是上一个检索词的结果页时必须阻断，不能当成已就绪', async () => {
+  // 真机 trace：换检索词时旧页和新页都是人物搜索结果页，只判「是不是搜索结果页」
+  // 会被旧页骗过去——探针 14ms 就报就绪，800ms 后第一步撞上被导航销毁的旧脚本。
+  // 判据必须精确到这一轮的检索词本身。
+  const stub = createChromeStub({
+    steps: {
+      DETECT_PAGE: () => ({ ok: true, step: 'DETECT_PAGE', status: 'OK', pageType: 'SEARCH_RESULTS', data: {} }),
+      // 答话的始终是上一个检索词的结果页：它同样是人物搜索结果页。
+      SEARCH_PING: () => ({
+        ok: true, step: 'SEARCH_PING', status: 'OK', blockedReason: null,
+        currentUrl: 'https://www.linkedin.com/search/results/people/?keywords=%E4%B8%8A%E4%B8%80%E4%B8%AA%E8%AF%8D',
+        data: { ready: true },
+      }),
+    },
+  });
+  const scheduler = await loadScheduler(stub);
+
+  await scheduler.handleTaskMessage(
+    { type: 'AIVOYA_TASK_START', input: { keyword: '这一个词', targetCount: 3 } },
+    {}
+  );
+  const state = await waitForTaskState(scheduler, (current) => current.status === 'BLOCKED' && Boolean(current.blockedReason), 12_000);
+
+  assert.equal(state.blockedReason, 'CONTENT_BRIDGE_UNAVAILABLE');
+  const sentSearchSteps = stub.sent.filter((item) => String(item.step).startsWith('SEARCH_') && item.step !== 'SEARCH_PING');
+  assert.deepEqual(sentSearchSteps, [], `答话页面不是本轮目标时不得下发搜索步骤，实际 ${JSON.stringify(sentSearchSteps)}`);
 });
 
 test('搜索链就绪探针必须走 Port，不能走一次性消息通道', async () => {

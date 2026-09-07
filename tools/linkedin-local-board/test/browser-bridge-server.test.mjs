@@ -172,3 +172,41 @@ test('搜索意图模型返回非法 JSON 时 HTTP 200 降级且不回显响应�
     activeSourceCount: 1,
   });
 });
+
+test('厂商不支持 json_schema 时退到 json_object，不因此丢掉模型这一路', async (t) => {
+  // 真机实测：DeepSeek 对 json_schema 直接回 400「This response_format type is
+  // unavailable now」，而 json_object 正常返回。写死 json_schema 会让整条模型来源
+  // 在这类厂商上永远降级，和 spec §5「接口定死、实现可换」相矛盾。
+  const previous = { LLM_API_KEY: process.env.LLM_API_KEY, LLM_BASE_URL: process.env.LLM_BASE_URL, LLM_MODEL: process.env.LLM_MODEL };
+  process.env.LLM_API_KEY = 'fallback-test-key';
+  process.env.LLM_BASE_URL = 'https://llm.invalid/v1';
+  process.env.LLM_MODEL = 'test-model';
+  t.after(() => {
+    for (const [key, value] of Object.entries(previous)) value === undefined ? delete process.env[key] : process.env[key] = value;
+  });
+  const formats = [];
+  const llmFetch = async (_url, init) => {
+    const format = JSON.parse(init.body).response_format?.type;
+    formats.push(format);
+    if (format === 'json_schema') return { ok: false, status: 400, text: async () => '{"error":"unavailable"}' };
+    return {
+      ok: true,
+      text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify({ variants: [
+        { query: '灭蚊器', lang: 'zh', kind: 'ORIGINAL' },
+        { query: 'mosquito killer', lang: 'en', kind: 'TRANSLATION' },
+        { query: 'pest control', lang: 'en', kind: 'RELATED' },
+      ] }) } }] }),
+    };
+  };
+  const { bridge } = await fixture(t, { llmFetch });
+  const { sessionToken } = await pairSession(bridge);
+  const response = await jsonRequest(`${bridge.origin}/v1/search-intent`, { token: sessionToken, body: { protocolVersion: 1, text: '灭蚊器' } });
+  assert.equal(response.status, 200);
+  const payload = JSON.parse(await response.text());
+
+  assert.deepEqual(formats, ['json_schema', 'json_object'], '必须先试严格模式再退到通用模式');
+  assert.equal(payload.degraded, false, '退到 json_object 拿到结果就不算降级');
+  assert.deepEqual(payload.activeSources, ['A', 'B'], '模型这一路仍然生效');
+  assert.ok(payload.variants.length >= 3);
+  assert.equal(payload.variants[0].query, '灭蚊器', '原词必须还在第一位');
+});

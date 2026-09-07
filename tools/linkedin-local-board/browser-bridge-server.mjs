@@ -10,6 +10,10 @@ const HOST = '127.0.0.1';
 const BODY_LIMIT = 4_096;
 const SEARCH_INTENT_TEXT_LIMIT = 120;
 const SEARCH_INTENT_VARIANT_LIMIT = 8;
+const INTENT_MESSAGES = (text) => [
+  { role: 'system', content: '只输出 JSON 数据，形如 {"variants":[{"query":"","lang":"","kind":""}]}，kind 取 TRANSLATION、RELATED 或 ORIGINAL。把用户检索词扩展成 5 到 8 个可枚举的 LinkedIn 检索词，包含直译、同义、上位或相邻行业表述，以及常见职位或公司表述。不要输出导航、点击、筛选或任何动作。' },
+  { role: 'user', content: text },
+];
 const PAIR_TTL_MS = 5 * 60_000;
 const EXTENSION_ID = /^[a-p]{32}$/u;
 const STATUS_VALUES = new Set(['LOGIN_REQUIRED', 'SECURITY_CHECK', 'AUTHENTICATED', 'UNKNOWN']);
@@ -251,44 +255,48 @@ async function generateSearchIntent(text, { env, fetchImpl }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(`${baseUrl}/chat/completions`, {
+    // response_format 不是所有 OpenAI 兼容厂商都支持 json_schema：DeepSeek 直接回
+    // 400「This response_format type is unavailable now」。写死 json_schema 等于把
+    // 自己钉死在少数厂商上，和 spec §5「接口定死、实现可换」相矛盾。先试严格模式，
+    // 被拒就退到通用的 json_object——反正返回值本来就要过一遍 normalizeIntentVariants。
+    const callModel = (responseFormat) => fetchImpl(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       signal: controller.signal,
       body: JSON.stringify({
         model,
         temperature: 0,
-        response_format: {
-          type: 'json_schema',
-          json_schema: {
-            name: 'search_intent_variants',
-            strict: true,
-            schema: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['variants'],
-              properties: {
-                variants: {
-                  type: 'array', minItems: 5, maxItems: SEARCH_INTENT_VARIANT_LIMIT,
-                  items: {
-                    type: 'object', additionalProperties: false, required: ['query', 'lang', 'kind'],
-                    properties: {
-                      query: { type: 'string', minLength: 1, maxLength: SEARCH_INTENT_TEXT_LIMIT },
-                      lang: { type: 'string', minLength: 2, maxLength: 12 },
-                      kind: { type: 'string', enum: ['TRANSLATION', 'RELATED', 'ORIGINAL'] },
-                    },
-                  },
+        response_format: responseFormat,
+        messages: INTENT_MESSAGES(text),
+      }),
+    });
+    const strictFormat = {
+      type: 'json_schema',
+      json_schema: {
+        name: 'search_intent_variants',
+        strict: true,
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['variants'],
+          properties: {
+            variants: {
+              type: 'array', minItems: 5, maxItems: SEARCH_INTENT_VARIANT_LIMIT,
+              items: {
+                type: 'object', additionalProperties: false, required: ['query', 'lang', 'kind'],
+                properties: {
+                  query: { type: 'string', minLength: 1, maxLength: SEARCH_INTENT_TEXT_LIMIT },
+                  lang: { type: 'string', minLength: 2, maxLength: 12 },
+                  kind: { type: 'string', enum: ['TRANSLATION', 'RELATED', 'ORIGINAL'] },
                 },
               },
             },
           },
         },
-        messages: [
-          { role: 'system', content: '只输出 JSON 数据。把用户检索词扩展成 5 到 8 个可枚举的 LinkedIn 检索词，包含直译、同义、上位或相邻行业表述，以及常见职位或公司表述。不要输出导航、点击、筛选或任何动作。' },
-          { role: 'user', content: text },
-        ],
-      }),
-    });
+      },
+      };
+    let response = await callModel(strictFormat);
+    if (!response?.ok) response = await callModel({ type: 'json_object' });
     if (!response?.ok) return degradedIntent(original, 'LLM_HTTP_ERROR');
     let payload;
     try { payload = JSON.parse(await response.text()); } catch { return degradedIntent(original, 'LLM_INVALID_JSON'); }
@@ -307,7 +315,9 @@ async function generateSearchIntent(text, { env, fetchImpl }) {
 }
 
 function normalizeIntentVariants(originalText, value) {
-  if (!Array.isArray(value) || value.length < 5 || value.length > SEARCH_INTENT_VARIANT_LIMIT) return null;
+  // 提示词要的是 5 到 8 个，但模型少给或多给不该让整条来源作废：扩展是唯一模式，
+  // 能用多少就用多少。多出来的由下面循环里的上限截断，不必在这里整批拒绝。
+  if (!Array.isArray(value) || value.length === 0) return null;
   const original = { query: originalText, lang: /[\u3400-\u9fff]/u.test(originalText) ? 'zh' : 'en', kind: 'ORIGINAL' };
   const seen = new Set([normalizeIntentQuery(original.query)]);
   const variants = [original];
