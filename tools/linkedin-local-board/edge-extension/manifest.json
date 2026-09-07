@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "description": "连接 Aivoya 与用户当前可见的 LinkedIn 标签。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3z4/imYPZJNcBpGjVjByfumgqDVewgkJ9soQGT/6/EmX6HpC057L0uxviooY6wCzf2faLX7S0lq17SXv1sn0hKCKfpnwsckSb6AlzIBRel/nnIZlGd+WSQqmKOw+nMA95TH6xkqqcjX4raFFexFdTQ+S2FipsC/TPYeq88AdPSfAHcXI5QUy6XQqjP22vhTvzjy3CmSGqe5DU5Ur152/P7/gtGRk4UljK22ezw6cQqVNUrloVc6/MCEj7n9uSvWAWPf3PO+vH2gOaEvmDNF8v9UkScGF4KucBj2hTpSZ+S1YWahoR/5nkJwU41zQpeVJCeen/qFRSyhY8pj5+P9xPQIDAQAB",
-  "permissions": ["storage", "tabs", "scripting"],
+  "permissions": ["storage", "tabs", "scripting", "alarms"],
   "host_permissions": ["https://www.linkedin.com/*", "http://127.0.0.1/*"],
   "background": { "service_worker": "service-worker.js" },
   "content_scripts": [

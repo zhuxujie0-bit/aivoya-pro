@@ -78,7 +78,17 @@
       ?? meLabelToName(clean, control.textContent)
       ?? meLabelToName(clean, parent?.getAttribute('aria-label'))
       ?? meLabelToName(clean, parent?.getAttribute('title'));
-    return { fullName, headline: null, title: null, companyName: null, location: null, avatarUrl };
+    const menuRoot = control.getAttribute('aria-controls') ? document.getElementById(control.getAttribute('aria-controls')) : null;
+    const profileLink = (control.matches('a[href*="/in/"]') ? control : null)
+      ?? control.querySelector('a[href*="/in/"]')
+      ?? menuRoot?.querySelector('a[href*="/in/"]')
+      ?? parent?.querySelector('a[href*="/in/"]')
+      ?? document.querySelector('[role="menu"] a[href*="/in/"]');
+    const profileUrl = canonicalProfile(profileLink?.href);
+    return {
+      ...(profileUrl ? { profileUrl } : {}),
+      fullName, headline: null, title: null, companyName: null, location: null, avatarUrl
+    };
   }
   function accountFromOwnProfile(document, profileUrl) {
     const clean = (value) => typeof value === 'string' && value.replaceAll(/\s+/gu, ' ').trim() || null;
@@ -121,9 +131,13 @@
     // 走到这里说明登录信号成立（上方 authenticated 已通过），只是找不到本人主页链接。
     // 2026-09 新版搜索页导航不再包含本人 /in/ 链接（实机确认），此时应报告
     // 「已登录、身份待读取」而不是整体 UNKNOWN——后者会让面板在登录状态下拒绝显示工作台。
-    // 兜底：顶栏「Me」控件本身带头像，能读到姓名+头像就先展示，不用死等本人主页链接（任务四）。
+    // 兜底：从顶栏「Me」控件及其展开菜单里找本人资料链接，找到就连同姓名头像一起上报。
+    // 这里必须拿到地址才能带 account——账号信息是挂在资料页地址上的，桥接服务要求
+    // account.profileUrl 与顶层地址一致。以前这里会返回一个没有地址的账号对象，
+    // 结果是每一次上报都被服务端拒成 400，登录状态投影从配对起就没更新过。
+    // 拿不到地址时只报「已登录、身份待读取」，不带账号——宁可少报，不编无法归属的字段。
     const meAccount = accountFromMeMenu(document);
-    if (meAccount) return { status: 'AUTHENTICATED', profileUrl: null, account: meAccount };
+    if (meAccount?.profileUrl) return { status: 'AUTHENTICATED', profileUrl: meAccount.profileUrl, account: meAccount };
     return { status: 'AUTHENTICATED', profileUrl: null };
   }
   root.AivoyaAuthState = Object.freeze({ observe });

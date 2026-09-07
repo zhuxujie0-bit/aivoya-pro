@@ -84,6 +84,25 @@ test('status channel accepts monotonic sanitized auth observations and rejects r
   assert.equal((await jsonRequest(statusUrl, { token: session.sessionToken, body: { protocolVersion: 1, sequence: 2, status: 'AUTHENTICATED', profileUrl: 'https://www.linkedin.com/in/bridge-user/', observedAt, password: 'secret' } })).status, 400);
 });
 
+test('已登录但尚未识别本人资料页时，状态可无账号通过且禁止挂空地址账号', async (t) => {
+  const { bridge, statuses } = await fixture(t);
+  const session = await pairSession(bridge);
+  const base = { protocolVersion: 1, status: 'AUTHENTICATED', profileUrl: null, observedAt: '2026-09-02T09:15:00.000Z' };
+  assert.equal((await jsonRequest(`${bridge.origin}/v1/status`, { token: session.sessionToken, body: { ...base, sequence: 1 } })).status, 204);
+  assert.deepEqual(statuses, [{ status: 'AUTHENTICATED', profileUrl: null, observedAt: base.observedAt }]);
+
+  const response = await jsonRequest(`${bridge.origin}/v1/status`, {
+    token: session.sessionToken,
+    body: {
+      ...base,
+      sequence: 2,
+      account: { profileUrl: null, fullName: 'Ming Sir', headline: null, title: null, companyName: null, location: null, avatarUrl: null },
+    },
+  });
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'INVALID_STATUS' });
+});
+
 test('status channel accepts only bounded public signed-in account fields', async (t) => {
   const { bridge, statuses } = await fixture(t);
   const pairing = bridge.createPairing();
@@ -108,6 +127,9 @@ test('security-check status carries no page contents and invalid authenticated p
   const observedAt = '2026-09-02T09:15:00.000Z';
   assert.equal((await jsonRequest(statusUrl, { token: sessionToken, body: { protocolVersion: 1, sequence: 1, status: 'SECURITY_CHECK', profileUrl: null, observedAt } })).status, 204);
   assert.deepEqual(statuses[0], { status: 'SECURITY_CHECK', profileUrl: null, observedAt });
+  const nonAuthenticated = await jsonRequest(statusUrl, { token: sessionToken, body: { protocolVersion: 1, sequence: 2, status: 'LOGIN_REQUIRED', profileUrl: 'https://www.linkedin.com/in/user/', observedAt } });
+  assert.equal(nonAuthenticated.status, 400);
+  assert.deepEqual(await nonAuthenticated.json(), { error: 'INVALID_STATUS' });
   assert.equal((await jsonRequest(statusUrl, { token: sessionToken, body: { protocolVersion: 1, sequence: 2, status: 'AUTHENTICATED', profileUrl: 'https://evil.example/in/user/', observedAt } })).status, 400);
 });
 

@@ -15,7 +15,7 @@ test('Manifest V3 extension requests only the narrow bridge and LinkedIn permiss
   // （sidePanel 权限 / side_panel 清单项）已经整体删除——独立弹窗改用
   // chrome.windows.create 打开一个普通扩展页面（sidepanel.html，见
   // service-worker.js 的 openOrFocusPopupWindow），不需要这个权限。
-  assert.deepEqual([...manifest.permissions].sort(), ['scripting', 'storage', 'tabs']);
+  assert.deepEqual([...manifest.permissions].sort(), ['alarms', 'scripting', 'storage', 'tabs']);
   assert.equal('sidePanel' in manifest, false);
   assert.equal('side_panel' in manifest, false);
   assert.deepEqual([...manifest.host_permissions].sort(), ['http://127.0.0.1/*', 'https://www.linkedin.com/*']);
@@ -73,18 +73,19 @@ test('auth observer extracts only the signed-in account public card from its own
   assert.doesNotMatch(JSON.stringify(observe(profile.window.document, profileUrl, profileUrl)), /never-return/u);
 });
 
-test('新版导航没有本人主页链接时，从顶栏 Me 控件兜底读取姓名与头像（不点击、不猜测其余字段）', async () => {
+test('新版导航从 Me 菜单读取本人资料链接时，账号地址与顶层地址保持一致', async () => {
   const source = await readFile(new URL('content-auth.js', ROOT), 'utf8');
   const context = vm.createContext({ globalThis: {}, URL });
   vm.runInContext(source, context);
   const observe = context.globalThis.AivoyaAuthState.observe;
 
-  const dom = new JSDOM(`<!doctype html><nav class="global-nav"><a href="/feed/">Home</a><button data-test-global-nav-link="me" aria-label="View Ming Sir's profile"><img alt="Ming Sir" src="https://media.licdn.com/dms/image/me-avatar.jpg" /></button></nav><main><section><a href="/in/someone-else/">Recommendation</a></section></main>`, { url: 'https://www.linkedin.com/feed/' });
+  const dom = new JSDOM(`<!doctype html><nav class="global-nav"><a href="/feed/">Home</a><button data-test-global-nav-link="me" aria-label="View Ming Sir's profile"><img alt="Ming Sir" src="https://media.licdn.com/dms/image/me-avatar.jpg" /></button><div role="menu"><a href="https://www.linkedin.com/in/ming-sir/?trk=profile-menu">View profile</a></div></nav><main><section><a href="/in/someone-else/">Recommendation</a></section></main>`, { url: 'https://www.linkedin.com/feed/' });
   const observed = observe(dom.window.document, dom.window.location.href);
   assert.deepEqual(structuredClone(observed), {
     status: 'AUTHENTICATED',
-    profileUrl: null,
+    profileUrl: 'https://www.linkedin.com/in/ming-sir/',
     account: {
+      profileUrl: 'https://www.linkedin.com/in/ming-sir/',
       fullName: 'Ming Sir',
       headline: null,
       title: null,
@@ -94,6 +95,9 @@ test('新版导航没有本人主页链接时，从顶栏 Me 控件兜底读取�
     },
   });
 
+  const noProfileLink = new JSDOM('<nav class="global-nav"><a href="/feed/">Home</a><button data-test-global-nav-link="me" aria-label="View Ming Sir\'s profile"><img alt="Ming Sir" src="https://media.licdn.com/dms/image/me-avatar.jpg" /></button></nav>', { url: 'https://www.linkedin.com/feed/' });
+  assert.deepEqual(structuredClone(observe(noProfileLink.window.document, noProfileLink.window.location.href)), { status: 'AUTHENTICATED', profileUrl: null });
+
   // 没有头像图片、或图片不是 licdn CDN 时，如实报告身份待读取，不编造账号信息。
   const noAvatar = new JSDOM('<nav class="global-nav"><a href="/feed/">Home</a><button data-test-global-nav-link="me" aria-label="Me">Me</button></nav>', { url: 'https://www.linkedin.com/feed/' });
   assert.deepEqual(structuredClone(observe(noAvatar.window.document, noAvatar.window.location.href)), { status: 'AUTHENTICATED', profileUrl: null });
@@ -102,7 +106,7 @@ test('新版导航没有本人主页链接时，从顶栏 Me 控件兜底读取�
   assert.deepEqual(structuredClone(observe(untrustedAvatar.window.document, untrustedAvatar.window.location.href)), { status: 'AUTHENTICATED', profileUrl: null });
 });
 
-test('真机复现：img.alt 为空且控件自身没有 aria-label 时，从父级元素的 aria-label 兜底读取姓名', async () => {
+test('没有本人资料链接时，即使 Me 控件能读到头像，也只报告身份待读取', async () => {
   const source = await readFile(new URL('content-auth.js', ROOT), 'utf8');
   const context = vm.createContext({ globalThis: {}, URL });
   vm.runInContext(source, context);
@@ -110,21 +114,10 @@ test('真机复现：img.alt 为空且控件自身没有 aria-label 时，从父
 
   const dom = new JSDOM(`<!doctype html><nav class="global-nav"><a href="/feed/">Home</a><div aria-label="View Andreas Feng's profile"><button data-test-global-nav-link="me"><img alt="" src="https://media.licdn.com/dms/image/v2/D4D03AQH4Bz7b-avatar.jpg" /></button></div></nav>`, { url: 'https://www.linkedin.com/feed/' });
   const observed = observe(dom.window.document, dom.window.location.href);
-  assert.deepEqual(structuredClone(observed), {
-    status: 'AUTHENTICATED',
-    profileUrl: null,
-    account: {
-      fullName: 'Andreas Feng',
-      headline: null,
-      title: null,
-      companyName: null,
-      location: null,
-      avatarUrl: 'https://media.licdn.com/dms/image/v2/D4D03AQH4Bz7b-avatar.jpg',
-    },
-  });
+  assert.deepEqual(structuredClone(observed), { status: 'AUTHENTICATED', profileUrl: null });
 });
 
-test('所有姓名来源均拿不到但头像可信时，返回 fullName: null 的部分账号而不是整体丢弃', async () => {
+test('Me 控件只有头像而没有本人资料链接时，不返回无法归属的部分账号', async () => {
   const source = await readFile(new URL('content-auth.js', ROOT), 'utf8');
   const context = vm.createContext({ globalThis: {}, URL });
   vm.runInContext(source, context);
@@ -132,21 +125,10 @@ test('所有姓名来源均拿不到但头像可信时，返回 fullName: null �
 
   const dom = new JSDOM('<nav class="global-nav"><a href="/feed/">Home</a><button data-test-global-nav-link="me"><img src="https://media.licdn.com/dms/image/v2/D4D03AQH4Bz7b-avatar.jpg" /></button></nav>', { url: 'https://www.linkedin.com/feed/' });
   const observed = observe(dom.window.document, dom.window.location.href);
-  assert.deepEqual(structuredClone(observed), {
-    status: 'AUTHENTICATED',
-    profileUrl: null,
-    account: {
-      fullName: null,
-      headline: null,
-      title: null,
-      companyName: null,
-      location: null,
-      avatarUrl: 'https://media.licdn.com/dms/image/v2/D4D03AQH4Bz7b-avatar.jpg',
-    },
-  });
+  assert.deepEqual(structuredClone(observed), { status: 'AUTHENTICATED', profileUrl: null });
 });
 
-test('控件自身有 title 属性、没有 aria-label 时，从控件自身 title 读取姓名', async () => {
+test('Me 控件自身有 title 但没有本人资料链接时，不返回无法归属的部分账号', async () => {
   const source = await readFile(new URL('content-auth.js', ROOT), 'utf8');
   const context = vm.createContext({ globalThis: {}, URL });
   vm.runInContext(source, context);
@@ -154,18 +136,7 @@ test('控件自身有 title 属性、没有 aria-label 时，从控件自身 tit
 
   const dom = new JSDOM(`<!doctype html><nav class="global-nav"><a href="/feed/">Home</a><button data-test-global-nav-link="me" title="View Priya Nair's profile"><img alt="" src="https://media.licdn.com/dms/image/v2/priya-avatar.jpg" /></button></nav>`, { url: 'https://www.linkedin.com/feed/' });
   const observed = observe(dom.window.document, dom.window.location.href);
-  assert.deepEqual(structuredClone(observed), {
-    status: 'AUTHENTICATED',
-    profileUrl: null,
-    account: {
-      fullName: 'Priya Nair',
-      headline: null,
-      title: null,
-      companyName: null,
-      location: null,
-      avatarUrl: 'https://media.licdn.com/dms/image/v2/priya-avatar.jpg',
-    },
-  });
+  assert.deepEqual(structuredClone(observed), { status: 'AUTHENTICATED', profileUrl: null });
 });
 
 test('content scripts contain no automatic login clicks, form submissions, credential or cookie access', async () => {

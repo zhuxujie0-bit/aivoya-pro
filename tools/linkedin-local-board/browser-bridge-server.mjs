@@ -134,12 +134,14 @@ function normalizeStatus(body, session) {
   if (typeof body.observedAt !== 'string' || new Date(body.observedAt).toISOString() !== body.observedAt) throw bridgeError('INVALID_STATUS');
   let profileUrl = null;
   if (body.status === 'AUTHENTICATED') {
-    try { profileUrl = canonicalizeLinkedInProfileUrl(body.profileUrl); } catch { throw bridgeError('INVALID_PROFILE'); }
-    if (profileUrl !== body.profileUrl) throw bridgeError('INVALID_PROFILE');
+    if (body.profileUrl !== null) {
+      try { profileUrl = canonicalizeLinkedInProfileUrl(body.profileUrl); } catch { throw bridgeError('INVALID_PROFILE'); }
+      if (profileUrl !== body.profileUrl) throw bridgeError('INVALID_PROFILE');
+    }
   } else if (body.profileUrl !== null) throw bridgeError('INVALID_STATUS');
   let account;
   if (Object.hasOwn(body, 'account')) {
-    if (body.status !== 'AUTHENTICATED') throw bridgeError('INVALID_STATUS');
+    if (body.status !== 'AUTHENTICATED' || profileUrl === null) throw bridgeError('INVALID_STATUS');
     account = normalizeAccount(body.account, profileUrl);
   }
   if (body.sequence <= session.sequence) throw bridgeError('SEQUENCE_INVALID');
