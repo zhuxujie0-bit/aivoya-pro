@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Bot, Plus } from 'lucide-react'
-import { toast } from 'sonner'
 // Import the catalog from its subpath (not the '@aivoya/contracts' barrel): the barrel
 // re-exports server-only modules that use node:crypto, which crash in the browser.
-import { CREDITS, CREDIT_DISPLAY_ORDER, creditLabel } from '@aivoya/contracts/pricing/catalog'
+import { CREDITS, CREDIT_DISPLAY_ORDER, PACKS, creditLabel, type PackDef } from '@aivoya/contracts/pricing/catalog'
 import { fmtNum } from '@/data/mock'
 import { Button } from '@/components/ui/button'
 import { SettingsSection } from './Section'
+import { CreditPurchaseDialog } from './CreditPurchaseDialog'
 import { cn } from '@/lib/utils'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
@@ -76,6 +76,7 @@ export function BillingSection() {
   const [quotaBars, setQuotaBars] = useState<QuotaBar[] | null>(null)
   const [billingSummary, setBillingSummary] = useState<MeResponse | null>(null)
   const [billingLoading, setBillingLoading] = useState(true)
+  const [buyPack, setBuyPack] = useState<PackDef | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -189,9 +190,23 @@ export function BillingSection() {
                     transition={{ duration: 0.8, delay: i * 0.1, ease: EASE }}
                   />
                 </div>
-                {bar.reserved !== null && countValue(bar.reserved) ? (
-                  <p className="mt-1 text-right font-mono text-[11px] text-sand-500">已预留 {displayCount(bar.reserved)}</p>
-                ) : null}
+                <div className="mt-1 flex items-center justify-between">
+                  {(() => {
+                    const pack = pct >= 80 ? PACKS.find((p) => p.creditKey === bar.key) : undefined
+                    return pack ? (
+                      <button
+                        type="button"
+                        onClick={() => setBuyPack(pack)}
+                        className={cn('text-[11px] font-medium hover:underline', pct >= 95 ? 'text-red-600' : 'text-amber-600')}
+                      >
+                        额度不足 · 购买额度 →
+                      </button>
+                    ) : <span />
+                  })()}
+                  {bar.reserved !== null && countValue(bar.reserved) ? (
+                    <p className="font-mono text-[11px] text-sand-500">已预留 {displayCount(bar.reserved)}</p>
+                  ) : null}
+                </div>
               </div>
             )
           })}
@@ -215,13 +230,18 @@ export function BillingSection() {
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => toast.success('增购意向已记录', { description: '客户经理 Luna 将携报价与您联系' })}
+            onClick={() => {
+              const pack = PACKS.find((p) => p.creditKey === 'digital_human.avatars')
+              if (pack) setBuyPack(pack)
+            }}
           >
             <Plus size={14} />
             增购
           </Button>
         </div>
       </SettingsSection>
+
+      {buyPack && <CreditPurchaseDialog pack={buyPack} onClose={() => setBuyPack(null)} />}
     </div>
   )
 }
