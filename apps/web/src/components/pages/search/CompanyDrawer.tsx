@@ -8,7 +8,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Customer } from '@/data/mock'
-import { EvidenceChip, SectionCard, VerificationBadge } from '@/components/shared'
+import { SectionCard, VerificationBadge } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
@@ -1184,20 +1184,12 @@ export function CompanyDrawer({
                     <p className="mt-1 text-caption text-sand-600">
                       推荐渠道：<span className="font-medium text-pine-700">{profile.channelAdvice}</span>
                     </p>
-                    <div className="mt-2">
-                      <EvidenceChip
-                        items={[
-                          {
-                            file: '《精冲工艺产品手册.pdf》', type: 'pdf', locator: 'P.12',
-                            summary: 'IT7-IT8 级齿形精度，Ra0.4-0.8 剪切面，免机加工直接装配。', confidence: 96, time: '2025-01-08 14:22',
-                          },
-                          {
-                            file: '《2024 产能与交付白皮书.pdf》', type: 'pdf', locator: 'P.6',
-                            summary: '自有模具车间，48 小时快速打样，打样周期较行业平均缩短 60%。', confidence: 89, time: '2025-01-08 14:27',
-                          },
-                        ]}
-                      />
-                    </div>
+                    {/*
+                      这里原本挂着两条写死的证据（《精冲工艺产品手册.pdf》P.12 和
+                      《2024 产能与交付白皮书.pdf》P.6），任何客户打开抽屉看到的都是这两条。
+                      ResultProfile 上没有证据字段，接不上真实来源，所以不显示——
+                      显示假的溯源比不显示溯源更糟。
+                    */}
                   </div>
                 </div>
               </SectionCard>
