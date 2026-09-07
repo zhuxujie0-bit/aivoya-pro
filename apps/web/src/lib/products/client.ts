@@ -177,9 +177,60 @@ const growthRunAgentStatsSchema = z.object({
   }).strict(),
   running: z.number().int().nonnegative(),
 }).strict()
+const productDimensionScoresSchema = z.object({
+  ok: z.literal(true),
+  productId: z.string().min(1),
+  calculatedAt: z.string().datetime({ offset: true }),
+  overview: z.object({
+    label: z.literal('产品简介 / 产品定位'),
+    hasData: z.boolean(),
+    items: z.array(z.object({
+      title: z.string(),
+      content: z.string(),
+      sources: z.array(z.object({
+        fileName: z.string(),
+        location: z.string(),
+      }).strict()),
+    }).strict()),
+  }).strict(),
+  materialSummary: z.object({
+    total: z.number().int().nonnegative(),
+    parsed: z.number().int().nonnegative(),
+  }).strict(),
+  dimensions: z.array(z.object({
+    key: z.enum(['advantages', 'benefits', 'roles', 'scenarios', 'limits', 'credibility']),
+    label: z.string(),
+    score: z.number().min(0).max(100),
+    hasData: z.boolean(),
+    reason: z.string(),
+    metrics: z.object({
+      itemCount: z.number().int().nonnegative(),
+      substantiveItemCount: z.number().int().nonnegative(),
+      evidenceBackedItemCount: z.number().int().nonnegative(),
+      preciseEvidenceItemCount: z.number().int().nonnegative(),
+      sourceFileCount: z.number().int().nonnegative(),
+      averageContentLength: z.number().nonnegative(),
+    }).strict(),
+  }).strict()),
+}).strict()
+const productProfileImageStateSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('ready'), mimeType: z.string().nullable(), byteSize: z.number().int().nonnegative().nullable(), contentPath: z.string().min(1), updatedAt: z.string().datetime({ offset: true }) }).strict(),
+  z.object({ status: z.literal('pending'), message: z.string() }).strict(),
+  z.object({ status: z.literal('failed'), message: z.string() }).strict(),
+  z.object({ status: z.literal('empty'), message: z.string() }).strict(),
+])
+const productProfileImagesSchema = z.object({
+  ok: z.literal(true),
+  productId: z.string().min(1),
+  avatar: productProfileImageStateSchema,
+  cover: productProfileImageStateSchema,
+}).strict()
 export type ProductJob = z.output<typeof productJobSchema> & {
   readonly productFileId?: string
 }
+export type ProductDimensionScores = z.output<typeof productDimensionScoresSchema>
+export type ProductProfileImageState = z.output<typeof productProfileImageStateSchema>
+export type ProductProfileImages = z.output<typeof productProfileImagesSchema>
 export type { ProductFileView, ProductView }
 
 export interface ProductsClientOptions {
@@ -251,6 +302,32 @@ export async function getProduct(productId: string, options: ProductsClientOptio
     `/products/${encodeURIComponent(productId)}`,
     { method: 'GET' },
     productViewSchema.parse,
+    options,
+  )
+}
+
+/** Read the evidence-backed six-dimension score projection for one product. */
+export async function getProductDimensionScores(
+  productId: string,
+  options: ProductsClientOptions = {},
+): Promise<ProductDimensionScores> {
+  return request<ProductDimensionScores>(
+    `/product-insights/${encodeURIComponent(productId)}/dimension-scores`,
+    { method: 'GET', cache: 'no-store' },
+    productDimensionScoresSchema.parse,
+    options,
+  )
+}
+
+/** Read the generated avatar and cover state for one product. */
+export async function getProductProfileImages(
+  productId: string,
+  options: ProductsClientOptions = {},
+): Promise<ProductProfileImages> {
+  return request<ProductProfileImages>(
+    `/product-profile-images/${encodeURIComponent(productId)}`,
+    { method: 'GET', cache: 'no-store' },
+    productProfileImagesSchema.parse,
     options,
   )
 }
@@ -467,7 +544,7 @@ export async function createProduct(
   idempotencyKey = crypto.randomUUID(),
 ): Promise<ProductView> {
   const body = createProductRequestSchema.parse(input)
-  return request<ProductView>("/products", {
+  const product = await request<ProductView>("/products", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -475,6 +552,28 @@ export async function createProduct(
     },
     body: JSON.stringify(body),
   }, productViewSchema.parse, options)
+  // Product creation is the one-time archive boundary. The request is deliberately best-effort:
+  // image generation/storage failure must never turn a successful product archive into a failed UI action.
+  void requestProductProfileImagesInitial(product, input.description)
+  return product
+}
+
+async function requestProductProfileImagesInitial(
+  product: ProductView,
+  description: string | undefined,
+): Promise<void> {
+  try {
+    // Keep this enrichment call on the browser transport rather than a test/injected product API
+    // transport: callers' request mocks must remain scoped to the canonical product API.
+    await fetch(`/api/v1/product-profile-images/${encodeURIComponent(product.id)}/generate`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ productName: product.name, ...(description ? { description } : {}), mode: "initial" }),
+    })
+  } catch {
+    // The product record is the source-of-truth user action; visual enrichment is optional.
+  }
 }
 
 export async function createProductWithFile(

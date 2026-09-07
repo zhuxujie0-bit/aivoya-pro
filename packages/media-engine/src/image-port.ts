@@ -75,6 +75,14 @@ export interface ImageGenerator {
 export interface OpenAiImageGeneratorOptions {
   /** 单次图片请求的超时时间。 */
   readonly timeoutMs?: number
+  /** Optional runtime environment override for embedders that do not use process.env directly. */
+  readonly env?: Readonly<{
+    OPENAI_IMAGE_API_KEY?: string
+    OPENAI_API_KEY?: string
+    OPENAI_IMAGE_BASE_URL?: string
+    OPENAI_BASE_URL?: string
+    OPENAI_IMAGE_MODEL?: string
+  }>
 }
 
 /** Product-reference limit shared with the factory-tour frame provider. */
@@ -91,18 +99,19 @@ export function createOpenAiImageGenerator(
   options: OpenAiImageGeneratorOptions = {},
 ): ImageGenerator {
   const timeoutMs = options.timeoutMs ?? 90_000
+  const env = options.env ?? process.env
 
   return {
     async generate(request) {
-      const apiKey = process.env.OPENAI_IMAGE_API_KEY || process.env.OPENAI_API_KEY
+      const apiKey = env.OPENAI_IMAGE_API_KEY || env.OPENAI_API_KEY
       if (!apiKey) {
         throw new Error('OPENAI_IMAGE_API_KEY_NOT_CONFIGURED: set OPENAI_IMAGE_API_KEY or OPENAI_API_KEY')
       }
 
-      const baseUrl = (process.env.OPENAI_IMAGE_BASE_URL
-        || process.env.OPENAI_BASE_URL
+      const baseUrl = (env.OPENAI_IMAGE_BASE_URL
+        || env.OPENAI_BASE_URL
         || 'https://api.openai.com').replace(/\/+$/u, '')
-      const model = process.env.OPENAI_IMAGE_MODEL || 'gpt-image-1'
+      const model = env.OPENAI_IMAGE_MODEL || 'gpt-image-1'
       const references = request.referenceImagePaths ?? []
       if (references.length > OPENAI_IMAGE_MAX_REFERENCE_IMAGES) {
         throw new Error(`OPENAI_IMAGE_REFERENCE_LIMIT_EXCEEDED:${OPENAI_IMAGE_MAX_REFERENCE_IMAGES}`)

@@ -3,11 +3,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
 
-import { archiveProduct } from '@/lib/products/client'
+import { archiveProduct, getProductDimensionScores, getProductProfileImages, listProductFiles } from '@/lib/products/client'
 import { CanonicalProductCard } from './CanonicalProductCard'
 
 vi.mock('@/lib/products/client', () => ({
   archiveProduct: vi.fn(),
+  getProductDimensionScores: vi.fn(),
+  getProductProfileImages: vi.fn(),
+  listProductFiles: vi.fn(),
 }))
 
 const PRODUCT_ID = '11111111-1111-4111-8111-111111111111'
@@ -26,6 +29,9 @@ const product = {
 
 beforeEach(() => {
   vi.mocked(archiveProduct).mockResolvedValue(product)
+  vi.mocked(listProductFiles).mockResolvedValue({ items: [], nextCursor: null })
+  vi.mocked(getProductDimensionScores).mockRejectedValue(new Error('评分读取失败'))
+  vi.mocked(getProductProfileImages).mockRejectedValue(new Error('图片读取失败'))
 })
 
 afterEach(() => {

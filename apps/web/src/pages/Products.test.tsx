@@ -3,11 +3,14 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router'
 
-import { listProducts, type ProductView } from '@/lib/products/client'
+import { getProductDimensionScores, getProductProfileImages, listProducts, listProductFiles, type ProductView } from '@/lib/products/client'
 import Products from './Products'
 
 vi.mock('@/lib/products/client', () => ({
   listProducts: vi.fn(),
+  listProductFiles: vi.fn(),
+  getProductDimensionScores: vi.fn(),
+  getProductProfileImages: vi.fn(),
 }))
 
 vi.mock('@/components/pages/products/UploadPanel', () => ({
@@ -45,6 +48,9 @@ function renderProducts() {
 
 beforeEach(() => {
   vi.mocked(listProducts).mockResolvedValue({ items: [product()], nextCursor: null })
+  vi.mocked(listProductFiles).mockResolvedValue({ items: [], nextCursor: null })
+  vi.mocked(getProductDimensionScores).mockRejectedValue(new Error('评分读取失败'))
+  vi.mocked(getProductProfileImages).mockRejectedValue(new Error('图片读取失败'))
   vi.stubGlobal('ResizeObserver', class {
     observe() {}
     unobserve() {}
@@ -67,7 +73,8 @@ describe('Products canonical products', () => {
     expect(within(card).getByText('真实产品 Alpha')).toBeTruthy()
     expect(within(card).getByText('2 个来源文件')).toBeTruthy()
     expect(within(card).getByText('7 条知识点')).toBeTruthy()
-    expect(within(card).getByText('状态：ACTIVE')).toBeTruthy()
+    // 状态是后端枚举（ACTIVE/ARCHIVED），界面必须用中文文案，不直出内部标识符（AGENTS.md）。
+    expect(within(card).getByText('状态：生效中')).toBeTruthy()
     expect(within(card).queryByText(/可信度/)).toBeNull()
     expect(within(card).queryByText(/事实证据/)).toBeNull()
     expect(screen.getByText('1 个产品知识档案')).toBeTruthy()
@@ -104,7 +111,7 @@ describe('Products canonical products', () => {
     }))
 
     await waitFor(() => expect(screen.getByText('上传后产品 Beta')).toBeTruthy())
-    expect(screen.getByText('状态：ARCHIVED')).toBeTruthy()
+    expect(screen.getByText('状态：已删除')).toBeTruthy()
     expect(listProducts).toHaveBeenCalledTimes(2)
   })
 })

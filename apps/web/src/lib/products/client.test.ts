@@ -5,6 +5,8 @@ import {
   createProductWithFile,
   createProductWithFileAndParse,
   archiveProduct,
+  getProductDimensionScores,
+  getProductProfileImages,
   getJob,
   getProductJob,
   ProductUploadError,
@@ -67,6 +69,53 @@ const json = (value: unknown, status = 200, headers?: Record<string, string>) =>
   new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json', ...headers } })
 
 describe('canonical product client', () => {
+  it('reads the evidence-backed dimension score projection with strict response validation', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
+      expect(String(input)).toBe(`${base}/product-insights/${productId}/dimension-scores`)
+      expect(init).toMatchObject({ method: 'GET', cache: 'no-store', credentials: 'include' })
+      return json({
+        ok: true,
+        productId,
+        calculatedAt: now,
+        overview: {
+          label: '产品简介 / 产品定位',
+          hasData: true,
+          items: [{ title: '产品定位', content: '用于工业散热。', sources: [{ fileName: 'manual.pdf', location: '第 2 页' }] }],
+        },
+        materialSummary: { total: 2, parsed: 1 },
+        dimensions: ['advantages', 'benefits', 'roles', 'scenarios', 'limits', 'credibility'].map((key) => ({
+          key, label: key, score: 72, hasData: key !== 'limits', reason: '真实理由',
+          metrics: { itemCount: 1, substantiveItemCount: 1, evidenceBackedItemCount: 1, preciseEvidenceItemCount: 1, sourceFileCount: 1, averageContentLength: 20 },
+        })),
+      })
+    })
+
+    const result = await getProductDimensionScores(productId, { apiBaseUrl: base, fetchImpl })
+    expect(result).toMatchObject({
+      productId,
+      overview: { items: [{ title: '产品定位', sources: [{ fileName: 'manual.pdf', location: '第 2 页' }] }] },
+    })
+    expect(result.dimensions[0]).toMatchObject({ key: 'advantages', hasData: true })
+    expect(result.dimensions[4]).toMatchObject({ key: 'limits', hasData: false })
+  })
+
+  it('reads ready, pending and empty generated-image states without exposing internal codes', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toBe(`${base}/product-profile-images/${productId}`)
+      return json({
+        ok: true,
+        productId,
+        avatar: { status: 'ready', mimeType: 'image/png', byteSize: 12, contentPath: `/api/v1/product-profile-images/${productId}/avatar/content`, updatedAt: now },
+        cover: { status: 'empty', message: '产品视觉素材暂未生成。' },
+      })
+    })
+
+    await expect(getProductProfileImages(productId, { apiBaseUrl: base, fetchImpl })).resolves.toMatchObject({
+      avatar: { status: 'ready', contentPath: `/api/v1/product-profile-images/${productId}/avatar/content` },
+      cover: { status: 'empty' },
+    })
+  })
+
   it('starts and polls a growth workflow through the dedicated endpoints', async () => {
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = String(input)

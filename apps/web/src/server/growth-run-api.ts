@@ -10,6 +10,9 @@
  *                     立即返回 { runId } 并异步处理整条链路
  *   GET  /jobs/{id}   返回 { status, agents:[{ key, name, cnName, status, output?, summary?, error? }], startedAt }
  *   GET  /runs        返回当前租户最近的持久化运行记录及步骤摘要
+ *   POST /autonomy/start  按产品与四项边界启动持续运行
+ *   POST /autonomy/stop   立即停止调度新轮次（已起跑轮次可收尾）
+ *   GET  /autonomy        返回对外文案映射后的自主运行状态与边界占用
  */
 
 import {
@@ -17,7 +20,7 @@ import {
   runFindCustomersViaWorker,
 } from "./growth-run-worker-bridge"
 import { QuotaError } from "@aivoya/database"
-import type { PrismaClient } from "@prisma/client"
+import type { GrowthRunAutonomy, Prisma, PrismaClient } from "@prisma/client"
 import type { ActorResolver } from "./request-actor"
 import { prisma as defaultPrisma } from "./db"
 import type { GrowthRunQuota } from "./growth-run-quota"
@@ -33,6 +36,15 @@ const LIEYING_SEARCH_TIMEOUT_MS = 30_000
 const LIEYING_MAX_QUERIES = 15
 /** 猎影目标真实买家数量（聚合去重后）。 */
 const LIEYING_TARGET_BUYERS = 1000
+
+const DEFAULT_AUTONOMY_MAX_ROUNDS = 20
+const DEFAULT_AUTONOMY_MAX_BUDGET_USD = 25
+const DEFAULT_AUTONOMY_MAX_CONTACTS = 1000
+const DEFAULT_AUTONOMY_MAX_DURATION_SECONDS = 8 * 60 * 60
+const DEFAULT_AUTONOMY_INTERVAL_SECONDS = 60
+const DEFAULT_AUTONOMY_ROUND_BUDGET_USD = 1.25
+const DEFAULT_AUTONOMY_CONTACTS_PER_ROUND = 100
+const USD_MICROS = 1_000_000
 
 /* ============================== 类型 ============================== */
 
@@ -82,6 +94,23 @@ export interface AgentRunState {
 
 export type RunStatus = "running" | "done" | "failed"
 
+type AutonomyStopReason =
+  | "manual"
+  | "max_rounds"
+  | "max_budget"
+  | "max_contacts"
+  | "time_window"
+  | "system_error"
+
+interface AutonomyConfig {
+  intervalSeconds: number
+  maxRounds: number
+  maxBudgetMicros: bigint
+  roundBudgetMicros: bigint
+  maxContacts: number
+  maxDurationSeconds: number
+}
+
 interface GrowthRun {
   id: string
   tenantId: string
@@ -90,6 +119,10 @@ interface GrowthRun {
   agents: AgentRunState[]
   startedAt: string
   product: GrowthProduct
+  autonomy?: {
+    realDataOnly: true
+    contactLimit: number
+  }
 }
 
 export interface GrowthRunEnv {
@@ -100,6 +133,8 @@ export interface GrowthRunEnv {
   WORKER_FIND_CUSTOMERS?: string
   /** canonical API 基址，默认 http://127.0.0.1:3355。worker 桥接入队/轮询用。 */
   AIVO_API_BASE_URL?: string
+  /** 自主运行每轮的保守预算占用（美元）；用于在供应商账单尚未统一前 fail closed。 */
+  GROWTH_RUN_ROUND_BUDGET_USD?: string
 }
 
 export interface GrowthRunContext {
@@ -110,6 +145,10 @@ export interface GrowthRunContext {
   quota: GrowthRunQuota
   prisma: PrismaClient
   runs: Map<string, GrowthRun>
+  autonomyTimers: Map<string, ReturnType<typeof setTimeout>>
+  autonomyCookies: Map<string, string>
+  autonomyOperations: Map<string, Promise<void>>
+  autonomyInitialization?: Promise<void>
 }
 
 export function createGrowthRunContext(input: {
@@ -128,6 +167,9 @@ export function createGrowthRunContext(input: {
     quota: input.quota,
     prisma: input.prisma ?? defaultPrisma,
     runs: new Map<string, GrowthRun>(),
+    autonomyTimers: new Map(),
+    autonomyCookies: new Map(),
+    autonomyOperations: new Map(),
   }
 }
 
@@ -152,6 +194,15 @@ export async function handleGrowthRunRequest(
     }
     if (pathname === "/api/v1/growth-run/agent-stats" && request.method === "GET") {
       return await handleAgentStats(request, context)
+    }
+    if (pathname === "/api/v1/growth-run/autonomy/start" && request.method === "POST") {
+      return await handleAutonomyStart(request, context)
+    }
+    if (pathname === "/api/v1/growth-run/autonomy/stop" && request.method === "POST") {
+      return await handleAutonomyStop(request, context)
+    }
+    if (pathname === "/api/v1/growth-run/autonomy" && request.method === "GET") {
+      return await handleAutonomyState(request, context)
     }
     const match = pathname.match(/^\/api\/v1\/growth-run\/jobs\/([^/]+)$/)
     if (match && request.method === "GET") {
@@ -253,6 +304,534 @@ const AGENT_DEFS: readonly AgentDef[] = [
   },
 ]
 
+/* ============================== 自主运行 ============================== */
+
+async function handleAutonomyStart(request: Request, context: GrowthRunContext): Promise<Response> {
+  await ensureAutonomyInitialized(context)
+  const actor = await resolveActor(request, context)
+  if (!actor) {
+    return json({ ok: false, error: { message: "未识别到有效登录租户，无法启动自主运行。" } }, 401)
+  }
+
+  const body = parseJson(await request.text())
+  const product = coerceProduct(body.product)
+  if (!product) {
+    return json({ ok: false, error: { message: "缺少有效的产品数据（product）。" } }, 400)
+  }
+  const parsedConfig = parseAutonomyConfig(body, context.env)
+  if ("error" in parsedConfig) {
+    return json({ ok: false, error: { message: parsedConfig.error } }, 400)
+  }
+  const apiKey = stringValue(context.env.OPENAI_API_KEY)
+  if (!apiKey) {
+    return json({ ok: false, error: { message: "未配置 OpenAI，无法启动自主运行。" } }, 503)
+  }
+  if (!context.fetch) {
+    return json({ ok: false, error: { message: "服务器无法访问模型或数据服务，请稍后重试。" } }, 502)
+  }
+
+  return withAutonomyLock(actor.tenantId, context, async () => {
+    const existing = await context.prisma.growthRunAutonomy.findUnique({
+      where: { tenantId: actor.tenantId },
+    })
+    if (existing?.status === "running") {
+      return json({
+        ok: false,
+        error: { message: "当前租户的增长工作流已在自主运行。" },
+        autonomy: toPublicAutonomyState(existing, context),
+      }, 409)
+    }
+    if (existing && existing.roundsStarted > existing.roundsCompleted) {
+      return json({
+        ok: false,
+        error: { message: "当前轮次仍在收尾，请在收尾完成后重新启动。" },
+        autonomy: toPublicAutonomyState(existing, context),
+      }, 409)
+    }
+
+    clearAutonomyTimer(actor.tenantId, context)
+    const startedAt = autonomyNow(context)
+    const deadlineAt = new Date(startedAt.getTime() + parsedConfig.config.maxDurationSeconds * 1_000)
+    const productJson = product as unknown as Prisma.InputJsonValue
+    const record = await context.prisma.growthRunAutonomy.upsert({
+      where: { tenantId: actor.tenantId },
+      create: {
+        tenantId: actor.tenantId,
+        actorId: actor.userId,
+        status: "running",
+        stopReason: null,
+        product: productJson,
+        ...parsedConfig.config,
+        roundsStarted: 0,
+        roundsCompleted: 0,
+        budgetReservedMicros: 0n,
+        contactsUsed: 0,
+        startedAt,
+        deadlineAt,
+        nextRunAt: startedAt,
+        lastRunId: null,
+        stoppedAt: null,
+      },
+      update: {
+        actorId: actor.userId,
+        status: "running",
+        stopReason: null,
+        product: productJson,
+        ...parsedConfig.config,
+        roundsStarted: 0,
+        roundsCompleted: 0,
+        budgetReservedMicros: 0n,
+        contactsUsed: 0,
+        startedAt,
+        deadlineAt,
+        nextRunAt: startedAt,
+        lastRunId: null,
+        stoppedAt: null,
+      },
+    })
+    const sessionCookie = request.headers.get("cookie")
+    if (sessionCookie) context.autonomyCookies.set(actor.tenantId, sessionCookie)
+    else context.autonomyCookies.delete(actor.tenantId)
+    scheduleAutonomyRound(actor.tenantId, startedAt, context)
+    return json({ ok: true, autonomy: toPublicAutonomyState(record, context) })
+  })
+}
+
+async function handleAutonomyStop(request: Request, context: GrowthRunContext): Promise<Response> {
+  await ensureAutonomyInitialized(context)
+  const actor = await resolveActor(request, context)
+  if (!actor) {
+    return json({ ok: false, error: { message: "未识别到有效登录租户。" } }, 401)
+  }
+
+  return withAutonomyLock(actor.tenantId, context, async () => {
+    const existing = await context.prisma.growthRunAutonomy.findUnique({
+      where: { tenantId: actor.tenantId },
+    })
+    if (!existing) {
+      return json({ ok: false, error: { message: "当前租户尚未启动自主增长工作流。" } }, 404)
+    }
+    if (existing.status !== "running") {
+      clearAutonomyTimer(actor.tenantId, context)
+      return json({ ok: true, autonomy: toPublicAutonomyState(existing, context) })
+    }
+    const stopped = await stopAutonomy(existing, "manual", context)
+    return json({ ok: true, autonomy: toPublicAutonomyState(stopped, context) })
+  })
+}
+
+async function handleAutonomyState(request: Request, context: GrowthRunContext): Promise<Response> {
+  await ensureAutonomyInitialized(context)
+  const actor = await resolveActor(request, context)
+  if (!actor) {
+    return json({ ok: false, error: { message: "未识别到有效登录租户。" } }, 401)
+  }
+  const record = await context.prisma.growthRunAutonomy.findUnique({
+    where: { tenantId: actor.tenantId },
+  })
+  if (!record) {
+    return json({
+      ok: true,
+      autonomy: {
+        configured: false,
+        isRunning: false,
+        statusLabel: "尚未启动",
+        stopReasonLabel: null,
+        triggeredBoundaryLabel: null,
+        roundsStarted: 0,
+        roundsCompleted: 0,
+        roundInProgress: false,
+        nextRunAt: null,
+        lastRunId: null,
+      },
+    })
+  }
+  return json({ ok: true, autonomy: toPublicAutonomyState(record, context) })
+}
+
+async function ensureAutonomyInitialized(context: GrowthRunContext): Promise<void> {
+  if (!context.autonomyInitialization) {
+    context.autonomyInitialization = (async () => {
+      try {
+        const running = await context.prisma.growthRunAutonomy.findMany({ where: { status: "running" } })
+        for (const record of running) {
+          // A process restart destroys the in-memory promise for an in-flight round. Replaying it
+          // could double-charge providers or duplicate outreach, so recovery fails closed.
+          if (record.roundsStarted > record.roundsCompleted) {
+            await stopAutonomy(record, "system_error", context)
+            continue
+          }
+          scheduleAutonomyRound(record.tenantId, record.nextRunAt ?? autonomyNow(context), context)
+        }
+      } catch (error) {
+        // The one-shot /jobs API must remain usable even if the autonomy migration has not landed.
+        console.error("[growth-run] autonomy initialization failed:", error)
+      }
+    })()
+  }
+  await context.autonomyInitialization
+}
+
+async function executeAutonomyRound(tenantId: string, context: GrowthRunContext): Promise<void> {
+  let execution: { run: GrowthRun; completion: Promise<void> } | undefined
+  try {
+    execution = await withAutonomyLock(tenantId, context, async () => {
+      const record = await context.prisma.growthRunAutonomy.findUnique({ where: { tenantId } })
+      if (!record || record.status !== "running") return undefined
+      // null 表示某个 Web 进程已领取该轮；多实例下不得重复起跑。
+      if (record.nextRunAt === null) return undefined
+      const boundary = autonomyBoundaryReached(record, autonomyNow(context), true)
+      if (boundary) {
+        await stopAutonomy(record, boundary, context)
+        return undefined
+      }
+
+      const product = coerceProduct(record.product)
+      const apiKey = stringValue(context.env.OPENAI_API_KEY)
+      if (!product || !apiKey || !context.fetch) {
+        await stopAutonomy(record, "system_error", context)
+        return undefined
+      }
+      const remainingContacts = Math.max(0, record.maxContacts - record.contactsUsed)
+      const claimed = await context.prisma.growthRunAutonomy.updateMany({
+        where: { tenantId, status: "running", nextRunAt: record.nextRunAt },
+        data: {
+          roundsStarted: { increment: 1 },
+          budgetReservedMicros: { increment: record.roundBudgetMicros },
+          nextRunAt: null,
+        },
+      })
+      if (claimed.count !== 1) return undefined
+      const reserved = await context.prisma.growthRunAutonomy.findUnique({ where: { tenantId } })
+      if (!reserved) return undefined
+      if (reserved.status !== "running") {
+        await context.prisma.growthRunAutonomy.update({
+          where: { tenantId },
+          data: {
+            roundsCompleted: { increment: 1 },
+            budgetReservedMicros: { increment: -record.roundBudgetMicros },
+          },
+        })
+        return undefined
+      }
+      const created = await createGrowthRunExecution({
+        actor: { tenantId, userId: reserved.actorId },
+        product,
+        apiKey,
+        context,
+        sessionCookie: context.autonomyCookies.get(tenantId),
+        autonomy: {
+          realDataOnly: true,
+          contactLimit: Math.min(DEFAULT_AUTONOMY_CONTACTS_PER_ROUND, remainingContacts),
+        },
+      })
+      await context.prisma.growthRunAutonomy.update({
+        where: { tenantId },
+        data: { lastRunId: created.run.id },
+      })
+      return created
+    })
+  } catch (error) {
+    console.error("[growth-run] autonomous round launch failed:", error)
+    await stopAutonomyForSystemError(tenantId, context)
+    return
+  }
+  if (!execution) return
+
+  await execution.completion
+  await completeAutonomyRound(tenantId, execution.run, context)
+}
+
+async function completeAutonomyRound(
+  tenantId: string,
+  run: GrowthRun,
+  context: GrowthRunContext,
+): Promise<void> {
+  try {
+    await withAutonomyLock(tenantId, context, async () => {
+      const record = await context.prisma.growthRunAutonomy.update({
+        where: { tenantId },
+        data: {
+          roundsCompleted: { increment: 1 },
+          contactsUsed: { increment: countAutonomyContacts(run) },
+        },
+      })
+      if (record.status !== "running") return
+
+      const now = autonomyNow(context)
+      const boundary = autonomyBoundaryReached(record, now, false)
+      if (boundary) {
+        await stopAutonomy(record, boundary, context)
+        return
+      }
+      const intervalAt = new Date(now.getTime() + record.intervalSeconds * 1_000)
+      const nextRunAt = intervalAt < record.deadlineAt ? intervalAt : record.deadlineAt
+      await context.prisma.growthRunAutonomy.update({
+        where: { tenantId },
+        data: { nextRunAt },
+      })
+      scheduleAutonomyRound(tenantId, nextRunAt, context)
+    })
+  } catch (error) {
+    console.error("[growth-run] autonomous round completion failed:", error)
+    await stopAutonomyForSystemError(tenantId, context)
+  }
+}
+
+function scheduleAutonomyRound(tenantId: string, dueAt: Date, context: GrowthRunContext): void {
+  clearAutonomyTimer(tenantId, context)
+  const delay = Math.max(0, Math.min(2_147_483_647, dueAt.getTime() - autonomyNow(context).getTime()))
+  const timer = setTimeout(() => {
+    context.autonomyTimers.delete(tenantId)
+    void executeAutonomyRound(tenantId, context)
+  }, delay)
+  context.autonomyTimers.set(tenantId, timer)
+}
+
+function clearAutonomyTimer(tenantId: string, context: GrowthRunContext): void {
+  const timer = context.autonomyTimers.get(tenantId)
+  if (timer) clearTimeout(timer)
+  context.autonomyTimers.delete(tenantId)
+}
+
+async function stopAutonomy(
+  record: GrowthRunAutonomy,
+  reason: AutonomyStopReason,
+  context: GrowthRunContext,
+): Promise<GrowthRunAutonomy> {
+  clearAutonomyTimer(record.tenantId, context)
+  context.autonomyCookies.delete(record.tenantId)
+  return context.prisma.growthRunAutonomy.update({
+    where: { tenantId: record.tenantId },
+    data: {
+      status: "stopped",
+      stopReason: reason,
+      nextRunAt: null,
+      stoppedAt: autonomyNow(context),
+      ...(reason === "system_error" && record.roundsStarted > record.roundsCompleted
+        ? { roundsCompleted: record.roundsStarted }
+        : {}),
+    },
+  })
+}
+
+async function stopAutonomyForSystemError(tenantId: string, context: GrowthRunContext): Promise<void> {
+  try {
+    await withAutonomyLock(tenantId, context, async () => {
+      const record = await context.prisma.growthRunAutonomy.findUnique({ where: { tenantId } })
+      if (record?.status === "running") await stopAutonomy(record, "system_error", context)
+    })
+  } catch (error) {
+    clearAutonomyTimer(tenantId, context)
+    console.error("[growth-run] failed to persist autonomous stop:", error)
+  }
+}
+
+function autonomyBoundaryReached(
+  record: GrowthRunAutonomy,
+  now: Date,
+  beforeRound: boolean,
+): AutonomyStopReason | undefined {
+  // Budget is deliberately first: when several limits coincide, the most safety-critical
+  // boundary is the one shown to the operator.
+  const budgetAtLimit = beforeRound
+    ? record.budgetReservedMicros + record.roundBudgetMicros > record.maxBudgetMicros
+    : record.budgetReservedMicros >= record.maxBudgetMicros
+  if (budgetAtLimit) return "max_budget"
+  if (record.contactsUsed >= record.maxContacts) return "max_contacts"
+  if (record.roundsStarted >= record.maxRounds) return "max_rounds"
+  if (now >= record.deadlineAt) return "time_window"
+  return undefined
+}
+
+function countAutonomyContacts(run: GrowthRun): number {
+  const output = run.agents.find((agent) => agent.key === "lieying")?.output
+  return isRecord(output) ? asArray(output.buyers).length : 0
+}
+
+function enforceAutonomyContactLimit(run: GrowthRun): void {
+  const limit = run.autonomy?.contactLimit
+  if (limit === undefined) return
+  const lieying = run.agents.find((agent) => agent.key === "lieying")
+  if (!lieying || !isRecord(lieying.output) || !Array.isArray(lieying.output.buyers)) return
+  const originalCount = lieying.output.buyers.length
+  const buyers = lieying.output.buyers.slice(0, limit)
+  lieying.output = { ...lieying.output, buyers, count: buyers.length }
+  if (buyers.length === 0) {
+    lieying.output = undefined
+    lieying.summary = "本轮没有产出：联系人数边界已无剩余额度。"
+  } else if (buyers.length < originalCount) {
+    lieying.summary = `本轮按联系人数边界保留 ${buyers.length} 家真实买家。`
+  }
+
+  // worker 模式会一次返回猎影和知音。两者必须使用同一个剩余联系人数上限，
+  // 否则下游仍可能基于被猎影截掉的买家生成触达内容。
+  const zhiyin = run.agents.find((agent) => agent.key === "zhiyin")
+  if (zhiyin && isRecord(zhiyin.output) && Array.isArray(zhiyin.output.scored)) {
+    const scored = zhiyin.output.scored.slice(0, buyers.length)
+    if (scored.length === 0) {
+      zhiyin.output = undefined
+      zhiyin.summary = "本轮没有产出：没有边界内的真实买家可做价值匹配。"
+    } else {
+      zhiyin.output = { ...zhiyin.output, scored }
+    }
+  }
+}
+
+function toPublicAutonomyState(record: GrowthRunAutonomy, context: GrowthRunContext): Record<string, unknown> {
+  const reason = asAutonomyStopReason(record.stopReason)
+  const roundInProgress = record.roundsStarted > record.roundsCompleted
+  const isRunning = record.status === "running"
+  const now = autonomyNow(context)
+  const elapsedSeconds = Math.max(0, Math.floor((now.getTime() - record.startedAt.getTime()) / 1_000))
+  return {
+    configured: true,
+    isRunning,
+    statusLabel: isRunning ? "自主运行中" : roundInProgress ? "已停止，当前轮次收尾中" : "已停止",
+    stopReasonLabel: reason ? AUTONOMY_STOP_REASON_COPY[reason] : null,
+    triggeredBoundaryLabel: reason ? AUTONOMY_BOUNDARY_COPY[reason] : null,
+    roundsStarted: record.roundsStarted,
+    roundsCompleted: record.roundsCompleted,
+    roundInProgress,
+    nextRunAt: record.nextRunAt?.toISOString() ?? null,
+    lastRunId: record.lastRunId,
+    startedAt: record.startedAt.toISOString(),
+    deadlineAt: record.deadlineAt.toISOString(),
+    stoppedAt: record.stoppedAt?.toISOString() ?? null,
+    intervalSeconds: record.intervalSeconds,
+    boundaries: [
+      { label: "最大轮次", limit: record.maxRounds, used: record.roundsStarted, unit: "轮" },
+      {
+        label: "最大预算",
+        limit: microsToUsd(record.maxBudgetMicros),
+        used: microsToUsd(record.budgetReservedMicros),
+        unit: "美元",
+        accountingLabel: "按单轮估算成本预留",
+      },
+      { label: "最大联系人数", limit: record.maxContacts, used: record.contactsUsed, unit: "人" },
+      {
+        label: "运行时长",
+        limit: record.maxDurationSeconds,
+        used: Math.min(elapsedSeconds, record.maxDurationSeconds),
+        unit: "秒",
+      },
+    ],
+  }
+}
+
+const AUTONOMY_STOP_REASON_COPY: Record<AutonomyStopReason, string> = {
+  manual: "用户已手动停止",
+  max_rounds: "已达到最大轮次",
+  max_budget: "已达到最大预算",
+  max_contacts: "已达到最大联系人数",
+  time_window: "已达到运行时长上限",
+  system_error: "系统异常，已安全停止",
+}
+
+const AUTONOMY_BOUNDARY_COPY: Record<AutonomyStopReason, string | null> = {
+  manual: null,
+  max_rounds: "最大轮次",
+  max_budget: "最大预算",
+  max_contacts: "最大联系人数",
+  time_window: "运行时长",
+  system_error: null,
+}
+
+function asAutonomyStopReason(value: string | null): AutonomyStopReason | undefined {
+  return value && value in AUTONOMY_STOP_REASON_COPY ? value as AutonomyStopReason : undefined
+}
+
+function parseAutonomyConfig(
+  body: Record<string, unknown>,
+  env: GrowthRunEnv,
+): { config: AutonomyConfig } | { error: string } {
+  const boundaries = isRecord(body.boundaries) ? body.boundaries : {}
+  const envRoundBudget = numericValue(env.GROWTH_RUN_ROUND_BUDGET_USD) ?? DEFAULT_AUTONOMY_ROUND_BUDGET_USD
+  const fields = [
+    parseBoundedNumber(boundaries.maxRounds, DEFAULT_AUTONOMY_MAX_ROUNDS, 1, 1000, true, "最大轮次"),
+    parseBoundedNumber(boundaries.maxBudgetUsd, DEFAULT_AUTONOMY_MAX_BUDGET_USD, 0.01, 100_000, false, "最大预算"),
+    parseBoundedNumber(boundaries.maxContacts, DEFAULT_AUTONOMY_MAX_CONTACTS, 1, 100_000, true, "最大联系人数"),
+    parseBoundedNumber(boundaries.maxDurationSeconds, DEFAULT_AUTONOMY_MAX_DURATION_SECONDS, 1, 7 * 24 * 60 * 60, true, "运行时长"),
+    parseBoundedNumber(body.intervalSeconds, DEFAULT_AUTONOMY_INTERVAL_SECONDS, 1, 24 * 60 * 60, true, "轮次间隔"),
+    parseBoundedNumber(body.estimatedRoundCostUsd, envRoundBudget, 0.01, 10_000, false, "单轮估算成本"),
+  ] as const
+  const invalid = fields.find((field) => "error" in field)
+  if (invalid && "error" in invalid) return { error: invalid.error }
+  const [maxRounds, maxBudgetUsd, maxContacts, maxDurationSeconds, intervalSeconds, roundBudgetUsd] = fields
+    .map((field) => "value" in field ? field.value : 0)
+  if (roundBudgetUsd > maxBudgetUsd) {
+    return { error: "最大预算不得低于单轮估算成本。" }
+  }
+  return {
+    config: {
+      intervalSeconds,
+      maxRounds,
+      maxBudgetMicros: usdToMicros(maxBudgetUsd),
+      roundBudgetMicros: usdToMicros(roundBudgetUsd),
+      maxContacts,
+      maxDurationSeconds,
+    },
+  }
+}
+
+function parseBoundedNumber(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+  integer: boolean,
+  label: string,
+): { value: number } | { error: string } {
+  if (value === undefined || value === null || value === "") return { value: fallback }
+  const parsed = typeof value === "number" ? value : Number(value)
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max || (integer && !Number.isInteger(parsed))) {
+    return { error: `${label}配置无效，允许范围为 ${min} 至 ${max}${integer ? " 的整数" : ""}。` }
+  }
+  return { value: parsed }
+}
+
+function numericValue(value: string | undefined): number | undefined {
+  if (!value) return undefined
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
+}
+
+function usdToMicros(value: number): bigint {
+  return BigInt(Math.round(value * USD_MICROS))
+}
+
+function microsToUsd(value: bigint): number {
+  return Number(value) / USD_MICROS
+}
+
+function autonomyNow(context: GrowthRunContext): Date {
+  const now = new Date(context.now())
+  return Number.isNaN(now.getTime()) ? new Date() : now
+}
+
+async function withAutonomyLock<T>(
+  tenantId: string,
+  context: GrowthRunContext,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const previous = context.autonomyOperations.get(tenantId) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const queued = previous.catch(() => undefined).then(() => gate)
+  context.autonomyOperations.set(tenantId, queued)
+  await previous.catch(() => undefined)
+  try {
+    return await operation()
+  } finally {
+    release()
+    if (context.autonomyOperations.get(tenantId) === queued) {
+      context.autonomyOperations.delete(tenantId)
+    }
+  }
+}
+
 /* ============================== 创建 & 轮询 ============================== */
 
 async function handleRunCreate(request: Request, context: GrowthRunContext): Promise<Response> {
@@ -278,12 +857,31 @@ async function handleRunCreate(request: Request, context: GrowthRunContext): Pro
     return json({ ok: false, error: { message: "服务器无法访问 OpenAI，请稍后重试。" } }, 502)
   }
 
-  const runId = `gr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
   try {
-    await context.quota.reserve({ tenantId: actor.tenantId, actorId: actor.userId, runId })
+    const execution = await createGrowthRunExecution({
+      actor,
+      product,
+      apiKey,
+      context,
+      sessionCookie: request.headers.get("cookie") ?? undefined,
+    })
+    return json({ ok: true, runId: execution.run.id })
   } catch (error) {
     return growthRunQuotaFailureResponse(error)
   }
+}
+
+async function createGrowthRunExecution(input: {
+  actor: { tenantId: string; userId: string }
+  product: GrowthProduct
+  apiKey: string
+  context: GrowthRunContext
+  sessionCookie?: string
+  autonomy?: GrowthRun["autonomy"]
+}): Promise<{ run: GrowthRun; completion: Promise<void> }> {
+  const { actor, product, apiKey, context, sessionCookie, autonomy } = input
+  const runId = `gr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  await context.quota.reserve({ tenantId: actor.tenantId, actorId: actor.userId, runId })
 
   // 析微为已完成的第 0 步；其余步骤初始为 pending。
   const xiweiState: AgentRunState = {
@@ -317,17 +915,16 @@ async function handleRunCreate(request: Request, context: GrowthRunContext): Pro
     agents,
     startedAt: context.now(),
     product,
+    ...(autonomy ? { autonomy } : {}),
   }
   context.runs.set(runId, run)
   await persistGrowthRunCreated(run, context)
 
-  const sessionCookie = request.headers.get("cookie") ?? undefined
-  void processRun(run, apiKey, context, sessionCookie).catch((error) => {
+  const completion = processRun(run, apiKey, context, sessionCookie).catch((error) => {
     console.warn("[growth-run] run failed:", error)
     run.status = "failed"
   })
-
-  return json({ ok: true, runId })
+  return { run, completion }
 }
 
 async function handleRunPoll(
@@ -606,6 +1203,7 @@ async function processRun(
         { env: context.env, fetch: context.fetch },
         sessionCookie,
       )
+      if (took) enforceAutonomyContactLimit(run)
       for (const key of ["guanlan", "lieying", "zhiyin"] as const) {
         const state = run.agents.find((a) => a.key === key)
         if (state) await persistGrowthRunStepFinished(run, state, context)
@@ -630,6 +1228,14 @@ async function processRun(
       state.status = "running"
       await persistGrowthRunStepStarted(run, state, context)
       try {
+        const noOutputReason = run.autonomy?.realDataOnly
+          ? autonomousNoOutputReason(def.key, run, priorOutputs)
+          : undefined
+        if (noOutputReason) {
+          state.status = "done"
+          state.summary = `本轮没有产出：${noOutputReason}`
+          continue
+        }
         // 猎影(lieying)：优先调用真实买家情报（ImportYeti 海关数据），失败/超时/空结果再回退 OpenAI。
         if (def.key === "lieying") {
           const discovery = await runLieyingDiscovery({
@@ -642,6 +1248,11 @@ async function processRun(
             context,
             sessionCookie,
           })
+          if (discovery.output === undefined) {
+            state.status = "done"
+            state.summary = discovery.summary
+            continue
+          }
           state.output = discovery.output
           state.summary = discovery.summary
           state.status = "done"
@@ -822,7 +1433,7 @@ function toCountryEnglish(raw: string | undefined): string {
 }
 
 interface LieyingResult {
-  output: Record<string, unknown>
+  output?: Record<string, unknown>
   summary: string
 }
 
@@ -846,6 +1457,7 @@ async function runLieyingDiscovery(input: {
   const { def, run, priorOutputs, baseUrl, model, apiKey, context, sessionCookie } = input
   const fetchImpl = context.fetch
   if (!fetchImpl) {
+    if (run.autonomy?.realDataOnly) return { summary: "本轮没有产出：真实买家数据服务不可用。" }
     return lieyingOpenAiFallback({ def, run, priorOutputs, baseUrl, model, apiKey, fetchImpl: fetch, reason: "无可用 fetch" })
   }
 
@@ -881,10 +1493,11 @@ async function runLieyingDiscovery(input: {
       fetchImpl,
       queries,
       perQueryLimit: 200,
-      targetTotal: LIEYING_TARGET_BUYERS,
+      targetTotal: Math.min(LIEYING_TARGET_BUYERS, run.autonomy?.contactLimit ?? LIEYING_TARGET_BUYERS),
       sessionCookie,
     })
     if (buyers.length === 0) {
+      if (run.autonomy?.realDataOnly) return { summary: "本轮没有产出：真实买家搜索没有返回可核验结果。" }
       return lieyingOpenAiFallback({ def, run, priorOutputs, baseUrl, model, apiKey, fetchImpl, reason: "真实搜索返回 0 家买家" })
     }
     const mapped = buyers.map((b) => mapBuyerToLieying(b, countryCode))
@@ -899,8 +1512,35 @@ async function runLieyingDiscovery(input: {
     return { output, summary }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
+    if (run.autonomy?.realDataOnly) {
+      console.warn(`[growth-run] 自主运行未取得真实买家数据：${reason}`)
+      return { summary: "本轮没有产出：真实买家数据服务暂时不可用。" }
+    }
     return lieyingOpenAiFallback({ def, run, priorOutputs, baseUrl, model, apiKey, fetchImpl, reason })
   }
+}
+
+function autonomousNoOutputReason(
+  key: GrowthAgentKey,
+  run: GrowthRun,
+  priorOutputs: Array<{ cnName: string; name: string; output: unknown }>,
+): string | undefined {
+  if (key === "guanlan") {
+    const evidenceCount = run.product.knowledge.facts.length + run.product.knowledge.credibility.length
+    return evidenceCount > 0 ? undefined : "产品没有可核验的事实证据。"
+  }
+  const outputOf = (cnName: string) => priorOutputs.find((item) => item.cnName === cnName)?.output
+  const hasArray = (cnName: string, field: string) => {
+    const output = outputOf(cnName)
+    return isRecord(output) && asArray(output[field]).length > 0
+  }
+  if (key === "lieying" && !hasArray("观澜", "searchKeywords")) return "市场研判没有形成真实搜索条件。"
+  if (key === "zhiyin" && !hasArray("猎影", "buyers")) return "没有取得真实买家数据，无法做价值匹配。"
+  if (key === "zhibi" && !hasArray("知音", "scored")) return "没有基于真实买家的匹配结果，无法生成触达内容。"
+  if (key === "shouheng" && !hasArray("执笔", "outreach")) return "没有真实依据的触达内容可供审查。"
+  if (key === "feishu" && !hasArray("执笔", "outreach")) return "没有通过真实数据链路形成可执行内容。"
+  if (key === "fupan" && !hasArray("拾节", "plan")) return "本轮没有形成真实数据支撑的触达计划。"
+  return undefined
 }
 
 /** 用 OpenAI 从产品派生 3-5 个英文 Google Maps 检索词（中文关键词在地图检索几乎无召回）。 */

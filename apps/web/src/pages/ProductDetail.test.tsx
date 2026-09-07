@@ -5,13 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router'
 
 import {
-  archiveProduct, getProduct, listProductFiles, listProductParseJobs, updateProductName,
+  archiveProduct, getProduct, getProductDimensionScores, getProductProfileImages, listProductFiles, listProductParseJobs, updateProductName,
 } from '@/lib/products/client'
 import ProductDetail from './ProductDetail'
 
 vi.mock('@/lib/products/client', () => ({
   archiveProduct: vi.fn(),
   getProduct: vi.fn(),
+  getProductDimensionScores: vi.fn(),
+  getProductProfileImages: vi.fn(),
   listProductFiles: vi.fn(),
   listProductParseJobs: vi.fn(),
   updateProductName: vi.fn(),
@@ -60,6 +62,8 @@ beforeEach(() => {
     } as never],
     nextCursor: null,
   })
+  vi.mocked(getProductDimensionScores).mockRejectedValue(new Error('评分读取失败'))
+  vi.mocked(getProductProfileImages).mockRejectedValue(new Error('图片读取失败'))
   vi.mocked(updateProductName).mockResolvedValue({
     id: PRODUCT_ID,
     name: '新产品名',
@@ -103,6 +107,49 @@ describe('ProductDetail canonical product evidence', () => {
     expect(screen.getByText('正在读取图片内容')).toBeTruthy()
     expect(screen.getByText('资料读取结果')).toBeTruthy()
     expect(screen.getByText(/manual\.pdf/)).toBeTruthy()
+  })
+
+  it('renders the real overview sources, generated cover, and maps missing scores to null axes', async () => {
+    vi.mocked(getProductDimensionScores).mockResolvedValue({
+      ok: true,
+      productId: PRODUCT_ID,
+      calculatedAt: NOW,
+      overview: {
+        label: '产品简介 / 产品定位',
+        hasData: true,
+        items: [{ title: '产品定位', content: '用于工业散热。', sources: [{ fileName: 'manual.pdf', location: '第 2 页' }] }],
+      },
+      materialSummary: { total: 1, parsed: 1 },
+      dimensions: ['advantages', 'benefits', 'roles', 'scenarios', 'limits', 'credibility'].map((key) => ({
+        key,
+        label: key,
+        score: 72,
+        hasData: key === 'advantages',
+        reason: '真实理由',
+        metrics: { itemCount: 1, substantiveItemCount: 1, evidenceBackedItemCount: 1, preciseEvidenceItemCount: 1, sourceFileCount: 1, averageContentLength: 20 },
+      })),
+    } as never)
+    vi.mocked(getProductProfileImages).mockResolvedValue({
+      ok: true,
+      productId: PRODUCT_ID,
+      avatar: { status: 'empty', message: '产品视觉素材暂未生成。' },
+      cover: { status: 'ready', mimeType: 'image/png', byteSize: 12, contentPath: `/api/v1/product-profile-images/${PRODUCT_ID}/cover/content`, updatedAt: NOW },
+    } as never)
+
+    render(
+      <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+        <Routes>
+          <Route path="/products/:id" element={<ProductDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('产品定位')).toBeTruthy()
+    expect(screen.getAllByText('manual.pdf').length).toBeGreaterThan(0)
+    expect(screen.getByText('第 2 页')).toBeTruthy()
+    expect(screen.getByRole('img', { name: '精密齿板封面图' })).toBeTruthy()
+    const radar = screen.getByRole('img', { name: '六维评分雷达图' })
+    expect(radar.querySelectorAll('line')).toHaveLength(5)
   })
 
   it('renames the canonical product and updates the displayed name', async () => {

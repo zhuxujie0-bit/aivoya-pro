@@ -37,6 +37,8 @@ import { createPrismaLinkedInRepository } from "./src/server/linkedin-prisma-rep
 import { createMediaRuntime, isMediaApiPath } from "./src/server/aivo-media-runtime"
 import { createPrismaMediaRepository } from "./src/server/aivo-media-prisma-repository"
 import { createProductAnalysisRuntime, isProductAnalysisApiPath } from "./src/server/product-analysis-runtime"
+import { createProductProfileImagesRuntime, isProductProfileImagesApiPath } from "./src/server/product-profile-images-runtime"
+import { createProductInsightsRuntime, isProductInsightsApiPath } from "./src/server/product-insights-runtime"
 import { createCampaignContentRuntime, isCampaignContentApiPath } from "./src/server/campaign-content-runtime"
 import { createGrowthRunRuntime, isGrowthRunApiPath } from "./src/server/growth-run-runtime"
 import { createCanonicalGrowthRunQuota } from "./src/server/growth-run-quota"
@@ -103,6 +105,7 @@ export function requiresAuthenticatedSession(pathname: string): boolean {
   return isMediaApiPath(pathname)
     || isLinkedInApiPath(pathname)
     || isProductAnalysisApiPath(pathname)
+    || isProductProfileImagesApiPath(pathname)
     || isCampaignContentApiPath(pathname)
     || isGrowthRunApiPath(pathname)
     // Same class of hole, worse blast radius: website-backfill reads tenantId
@@ -292,6 +295,29 @@ function buyerIntelligenceApiPlugin(
     fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
   })
   const actorResolver = createRuntimeActorResolver(env, mode)
+  const productInsightsRuntime = createProductInsightsRuntime({
+    prisma: webPrismaClient,
+    actorResolver,
+    canonicalApiBaseUrl: env.WORKER_CANONICAL_API_BASE_URL ?? DEFAULT_AUTH_API_BASE_URL,
+    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+  })
+  const productProfileImagesRuntime = createProductProfileImagesRuntime({
+    prisma: webPrismaClient,
+    actorResolver,
+    env: {
+      OPENAI_IMAGE_API_KEY: env.OPENAI_IMAGE_API_KEY,
+      OPENAI_API_KEY: env.OPENAI_API_KEY,
+      OPENAI_IMAGE_BASE_URL: env.OPENAI_IMAGE_BASE_URL,
+      OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+      OPENAI_IMAGE_MODEL: env.OPENAI_IMAGE_MODEL,
+      S3_ENDPOINT: env.S3_ENDPOINT,
+      S3_REGION: env.S3_REGION,
+      S3_BUCKET: env.S3_BUCKET,
+      S3_ACCESS_KEY_ID: env.S3_ACCESS_KEY_ID,
+      S3_SECRET_ACCESS_KEY: env.S3_SECRET_ACCESS_KEY,
+      S3_FORCE_PATH_STYLE: env.S3_FORCE_PATH_STYLE,
+    },
+  })
   const growthRunRuntime = createGrowthRunRuntime({
     env: {
       OPENAI_API_KEY: env.OPENAI_API_KEY,
@@ -451,6 +477,10 @@ function buyerIntelligenceApiPlugin(
           ? mediaRuntime
         : isProductAnalysisApiPath(pathname)
           ? productAnalysisRuntime
+        : isProductProfileImagesApiPath(pathname)
+          ? productProfileImagesRuntime
+        : isProductInsightsApiPath(pathname)
+          ? productInsightsRuntime
         : isCampaignContentApiPath(pathname)
           ? campaignContentRuntime
         : isGrowthRunApiPath(pathname)

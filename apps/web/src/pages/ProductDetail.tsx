@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Boxes, LoaderCircle, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowLeft, Boxes, File, LoaderCircle, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import type { KnowledgeEntryView, ProductFileView, ProductParseJobView, ProductView } from '@aivoya/contracts/products'
 import { AgentAvatar, EmptyState, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { cn } from '@/lib/utils'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -18,14 +20,40 @@ import { ANALYZED_FALLBACK_COVER, relativeTime } from '@/components/pages/produc
 import { GrowthRunPanel } from '@/components/pages/products/GrowthRunPanel'
 import { useGrowthRunRef } from '@/lib/products/useGrowthRun'
 import {
-  archiveProduct, getProduct, listProductFiles, listProductKnowledge, listProductParseJobs,
+  archiveProduct, getProduct, getProductDimensionScores, getProductProfileImages, listProductFiles, listProductKnowledge, listProductParseJobs,
   removeProductFile, startProductFileParse, updateProductName,
+  type ProductDimensionScores, type ProductProfileImageState,
 } from '@/lib/products/client'
 import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAssetWorkflowDialog'
 import { ProductEvidencePanel } from '@/components/pages/products/ProductEvidencePanel'
 import { productEvidenceFromJob } from '@/components/pages/products/product-evidence'
 import { CanonicalKnowledgePanel } from '@/components/pages/products/CanonicalKnowledgePanel'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
+import { ProductGeneratedImage, type GeneratedImageState } from '@/components/pages/products/ProductGeneratedImage'
+import { ProductRadarChart, type ProductRadarScores } from '@/components/pages/products/ProductRadarChart'
+import { PRODUCT_FILE_KIND_ICON, PRODUCT_FILE_KIND_LABEL, PRODUCT_FILE_KIND_TINT } from '@/components/pages/products/ProductFilesPreview'
+
+/** 资料的 kind 在部分历史/测试数据里可能缺失；缺失时按「其他」的中性视觉兜底，绝不因此崩溃。 */
+function fileKindIcon(kind: ProductFileView['kind'] | undefined): LucideIcon {
+  return (kind && PRODUCT_FILE_KIND_ICON[kind]) || File
+}
+function fileKindLabel(kind: ProductFileView['kind'] | undefined): string {
+  return (kind && PRODUCT_FILE_KIND_LABEL[kind]) || '文件'
+}
+function fileKindTint(kind: ProductFileView['kind'] | undefined): string {
+  return (kind && PRODUCT_FILE_KIND_TINT[kind]) || 'bg-sand-100 text-sand-600'
+}
+
+function radarScoresFromProjection(projection: ProductDimensionScores): ProductRadarScores {
+  return Object.fromEntries(projection.dimensions.map(({ key, score, hasData }) => [key, hasData ? score : null])) as ProductRadarScores
+}
+
+function generatedImageFromState(state: ProductProfileImageState): GeneratedImageState | undefined {
+  if (state.status === 'ready') return { status: 'ready', url: state.contentPath }
+  if (state.status === 'pending') return { status: 'pending' }
+  if (state.status === 'failed') return { status: 'failed' }
+  return undefined
+}
 
 /** 知识档案详情（products.md 视图 B：档案头 + 七维价值结构 + 价值主张生成器） */
 export default function ProductDetail() {
@@ -289,10 +317,49 @@ function CanonicalProductDetail({
   const [removeTarget, setRemoveTarget] = useState<ProductFileView | null>(null)
   const [removing, setRemoving] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  const [dimensionScores, setDimensionScores] = useState<ProductDimensionScores>()
+  const [scoreLoading, setScoreLoading] = useState(true)
+  const [scoreError, setScoreError] = useState(false)
+  const [profileImages, setProfileImages] = useState<{
+    avatar: ProductProfileImageState
+    cover: ProductProfileImageState
+  }>()
   const addMaterialPicker = useRef<() => void>(() => {})
   const growthRun = useGrowthRunRef(product.id)
   const refreshSequence = useRef(0)
   const parsedCount = files.filter((file) => file.status === 'PARSED' || hasSucceededParseJob(file, parseJobs)).length
+
+  useEffect(() => {
+    let active = true
+    setDimensionScores(undefined)
+    setScoreLoading(true)
+    setScoreError(false)
+    setProfileImages(undefined)
+
+    void getProductDimensionScores(product.id)
+      .then((projection) => {
+        if (!active) return
+        setDimensionScores(projection)
+        setScoreError(false)
+      })
+      .catch(() => {
+        if (active) setScoreError(true)
+      })
+      .finally(() => {
+        if (active) setScoreLoading(false)
+      })
+
+    void getProductProfileImages(product.id)
+      .then((images) => {
+        if (active) setProfileImages({ avatar: images.avatar, cover: images.cover })
+      })
+      .catch(() => {
+        // 视觉素材是可选增强；读取失败时交给 ProductGeneratedImage 的中性占位。
+      })
+
+    return () => { active = false }
+  }, [product.id])
+
   const refreshKnowledge = useCallback(async () => {
     onKnowledgeLoadingChange(true)
     try {
@@ -418,44 +485,108 @@ function CanonicalProductDetail({
       </button>
       <section className="rounded-lg border border-sand-200 bg-white p-6 shadow-card">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
+          <div className="flex min-w-0 flex-1 items-start gap-4">
+            {/* AI 生成的档案封面图；empty 或读取失败时由组件展示中性占位。 */}
+            <ProductGeneratedImage
+              variant="cover"
+              image={profileImages ? generatedImageFromState(profileImages.cover) : undefined}
+              productName={displayName}
+              className="w-24 shrink-0 rounded-lg sm:w-36"
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-h1 text-sand-900">{displayName}</h1>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-sand-600 hover:bg-sand-100 hover:text-pine-700"
+                  onClick={() => {
+                    setRenameName(displayName)
+                    setRenameOpen(true)
+                  }}
+                >
+                  <Pencil size={14} /> 重命名
+                </Button>
+              </div>
+              {product.description && <p className="mt-2 max-w-3xl text-body text-sand-600">{product.description}</p>}
+              <p className="mt-2 text-caption text-sand-500">{files.length} 份资料 · {product.knowledgePointCount} 条知识点</p>
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-4">
+            {/* 六维评分：后端没有数据的维度显式映射为 null，绝不当作 0。 */}
+            <ProductRadarChart
+              scores={dimensionScores ? radarScoresFromProjection(dimensionScores) : undefined}
+              size={180}
+              showLabels
+              className="shrink-0"
+            />
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-h1 text-sand-900">{displayName}</h1>
+              <Button
+                className="bg-pine-800 text-white hover:bg-pine-700"
+                disabled={parsedCount === 0}
+                title={parsedCount === 0 ? '至少需要一份已解析资料' : undefined}
+                onClick={() => setGenerationOpen(true)}
+              >
+                <Sparkles size={15} /> 生成内容资产
+              </Button>
               <Button
                 type="button"
-                variant="ghost"
-                size="sm"
-                className="text-sand-600 hover:bg-sand-100 hover:text-pine-700"
-                onClick={() => {
-                  setRenameName(displayName)
-                  setRenameOpen(true)
-                }}
+                variant="outline"
+                className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                onClick={() => setDeleteOpen(true)}
               >
-                <Pencil size={14} /> 重命名
+                <Trash2 size={15} /> 删除产品
               </Button>
             </div>
-            {product.description && <p className="mt-2 max-w-3xl text-body text-sand-600">{product.description}</p>}
-            <p className="mt-2 text-caption text-sand-500">{files.length} 份资料 · {product.knowledgePointCount} 条知识点</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              className="bg-pine-800 text-white hover:bg-pine-700"
-              disabled={parsedCount === 0}
-              title={parsedCount === 0 ? '至少需要一份已解析资料' : undefined}
-              onClick={() => setGenerationOpen(true)}
-            >
-              <Sparkles size={15} /> 生成内容资产
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
-              onClick={() => setDeleteOpen(true)}
-            >
-              <Trash2 size={15} /> 删除产品
-            </Button>
           </div>
         </div>
+      </section>
+      <section className="mt-4 rounded-lg border border-sand-200 bg-white p-5 shadow-card" aria-labelledby="product-overview-heading">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h2 id="product-overview-heading" className="text-h3 text-sand-900">产品简介 / 产品定位</h2>
+            <p className="mt-1 text-caption text-sand-500">只展示资料中可追溯的事实证据</p>
+          </div>
+          {dimensionScores && (
+            <span className="text-caption text-sand-500">
+              {dimensionScores.materialSummary.parsed} / {dimensionScores.materialSummary.total} 份资料已解析
+            </span>
+          )}
+        </div>
+        {scoreLoading && !dimensionScores && <p className="mt-4 text-body-sm text-sand-500">正在读取产品简介…</p>}
+        {!scoreLoading && scoreError && !dimensionScores && (
+          <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">产品简介暂时无法读取，请稍后重试。</p>
+        )}
+        {!scoreLoading && dimensionScores && !dimensionScores.overview.hasData && (
+          <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">暂无已解析的产品简介或定位证据。</p>
+        )}
+        {dimensionScores?.overview.hasData && (
+          <div className="mt-4 space-y-3">
+            {dimensionScores.overview.items.map((item, index) => (
+              <article key={`${item.title}-${index}`} className="rounded-md border border-sand-200 bg-sand-50/50 p-4">
+                <h3 className="text-body-sm font-semibold text-sand-900">{item.title}</h3>
+                <p className="mt-2 whitespace-pre-wrap text-body-sm leading-6 text-sand-700">{item.content}</p>
+                <div className="mt-3 border-t border-sand-200 pt-2.5">
+                  <p className="text-caption font-medium text-sand-500">来源</p>
+                  {item.sources.length > 0 ? (
+                    <ul className="mt-1 space-y-1">
+                      {item.sources.map((source) => (
+                        <li key={`${source.fileName}-${source.location}`} className="text-caption text-sand-600">
+                          <span className="font-medium text-sand-700">{source.fileName}</span>
+                          <span className="px-1 text-sand-400">·</span>
+                          {source.location}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1 text-caption text-sand-400">该条内容暂未定位到具体来源。</p>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
       </section>
       <section className="mt-4 rounded-lg border border-sand-200 bg-white p-5 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -481,28 +612,34 @@ function CanonicalProductDetail({
           <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />刷新状态
         </Button>
         {fileError && <p role="alert" className="mt-2 text-caption text-red-700">{fileError}</p>}
-        <ul className="mt-3 space-y-2">
-          {files.map((file) => (
-            <li key={file.id} className="flex items-center justify-between rounded-md border border-sand-200 px-3 py-2">
-              <span className="min-w-0">
-                <span className="block truncate text-body-sm text-sand-800">{file.originalName}</span>
-                <span className="block text-caption text-sand-500">归属产品：{displayName}</span>
-              </span>
-              <span className="flex items-center gap-2">
-                <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{productFileStatusLabel(file, parseJobs)}</span>
-                {parseJobsReady && file.status === 'READY' && !isParseActive(file, parseJobs) && !hasSucceededParseJob(file, parseJobs) && (
-                  <Button size="sm" variant="outline" onClick={() => void startParse(file)}>开始解析</Button>
-                )}
-                {parseProgress(file, parseJobs) !== undefined && (
-                  <span className="font-mono text-caption text-sand-500">{parseProgress(file, parseJobs)}%</span>
-                )}
-                {parseError(file, parseJobs) && <span className="text-caption text-danger">{parseError(file, parseJobs)}</span>}
-                <Button size="sm" variant="outline" className="text-danger hover:text-danger" onClick={() => setRemoveTarget(file)}>
-                  <Trash2 size={13} /> 从该产品移除
-                </Button>
-              </span>
-            </li>
-          ))}
+        <ul className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          {files.map((file) => {
+            const KindIcon = fileKindIcon(file.kind)
+            return (
+              <li key={file.id} className="flex items-start gap-2.5 rounded-md border border-sand-200 p-3 transition-colors duration-fast hover:border-sand-300">
+                <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-md', fileKindTint(file.kind))}>
+                  <KindIcon size={15} aria-hidden />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-body-sm font-medium text-sand-800" title={file.originalName}>{file.originalName}</p>
+                  <p className="truncate text-caption text-sand-500">{fileKindLabel(file.kind)} · 归属产品：{displayName}</p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{productFileStatusLabel(file, parseJobs)}</span>
+                    {parseJobsReady && file.status === 'READY' && !isParseActive(file, parseJobs) && !hasSucceededParseJob(file, parseJobs) && (
+                      <Button size="sm" variant="outline" onClick={() => void startParse(file)}>开始解析</Button>
+                    )}
+                    {parseProgress(file, parseJobs) !== undefined && (
+                      <span className="font-mono text-caption text-sand-500">{parseProgress(file, parseJobs)}%</span>
+                    )}
+                    {parseError(file, parseJobs) && <span className="text-caption text-danger">{parseError(file, parseJobs)}</span>}
+                    <Button size="sm" variant="outline" className="ml-auto text-danger hover:text-danger" onClick={() => setRemoveTarget(file)}>
+                      <Trash2 size={13} /> 从该产品移除
+                    </Button>
+                  </div>
+                </div>
+              </li>
+            )
+          })}
         </ul>
         {parsedCount === 0 && <p className="mt-3 text-caption text-amber-700">资料尚未解析完成，完成后即可生成内容。</p>}
       </section>
