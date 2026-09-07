@@ -84,10 +84,12 @@ function AgentCard({
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
       onClick={() => onSelect(agentKey)}
+      data-testid={`agent-card-${agentKey}`}
+      data-running={status === 'running' ? 'true' : undefined}
       className={cn(
         'group cursor-pointer rounded-lg border bg-white p-4 shadow-card transition-all duration-fast',
         'hover:-translate-y-0.5 hover:shadow-raised',
-        taken ? 'border-amber-400' : 'border-sand-200',
+        taken ? 'border-amber-400' : status === 'running' ? 'border-info bg-info-bg/30 ring-2 ring-info/20 ring-offset-2 ring-offset-sand-50' : 'border-sand-200',
       )}
     >
       {/* 顶行：头像 + 名称 + 状态 */}

@@ -9,6 +9,9 @@ import AppLayout from './AppLayout'
 import { useNotifications } from './useNotifications'
 import { getSession, setSession, type WorkspaceSession } from '@/lib/team/session'
 
+vi.mock('@/lib/products/client', () => ({ getGrowthRunAgentStats: vi.fn() }))
+import { getGrowthRunAgentStats } from '@/lib/products/client'
+
 vi.mock('./useNotifications', () => ({ useNotifications: vi.fn() }))
 
 const WORKSPACE_ADMIN: WorkspaceSession = {
@@ -21,6 +24,7 @@ const WORKSPACE_ADMIN: WorkspaceSession = {
 }
 
 beforeEach(() => {
+  vi.mocked(getGrowthRunAgentStats).mockReset()
   const values = new Map<string, string>()
   Object.defineProperty(window, 'localStorage', {
     configurable: true,
@@ -117,6 +121,28 @@ describe('authenticated application shell', () => {
     await user.click(badges[0]!)
     expect(screen.getByText('Campaigns body')).toBeTruthy()
     expect(screen.queryByText('Agents body')).toBeNull()
+  })
+
+  it('shows the running Agent count from growth-run stats', async () => {
+    setSession(WORKSPACE_ADMIN)
+    vi.mocked(getGrowthRunAgentStats).mockResolvedValue({
+      agents: [],
+      today: { executionCount: 0, successRate: null, averageDurationMs: null },
+      running: 1,
+    })
+    renderLayout()
+
+    expect(await screen.findByRole('button', { name: '1 Agent 运行中' })).toBeTruthy()
+    expect(getGrowthRunAgentStats).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows an unavailable marker when growth-run stats fail', async () => {
+    setSession(WORKSPACE_ADMIN)
+    vi.mocked(getGrowthRunAgentStats).mockRejectedValue(new Error('stats unavailable'))
+    renderLayout()
+
+    expect(await screen.findByText('— Agent 运行中')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '0 Agent 运行中' })).toBeNull()
   })
 
   it('revokes the server session, clears the workspace session, and enters login', async () => {

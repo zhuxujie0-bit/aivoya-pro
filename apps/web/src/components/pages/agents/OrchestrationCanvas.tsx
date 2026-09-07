@@ -273,6 +273,7 @@ export function OrchestrationCanvas({
             const step = stepByAgent.get(n.key)
             const stepStatus = step?.status ?? 'pending'
             const statusMeta = STEP_STATUS_META[stepStatus]
+            const isRunning = stepStatus === 'running'
             if (n.diamond) {
               /* 守衡：菱形人工授权点 */
               return (
@@ -291,11 +292,22 @@ export function OrchestrationCanvas({
                     onPointerMove={nodeTooltip(n.key)}
                     onPointerLeave={() => setTooltip(null)}
                     aria-label={`${def.codename} · ${def.name} · ${statusMeta.label}`}
-                    className="relative cursor-pointer transition-transform duration-fast hover:scale-105"
+                    data-running={isRunning ? 'true' : undefined}
+                    className={cn(
+                      'relative cursor-pointer transition-transform duration-fast hover:scale-105',
+                      isRunning && 'ring-2 ring-info/40 ring-offset-2 ring-offset-sand-50',
+                    )}
                   >
+                    {isRunning && (
+                      <span
+                        aria-hidden
+                        data-testid={`growth-run-running-ring-${n.key}`}
+                        className="pointer-events-none absolute -inset-2 z-0 rotate-45 rounded-xl border-2 border-info/60 bg-info/10 animate-ping"
+                      />
+                    )}
                     <span
                       className={cn(
-                        'flex h-[62px] w-[62px] rotate-45 items-center justify-center rounded-lg border-2 bg-white shadow-card',
+                        'relative z-10 flex h-[62px] w-[62px] rotate-45 items-center justify-center rounded-lg border-2 bg-white shadow-card',
                         taken ? 'border-amber-500 bg-amber-50' : 'border-amber-500',
                       )}
                     >
@@ -316,7 +328,7 @@ export function OrchestrationCanvas({
                     )}
                   </button>
                   <span className="mt-2.5 text-caption font-medium text-amber-600">人工授权点</span>
-                  <span className={cn('mt-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium', statusMeta.className)}>
+                  <span className={cn('mt-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium', statusMeta.className, isRunning && 'animate-pulse')}>
                     <span className={cn('h-1.5 w-1.5 rounded-full', statusMeta.dotClassName)} />
                     {statusMeta.label}
                   </span>
@@ -339,26 +351,37 @@ export function OrchestrationCanvas({
                   onPointerMove={nodeTooltip(n.key)}
                   onPointerLeave={() => setTooltip(null)}
                   aria-label={`${def.codename} · ${def.name} · ${statusMeta.label}`}
-                  className="relative flex h-16 w-[88px] cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 bg-white shadow-card transition-transform duration-fast hover:scale-105"
+                  data-running={isRunning ? 'true' : undefined}
+                  className={cn(
+                    'relative flex h-16 w-[88px] cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 bg-white shadow-card transition-transform duration-fast hover:scale-105',
+                    isRunning && 'ring-2 ring-info/40 ring-offset-2 ring-offset-sand-50',
+                  )}
                   style={{
                     borderColor: def.color,
                     backgroundColor: '#ffffff',
                   }}
                 >
+                  {isRunning && (
+                    <span
+                      aria-hidden
+                      data-testid={`growth-run-running-ring-${n.key}`}
+                      className="pointer-events-none absolute -inset-2 z-0 rounded-xl border-2 border-info/60 bg-info/10 animate-ping"
+                    />
+                  )}
                   <span
-                    className="flex h-6 w-6 items-center justify-center rounded-md text-[11px] font-medium text-white"
+                    className="relative z-10 flex h-6 w-6 items-center justify-center rounded-md text-[11px] font-medium text-white"
                     style={{ backgroundColor: def.color }}
                   >
                     {def.char}
                   </span>
-                  <span className="text-caption font-medium leading-none text-sand-800">{def.codename}</span>
+                  <span className="relative z-10 text-caption font-medium leading-none text-sand-800">{def.codename}</span>
                   {taken && (
                     <span className="absolute -top-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-amber-500 px-1.5 py-px text-[9px] font-semibold leading-tight text-pine-950">
                       已接管
                     </span>
                   )}
                 </button>
-                <span className={cn('mx-auto mt-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium', statusMeta.className)}>
+                <span className={cn('mx-auto mt-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium', statusMeta.className, isRunning && 'animate-pulse')}>
                   <span className={cn('h-1.5 w-1.5 rounded-full', statusMeta.dotClassName)} />
                   {statusMeta.label}
                 </span>

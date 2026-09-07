@@ -50,6 +50,17 @@ const RUN: GrowthRunRecord = {
   ],
 }
 
+const RUNNING_RUN: GrowthRunRecord = {
+  ...RUN,
+  status: 'running',
+  finishedAt: null,
+  steps: RUN.steps.map((step) => (
+    step.agentKey === 'guanlan' || step.agentKey === 'shouheng'
+      ? { ...step, status: 'running' as const, summary: '正在执行', startedAt: '2026-09-06T03:01:00.000Z', finishedAt: null }
+      : step
+  )),
+}
+
 function renderAgents() {
   return render(<Agents />)
 }
@@ -110,6 +121,28 @@ describe('Agents growth-run orchestration canvas', () => {
     expect((await screen.findByTestId('growth-run-summary-xiwei')).textContent).toContain('产品分析已完成')
     expect(screen.queryByText(/演示数据/)).toBeNull()
     expect(screen.getByTestId('agent-grid-state').textContent).toContain('页面拿到的真实 Agent 摘要')
+  })
+
+  it('emphasizes running nodes only, including the human-authorization diamond', async () => {
+    vi.mocked(listGrowthRuns).mockResolvedValue({ runs: [RUNNING_RUN] })
+    renderAgents()
+
+    const guanlan = await screen.findByTestId('growth-run-node-guanlan')
+    const shouheng = screen.getByTestId('growth-run-node-shouheng')
+    const xiwei = screen.getByTestId('growth-run-node-xiwei')
+    const guanlanButton = within(guanlan).getByRole('button')
+    const shouhengButton = within(shouheng).getByRole('button')
+    const xiweiButton = within(xiwei).getByRole('button')
+
+    expect(guanlanButton.getAttribute('data-running')).toBe('true')
+    expect(guanlanButton.className).toContain('ring-info')
+    expect(screen.getByTestId('growth-run-running-ring-guanlan').className).toContain('animate-ping')
+    expect(within(guanlan).getByText('运行中').className).toContain('animate-pulse')
+
+    expect(shouhengButton.getAttribute('data-running')).toBe('true')
+    expect(screen.getByTestId('growth-run-running-ring-shouheng').className).toContain('animate-ping')
+    expect(xiweiButton.getAttribute('data-running')).toBeNull()
+    expect(within(xiwei).queryByTestId('growth-run-running-ring-xiwei')).toBeNull()
   })
 
   it('shows a distinct failure state when the history request fails', async () => {

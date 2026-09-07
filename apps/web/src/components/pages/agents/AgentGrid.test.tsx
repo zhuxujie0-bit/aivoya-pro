@@ -71,6 +71,29 @@ describe('AgentGrid', () => {
     expect(screen.queryByText('（无摘要）')).toBeNull()
   })
 
+  it('visually marks a running card without marking an idle card', () => {
+    render(
+      <AgentGrid
+        onSelect={() => {}}
+        takeover={NO_TAKEOVER}
+        stats={[
+          { agentKey: 'xiwei', running: 1, succeededLast24Hours: 0, failedLast24Hours: 0, latest: { status: 'running', summary: '正在执行', finishedAt: null } },
+          { agentKey: 'zhibi', running: 0, succeededLast24Hours: 1, failedLast24Hours: 0, latest: { status: 'done', summary: '内容已生成', finishedAt: '2026-09-07T10:00:00.000Z' } },
+        ]}
+        loading={false}
+        error={false}
+      />,
+    )
+
+    const xiweiCard = screen.getByTestId('agent-card-xiwei')
+    const zhibiCard = screen.getByTestId('agent-card-zhibi')
+    expect(xiweiCard.getAttribute('data-running')).toBe('true')
+    expect(xiweiCard.className).toContain('border-info')
+    expect(xiweiCard.className).toContain('bg-info-bg')
+    expect(zhibiCard.getAttribute('data-running')).toBeNull()
+    expect(zhibiCard.className).not.toContain('border-info')
+  })
+
   it('shows a failure state instead of an empty-record state when stats fail', () => {
     render(<AgentGrid onSelect={() => {}} takeover={NO_TAKEOVER} stats={[]} loading={false} error />)
 

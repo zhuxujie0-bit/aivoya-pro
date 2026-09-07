@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
+import { getGrowthRunAgentStats } from '@/lib/products/client'
 import { clearSession, setSession, type WorkspaceSession } from '@/lib/team/session'
 import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 import { canAccessPath, sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
@@ -315,6 +315,8 @@ const NOTIFICATION_ICON: Record<NotificationKind, LucideIcon> = {
   campaign: Send,
 }
 
+const AGENT_STATS_POLL_INTERVAL_MS = 30_000
+
 interface TopbarProps {
   session: WorkspaceSession
   notifications: NotificationsState
@@ -328,9 +330,37 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const meta = pageMeta(location.pathname)
-  // 真实运行中 Agent 数：来自 /agent-runs/summary，每 30s 轮询；请求失败时显示 —。
-  const agentRuns = useAgentRunsPolling()
-  const runningAgentCount = agentRuns.error ? null : agentRuns.summary?.statusCounts.RUNNING ?? null
+  const [runningAgentCount, setRunningAgentCount] = useState<number | null>(null)
+
+  // 顶栏与 Agent 中心统一读取 growth-run 的实时统计；请求失败时明确显示 —，不伪装成 0。
+  useEffect(() => {
+    let cancelled = false
+    let timer: number | undefined
+
+    const loadStats = async () => {
+      try {
+        const result = await getGrowthRunAgentStats()
+        if (cancelled) return
+        setRunningAgentCount(result.running)
+      } catch {
+        if (cancelled) return
+        setRunningAgentCount(null)
+      } finally {
+        if (!cancelled) {
+          timer = window.setTimeout(() => {
+            timer = undefined
+            void loadStats()
+          }, AGENT_STATS_POLL_INTERVAL_MS)
+        }
+      }
+    }
+
+    void loadStats()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [])
 
   return (
     <header
