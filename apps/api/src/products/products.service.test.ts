@@ -199,6 +199,25 @@ describe('ProductsService parse-job failure contract', () => {
     updatedAt: new Date('2026-09-03T08:00:00.000Z'),
   }
 
+  it('passes through the durable completed-image checkpoint for a running job', async () => {
+    const listParseJobs = vi.fn(async () => ({
+      items: [{ productFileId, resultSnapshot: null, imageProgress: { completed: 17, total: 69 }, backgroundJob: {
+        ...baseJob, status: 'RUNNING', errorCode: null,
+      } }],
+      nextCursor: null,
+    }))
+    const { service } = serviceWith({
+      productJobs: { createEvidencePreparationJob: vi.fn(), listParseJobs },
+    })
+
+    const result = await service.listParseJobs(auth, 'request-image-progress', productId, { limit: 100 })
+
+    expect(result.items[0]).toMatchObject({
+      status: 'RUNNING',
+      imageProgress: { completed: 17, total: 69 },
+    })
+  })
+
   it('marks ACCEPTED/QUEUED jobs stale at the configured threshold without leaking a worker value', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-09-03T08:01:30.000Z'))

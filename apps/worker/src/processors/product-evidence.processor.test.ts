@@ -290,6 +290,7 @@ describe('ProductEvidenceProcessor', () => {
         request.images[0]?.bytes === firstBytes ? firstRead.promise : secondRead.promise),
     }
     const evidenceStore: ProductEvidenceResultStore = { recordEvidenceResult: vi.fn(async () => undefined) }
+    const reportProgress = vi.fn(async () => undefined)
     const processor = new ProductEvidenceProcessor({
       storage: storage as never,
       extractors,
@@ -306,7 +307,7 @@ describe('ProductEvidenceProcessor', () => {
       preprocessVersion: 'preprocess/1', modelVersion: 'model/1', promptVersion: 'prompt/1',
     }, {
       tenantId: TENANT_ID, jobId: JOB_ID, generation: 0, attemptNumber: 1, maxAttempts: 3,
-      signal: new AbortController().signal, reportProgress: vi.fn(async () => undefined),
+      signal: new AbortController().signal, reportProgress,
     })
 
     await vi.waitFor(() => expect(visionReader.read).toHaveBeenCalledTimes(2))
@@ -325,6 +326,15 @@ describe('ProductEvidenceProcessor', () => {
 
     expect(visionReader.read).toHaveBeenCalledTimes(2)
     expect(visionReader.read.mock.calls.map(([input]) => input.images[0]?.bytes)).toEqual([firstBytes, secondBytes])
+    expect(reportProgress.mock.calls
+      .filter(([, checkpoint]) => checkpoint !== undefined)
+      .map(([, checkpoint]) => checkpoint)).toEqual([
+      { imageProgress: { completed: 0, total: 2 } },
+      { imageProgress: { completed: 1, total: 2 } },
+      { imageProgress: { completed: 2, total: 2 } },
+      { imageProgress: { completed: 2, total: 2 } },
+      { imageProgress: { completed: 2, total: 2 } },
+    ])
     expect(result.evidence.businessOutcome).toBe('COMPLETE')
     expect(result.evidence.blocks).toEqual(expect.arrayContaining([
       expect.objectContaining({ category: 'OCR_TRANSCRIPT', text: '第一张铭牌', locator: { type: 'WHOLE_FILE' } }),

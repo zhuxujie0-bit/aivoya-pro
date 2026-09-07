@@ -291,6 +291,18 @@ describe('UploadPanel canonical material ingestion', () => {
 
     await waitFor(() => expect(mocks.parseProductFile).toHaveBeenCalled())
     expect(await screen.findByText('17%')).toBeTruthy()
+    expect(screen.queryByTestId('image-progress')).toBeNull()
+  })
+
+  it('renders the server-reported completed image count during parsing', async () => {
+    mocks.getProductJob.mockResolvedValue({
+      status: 'RUNNING', progress: 25, imageProgress: { completed: 17, total: 69 },
+    })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    chooseFiles(input, [new File(['pdf'], 'catalog.pdf', { type: 'application/pdf' })])
+
+    expect((await screen.findByTestId('image-progress')).textContent).toContain('已读 17 张 / 共 69 张图')
   })
 
   it('renders queued and running task states from the server instead of collapsing them', async () => {

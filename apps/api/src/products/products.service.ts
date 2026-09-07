@@ -358,6 +358,7 @@ export class ProductsService {
             generation: job.generation,
             attempts: job.attemptCount,
             progress: job.progress,
+            ...(row.imageProgress === undefined ? {} : { imageProgress: row.imageProgress }),
             result,
             errorCode: stalled
               ? 'PRODUCT_PARSE_QUEUE_STALLED'

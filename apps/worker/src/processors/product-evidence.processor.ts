@@ -334,6 +334,14 @@ export class ProductEvidenceProcessor {
     const supplementalSegments: ProductEvidenceSupplementalSegment[] = []
     const assetReferences: ProductEvidenceAssetReference[] = []
     let multimodalNeedsReview = false
+    let imageProgress: { completed: number; total: number } | undefined
+    let imageProgressReportChain = Promise.resolve()
+    const reportImageProgress = (progress: number): Promise<void> => {
+      if (imageProgress === undefined) return Promise.resolve()
+      const checkpoint = { imageProgress }
+      imageProgressReportChain = imageProgressReportChain.then(() => context.reportProgress(progress, checkpoint))
+      return imageProgressReportChain
+    }
     if (objectBytes !== undefined && supportsMultimodalAssets(source.productFile.mimeType)
       && (input.profiles.includes('OCR') || input.profiles.includes('VISION'))) {
       let candidates: readonly MultimodalAssetCandidate[] = []
@@ -348,6 +356,12 @@ export class ProductEvidenceProcessor {
         context.signal.throwIfAborted()
         if (!(caught instanceof DocumentExtractionError)) throw caught
         multimodalNeedsReview = true
+      }
+      if (candidates.length > 0) {
+        // This is the first truthful checkpoint: extraction has supplied the exact candidate count,
+        // while no visual candidate has completed yet.
+        imageProgress = { completed: 0, total: candidates.length }
+        await reportImageProgress(25)
       }
       const candidateResults = await mapWithConcurrency(
         candidates,
@@ -379,26 +393,32 @@ export class ProductEvidenceProcessor {
               needsReview = true
             }
           }
+          let candidateResult: VisualCandidateResult
           if (!this.visionReader) {
-            return { assetReferences: candidateAssetReferences, supplementalSegments: [], needsReview: true }
-          }
-          try {
-            const read = await this.visionReader.read({
-              images: [{ mimeType: candidate.mimeType, bytes: candidate.bytes }],
-              // WHOLE_FILE is a valid extractor locator but the provider port predates that
-              // locator. It is still passed through unchanged at runtime and retained below.
-              sourceLocator: candidate.locator as SourceLocator,
-              signal: context.signal,
-            })
-            return {
-              assetReferences: candidateAssetReferences,
-              supplementalSegments: visionSegments(candidate, read, input.profiles),
-              needsReview,
+            candidateResult = { assetReferences: candidateAssetReferences, supplementalSegments: [], needsReview: true }
+          } else {
+            try {
+              const read = await this.visionReader.read({
+                images: [{ mimeType: candidate.mimeType, bytes: candidate.bytes }],
+                // WHOLE_FILE is a valid extractor locator but the provider port predates that
+                // locator. It is still passed through unchanged at runtime and retained below.
+                sourceLocator: candidate.locator as SourceLocator,
+                signal: context.signal,
+              })
+              candidateResult = {
+                assetReferences: candidateAssetReferences,
+                supplementalSegments: visionSegments(candidate, read, input.profiles),
+                needsReview,
+              }
+            } catch {
+              context.signal.throwIfAborted()
+              candidateResult = { assetReferences: candidateAssetReferences, supplementalSegments: [], needsReview: true }
             }
-          } catch {
-            context.signal.throwIfAborted()
-            return { assetReferences: candidateAssetReferences, supplementalSegments: [], needsReview: true }
           }
+          // Count completion, not start: candidates finish out of order under the 30-way limit.
+          imageProgress = { completed: imageProgress!.completed + 1, total: imageProgress!.total }
+          await reportImageProgress(25)
+          return candidateResult
         },
       )
       // mapWithConcurrency retains input indexing; merge only after all workers finish so
@@ -411,7 +431,8 @@ export class ProductEvidenceProcessor {
     }
 
     context.signal.throwIfAborted()
-    await context.reportProgress(75)
+    if (imageProgress === undefined) await context.reportProgress(75)
+    else await reportImageProgress(75)
     const evidence = buildHardProductEvidence({
       tenantId: source.tenantId,
       productId: source.productId,
@@ -435,7 +456,8 @@ export class ProductEvidenceProcessor {
     const payload = publicResult(evidence)
     const snapshot: EvidenceResultSnapshot = { ...evidence, blockCount: evidence.blocks.length }
 
-    await context.reportProgress(95)
+    if (imageProgress === undefined) await context.reportProgress(95)
+    else await reportImageProgress(95)
     await this.runTransaction(
       transactionContext(context, source.requestedById),
       async (tx) => {

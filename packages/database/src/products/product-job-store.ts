@@ -341,9 +341,13 @@ export class ProductJobStore {
     })
     const hasMore = rows.length > input.limit
     const items = hasMore ? rows.slice(0, input.limit) : rows
+    const itemsWithImageProgress = await Promise.all(items.map(async (row) => ({
+      ...row,
+      imageProgress: await this.jobs.getImageProgress(tx, row.backgroundJob.id),
+    })))
     const last = items.at(-1)
     return {
-      items,
+      items: itemsWithImageProgress,
       nextCursor: hasMore && last ? encodeCursor(last.createdAt, last.id) : null,
     }
   }

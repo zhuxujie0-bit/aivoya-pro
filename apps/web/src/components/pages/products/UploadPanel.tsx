@@ -72,6 +72,7 @@ interface QueueItem {
   readonly occurredAt: string
   readonly stage: QueueStage
   readonly progress: number
+  readonly imageProgress?: { readonly completed: number; readonly total: number }
   readonly parseStatus?: ParseJobStatus
   readonly uploadId?: string
   readonly productId?: string
@@ -162,6 +163,7 @@ export function UploadPanel({
       }
       patchItem(itemId, {
         stage: 'parsing', progress: job.progress,
+        imageProgress: job.imageProgress,
         parseStatus: isParseJobStatus(job.status) ? job.status : undefined,
         error: undefined,
       })
@@ -590,6 +592,11 @@ function QueueRow({ item, onLaunchGrowthRun }: { item: QueueItem; onLaunchGrowth
         <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-caption text-sand-500">
           <span className="inline-flex items-center gap-1"><CloudUpload size={11} />{queueStageLabel(item)}</span>
           {item.stage === 'parsing' && <span className="inline-flex items-center gap-1"><FileSearch size={11} />{parseStatusLabel(item.parseStatus)}</span>}
+          {item.stage === 'parsing' && item.imageProgress && (
+            <span className="inline-flex items-center gap-1" data-testid="image-progress">
+              <FileSearch size={11} />已读 {item.imageProgress.completed} 张 / 共 {item.imageProgress.total} 张图
+            </span>
+          )}
         </div>
       )}
       {item.growthRun && <GrowthRunStatus item={item} onLaunch={() => onLaunchGrowthRun(item)} />}

@@ -1,6 +1,7 @@
 import { jobViewSchema, type JobView } from '@aivoya/contracts'
 import {
   PRODUCT_PREPARE_EVIDENCE_JOB_TYPE,
+  productImageProgressSchema,
   type ProductEvidenceProfile,
 } from '@aivoya/contracts'
 import type { Prisma } from '../generated/prisma/client.js'
@@ -186,6 +187,7 @@ export class JobStore {
 
   async getView(tx: Prisma.TransactionClient, id: string): Promise<JobView> {
     const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id } })
+    const imageProgress = await this.getImageProgress(tx, job.id)
     return jobViewSchema.parse({
       id: job.id,
       type: job.type,
@@ -193,10 +195,26 @@ export class JobStore {
       generation: job.generation,
       attempts: job.attemptCount,
       progress: job.progress,
+      ...(imageProgress === undefined ? {} : { imageProgress }),
       result: job.result,
       errorCode: job.errorCode,
       createdAt: job.createdAt.toISOString(),
       updatedAt: job.updatedAt.toISOString(),
     })
+  }
+
+  /** Read the latest valid visual-image checkpoint emitted by the worker. */
+  async getImageProgress(tx: Prisma.TransactionClient, jobId: string) {
+    const event = await tx.systemEvent.findFirst({
+      where: { aggregateType: 'background_job', aggregateId: jobId, name: 'job.progress' },
+      orderBy: { streamId: 'desc' },
+      select: { publicPayload: true },
+    })
+    const payload = event?.publicPayload
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined
+    const checkpoint = (payload as Record<string, unknown>).checkpoint
+    if (!checkpoint || typeof checkpoint !== 'object' || Array.isArray(checkpoint)) return undefined
+    const parsed = productImageProgressSchema.safeParse((checkpoint as Record<string, unknown>).imageProgress)
+    return parsed.success ? parsed.data : undefined
   }
 }

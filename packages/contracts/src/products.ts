@@ -24,6 +24,12 @@ export const archiveEntryPathSchema = z.string()
 export const productStatusSchema = z.enum(['ACTIVE', 'ARCHIVED'])
 export const productFileKindSchema = z.enum(['DOCUMENT', 'IMAGE', 'VIDEO', 'ARCHIVE', 'OTHER'])
 export const productFileStatusSchema = z.enum(['READY', 'PROCESSING', 'PARSED', 'FAILED', 'DELETED'])
+export const productImageProgressSchema = z.object({
+  completed: z.number().int().nonnegative(),
+  total: z.number().int().positive(),
+}).strict().refine(({ completed, total }) => completed <= total, {
+  message: 'completed image count cannot exceed total image count',
+})
 export const knowledgeDimensionSchema = z.enum([
   'FACTS', 'ADVANTAGES', 'BENEFITS', 'ROLES', 'SCENARIOS', 'LIMITS', 'CREDIBILITY',
 ])
@@ -179,6 +185,7 @@ const productParseJobViewShape = {
   generation: z.number().int().nonnegative(),
   attempts: z.number().int().nonnegative(),
   progress: z.number().int().min(0).max(100),
+  imageProgress: productImageProgressSchema.optional(),
   errorCode: z.string().nullable(),
   createdAt: dateTimeSchema,
   updatedAt: dateTimeSchema,

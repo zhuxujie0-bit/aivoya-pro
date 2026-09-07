@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { productImageProgressSchema } from './products.js'
 
 export const skillResultStatusSchema = z.enum(['completed', 'needs_review', 'stopped', 'failed'])
 export type SkillResultStatus = z.infer<typeof skillResultStatusSchema>
@@ -365,6 +366,7 @@ const jobViewBase = {
   generation: z.number().int().nonnegative(),
   attempts: z.number().int().nonnegative(),
   progress: z.number().int().min(0).max(100),
+  imageProgress: productImageProgressSchema.optional(),
   errorCode: z.string().nullable(),
   createdAt: dateTimeSchema,
   updatedAt: dateTimeSchema,
