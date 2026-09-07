@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router'
 import {
   Bell, Bot, Boxes, ChevronsUpDown, CircleHelp, FolderOpen, Inbox, LayoutDashboard,
-  Menu, PanelLeftClose, PanelLeftOpen, Radar, Search, Send, Settings, ShieldCheck,
+  Menu, PanelLeftClose, PanelLeftOpen, Radar, Receipt, Search, Send, Settings, ShieldCheck,
   Target, TrendingUp, UserPlus,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -64,7 +64,10 @@ const NAV_GROUPS: readonly NavGroup[] = [
       { to: '/agents', label: 'AI Agent 中心', icon: Bot },
     ],
   },
-  { label: '系统', en: 'SYSTEM', items: [{ to: '/settings', label: '系统设置', icon: Settings }] },
+  { label: '系统', en: 'SYSTEM', items: [
+    { to: '/pricing', label: '价格与套餐', icon: Receipt },
+    { to: '/settings', label: '系统设置', icon: Settings },
+  ] },
 ] as const
 
 /** 顶栏标题 + 面包屑映射 */
@@ -80,6 +83,7 @@ function pageMeta(pathname: string): { title: string; crumbs: string[] } {
   if (pathname.startsWith('/inbox')) return { title: '统一回复', crumbs: ['执行', '统一回复'] }
   if (pathname.startsWith('/analytics')) return { title: '效果分析', crumbs: ['洞察', '效果分析'] }
   if (pathname.startsWith('/agents')) return { title: 'AI Agent 中心', crumbs: ['洞察', 'AI Agent 中心'] }
+  if (pathname.startsWith('/pricing')) return { title: '价格与套餐', crumbs: ['系统', '价格与套餐'] }
   if (pathname.startsWith('/settings')) return { title: '系统设置', crumbs: ['系统', '系统设置'] }
   return { title: '增长工作台', crumbs: ['总览'] }
 }
