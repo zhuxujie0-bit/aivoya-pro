@@ -510,7 +510,24 @@ function CanonicalProductDetail({
                 </Button>
               </div>
               {product.description && <p className="mt-2 max-w-3xl text-body text-sand-600">{product.description}</p>}
-              <p className="mt-2 text-caption text-sand-500">{files.length} 份资料 · {product.knowledgePointCount} 条知识点</p>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-caption text-sand-600">
+                <span className="inline-flex items-center gap-1 rounded-full bg-sand-100 px-2 py-0.5">
+                  <File size={11} className="shrink-0 text-sand-400" aria-hidden="true" />
+                  <span className="font-mono font-medium text-sand-900">{files.length}</span> 份资料
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-sand-100 px-2 py-0.5">
+                  <Boxes size={11} className="shrink-0 text-sand-400" aria-hidden="true" />
+                  <span className="font-mono font-medium text-sand-900">{product.knowledgePointCount}</span> 条知识点
+                </span>
+                <span
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium',
+                    product.status === 'ACTIVE' ? 'bg-pine-50 text-pine-700' : 'bg-sand-100 text-sand-500',
+                  )}
+                >
+                  {product.status === 'ACTIVE' ? '生效中' : '已删除'}
+                </span>
+              </div>
             </div>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-4">

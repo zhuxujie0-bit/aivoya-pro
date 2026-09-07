@@ -71,10 +71,10 @@ describe('Products canonical products', () => {
     expect(listProducts).toHaveBeenCalledOnce()
     const card = await screen.findByTestId('canonical-product-card')
     expect(within(card).getByText('真实产品 Alpha')).toBeTruthy()
-    expect(within(card).getByText('2 个来源文件')).toBeTruthy()
-    expect(within(card).getByText('7 条知识点')).toBeTruthy()
+    expect(within(card).getByTitle('2 个来源文件')).toBeTruthy()
+    expect(within(card).getByTitle('7 条知识点')).toBeTruthy()
     // 状态是后端枚举（ACTIVE/ARCHIVED），界面必须用中文文案，不直出内部标识符（AGENTS.md）。
-    expect(within(card).getByText('状态：生效中')).toBeTruthy()
+    expect(within(card).getByText('生效中')).toBeTruthy()
     expect(within(card).queryByText(/可信度/)).toBeNull()
     expect(within(card).queryByText(/事实证据/)).toBeNull()
     expect(screen.getByText('1 个产品知识档案')).toBeTruthy()
@@ -111,7 +111,7 @@ describe('Products canonical products', () => {
     }))
 
     await waitFor(() => expect(screen.getByText('上传后产品 Beta')).toBeTruthy())
-    expect(screen.getByText('状态：已删除')).toBeTruthy()
+    expect(screen.getByText('已删除')).toBeTruthy()
     expect(listProducts).toHaveBeenCalledTimes(2)
   })
 })
