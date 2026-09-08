@@ -4,6 +4,7 @@ import { motion } from 'framer-motion'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 
+import { useLanguage } from '@/i18n/LanguageProvider'
 import { cn } from '@/lib/utils'
 import {
   archiveProduct, getProductDimensionScores, getProductProfileImages, listProductFiles,
@@ -51,6 +52,7 @@ function generatedImageFromState(state: ProductProfileImageState): GeneratedImag
 export function CanonicalProductCard({
   product, index, radarScores, coverImage, avatarImage,
 }: CanonicalProductCardProps) {
+  const { t } = useLanguage()
   const [deleting, setDeleting] = useState(false)
   const [files, setFiles] = useState<readonly ProductFileView[]>([])
   const [loadedRadarScores, setLoadedRadarScores] = useState<ProductRadarScores | undefined>(radarScores)
@@ -91,14 +93,14 @@ export function CanonicalProductCard({
   const deleteProduct = async (event: MouseEvent<HTMLButtonElement>) => {
     event.preventDefault()
     event.stopPropagation()
-    if (!window.confirm('确定删除该产品？')) return
+    if (!window.confirm(t('products.confirmDeleteProduct'))) return
     setDeleting(true)
     try {
       await archiveProduct(product.id)
-      toast.success('产品已删除')
+      toast.success(t('products.productDeleted'))
       window.dispatchEvent(new Event('aivoya:product-created'))
     } catch {
-      toast.error('删除产品失败，请稍后重试。')
+      toast.error(t('products.deleteProductFailed'))
     } finally {
       setDeleting(false)
     }
@@ -111,7 +113,7 @@ export function CanonicalProductCard({
     <MotionLink
       data-testid="canonical-product-card"
       data-product-id={product.id}
-      aria-label={`打开产品 ${product.name}`}
+      aria-label={t('products.openProduct', { product: product.name })}
       to={`/products/${product.id}`}
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
@@ -154,7 +156,7 @@ export function CanonicalProductCard({
           <div className="absolute inset-x-3 bottom-3">
             {hasVisibleFiles
               ? <ProductFilesPreview files={files} maxTiles={3} />
-              : <span className="text-caption text-sand-400">{product.sourceFileCount > 0 ? '正在读取资料…' : '暂无资料'}</span>}
+              : <span className="text-caption text-sand-400">{product.sourceFileCount > 0 ? t('products.loadingMaterials') : t('products.noMaterials')}</span>}
           </div>
         )}
       </div>
@@ -165,8 +167,8 @@ export function CanonicalProductCard({
           <span className="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              aria-label={`删除 ${product.name}`}
-              title="删除产品"
+              aria-label={t('products.deleteNamedProduct', { product: product.name })}
+              title={t('products.deleteProduct')}
               disabled={deleting}
               onClick={(event) => void deleteProduct(event)}
               className="flex size-7 items-center justify-center rounded-md text-sand-400 transition-colors hover:bg-red-50 hover:text-red-600 disabled:pointer-events-none disabled:opacity-50"
@@ -189,11 +191,19 @@ export function CanonicalProductCard({
 
         <div className="mt-3 flex items-center justify-between gap-2 border-t border-sand-200 pt-3 text-caption text-sand-600">
           <span className="inline-flex min-w-0 items-center gap-3">
-            <span className="inline-flex items-center gap-1" title={`${product.sourceFileCount} 个来源文件`} aria-label={`${product.sourceFileCount} 个来源文件`}>
+            <span
+              className="inline-flex items-center gap-1"
+              title={t(product.sourceFileCount === 1 ? 'products.sourceFileCountOne' : 'products.sourceFileCountMany', { count: product.sourceFileCount })}
+              aria-label={t(product.sourceFileCount === 1 ? 'products.sourceFileCountOne' : 'products.sourceFileCountMany', { count: product.sourceFileCount })}
+            >
               <FileText size={12} className="shrink-0 text-sand-400" aria-hidden="true" />
               <span className="font-mono font-medium text-sand-900" aria-hidden="true">{product.sourceFileCount}</span>
             </span>
-            <span className="inline-flex items-center gap-1" title={`${product.knowledgePointCount} 条知识点`} aria-label={`${product.knowledgePointCount} 条知识点`}>
+            <span
+              className="inline-flex items-center gap-1"
+              title={t(product.knowledgePointCount === 1 ? 'products.knowledgePointCountOne' : 'products.knowledgePointCountMany', { count: product.knowledgePointCount })}
+              aria-label={t(product.knowledgePointCount === 1 ? 'products.knowledgePointCountOne' : 'products.knowledgePointCountMany', { count: product.knowledgePointCount })}
+            >
               <ListChecks size={12} className="shrink-0 text-sand-400" aria-hidden="true" />
               <span className="font-mono font-medium text-sand-900" aria-hidden="true">{product.knowledgePointCount}</span>
             </span>
@@ -204,7 +214,11 @@ export function CanonicalProductCard({
               product.status === 'ACTIVE' ? 'bg-pine-50 text-pine-700' : 'bg-sand-100 text-sand-500',
             )}
           >
-            {product.status === 'ACTIVE' ? '生效中' : '已删除'}
+            {product.status === 'ACTIVE'
+              ? t('products.statusActive')
+              : product.status === 'ARCHIVED'
+                ? t('products.statusDeleted')
+                : String(product.status)}
           </span>
         </div>
       </div>

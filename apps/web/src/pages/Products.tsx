@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
 import { CanonicalProductCard } from '@/components/pages/products/CanonicalProductCard'
 import { listProducts, type ProductView } from '@/lib/products/client'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 const container = {
   hidden: {},
@@ -22,14 +23,14 @@ const PRODUCT_CREATED_EVENT = 'aivoya:product-created'
 interface CanonicalProductsState {
   products: readonly ProductView[]
   loading: boolean
-  error: string | null
+  error: boolean
 }
 
 /** Load tenant-scoped products from the canonical API and refresh after upload. */
 function useCanonicalProducts(): CanonicalProductsState {
   const [products, setProducts] = useState<readonly ProductView[]>([])
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState(false)
 
   useEffect(() => {
     let disposed = false
@@ -42,10 +43,10 @@ function useCanonicalProducts(): CanonicalProductsState {
         const page = await listProducts()
         if (disposed || currentRequestId !== requestId) return
         setProducts(page.items)
-        setError(null)
+        setError(false)
       } catch {
         if (disposed || currentRequestId !== requestId) return
-        setError('产品资料暂时无法加载')
+        setError(true)
       } finally {
         if (!disposed && currentRequestId === requestId) setLoading(false)
       }
@@ -68,6 +69,7 @@ function useCanonicalProducts(): CanonicalProductsState {
 
 /** 产品资料库（products.md 视图 A：上传解析队列 + 产品档案网格） */
 export default function Products() {
+  const { t } = useLanguage()
   const canonical = useCanonicalProducts()
   const uploadRef = useRef<HTMLDivElement>(null)
   const openPicker = useRef<() => void>(() => {})
@@ -81,21 +83,21 @@ export default function Products() {
       <Toaster position="top-right" richColors closeButton />
       <motion.div variants={section}>
         <PageHeader
-          title="产品资料库"
+          title={t('products.libraryTitle')}
           description={canonical.loading
-            ? '正在加载产品知识档案…'
+            ? t('products.loadingKnowledgeProfiles')
             : canonical.error
-              ? canonical.error
-              : `${canonical.products.length} 个产品知识档案`}
+              ? t('products.productsUnavailable')
+              : t(canonical.products.length === 1 ? 'products.knowledgeProfileCountOne' : 'products.knowledgeProfileCountMany', { count: canonical.products.length })}
           actions={
             <>
               <Button variant="outline" className="border-sand-300 text-sand-700 hover:bg-sand-100" onClick={triggerUpload}>
                 <Upload size={15} />
-                批量导入
+                {t('products.bulkImport')}
               </Button>
               <Button className="bg-pine-800 text-white hover:bg-pine-700" onClick={triggerUpload}>
                 <Plus size={15} />
-                上传资料
+                {t('products.uploadMaterials')}
               </Button>
             </>
           }
@@ -115,15 +117,15 @@ export default function Products() {
         data-testid="canonical-products-section"
       >
         <div className="mb-3 flex items-center justify-between gap-3">
-          <h2 id="canonical-products-heading" className="text-h2 text-sand-900">产品档案</h2>
-          <span className="text-caption text-sand-500">来自产品 API</span>
+          <h2 id="canonical-products-heading" className="text-h2 text-sand-900">{t('products.productProfiles')}</h2>
+          <span className="text-caption text-sand-500">{t('products.fromProductsApi')}</span>
         </div>
-        {canonical.loading && <p className="rounded-lg border border-dashed border-sand-300 p-6 text-body-sm text-sand-600">正在加载产品档案…</p>}
+        {canonical.loading && <p className="rounded-lg border border-dashed border-sand-300 p-6 text-body-sm text-sand-600">{t('products.loadingProductProfiles')}</p>}
         {!canonical.loading && canonical.error && (
-          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-6 text-body-sm text-red-700">{canonical.error}</p>
+          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-6 text-body-sm text-red-700">{t('products.productsUnavailable')}</p>
         )}
         {!canonical.loading && !canonical.error && canonical.products.length === 0 && (
-          <p className="rounded-lg border border-dashed border-sand-300 p-6 text-body-sm text-sand-600">暂无产品档案，请上传资料创建。</p>
+          <p className="rounded-lg border border-dashed border-sand-300 p-6 text-body-sm text-sand-600">{t('products.noProductProfiles')}</p>
         )}
         {!canonical.loading && !canonical.error && canonical.products.length > 0 && (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">

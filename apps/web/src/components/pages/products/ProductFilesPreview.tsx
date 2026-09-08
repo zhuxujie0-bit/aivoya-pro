@@ -2,6 +2,7 @@
 import { Archive, File, FileText, Clapperboard, Image as ImageIcon } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ProductFileView } from '@/lib/products/client'
+import { useLanguage } from '@/i18n/LanguageProvider'
 import { cn } from '@/lib/utils'
 
 /**
@@ -47,6 +48,7 @@ interface ProductFilesPreviewProps {
  * 所以按资料类型分组成图块（如「文档 ×3」「图片 ×2」），真实反映有什么、有多少。
  */
 export function ProductFilesPreview({ files, maxTiles = 4, className }: ProductFilesPreviewProps) {
+  const { t } = useLanguage()
   const visible = files.filter((file) => file.status !== 'DELETED')
   if (visible.length === 0) return null
 
@@ -59,20 +61,23 @@ export function ProductFilesPreview({ files, maxTiles = 4, className }: ProductF
     : 0
 
   return (
-    <div className={cn('flex flex-wrap items-center gap-1.5', className)} aria-label={`共 ${visible.length} 份资料`}>
+    <div
+      className={cn('flex flex-wrap items-center gap-1.5', className)}
+      aria-label={t(visible.length === 1 ? 'products.materialTotalOne' : 'products.materialTotalMany', { count: visible.length })}
+    >
       {tiles.map((group) => {
         const Icon = PRODUCT_FILE_KIND_ICON[group.kind]
         return (
           <span
             key={group.kind}
-            title={`${PRODUCT_FILE_KIND_LABEL[group.kind]} × ${group.count}`}
+            title={t('products.fileKindCount', { kind: t(`products.fileKind.${group.kind}`), count: group.count })}
             className={cn(
               'inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium',
               PRODUCT_FILE_KIND_TINT[group.kind],
             )}
           >
             <Icon size={11} aria-hidden />
-            {PRODUCT_FILE_KIND_LABEL[group.kind]}
+            {t(`products.fileKind.${group.kind}`)}
             {group.count > 1 && <span className="font-mono">×{group.count}</span>}
           </span>
         )
