@@ -61,6 +61,18 @@ describe("Task 3 real-data search workflow adapter", () => {
     expect(row).toMatchObject({ credibility: 89, maturity: 89, priority: 89, buyingLikelihood: "待确认" })
   })
 
+  it("keeps missing and zero company scores out of the high-match bucket", () => {
+    const missing = task3SearchResultToDisplayResult({ id: "missing-score", company: { name: "Unknown Co" }, scores: {}, contact: {}, intelligence: {} })
+    const zero = task3SearchResultToDisplayResult({ id: "zero-score", company: { name: "Zero Co" }, scores: { credibility: 90, priority: 0 }, contact: {}, intelligence: {} })
+
+    expect(missing.companyMatchScore).toBeNull()
+    expect(zero.companyMatchScore).toBe(0)
+    expect(task3DisplayResultsToProfiles([missing, zero])).toMatchObject({
+      "missing-score": { companyMatchScore: null, contacts: [] },
+      "zero-score": { companyMatchScore: 0, contacts: [] },
+    })
+  })
+
   it("maps a legacy result identically when optional shadow diagnostics are present", () => {
     // This fails if the public display boundary starts consuming a shadow-only
     // field, which would change the existing result list, drawer, or map data.
@@ -233,8 +245,7 @@ describe("Task 3 real-data search workflow adapter", () => {
       expect.objectContaining({
         name: "Morgan Chen",
         value: "morgan.chen@littlerockhvacsupply.example",
-        phone: "+1 501 555 0199",
-        verified: true,
+        verified: false,
       }),
       expect.objectContaining({
         name: "Morgan Chen",

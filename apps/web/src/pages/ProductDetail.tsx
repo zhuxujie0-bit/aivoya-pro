@@ -650,7 +650,8 @@ function CanonicalProductDetail({
                           <span className="text-sand-600">{source.fileName}</span>
                           <span className="px-1 text-sand-400">·</span>
                           <span>{source.location}</span>
-                          {source.createdAt && <><span className="px-1 text-sand-300">·</span><span>资料时间 {source.createdAt.slice(0, 10)}</span></>}
+                          {source.createdAt && <><span className="px-1 text-sand-300">·</span><span>{t('cx-discovery.productSourceDate', { date: source.createdAt.slice(0, 10) })}</span></>}
+                          {source.createdAt && <><span className="px-1 text-sand-300">·</span><span>{t('cx-discovery.productSourceDate', { date: source.createdAt.slice(0, 10) })}</span></>}
                         </span>
                       ))
                       : <span className="text-sand-400">{t('products.sourceNotLocated')}</span>}

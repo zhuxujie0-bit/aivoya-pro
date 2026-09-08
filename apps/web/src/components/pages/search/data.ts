@@ -286,6 +286,8 @@ export interface SignalItem {
 export interface ResultProfile {
   /** Persisted Web legacy Lead id used for detail/contact refresh. */
   leadId?: string
+  /** Company match only; null/undefined means the source did not provide a score. */
+  companyMatchScore?: number | null
   discoveryTier?: 'qualified' | 'expanded'
   /** 员工数（caption 展示） */
   employees: string
