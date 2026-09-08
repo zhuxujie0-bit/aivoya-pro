@@ -3,6 +3,13 @@ import type { PrismaClient } from "@prisma/client"
 
 export type CampaignStatus = "draft" | "running" | "paused" | "done"
 
+export class CampaignAudienceValidationError extends Error {
+  constructor() {
+    super("部分目标客户已不可用，请返回目标客户步骤重新选择。")
+    this.name = "CampaignAudienceValidationError"
+  }
+}
+
 /**
  * Visibility scope for campaign reads/writes. `null`/`undefined` means
  * unrestricted (admins, the scheduler and other background flows); a scope
@@ -384,33 +391,41 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
     },
 
     async createCampaign(tenantId, input) {
-      const campaign = await client.campaign.create({
-        data: {
-          id: `campaign-${randomUUID()}`,
-          tenantId,
-          name: input.name,
-          channel: input.channel && input.channel.trim() ? input.channel.trim() : "email",
-          status: "draft",
-          createdByUserId: input.createdByUserId ?? null,
-        },
-      })
-      const steps = input.steps ?? []
-      if (steps.length > 0) {
-        await client.campaignStep.createMany({
-          data: steps.map((step) => ({
-            id: `campaign-step-${randomUUID()}`,
-            tenantId,
-            campaignId: campaign.id,
-            position: step.position,
-            dayOffset: step.dayOffset ?? 0,
-            subject: step.subject ?? "",
-            body: step.body,
-          })),
+      const leadIds = Array.from(new Set((input.leadIds ?? []).map(id => id.trim()).filter(Boolean)))
+      if (leadIds.length === 0) throw new CampaignAudienceValidationError()
+      // Validate the selected audience and persist the whole draft atomically.
+      // A failed step/audience write must not leave a misleading empty campaign.
+      return client.$transaction(async (transaction) => {
+        const availableLeads = await transaction.lead.findMany({
+          where: { tenantId, id: { in: leadIds } },
+          select: { id: true },
         })
-      }
-      const leadIds = Array.from(new Set((input.leadIds ?? []).filter(Boolean)))
-      if (leadIds.length > 0) {
-        await client.campaignAudience.createMany({
+        if (availableLeads.length !== leadIds.length) throw new CampaignAudienceValidationError()
+        const campaign = await transaction.campaign.create({
+          data: {
+            id: `campaign-${randomUUID()}`,
+            tenantId,
+            name: input.name,
+            channel: input.channel && input.channel.trim() ? input.channel.trim() : "email",
+            status: "draft",
+            createdByUserId: input.createdByUserId ?? null,
+          },
+        })
+        const steps = input.steps ?? []
+        if (steps.length > 0) {
+          await transaction.campaignStep.createMany({
+            data: steps.map((step) => ({
+              id: `campaign-step-${randomUUID()}`,
+              tenantId,
+              campaignId: campaign.id,
+              position: step.position,
+              dayOffset: step.dayOffset ?? 0,
+              subject: step.subject ?? "",
+              body: step.body,
+            })),
+          })
+        }
+        await transaction.campaignAudience.createMany({
           data: leadIds.map((leadId) => ({
             id: `campaign-audience-${randomUUID()}`,
             tenantId,
@@ -419,8 +434,8 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
           })),
           skipDuplicates: true,
         })
-      }
-      return toCampaignRow(campaign)
+        return toCampaignRow(campaign)
+      })
     },
 
     async findCampaign(tenantId, id, scope) {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { CreateCampaignWizard } from './CreateCampaignWizard'
 import type { AudienceLead } from './useAudienceLeads'
@@ -17,9 +17,22 @@ vi.mock('framer-motion', async () => {
 })
 
 vi.mock('sonner', () => ({
-  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
   Toaster: () => null,
 }))
+
+const campaignClientMocks = vi.hoisted(() => ({
+  createCampaign: vi.fn(),
+  materializeCampaign: vi.fn(),
+}))
+
+vi.mock('@/lib/campaigns/client', () => campaignClientMocks)
+
+const contentClientMocks = vi.hoisted(() => ({
+  generateCampaignContent: vi.fn(),
+}))
+
+vi.mock('@/lib/campaigns/content-client', () => contentClientMocks)
 
 vi.mock('@/lib/products/client', () => ({
   listProducts: vi.fn(async () => ({
@@ -55,8 +68,45 @@ vi.mock('@/lib/search-leads/client', () => ({
 
 const noop = () => {}
 
+const generatedContent = {
+  ok: true as const,
+  language: 'en',
+  subject: 'A useful subject',
+  body: 'A useful message body.',
+}
+
+async function selectVerifiedLead() {
+  await waitFor(() => expect(screen.getByText('Verified Tire Co')).toBeTruthy())
+  const row = screen.getByText('Verified Tire Co').closest('label')
+  expect(row).toBeTruthy()
+  fireEvent.click(row!.querySelector('input[type="checkbox"]') as HTMLInputElement)
+}
+
+async function reachContentStep() {
+  await selectVerifiedLead()
+  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+  await waitFor(() => expect(screen.getByText('触达渠道')).toBeTruthy())
+}
+
+async function reachAuthorizationStep() {
+  await reachContentStep()
+  fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
+  await waitFor(() => expect(screen.getAllByText(/已生成预览/)).toHaveLength(2))
+  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+  await waitFor(() => expect(screen.getByText(/触达节点编排/)).toBeTruthy())
+  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+  await waitFor(() => expect(screen.getByText(/等待人工授权/)).toBeTruthy())
+}
+
+beforeEach(() => {
+  contentClientMocks.generateCampaignContent.mockResolvedValue(generatedContent)
+  campaignClientMocks.createCampaign.mockResolvedValue({ ok: false, error: { message: 'unexpected create' } })
+  campaignClientMocks.materializeCampaign.mockResolvedValue({ ok: true, created: 1, alreadyDone: 0, skipped: 0 })
+})
+
 afterEach(() => {
   cleanup()
+  vi.clearAllMocks()
 })
 
 describe('CreateCampaignWizard 受众步骤', () => {
@@ -92,5 +142,121 @@ describe('CreateCampaignWizard 受众步骤', () => {
     expect(checkbox.checked).toBe(true)
     // 已选预览计数 = 1（仅预选线索）
     expect(screen.getByText(/共 1 家/)).toBeTruthy()
+  })
+
+  it('未选择客户时不能进入内容步骤，并明确提示选择客户', async () => {
+    render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
+    await waitFor(() => expect(screen.getByText('Verified Tire Co')).toBeTruthy())
+
+    expect((screen.getByRole('button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('请至少选择 1 家目标客户后继续。')).toBeTruthy()
+  })
+
+  it('清空已选择客户后立即恢复为不可继续', async () => {
+    render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
+    await selectVerifiedLead()
+    expect((screen.getByRole('button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: '清空' }))
+
+    expect((screen.getByRole('button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+})
+
+describe('CreateCampaignWizard 内容与提交准入', () => {
+  it('产品和渠道已选择但未成功生成所有预览时不能进入节奏步骤', async () => {
+    contentClientMocks.generateCampaignContent.mockResolvedValue({
+      ok: false,
+      error: { category: 'provider_error', message: 'generation failed', retryable: true },
+    })
+    render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
+    await reachContentStep()
+
+    expect((screen.getByRole('button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
+    await waitFor(() => expect(contentClientMocks.generateCampaignContent).toHaveBeenCalledTimes(2))
+
+    expect((screen.getByRole('button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByText('请先成功生成所有已选渠道的内容。')).toBeTruthy()
+  })
+
+  it('返回修改受众后旧预览失效，重新选择也必须重新生成', async () => {
+    render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
+    await reachContentStep()
+    fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
+    await waitFor(() => expect(screen.getAllByText(/已生成预览/)).toHaveLength(2))
+
+    fireEvent.click(screen.getByRole('button', { name: '上一步' }))
+    fireEvent.click(screen.getByRole('button', { name: '清空' }))
+    await selectVerifiedLead()
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+
+    await waitFor(() => expect(screen.getByText('请先成功生成所有已选渠道的内容。')).toBeTruthy())
+    expect(screen.queryByText(/已生成预览，提交后进入审核流程/)).toBeNull()
+    expect((screen.getByRole('button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('生成等待期间修改渠道后忽略旧响应且不重复生成', async () => {
+    const pending: Array<(value: typeof generatedContent) => void> = []
+    contentClientMocks.generateCampaignContent.mockImplementation(() => (
+      new Promise((resolve) => pending.push(resolve))
+    ))
+    render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
+    await reachContentStep()
+
+    fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
+    await waitFor(() => expect(contentClientMocks.generateCampaignContent).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByRole('button', { name: /LinkedIn/ }))
+
+    await act(async () => {
+      pending.forEach((resolve) => resolve(generatedContent))
+      await Promise.resolve()
+    })
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '生成渠道原生内容' })).toBeTruthy())
+    expect(contentClientMocks.generateCampaignContent).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(/已生成预览，提交后进入审核流程/)).toBeNull()
+    expect((screen.getByRole('button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('提交时任一节奏节点生成失败会保留全部节点并拒绝创建活动', async () => {
+    contentClientMocks.generateCampaignContent.mockImplementation(async (input: { sequenceIndex?: number }) => (
+      input.sequenceIndex === 2
+        ? { ok: false, error: { category: 'provider_error', message: 'generation failed', retryable: true } }
+        : generatedContent
+    ))
+    render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
+    await reachAuthorizationStep()
+
+    fireEvent.click(screen.getByRole('button', { name: '提交预检并创建' }))
+
+    await waitFor(() => expect(screen.getByText('触达渠道')).toBeTruthy())
+    expect(campaignClientMocks.createCampaign).not.toHaveBeenCalled()
+    expect(screen.getByText('请先成功生成所有已选渠道的内容。')).toBeTruthy()
+  })
+
+  it('快速重复提交只创建一次活动', async () => {
+    let resolveCreate!: (value: { ok: true; campaign: { id: string } }) => void
+    campaignClientMocks.createCampaign.mockReturnValue(new Promise((resolve) => { resolveCreate = resolve }))
+    const onCreated = vi.fn()
+    render(<CreateCampaignWizard open onOpenChange={noop} onCreated={onCreated} />)
+    await reachAuthorizationStep()
+    const submit = screen.getByRole('button', { name: '提交预检并创建' })
+
+    act(() => {
+      submit.click()
+      submit.click()
+    })
+
+    await waitFor(() => expect(campaignClientMocks.createCampaign).toHaveBeenCalledTimes(1))
+    const input = campaignClientMocks.createCampaign.mock.calls[0]![0] as {
+      leadIds: string[]
+      steps: Array<{ body: string }>
+    }
+    expect(input.leadIds).toEqual(['lead-verified-1'])
+    expect(input.steps).toHaveLength(3)
+    expect(input.steps.every((step) => step.body.trim().length > 0)).toBe(true)
+    resolveCreate({ ok: true, campaign: { id: 'campaign-1' } })
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
   })
 })

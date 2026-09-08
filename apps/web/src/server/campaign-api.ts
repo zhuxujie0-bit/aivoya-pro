@@ -1,4 +1,5 @@
 import { actorCan, type RequestActor } from "./request-actor"
+import { CampaignAudienceValidationError } from "./campaign-prisma-repository"
 import type {
   AudienceMemberRecord,
   CampaignMetricsCounts,
@@ -324,11 +325,20 @@ async function handleCreateCampaign(
 
   const channel = cleanString(body.channel) || undefined
   const steps = parseSteps(body.steps)
-  if (steps === null) return validationFailed("steps must include position and body.")
+  if (!steps?.length) return validationFailed("活动至少需要 1 个排期有效且正文非空的触达节点。")
   const leadIds = arrayValue(body.leadIds).map(cleanString).filter(Boolean)
+  if (leadIds.length === 0) return validationFailed("活动至少需要选择 1 家目标客户。")
 
   const input: CreateCampaignInput = { name, channel, steps, leadIds, createdByUserId: actor.userId }
-  const campaign = await repository.createCampaign(actor.tenantId, input)
+  let campaign: CampaignRow
+  try {
+    campaign = await repository.createCampaign(actor.tenantId, input)
+  } catch (error) {
+    if (error instanceof CampaignAudienceValidationError) {
+      return validationFailed(error.message)
+    }
+    throw error
+  }
   const counts = await repository.computeMetrics(actor.tenantId, campaign.id)
   return jsonResponse({ ok: true, campaign: toCampaignDto(campaign, counts) }, 201)
 }
@@ -524,17 +534,31 @@ async function reviewVisibleToScope(
   return Boolean(await repository.findCampaign(tenantId, send.campaignId, scope))
 }
 
-function parseSteps(value: unknown): CreateCampaignInput["steps"] | null {  if (value === undefined || value === null) return undefined
+function parseSteps(value: unknown): CreateCampaignInput["steps"] | null {
+  if (value === undefined || value === null) return null
   if (!Array.isArray(value)) return null
   const steps: NonNullable<CreateCampaignInput["steps"]> = []
+  const positions = new Set<number>()
   for (const entry of value) {
     const row = recordValue(entry)
     const position = numberValue(row.position)
+    const parsedDayOffset = numberValue(row.dayOffset)
+    const dayOffset = parsedDayOffset ?? 0
     const body = typeof row.body === "string" ? row.body : ""
-    if (position === undefined || !body.trim()) return null
+    if (
+      position === undefined
+      || !Number.isInteger(position)
+      || position < 0
+      || positions.has(position)
+      || (row.dayOffset !== undefined && parsedDayOffset === undefined)
+      || !Number.isInteger(dayOffset)
+      || dayOffset < 0
+      || !body.trim()
+    ) return null
+    positions.add(position)
     steps.push({
       position,
-      dayOffset: numberValue(row.dayOffset) ?? 0,
+      dayOffset,
       subject: typeof row.subject === "string" ? row.subject : "",
       body,
     })

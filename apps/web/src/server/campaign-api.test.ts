@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import {
   deriveOpenRate,
@@ -11,6 +11,7 @@ import {
   toCampaignMetricsDto,
 } from "./campaign-api"
 import type { CampaignMetricsCounts, CampaignRepository, CampaignRow, ReviewSendContext } from "./campaign-prisma-repository"
+import { CampaignAudienceValidationError } from "./campaign-prisma-repository"
 import type { RequestActor } from "./request-actor"
 
 describe("statusLabel", () => {
@@ -263,7 +264,11 @@ describe("member scoping (创建人隔离) and function gates", () => {
     const response = await handleCampaignApiRequest(
       new Request("http://localhost/api/v1/campaigns", {
         method: "POST",
-        body: JSON.stringify({ name: "新活动" }),
+        body: JSON.stringify({
+          name: "新活动",
+          leadIds: ["lead-1"],
+          steps: [{ position: 0, dayOffset: 0, subject: "主题", body: "正文" }],
+        }),
       }),
       { actor: memberActor, repository },
     )
@@ -311,5 +316,169 @@ describe("member scoping (创建人隔离) and function gates", () => {
     )
     expect(response.status).toBe(404)
     expect(approved).toBe(false)
+  })
+})
+
+describe("POST /api/v1/campaigns creation guard", () => {
+  const actor: RequestActor = { tenantId: "default", userId: "user-li", role: "sales" }
+  const campaign: CampaignRow = {
+    id: "campaign-1",
+    tenantId: "default",
+    name: "新活动",
+    channel: "email",
+    status: "draft",
+    pauseReason: null,
+    createdByUserId: "user-li",
+    createdAt: new Date("2026-09-08T00:00:00.000Z"),
+    updatedAt: new Date("2026-09-08T00:00:00.000Z"),
+  }
+  const counts: CampaignMetricsCounts = {
+    sent: 0,
+    replied: 0,
+    bounced: 0,
+    unsubscribed: 0,
+    opened: 0,
+    audienceCount: 1,
+  }
+
+  async function postCampaign(payload: Record<string, unknown>) {
+    let createCalls = 0
+    const repository = {
+      createCampaign: async () => {
+        createCalls += 1
+        return campaign
+      },
+      computeMetrics: async () => counts,
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }),
+      { actor, repository },
+    )
+    return { response, createCalls }
+  }
+
+  it.each([
+    ["缺失 leadIds", {}],
+    ["空 leadIds", { leadIds: [] }],
+    ["仅空白 leadId", { leadIds: ["  "] }],
+  ])("%s 时返回 validation_failed 且不创建", async (_label, leadFields) => {
+    const { response, createCalls } = await postCampaign({
+      name: "新活动",
+      steps: [{ position: 0, dayOffset: 0, body: "正文" }],
+      ...leadFields,
+    })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      ok: false,
+      error: { category: "validation_failed", retryable: false },
+    })
+    expect(createCalls).toBe(0)
+  })
+
+  it.each([
+    ["缺失 steps", {}],
+    ["空 steps", { steps: [] }],
+    ["正文空白", { steps: [{ position: 0, dayOffset: 0, body: "   " }] }],
+    ["负数 dayOffset", { steps: [{ position: 0, dayOffset: -1, body: "正文" }] }],
+    ["小数 dayOffset", { steps: [{ position: 0, dayOffset: 1.5, body: "正文" }] }],
+    ["非数字 dayOffset", { steps: [{ position: 0, dayOffset: "tomorrow", body: "正文" }] }],
+    ["负数 position", { steps: [{ position: -1, dayOffset: 0, body: "正文" }] }],
+    ["小数 position", { steps: [{ position: 0.5, dayOffset: 0, body: "正文" }] }],
+    ["重复 position", { steps: [
+      { position: 0, dayOffset: 0, body: "首轮" },
+      { position: 0, dayOffset: 2, body: "跟进" },
+    ] }],
+  ])("%s 时返回 validation_failed 且不创建", async (_label, stepFields) => {
+    const { response, createCalls } = await postCampaign({
+      name: "新活动",
+      leadIds: ["lead-1"],
+      ...stepFields,
+    })
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      ok: false,
+      error: { category: "validation_failed", retryable: false },
+    })
+    expect(createCalls).toBe(0)
+  })
+
+  it("合法受众与节点创建 draft，且不触发发送器", async () => {
+    let createdInput: unknown
+    const emailSender = vi.fn()
+    const repository = {
+      createCampaign: async (_tenantId: string, input: unknown) => {
+        createdInput = input
+        return campaign
+      },
+      computeMetrics: async () => counts,
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns", {
+        method: "POST",
+        body: JSON.stringify({
+          name: "新活动",
+          channel: "email",
+          leadIds: ["lead-1"],
+          steps: [{ position: 0, dayOffset: 0, subject: "主题", body: "正文" }],
+        }),
+      }),
+      { actor, repository, emailSender },
+    )
+
+    expect(response.status).toBe(201)
+    expect(await response.json()).toMatchObject({ ok: true, campaign: { status: "draft" } })
+    expect(createdInput).toMatchObject({
+      leadIds: ["lead-1"],
+      steps: [{ position: 0, dayOffset: 0, subject: "主题", body: "正文" }],
+    })
+    expect(emailSender).not.toHaveBeenCalled()
+  })
+
+  it("目标客户在落库前失效时返回可修正的 validation_failed", async () => {
+    const repository = {
+      createCampaign: async () => { throw new CampaignAudienceValidationError() },
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns", {
+        method: "POST",
+        body: JSON.stringify({
+          name: "新活动",
+          leadIds: ["lead-now-unavailable"],
+          steps: [{ position: 0, dayOffset: 0, body: "正文" }],
+        }),
+      }),
+      { actor, repository },
+    )
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      ok: false,
+      error: {
+        category: "validation_failed",
+        message: "部分目标客户已不可用，请返回目标客户步骤重新选择。",
+        retryable: false,
+      },
+    })
+  })
+
+  it("目标客户校验以外的 repository 异常继续抛出", async () => {
+    const repository = {
+      createCampaign: async () => { throw new Error("database unavailable") },
+    } as unknown as CampaignRepository
+    const request = new Request("http://localhost/api/v1/campaigns", {
+      method: "POST",
+      body: JSON.stringify({
+        name: "新活动",
+        leadIds: ["lead-1"],
+        steps: [{ position: 0, dayOffset: 0, body: "正文" }],
+      }),
+    })
+
+    await expect(handleCampaignApiRequest(request, { actor, repository })).rejects.toThrow("database unavailable")
   })
 })
