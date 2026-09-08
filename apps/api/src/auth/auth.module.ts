@@ -8,6 +8,7 @@ import { DesktopAccessTokenRepository } from './desktop/desktop-access-token.rep
 import { DesktopAuthController } from './desktop/desktop-auth.controller.js'
 import { DesktopAuthService } from './desktop/desktop-auth.service.js'
 import { PasswordLoginRepository } from './desktop/password-login.repository.js'
+import { BillingIntentService } from './billing-intent.service.js'
 import { MeService } from './me.service.js'
 import { PermissionGuard } from './permission.guard.js'
 import { SessionRepository } from './session.repository.js'
@@ -35,6 +36,7 @@ import { PasswordLoginService } from './password-login.service.js'
       useExisting: AuthenticatedRequestContextInterceptor,
     },
     MeService,
+    BillingIntentService,
     DevLoginService,
     PasswordLoginService,
   ],

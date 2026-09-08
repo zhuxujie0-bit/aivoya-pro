@@ -1,14 +1,19 @@
-import { ConflictException, Inject, Injectable } from '@nestjs/common'
+import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common'
 import {
   adjustTenantCredit,
   assignPlanToTenant,
+  BillingIntentError,
   createTenantWithRoles,
+  listBillingIntents,
   listTenantsWithBilling,
+  resolveBillingIntent,
   TenantProvisionError,
   type AdjustCreditResult,
   type AssignPlanResult,
   type TenantBillingView,
 } from '@aivoya/database'
+import type { BillingIntentView } from '@aivoya/contracts'
+import { PACKS } from '@aivoya/contracts/pricing/catalog'
 
 import { InvitesService } from '../members/invites.service.js'
 
@@ -52,6 +57,71 @@ export class BillingAdminService {
 
   changePlan(tenantId: string, planKey: string): Promise<AssignPlanResult> {
     return assignPlanToTenant(this.databaseUrl, { tenantId, planKey, now: new Date().toISOString() })
+  }
+
+  /** Operator inbox: pending purchase/upgrade intents across all tenants. */
+  listBillingIntents(): Promise<BillingIntentView[]> {
+    return listBillingIntents(this.databaseUrl, { pendingOnly: true })
+  }
+
+  /** Approve a pending intent, then fulfill it (top-up credit or plan upgrade). */
+  async approveBillingIntent(id: string, actorId: string, _requestId: string): Promise<{ ok: true }> {
+    const now = new Date().toISOString()
+    let row
+    try {
+      row = await resolveBillingIntent(this.databaseUrl, {
+        intentId: id,
+        status: 'approved',
+        resolvedById: actorId,
+        now,
+      })
+    } catch (error) {
+      if (error instanceof BillingIntentError && error.code === 'INTENT_NOT_FOUND_OR_RESOLVED') {
+        throw new ConflictException({ code: 'INTENT_NOT_FOUND_OR_RESOLVED' })
+      }
+      throw error
+    }
+
+    if (row.kind === 'topup') {
+      const pack = PACKS.find((p) => p.id === row.packId)
+      if (pack) {
+        await adjustTenantCredit(this.databaseUrl, {
+          tenantId: row.tenantId,
+          entitlementKey: pack.creditKey,
+          periodKey: 'wallet',
+          delta: pack.quantity * row.quantity,
+          reason: 'billing-intent:' + id,
+          now,
+        })
+      }
+    } else if (row.kind === 'upgrade' && row.targetPlanKey) {
+      await assignPlanToTenant(this.databaseUrl, {
+        tenantId: row.tenantId,
+        planKey: row.targetPlanKey,
+        now,
+      })
+    }
+
+    return { ok: true }
+  }
+
+  /** Reject a pending intent without any fulfillment. */
+  async rejectBillingIntent(id: string, actorId: string): Promise<{ ok: true }> {
+    const now = new Date().toISOString()
+    try {
+      await resolveBillingIntent(this.databaseUrl, {
+        intentId: id,
+        status: 'rejected',
+        resolvedById: actorId,
+        now,
+      })
+    } catch (error) {
+      if (error instanceof BillingIntentError && error.code === 'INTENT_NOT_FOUND_OR_RESOLVED') {
+        throw new NotFoundException({ code: 'INTENT_NOT_FOUND_OR_RESOLVED' })
+      }
+      throw error
+    }
+    return { ok: true }
   }
 
   /** Provision a brand-new tenant (roles + plan) and issue an admin invite. */

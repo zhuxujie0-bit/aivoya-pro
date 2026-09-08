@@ -22,6 +22,7 @@ import { withTenantTransaction } from '@aivoya/database'
 import type { AuthContext } from '../auth/auth-context.js'
 import { applyRole, TENANT_ADMIN_ROLE_KEY } from './apply-role.js'
 import { MemberProvisioner } from './member-provisioner.js'
+import { assertSeatAvailable } from './seat-enforcement.js'
 
 export const MEMBER_PROVISIONER = Symbol('MEMBER_PROVISIONER')
 
@@ -73,6 +74,9 @@ export class MembersService {
         // Guard against hijacking an account that already exists in another tenant:
         // users has no RLS so we can see the global row, but memberships are tenant-scoped.
         const existing = await tx.user.findUnique({ where: { emailNormalized: email } })
+        // Track whether this is a NET-NEW membership; the upsert below re-provisions an
+        // existing member (which must never be blocked by the seat cap — e.g. an edit).
+        let membershipExistsHere = false
         if (existing) {
           const membershipHere = await tx.membership.findUnique({
             where: { tenantId_userId: { tenantId: auth.tenantId, userId: existing.id } },
@@ -80,6 +84,11 @@ export class MembersService {
           if (!membershipHere) {
             throw new ConflictException({ code: 'EMAIL_IN_USE' })
           }
+          membershipExistsHere = true
+        }
+        // Only enforce the seat cap for a net-new user/membership.
+        if (!membershipExistsHere) {
+          await assertSeatAvailable(tx, auth.tenantId)
         }
 
         const user = await tx.user.upsert({
