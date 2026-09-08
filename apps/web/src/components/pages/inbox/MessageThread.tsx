@@ -17,10 +17,18 @@ import { formatAttachmentSize } from './attachment-selection'
 import { bindConversationAssetWorkflow } from '@/lib/email/composer-assets-client'
 import type { AttachmentKind } from '@/lib/email/attachment-rules'
 import type { AutonomousReplyRunDto } from '@/lib/email/inbox-client'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText, type TranslationKey } from '@/i18n/types'
+import { getInboxPresentation, type LocalizedInboxText } from './inbox-data'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 const DOCUMENT_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.rtf,.csv,.dwg,.dxf,.step,.stp,.iges,.igs,.stl,.obj,.3mf,.zip'
 const IMAGE_ACCEPT = '.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.tif,.tiff,image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,image/tiff'
+const ASSIGNEES = [
+  originalText('李婷 · 欧洲区'),
+  originalText('王磊 · 美洲区'),
+  originalText('陈曦 · 亚太区'),
+] as const
 
 /* ---------------- 消息气泡 ---------------- */
 
@@ -52,6 +60,7 @@ function SystemEvent({ text, index }: { text: string; index: number }) {
 function CustomerBubble({
   msg, index, showTranslated, language,
 }: { msg: ChatMessage; index: number; showTranslated: boolean; language: string }) {
+  const { t } = useLanguage()
   const [expandTr, setExpandTr] = useState(false)
   const messageAttachments = msg.attachments ?? (msg.attachment ? [msg.attachment] : [])
   return (
@@ -77,7 +86,7 @@ function CustomerBubble({
         {showTranslated && msg.translated && (
           <p className="mt-1 flex items-center gap-1 text-caption text-sand-400">
             <Languages size={11} />
-            原文：{language} · 已翻译为中文
+            {t('inbox.originalTranslatedToChinese', { language })}
           </p>
         )}
         {!showTranslated && msg.translated && (
@@ -88,7 +97,7 @@ function CustomerBubble({
               className="flex cursor-pointer items-center gap-1 text-caption text-pine-600 hover:text-pine-700"
             >
               <Languages size={11} />
-              {expandTr ? '收起翻译' : '显示翻译'}
+              {t(expandTr ? 'inbox.collapseTranslation' : 'inbox.showTranslation')}
             </button>
             <AnimatePresence initial={false}>
               {expandTr && (
@@ -119,6 +128,7 @@ function CustomerBubble({
 }
 
 function MeBubble({ msg, index }: { msg: ChatMessage; index: number }) {
+  const { t } = useLanguage()
   const isNew = msg.id.startsWith('local-')
   const messageAttachments = msg.attachments ?? (msg.attachment ? [msg.attachment] : [])
   return (
@@ -144,25 +154,25 @@ function MeBubble({ msg, index }: { msg: ChatMessage; index: number }) {
           ))}
         </div>
         <p className="mt-1 text-right font-mono text-[10px] text-sand-400">
-          {msg.readAt ? `已读 ${msg.readAt}` : msg.time}
+          {msg.readAt ? t('inbox.readAt', { time: msg.readAt }) : msg.time}
         </p>
       </div>
     </motion.div>
   )
 }
 
-const AUTONOMOUS_REPLY_STATUS_LABELS: Record<AutonomousReplyRunDto['status'], string> = {
-  sent: '已发送',
-  held: '已拦截',
-  skipped: '已跳过',
-  error: '错误',
+const AUTONOMOUS_REPLY_STATUS_LABELS: Record<AutonomousReplyRunDto['status'], TranslationKey> = {
+  sent: 'inbox.statusSent',
+  held: 'inbox.statusHeld',
+  skipped: 'inbox.statusSkipped',
+  error: 'inbox.statusError',
 }
 
-function formatAutonomousReplyRunTime(value: string): string {
+function formatAutonomousReplyRunTime(value: string, locale: string): string {
   const date = new Date(value)
   return Number.isNaN(date.getTime())
     ? value
-    : date.toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' })
+    : date.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en', { dateStyle: 'medium', timeStyle: 'medium' })
 }
 
 function RunField({ label, value }: { label: string; value: ReactNode }) {
@@ -175,38 +185,42 @@ function RunField({ label, value }: { label: string; value: ReactNode }) {
 }
 
 function AutonomousReplyRunCard({ run }: { run: AutonomousReplyRunDto }) {
+  const { locale, t } = useLanguage()
+  const statusKey = Object.hasOwn(AUTONOMOUS_REPLY_STATUS_LABELS, run.status)
+    ? AUTONOMOUS_REPLY_STATUS_LABELS[run.status]
+    : null
   return (
     <article className="rounded-lg border border-sand-200 bg-white p-3.5 shadow-sm">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <time className="font-mono text-caption text-sand-500" dateTime={run.createdAt}>
-          {formatAutonomousReplyRunTime(run.createdAt)}
+          {formatAutonomousReplyRunTime(run.createdAt, locale)}
         </time>
         <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-700">
-          结果：{AUTONOMOUS_REPLY_STATUS_LABELS[run.status]}
+          {t('inbox.resultPrefix')}{statusKey ? t(statusKey) : run.status}
         </span>
       </div>
 
       <dl className="mt-3 space-y-1.5 text-caption">
-        {run.reason !== null && <RunField label="原因" value={run.reason} />}
-        {run.inboundVerdict !== null && <RunField label="守衡预审结论" value={run.inboundVerdict} />}
-        {run.inboundReason !== null && <RunField label="守衡预审原因" value={run.inboundReason} />}
-        {run.sendPreflightOk !== null && <RunField label="发送前置检查" value={run.sendPreflightOk ? '通过' : '未通过'} />}
-        {run.sendPreflightReason !== null && <RunField label="发送前置原因" value={run.sendPreflightReason} />}
-        {run.draftVerdict !== null && <RunField label="守衡复审结论" value={run.draftVerdict} />}
-        {run.draftReason !== null && <RunField label="守衡复审原因" value={run.draftReason} />}
-        {run.attachmentDecision !== null && <RunField label="附件决策" value={run.attachmentDecision} />}
+        {run.reason !== null && <RunField label={t('inbox.reason')} value={run.reason} />}
+        {run.inboundVerdict !== null && <RunField label={t('inbox.shouhengPrecheckVerdict')} value={run.inboundVerdict} />}
+        {run.inboundReason !== null && <RunField label={t('inbox.shouhengPrecheckReason')} value={run.inboundReason} />}
+        {run.sendPreflightOk !== null && <RunField label={t('inbox.sendPreflightCheck')} value={t(run.sendPreflightOk ? 'inbox.passed' : 'inbox.failed')} />}
+        {run.sendPreflightReason !== null && <RunField label={t('inbox.sendPreflightReason')} value={run.sendPreflightReason} />}
+        {run.draftVerdict !== null && <RunField label={t('inbox.shouhengDraftVerdict')} value={run.draftVerdict} />}
+        {run.draftReason !== null && <RunField label={t('inbox.shouhengDraftReason')} value={run.draftReason} />}
+        {run.attachmentDecision !== null && <RunField label={t('inbox.attachmentDecision')} value={run.attachmentDecision} />}
         {run.attachmentReasons !== null && (
-          <RunField label="附件决策原因" value={run.attachmentReasons.join("、")} />
+          <RunField label={t('inbox.attachmentDecisionReason')} value={run.attachmentReasons.join(t('inbox.listSeparator'))} />
         )}
-        {run.draftLanguage !== null && <RunField label="草稿语言" value={run.draftLanguage} />}
-        {run.draftChars !== null && <RunField label="草稿字数" value={`${run.draftChars} 字`} />}
-        {run.draftMs !== null && <RunField label="起草耗时" value={`${run.draftMs} 毫秒`} />}
-        {run.totalMs !== null && <RunField label="总耗时" value={`${run.totalMs} 毫秒`} />}
+        {run.draftLanguage !== null && <RunField label={t('inbox.draftLanguage')} value={run.draftLanguage} />}
+        {run.draftChars !== null && <RunField label={t('inbox.draftCharacterCount')} value={t(run.draftChars === 1 ? 'inbox.oneCharacter' : 'inbox.characterCount', { count: run.draftChars })} />}
+        {run.draftMs !== null && <RunField label={t('inbox.draftingDuration')} value={t(run.draftMs === 1 ? 'inbox.oneMillisecond' : 'inbox.millisecondCount', { count: run.draftMs })} />}
+        {run.totalMs !== null && <RunField label={t('inbox.totalDuration')} value={t(run.totalMs === 1 ? 'inbox.oneMillisecond' : 'inbox.millisecondCount', { count: run.totalMs })} />}
       </dl>
 
       {run.draftBody !== null && (
         <details className="mt-3 rounded-md border border-sand-200 bg-sand-50 px-3 py-2">
-          <summary className="cursor-pointer text-caption font-medium text-pine-700">草稿正文</summary>
+          <summary className="cursor-pointer text-caption font-medium text-pine-700">{t('inbox.draftBody')}</summary>
           <p className="mt-2 whitespace-pre-wrap break-words border-t border-sand-200 pt-2 text-body-sm leading-6 text-sand-800">
             {run.draftBody}
           </p>
@@ -225,26 +239,27 @@ function AutonomousReplyRunsPanel({
   status: 'loading' | 'success' | 'error'
   errorMessage?: string
 }) {
+  const { t } = useLanguage()
   const orderedRuns = [...runs].sort((left, right) => (
     new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime()
   ))
 
   return (
-    <section aria-label="自动回复记录" className="mt-6 border-t border-sand-200 pt-5">
+    <section aria-label={t('inbox.autonomousReplyHistory')} className="mt-6 border-t border-sand-200 pt-5">
       <div>
-        <h4 className="text-body-sm font-semibold text-sand-900">自动回复记录</h4>
+        <h4 className="text-body-sm font-semibold text-sand-900">{t('inbox.autonomousReplyHistory')}</h4>
       </div>
 
       {status === 'loading' && (
-        <p role="status" className="mt-3 text-caption text-sand-500">正在加载自动回复记录…</p>
+        <p role="status" className="mt-3 text-caption text-sand-500">{t('inbox.loadingAutonomousReplyHistory')}</p>
       )}
       {status === 'error' && (
         <p role="alert" className="mt-3 text-caption text-danger">
-          自动回复记录加载失败{errorMessage ? `：${errorMessage}` : ''}
+          {t('inbox.autonomousReplyHistoryLoadFailed')}{errorMessage ? t('inbox.errorDetail', { message: errorMessage }) : ''}
         </p>
       )}
       {status === 'success' && orderedRuns.length === 0 && (
-        <p className="mt-3 text-caption text-sand-500">该会话没有自动回复记录。</p>
+        <p className="mt-3 text-caption text-sand-500">{t('inbox.noAutonomousReplyHistory')}</p>
       )}
       {status === 'success' && orderedRuns.length > 0 && (
         <div className="mt-3 space-y-3">
@@ -293,6 +308,7 @@ interface MessageThreadProps {
 }
 
 export function MessageThread(props: MessageThreadProps) {
+  const { t } = useLanguage()
   const {
     conv, messages, autonomousReplyRuns, autonomousReplyRunsStatus, autonomousReplyRunsError,
     showTranslated, translationStatus, onToggleTranslate,
@@ -302,6 +318,7 @@ export function MessageThread(props: MessageThreadProps) {
     input, onInputChange, attachments, onAddAttachments, onRemoveAttachment, onSend,
   } = props
   const customer = customerOf(conv)
+  const presentation = getInboxPresentation(conv)
   const channel = CHANNEL_MAP[conv.channel]
   const canReply = conv.canReply !== false
   const canAttach = canReply && conv.channel !== 'linkedin'
@@ -323,15 +340,15 @@ export function MessageThread(props: MessageThreadProps) {
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h3 className="truncate text-h3 text-sand-900">{conv.displayName}</h3>
+              <h3 className="truncate text-h3 text-sand-900">{displayText(conv.displayName, presentation?.displayName, t)}</h3>
               <span className="inline-flex min-w-0 max-w-[360px] items-center gap-1 rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">
                 <ChannelIcon channel={conv.channel} size={11} />
-                <span className="truncate">来自 {channel.label} · {conv.customerHandle}</span>
+                <span className="truncate">{t('inbox.fromChannel', { channel: channel.label, handle: conv.customerHandle })}</span>
               </span>
-              <span className="shrink-0 text-caption text-sand-400">{conv.language}</span>
+              <span className="shrink-0 text-caption text-sand-400">{displayText(conv.language, presentation?.language, t)}</span>
             </div>
             <p className="truncate text-caption text-sand-500">
-              {customer.company} · {customer.contact.title}
+              {displayText(customer.company, presentation?.customerCompany, t)} · {displayText(customer.contact.title, presentation?.customerTitle, t)}
             </p>
           </div>
         </div>
@@ -341,8 +358,8 @@ export function MessageThread(props: MessageThreadProps) {
             onClick={onToggleTranslate}
             disabled={translationStatus === 'loading'}
             aria-pressed={showTranslated}
-            aria-label={translationStatus === 'error' ? '重试翻译' : showTranslated ? '切换为原文' : '切换为中文翻译'}
-            title={translationStatus === 'error' ? '翻译失败，点击重试' : showTranslated ? '切换为原文' : '切换为中文翻译'}
+            aria-label={t(translationStatus === 'error' ? 'inbox.retryTranslation' : showTranslated ? 'inbox.switchToOriginal' : 'inbox.switchToChineseTranslation')}
+            title={t(translationStatus === 'error' ? 'inbox.translationFailedRetry' : showTranslated ? 'inbox.switchToOriginal' : 'inbox.switchToChineseTranslation')}
             className={cn(
               'flex h-8 cursor-pointer items-center gap-1 rounded-md px-2 text-caption transition-colors duration-fast',
               showTranslated ? 'bg-pine-100 font-medium text-pine-700' : 'text-sand-500 hover:bg-sand-100',
@@ -350,12 +367,12 @@ export function MessageThread(props: MessageThreadProps) {
             )}
           >
             <Languages size={14} />
-            {translationStatus === 'loading' ? '翻译中…' : translationStatus === 'error' ? '重试翻译' : showTranslated ? '中文' : '原文'}
+            {t(translationStatus === 'loading' ? 'inbox.translating' : translationStatus === 'error' ? 'inbox.retryTranslation' : showTranslated ? 'inbox.chinese' : 'inbox.original')}
           </button>
           <button
             type="button"
             onClick={onToggleStar}
-            aria-label={starred ? '取消星标会话' : '星标会话'}
+            aria-label={t(starred ? 'inbox.unstarConversation' : 'inbox.starConversation')}
             aria-pressed={starred}
             className={cn(
               'flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors duration-fast hover:bg-sand-100',
@@ -368,16 +385,16 @@ export function MessageThread(props: MessageThreadProps) {
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                aria-label="分配会话"
+                aria-label={t('inbox.assignConversation')}
                 className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors duration-fast hover:bg-sand-100"
               >
                 <UserPlus size={15} />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-44 rounded-lg">
-              {['李婷 · 欧洲区', '王磊 · 美洲区', '陈曦 · 亚太区'].map((m) => (
+              {ASSIGNEES.map((m) => (
                 <DropdownMenuItem key={m} className="cursor-pointer" onSelect={() => onAssign(m)}>
-                  分配给 {m}
+                  {t('inbox.assignTo', { member: m })}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -386,7 +403,7 @@ export function MessageThread(props: MessageThreadProps) {
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                aria-label="更多操作"
+                aria-label={t('inbox.moreActions')}
                 className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors duration-fast hover:bg-sand-100"
               >
                 <MoreHorizontal size={15} />
@@ -396,12 +413,12 @@ export function MessageThread(props: MessageThreadProps) {
               <DropdownMenuItem
                 className="cursor-pointer"
                 disabled={!conv.leadId}
-                title={!conv.leadId ? '尚未关联线索' : undefined}
+                title={!conv.leadId ? t('inbox.noLinkedLead') : undefined}
                 onSelect={onView360}
-              >查看客户 360</DropdownMenuItem>
-              <DropdownMenuItem className="cursor-pointer" onSelect={onMarkUnread}>标为未读</DropdownMenuItem>
+              >{t('inbox.viewCustomer360')}</DropdownMenuItem>
+              <DropdownMenuItem className="cursor-pointer" onSelect={onMarkUnread}>{t('inbox.markUnread')}</DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem className="cursor-pointer" onSelect={onArchive}>归档会话</DropdownMenuItem>
+              <DropdownMenuItem className="cursor-pointer" onSelect={onArchive}>{t('inbox.archiveConversation')}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -410,7 +427,7 @@ export function MessageThread(props: MessageThreadProps) {
       {/* 消息流 */}
       <div ref={scrollRef} data-lenis-prevent className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
         <div className="mx-auto flex max-w-[720px] flex-col gap-3.5">
-          <TimeDivider label="今天 10:24" />
+          <TimeDivider label={t('inbox.todayAtTime', { time: '10:24' })} />
           {messages.map((m, i) => {
             if (m.from === 'system') return <SystemEvent key={m.id} text={m.text ?? ''} index={i} />
             if (m.from === 'me') return <MeBubble key={m.id} msg={m} index={i} />
@@ -451,10 +468,10 @@ export function MessageThread(props: MessageThreadProps) {
             )}
           </AnimatePresence>
           {!canReply && (
-            <p className="text-caption text-sand-500">此会话仅管理员可查看，暂不可回复。</p>
+            <p className="text-caption text-sand-500">{t('inbox.adminOnlyNoReply')}</p>
           )}
           {attachments.length > 0 && (
-            <div className="flex flex-wrap gap-1.5" aria-label="已选择附件">
+            <div className="flex flex-wrap gap-1.5" aria-label={t('inbox.selectedAttachments')}>
               {attachments.map((file, index) => (
                 <div
                   key={`${file.name}-${file.size}-${file.lastModified}`}
@@ -466,7 +483,7 @@ export function MessageThread(props: MessageThreadProps) {
                   <button
                     type="button"
                     onClick={() => onRemoveAttachment(index)}
-                    aria-label={`移除附件 ${file.name}`}
+                    aria-label={t('inbox.removeAttachment', { file: file.name })}
                     className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-sand-400 hover:bg-sand-200 hover:text-sand-700"
                   >
                     <X size={11} />
@@ -491,8 +508,8 @@ export function MessageThread(props: MessageThreadProps) {
               />
               <button
                 type="button"
-                aria-label="添加附件"
-                title={canAttach ? '从本地或资料库添加附件' : '该渠道暂不支持附件'}
+                aria-label={t('inbox.addAttachment')}
+                title={t(canAttach ? 'inbox.addAttachmentFromLocalOrLibrary' : 'inbox.channelNoAttachments')}
                 disabled={!canAttach}
                 onClick={() => { setAssetPickerKind(undefined); setAssetPickerOpen(true) }}
                 className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-100"
@@ -513,8 +530,8 @@ export function MessageThread(props: MessageThreadProps) {
               />
               <button
                 type="button"
-                aria-label="添加图片"
-                title={canAttach ? '从本地或内容资产库添加图片' : '该渠道暂不支持附件'}
+                aria-label={t('inbox.addImage')}
+                title={t(canAttach ? 'inbox.addImageFromLocalOrLibrary' : 'inbox.channelNoAttachments')}
                 disabled={!canAttach}
                 onClick={() => { setAssetPickerKind('IMAGE'); setAssetPickerOpen(true) }}
                 className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-100"
@@ -533,14 +550,14 @@ export function MessageThread(props: MessageThreadProps) {
                 }
               }}
               rows={2}
-              placeholder="输入回复，或采用上方 AI 建议…（Ctrl+Enter 发送）"
+              placeholder={t('inbox.replyPlaceholder')}
               className="max-h-32 flex-1 resize-none rounded-md border border-sand-300 bg-white px-3 py-2 text-body-sm text-sand-800 placeholder:text-sand-400 focus:border-pine-600 focus:ring-2 focus:ring-pine-600/20"
             />
             <button
               type="button"
               onClick={onSend}
               disabled={!canReply || (!input.trim() && attachments.length === 0)}
-              aria-label="发送"
+              aria-label={t('inbox.send')}
               className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md bg-pine-800 text-white transition-colors duration-fast hover:bg-pine-700 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <SendHorizontal size={15} />
@@ -560,4 +577,12 @@ export function MessageThread(props: MessageThreadProps) {
       />
     </section>
   )
+}
+
+function displayText(
+  source: string,
+  presentation: LocalizedInboxText | undefined,
+  t: ReturnType<typeof useLanguage>['t'],
+): string {
+  return presentation ? t(presentation.key, presentation.vars) : source
 }

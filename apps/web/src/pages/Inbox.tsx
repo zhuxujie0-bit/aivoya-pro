@@ -13,6 +13,7 @@ import {
 import { CHANNEL_MAP, type ChannelKey } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
+  copyInboxPresentation,
   customerOf,
   type ChatMessage, type Conversation, type Intent,
 } from '@/components/pages/inbox/inbox-data'
@@ -32,12 +33,19 @@ import {
   type ConversationUserStateDto,
 } from '@/lib/email/inbox-client'
 import { mapLiveConversation, preserveSelectedConversation } from '@/components/pages/inbox/live-data'
-import { formatAttachmentSize, selectComposerAttachments } from '@/components/pages/inbox/attachment-selection'
+import { formatAttachmentSize, selectComposerAttachmentsWithValidation } from '@/components/pages/inbox/attachment-selection'
 import type { Tone } from '@/components/pages/inbox/AiSuggestionCard'
-import type { AttachmentKind } from '@/lib/email/attachment-rules'
+import type { AttachmentKind, AttachmentValidationError } from '@/lib/email/attachment-rules'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText } from '@/i18n/types'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 const leaveCrmMutationUnwired = () => undefined
+const ASSIGNEES = [
+  originalText('李婷 · 欧洲区'),
+  originalText('王磊 · 美洲区'),
+  originalText('陈曦 · 亚太区'),
+] as const
 
 type SugState = 'visible' | 'collapsed' | 'sent'
 type TranslationState = 'original' | 'loading' | 'translated' | 'error'
@@ -64,6 +72,7 @@ function replySubject(subject: string): string {
 }
 
 export default function Inbox() {
+  const { t } = useLanguage()
   const navigate = useNavigate()
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [conversationCounts, setConversationCounts] = useState<LiveConversationCountsDto | null>(null)
@@ -209,25 +218,25 @@ export default function Inbox() {
   ): Promise<boolean> => {
     const previous = conversations.find((conversation) => conversation.conversationId === conversationId)
     setConversations((items) => items.map((item) => item.conversationId === conversationId
-      ? { ...item, ...patch }
+      ? copyInboxPresentation(item, { ...item, ...patch })
       : item))
     const result = await setConversationState(conversationId, patch)
     if (!result.ok || !result.state) {
       if (previous) {
         setConversations((items) => items.map((item) => item.conversationId === conversationId
-          ? {
+          ? copyInboxPresentation(item, {
               ...item,
               ...(patch.starred !== undefined ? { starred: previous.starred } : {}),
               ...(patch.read !== undefined ? { read: previous.read } : {}),
               ...(patch.archived !== undefined ? { archived: previous.archived } : {}),
-            }
+            })
           : item))
       }
-      toast.error('会话状态未保存', { description: result.error?.message ?? '请稍后重试。' })
+      toast.error(t('inbox.conversationStateNotSaved'), { description: result.error?.message ?? t('inbox.tryAgainLater') })
       return false
     }
     setConversations((items) => items.map((item) => item.conversationId === conversationId
-      ? { ...item, ...result.state }
+      ? copyInboxPresentation(item, { ...item, ...result.state })
       : item))
     return true
   }
@@ -260,16 +269,16 @@ export default function Inbox() {
     if (!result.ok || directSendFailed) {
       setSendingReply(false)
       const failureTitle = selectedConv.channel === 'email'
-        ? '真实邮件未发送'
+        ? t('inbox.emailNotSent')
         : selectedConv.channel === 'linkedin'
-          ? 'LinkedIn 消息未发送'
-          : 'WhatsApp 回复未提交'
+          ? t('inbox.linkedinMessageNotSent')
+          : t('inbox.whatsappReplyNotSubmitted')
       const fallbackMessage = selectedConv.channel === 'email'
-        ? '请先在系统设置中连接可用的企业邮箱。'
+        ? t('inbox.connectBusinessEmail')
         : selectedConv.channel === 'linkedin'
-          ? '请先在系统设置中连接 LinkedIn 账号。'
-          : '请检查 WhatsApp 商务账号连接状态。'
-      toast.error(result.error?.code === 'conversation_recipient_missing' ? '该会话没有可用邮箱' : failureTitle, {
+          ? t('inbox.connectLinkedinAccount')
+          : t('inbox.checkWhatsappConnection')
+      toast.error(result.error?.code === 'conversation_recipient_missing' ? t('inbox.noUsableEmail') : failureTitle, {
         description: result.error?.message ?? fallbackMessage,
       })
       return
@@ -298,18 +307,21 @@ export default function Inbox() {
       await refreshConversations()
     }
     setSendingReply(false)
-    toast.success(selectedConv.channel === 'whatsapp' ? 'WhatsApp 回复已提交' : '已发送', {
-      description: `已通过 ${CHANNEL_MAP[selectedConv.channel].label} 发送至 ${customerOf(selectedConv).contact.name}`,
+    toast.success(t(selectedConv.channel === 'whatsapp' ? 'inbox.whatsappReplySubmitted' : 'inbox.sent'), {
+      description: t('inbox.sentViaChannelToRecipient', {
+        channel: CHANNEL_MAP[selectedConv.channel].label,
+        recipient: customerOf(selectedConv).contact.name,
+      }),
     })
   }
 
   const requestSend = (text: string) => {
     if (selectedConv?.canReply === false) {
-      toast.info('此会话当前不可回复')
+      toast.info(t('inbox.conversationCannotReply'))
       return
     }
     if (!text.trim() && pendingAttachments.length === 0) {
-      toast.info('请输入回复内容或添加附件')
+      toast.info(t('inbox.enterReplyOrAddAttachment'))
       return
     }
     if (aiMode) setConfirmText(text)
@@ -317,9 +329,9 @@ export default function Inbox() {
   }
 
   const addAttachments = (files: File[], kind: AttachmentKind) => {
-    const result = selectComposerAttachments(pendingAttachments, files, kind)
-    if (result.errorMessage) {
-      toast.error('无法添加附件', { description: result.errorMessage })
+    const result = selectComposerAttachmentsWithValidation(pendingAttachments, files, kind)
+    if (result.error) {
+      toast.error(t('inbox.cannotAddAttachment'), { description: attachmentErrorText(result.error, t) })
       return
     }
     setPendingAttachments(result.files)
@@ -327,7 +339,9 @@ export default function Inbox() {
 
   const sugState: SugState = selectedConv ? (sugStates[selectedConv.conversationId] ?? 'visible') : 'collapsed'
   const suggestionExpanded = selectedConv ? (suggestionExpandedByConversation[selectedConv.conversationId] ?? false) : false
-  const tone: Tone = selectedConv ? (tones[selectedConv.conversationId] ?? '正式') : '正式'
+  const tone: Tone = selectedConv
+    ? (tones[selectedConv.conversationId] ?? originalText('正式'))
+    : originalText('正式')
   const nonce = selectedConv ? (nonces[selectedConv.conversationId] ?? 0) : 0
   const translationState = selectedConv ? (translationStates[selectedConv.conversationId] ?? 'original') : 'original'
 
@@ -365,8 +379,8 @@ export default function Inbox() {
     const failure = results.find((item) => !item.result.ok || !item.result.translation)
     if (failure || incoming.length === 0) {
       setTranslationStates((states) => ({ ...states, [conversationId]: 'error' }))
-      toast.error('翻译失败', {
-        description: failure?.result.error?.message ?? '该会话暂无可翻译的客户消息。',
+      toast.error(t('inbox.translationFailed'), {
+        description: failure?.result.error?.message ?? t('inbox.noTranslatableCustomerMessages'),
       })
       return
     }
@@ -386,36 +400,43 @@ export default function Inbox() {
     const result = await generateConversationDraft(selectedConv.conversationId)
     setRegenerating(false)
     if (!result.ok || !result.draft) {
-      toast.info('暂时无法生成建议回复', {
-        description: result.error?.message ?? '请稍后重试。',
+      toast.info(t('inbox.cannotGenerateSuggestedReply'), {
+        description: result.error?.message ?? t('inbox.tryAgainLater'),
       })
       return
     }
 
     const generated = result.draft
-    setConversations((items) => items.map((item) => item.conversationId === selectedConv.conversationId
-      ? {
+    setConversations((items) => items.map((item) => {
+      if (item.conversationId !== selectedConv.conversationId) return item
+      const updated: Conversation = {
           ...item,
           intent: generated.intent,
           language: generated.language,
           aiNote: generated.aiNote,
           draft: {
-            basedOn: generated.evidence.length ? '已验证客户与产品证据' : '邮件上下文',
+            basedOn: generated.evidence.length
+              ? originalText('已验证客户与产品证据')
+              : originalText('邮件上下文'),
             paragraphs: generated.paragraphs,
             evidence: generated.evidence.map((evidence) => ({
               file: evidence.providerId,
               type: 'record' as const,
               summary: evidence.claim,
               confidence: Math.round(evidence.confidence * 100),
-              time: '刚刚',
+              time: originalText('刚刚'),
             })),
           },
         }
-      : item))
+      return copyInboxPresentation(item, updated, {
+        draftBasedOn: { key: generated.evidence.length ? 'inbox.verifiedCustomerProductEvidence' : 'inbox.emailContext' },
+        draftEvidenceTimes: generated.evidence.map(() => ({ key: 'inbox.justNow' })),
+      })
+    }))
     setSugStates((states) => ({ ...states, [selectedConv.conversationId]: 'visible' }))
     setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.conversationId]: false }))
     setNonces((values) => ({ ...values, [selectedConv.conversationId]: (values[selectedConv.conversationId] ?? 0) + 1 }))
-    toast.success(force ? '已重新生成建议回复' : '已生成建议回复')
+    toast.success(t(force ? 'inbox.suggestedReplyRegenerated' : 'inbox.suggestedReplyGenerated'))
   }
 
   return (
@@ -429,19 +450,19 @@ export default function Inbox() {
 
       {/* Section 0 — 页头信息条（56px） */}
       <div className="flex h-14 shrink-0 items-center gap-3 border-b border-sand-200 bg-white px-4">
-        <h3 className="shrink-0 text-h3 text-sand-900">统一回复</h3>
+        <h3 className="shrink-0 text-h3 text-sand-900">{t('inbox.unifiedInbox')}</h3>
         <p className="hidden truncate text-caption text-sand-500 lg:block">
-          今日待回 <span className="font-mono font-semibold text-amber-600">
+          {t('inbox.pendingRepliesPrefix')}<span className="font-mono font-semibold text-amber-600">
             {conversationCountsError || !conversationCounts ? '—' : conversationCounts.unreadCount}
           </span>
-          {' '}· 平均首响 <span className="font-mono font-semibold text-sand-800">
+          {t('inbox.averageFirstResponsePrefix')}<span className="font-mono font-semibold text-sand-800">
             {conversationCountsError || !conversationCounts || conversationCounts.averageFirstResponseMinutes === null
               ? '—'
               : formatMinutes(conversationCounts.averageFirstResponseMinutes)}
           </span>{conversationCounts?.averageFirstResponseMinutes !== null && !conversationCountsError && conversationCounts
-            ? ' 分钟'
+            ? t(conversationCounts.averageFirstResponseMinutes === 1 ? 'inbox.oneMinuteSuffix' : 'inbox.minuteSuffix')
             : ''}
-          <span className="text-sand-400">{conversationCountsError ? '（数据暂不可用）' : ''}</span>
+          <span className="text-sand-400">{conversationCountsError ? t('inbox.dataUnavailable') : ''}</span>
         </p>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {/* 渠道筛选图标组 */}
@@ -454,7 +475,7 @@ export default function Inbox() {
                 channelFilter === 'all' ? 'bg-pine-100 font-medium text-pine-700' : 'text-sand-500 hover:text-sand-800',
               )}
             >
-              全部
+              {t('inbox.all')}
             </button>
             {(['email', 'linkedin', 'whatsapp'] as const).map((ch) => (
               <button
@@ -474,25 +495,25 @@ export default function Inbox() {
           </div>
           {/* 仅未读 */}
           <label className="flex cursor-pointer items-center gap-1.5 text-caption text-sand-600">
-            <Switch checked={unreadOnly} onCheckedChange={setUnreadOnly} aria-label="仅未读" />
-            仅未读
+            <Switch checked={unreadOnly} onCheckedChange={setUnreadOnly} aria-label={t('inbox.unreadOnly')} />
+            {t('inbox.unreadOnly')}
           </label>
           {/* 批量分配 */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="outline" size="sm">
                 <UserPlus size={14} />
-                批量分配
+                {t('inbox.bulkAssign')}
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-48 rounded-lg">
-              {['李婷 · 欧洲区', '王磊 · 美洲区', '陈曦 · 亚太区'].map((m) => (
+              {ASSIGNEES.map((m) => (
                 <DropdownMenuItem
                   key={m}
                   className="cursor-pointer"
                   onSelect={leaveCrmMutationUnwired}
                 >
-                  分配给 {m}
+                  {t('inbox.assignTo', { member: m })}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
@@ -509,13 +530,13 @@ export default function Inbox() {
                 setSugStates((s) => ({ ...s, [selectedConv.conversationId]: next ? 'visible' : 'collapsed' }))
                 setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.conversationId]: false }))
               }
-              toast.info(next ? 'AI 辅助模式已开启' : 'AI 辅助模式已关闭', {
-                description: next ? 'AI 建议回复将自动显示（默认折叠）' : '发送前不再弹出人工授权确认',
+              toast.info(t(next ? 'inbox.aiModeEnabled' : 'inbox.aiModeDisabled'), {
+                description: t(next ? 'inbox.aiSuggestionsAutoDisplay' : 'inbox.noManualApprovalBeforeSend'),
               })
             }}
           >
             <Sparkles size={14} />
-            AI 辅助模式{aiMode ? ' · 开' : ' · 关'}
+            {t('inbox.aiModeStatus', { status: t(aiMode ? 'inbox.on' : 'inbox.off') })}
           </Button>
         </div>
       </div>
@@ -573,7 +594,7 @@ export default function Inbox() {
               onAssign={leaveCrmMutationUnwired}
               onMarkUnread={() => {
                 void persistConversationState(selectedConv.conversationId, { read: false }).then((saved) => {
-                  if (saved) toast.info('已标为未读')
+                  if (saved) toast.info(t('inbox.markedUnread'))
                 })
               }}
               onArchive={() => {
@@ -582,9 +603,9 @@ export default function Inbox() {
                   if (!saved) return
                   setSelectedId(null)
                   setPendingAttachments([])
-                  toast.success('会话已归档', {
+                  toast.success(t('inbox.conversationArchived'), {
                     action: {
-                      label: '撤销',
+                      label: t('inbox.undo'),
                       onClick: () => void persistConversationState(conversationId, { archived: false }),
                     },
                   })
@@ -607,7 +628,7 @@ export default function Inbox() {
                 setInput(text)
                 setSugStates((s) => ({ ...s, [selectedConv.conversationId]: 'collapsed' }))
                 setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.conversationId]: false }))
-                toast.info('草稿已载入输入框', { description: '可编辑后发送（Ctrl+Enter）' })
+                toast.info(t('inbox.draftLoaded'), { description: t('inbox.editThenSendShortcut') })
               }}
               onDismissSuggestion={() => {
                 setSugStates((s) => ({ ...s, [selectedConv.conversationId]: 'collapsed' }))
@@ -627,8 +648,8 @@ export default function Inbox() {
             <div className="flex flex-1 items-center justify-center bg-sand-50">
               <EmptyState
                 icon={InboxIcon}
-                title="选择左侧会话开始处理"
-                description="AI 已为 6 条会话准备好建议回复"
+                title={t('inbox.selectConversationToStart')}
+                description={t('inbox.aiPreparedSuggestions', { count: 6 })}
               />
             </div>
           )}
@@ -663,4 +684,26 @@ export default function Inbox() {
       />
     </motion.div>
   )
+}
+
+function attachmentErrorText(
+  error: AttachmentValidationError,
+  t: ReturnType<typeof useLanguage>['t'],
+): string {
+  switch (error.code) {
+    case 'too-many': return t('inbox.attachmentTooMany')
+    case 'total-too-large': return t('inbox.attachmentTotalTooLarge')
+    case 'empty': return error.fileName
+      ? t('inbox.attachmentEmptyFile', { file: error.fileName })
+      : t('inbox.attachmentEmpty')
+    case 'file-too-large': return error.fileName
+      ? t('inbox.attachmentFileTooLargeNamed', { file: error.fileName })
+      : t('inbox.attachmentFileTooLarge')
+    case 'unsupported-type': return error.fileName
+      ? t('inbox.attachmentUnsupportedTypeNamed', { file: error.fileName })
+      : t('inbox.attachmentUnsupportedType')
+    case 'mime-mismatch': return error.fileName
+      ? t('inbox.attachmentMimeMismatchNamed', { file: error.fileName })
+      : t('inbox.attachmentMimeMismatch')
+  }
 }

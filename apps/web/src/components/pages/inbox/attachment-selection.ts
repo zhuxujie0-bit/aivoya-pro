@@ -3,14 +3,23 @@ import {
   mergeAttachmentSelection,
   type AttachmentDescriptor,
   type AttachmentKind,
+  type AttachmentValidationError,
 } from '@/lib/email/attachment-rules'
+
+export function selectComposerAttachmentsWithValidation<T extends AttachmentDescriptor>(
+  current: readonly T[],
+  incoming: readonly T[],
+  kind: AttachmentKind,
+): { files: T[]; error: AttachmentValidationError | null } {
+  return mergeAttachmentSelection(current, incoming, kind)
+}
 
 export function selectComposerAttachments<T extends AttachmentDescriptor>(
   current: readonly T[],
   incoming: readonly T[],
   kind: AttachmentKind,
 ): { files: T[]; errorMessage: string | null } {
-  const result = mergeAttachmentSelection(current, incoming, kind)
+  const result = selectComposerAttachmentsWithValidation(current, incoming, kind)
   return {
     files: result.files,
     errorMessage: result.error ? attachmentErrorMessage(result.error) : null,
