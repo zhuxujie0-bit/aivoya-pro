@@ -2,7 +2,7 @@
  * 多渠道触达 · 活动列表（campaigns.md 视图 A）。
  * A0 PageHeader / A1 总览统计条 / A2 活动卡片列表 / B5 创建向导。
  */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import { Clock3, FileText, Gauge, LayoutTemplate, Linkedin, ListChecks, Loader2, MailOpen, Plus, Send, ShieldCheck, Sparkles, X } from 'lucide-react'
@@ -108,6 +108,8 @@ export default function Campaigns() {
   const navigate = useNavigate()
   const location = useLocation()
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [wizardOpen, setWizardOpen] = useState(false)
   const [templatesOpen, setTemplatesOpen] = useState(false)
   const [templates, setTemplates] = useState<OutreachTemplate[]>([])
@@ -127,7 +129,7 @@ export default function Campaigns() {
     navigate('.', { replace: true, state: null })
   }, [location.state, navigate])
 
-  const loadCampaigns = async (signal?: AbortSignal) => {
+  const loadCampaigns = useCallback(async (signal?: AbortSignal) => {
     setLoading(true)
     const result = await listCampaigns(signal ? { signal } : {})
     if (signal?.aborted) return
@@ -135,18 +137,18 @@ export default function Campaigns() {
       setCampaigns(result.campaigns)
     } else {
       setCampaigns([])
-      toast.error(t('campaigns.listLoadFailed'), {
-        description: result.error?.message ?? t('campaigns.serviceUnavailable'),
+      toast.error(tRef.current('campaigns.listLoadFailed'), {
+        description: result.error?.message ?? tRef.current('campaigns.serviceUnavailable'),
       })
     }
     setLoading(false)
-  }
+  }, [])
 
   useEffect(() => {
     const controller = new AbortController()
     void loadCampaigns(controller.signal)
     return () => controller.abort()
-  }, [])
+  }, [loadCampaigns])
 
   const items = campaigns.map((campaign) => toCampaignItem(campaign, t))
   const activeCount = campaigns.filter((c) => c.status === 'running').length

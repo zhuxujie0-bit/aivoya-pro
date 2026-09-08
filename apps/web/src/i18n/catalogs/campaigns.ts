@@ -229,7 +229,7 @@ export default defineMessages({
     'campaigns.shouhengAgent': '守衡 Agent',
     'campaigns.authorizationMiddle': '预检，预检通过后逐批提交人工授权，',
     'campaigns.unauthorizedNotSent': '未授权内容不会外发',
-    'campaigns.authorizationEnd': '。授权记录将写入审计日志，支持随时回滚。',
+    'campaigns.authorizationEnd': '。 授权记录将写入审计日志，支持随时回滚。',
     'campaigns.authorizationScope': '授权范围',
     'campaigns.batchAuthorization': '逐批授权（推荐）',
     'campaigns.batchAuthorizationDescription': '每个发送批次前均需人工确认，最大管控',
