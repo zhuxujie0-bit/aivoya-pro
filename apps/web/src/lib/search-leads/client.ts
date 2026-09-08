@@ -19,8 +19,21 @@ export interface Task3SearchLeadJobInput {
    */
   detailLevel?: 'discovery' | 'full'
   country?: string
+  /** All requested countries; `country` remains the primary legacy field. */
+  countries?: readonly string[]
   buyerType?: string
+  icp?: Task3SearchIcp
   idempotencyKey?: string
+}
+
+export interface Task3SearchIcp {
+  industryKeywords?: readonly string[]
+  countries?: readonly string[]
+  personTitles?: readonly string[]
+  seniorities?: readonly string[]
+  employeeRanges?: readonly string[]
+  departments?: readonly string[]
+  annualPurchaseMin?: { amount: number; currency: 'EUR' | 'USD' | 'CNY' }
 }
 
 export interface V2ShadowDiagnostics {
@@ -101,7 +114,10 @@ export function normalizeTask3ApiBaseUrl(value: string | undefined): string {
 
 /** Keeps the browser progress poll keyed to the same idempotent job as the POST. */
 export function createSearchLeadJobRequestIdentity(input: Task3SearchLeadJobInput): { idempotencyKey: string; jobId: string } {
-  const idempotencySeed = `${input.query}:${input.location ?? ""}:${input.limit ?? 20}`
+  const extendedIdentity = input.countries?.length || input.icp
+    ? `:${JSON.stringify({ country: input.country, countries: input.countries, buyerType: input.buyerType, icp: input.icp })}`
+    : ""
+  const idempotencySeed = `${input.query}:${input.location ?? ""}:${input.limit ?? 20}${extendedIdentity}`
   const idempotencyKey = normalizeHeaderIdempotencyKey(
     input.idempotencyKey ?? `task3-search-${stableHash(idempotencySeed)}`,
     "task3-search",

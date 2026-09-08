@@ -6,6 +6,7 @@ import {
   createSearchLeadsServerContext,
   handleSearchLeadsApiRequest,
   ManualCustomerIdentityAmbiguityError,
+  parseSearchJobInputResult,
   parseLeadPageQuery,
 } from "./search-leads-api"
 import type { SaveManualCustomerInput, SearchLeadsFetch, SearchLeadsServerEnv } from "./search-leads-api"
@@ -32,6 +33,37 @@ describe("lead page query parser", () => {
     expect(parseLeadPageQuery(new URL("https://aivoya.test/api/v1/leads/page?pageSize=1500")).ok).toBe(false)
     expect(parseLeadPageQuery(new URL("https://aivoya.test/api/v1/leads/page?sort=unknown")).ok).toBe(false)
     expect(parseLeadPageQuery(new URL("https://aivoya.test/api/v1/leads/page?verify=bad")).ok).toBe(false)
+  })
+})
+
+describe("search job input parser", () => {
+  it("preserves all countries and structured procurement constraints from the browser", () => {
+    const result = parseSearchJobInputResult({
+      query: "帮我找德国和法国的座椅系统制造商",
+      country: "Germany",
+      countries: ["Germany", "France"],
+      buyerType: "Purchasing / Procurement",
+      icp: {
+        industryKeywords: ["座椅系统制造商"],
+        countries: ["Germany", "France"],
+        personTitles: ["Purchasing Manager"],
+        annualPurchaseMin: { amount: 5_000_000, currency: "EUR" },
+      },
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      input: expect.objectContaining({
+        country: "Germany",
+        countries: ["Germany", "France"],
+        buyerType: "Purchasing / Procurement",
+        icp: expect.objectContaining({
+          countries: ["Germany", "France"],
+          personTitles: ["Purchasing Manager"],
+          annualPurchaseMin: { amount: 5_000_000, currency: "EUR" },
+        }),
+      }),
+    })
   })
 })
 

@@ -112,6 +112,7 @@ export interface SearchIcp {
   seniorities?: string[]
   employeeRanges?: string[]
   departments?: string[]
+  annualPurchaseMin?: { amount: number; currency: "EUR" | "USD" | "CNY" }
 }
 
 export interface SearchJobInput {
@@ -120,6 +121,7 @@ export interface SearchJobInput {
   location?: string
   radiusMiles?: number
   country?: string
+  countries?: string[]
   buyerType?: string
   /** "discovery" returns company-only results fast (skips per-company contact/email/AI enrichment). */
   detailLevel?: "discovery" | "full"
@@ -2459,11 +2461,23 @@ async function normalizeSearchInputWithAI(input: SearchJobInput, context: Search
       // but the post-filter demands the city → every result is dropped → 0 hits.
       location: cleanString(input.location) || translatedLocation || undefined,
       buyerType: input.buyerType && [...input.buyerType].some((ch) => ch.charCodeAt(0) > 127) ? undefined : input.buyerType,
-      icp: hasIcp ? icp : input.icp,
+      countries: input.countries?.length ? input.countries : icp.countries,
+      icp: hasIcp ? mergeSearchIcp(input.icp, icp) : input.icp,
     }
   } catch {
     return input
   }
+}
+
+function mergeSearchIcp(base: SearchIcp | undefined, learned: SearchIcp): SearchIcp {
+  if (!base) return learned
+  const merged: SearchIcp = { ...base }
+  for (const key of ["industryKeywords", "countries", "personTitles", "seniorities", "employeeRanges", "departments"] as const) {
+    const values = [...(base[key] ?? []), ...(learned[key] ?? [])]
+    if (values.length) merged[key] = [...new Set(values)]
+  }
+  if (!merged.annualPurchaseMin && learned.annualPurchaseMin) merged.annualPurchaseMin = learned.annualPurchaseMin
+  return merged
 }
 
 function createCompanyDiscoveryProvider(context: SearchLeadsServerContext, input: SearchJobInput) {
@@ -4565,7 +4579,33 @@ function csvRowFromRecord(row: Record<string, unknown>): CsvLeadRow {
   }
 }
 
-function parseSearchJobInputResult(value: unknown): { ok: true; input: SearchJobInput } | { ok: false; error: ProviderErrorBody } {
+function stringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const values = value.map(cleanString).filter((item): item is string => Boolean(item))
+  return values.length ? [...new Set(values)].slice(0, 32) : undefined
+}
+
+function parseSearchIcp(value: unknown): SearchIcp | undefined {
+  const body = recordValue(value)
+  const annual = recordValue(body.annualPurchaseMin)
+  const amount = numberValue(annual.amount)
+  const currency = cleanString(annual.currency)
+  const annualPurchaseMin: SearchIcp["annualPurchaseMin"] = amount && amount > 0 && (currency === "EUR" || currency === "USD" || currency === "CNY")
+    ? { amount, currency: currency as "EUR" | "USD" | "CNY" }
+    : undefined
+  const icp: SearchIcp = {
+    industryKeywords: stringArray(body.industryKeywords),
+    countries: stringArray(body.countries),
+    personTitles: stringArray(body.personTitles),
+    seniorities: stringArray(body.seniorities),
+    employeeRanges: stringArray(body.employeeRanges),
+    departments: stringArray(body.departments),
+    annualPurchaseMin,
+  }
+  return Object.values(icp).some((value) => value !== undefined && (Array.isArray(value) ? value.length > 0 : true)) ? icp : undefined
+}
+
+export function parseSearchJobInputResult(value: unknown): { ok: true; input: SearchJobInput } | { ok: false; error: ProviderErrorBody } {
   const body = recordValue(value)
   const query = cleanString(body.query)
   if (!query) return { ok: false, error: providerError("task3", "validation_failed", "Search query is required.", false) }
@@ -4581,7 +4621,9 @@ function parseSearchJobInputResult(value: unknown): { ok: true; input: SearchJob
       location: cleanString(body.location),
       radiusMiles: numberValue(body.radiusMiles),
       country: cleanString(body.country),
+      countries: stringArray(body.countries),
       buyerType: cleanString(body.buyerType),
+      icp: parseSearchIcp(body.icp),
       detailLevel,
     },
   }
@@ -4598,7 +4640,9 @@ function canonicalSearchInput(input: SearchJobInput): SearchJobInput {
     location: normalizeName(input.location ?? ""),
     radiusMiles: input.radiusMiles,
     country: normalizeName(input.country ?? ""),
+    countries: input.countries?.map(normalizeName).filter(Boolean),
     buyerType: normalizeName(input.buyerType ?? ""),
+    icp: input.icp,
   }
 }
 

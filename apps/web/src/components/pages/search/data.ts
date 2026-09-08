@@ -13,6 +13,7 @@ export interface SearchStrategy {
   role: string
   scale: string
   region: string
+  countries?: readonly string[]
   /** 关键词矩阵：德语 / 英语 / 其他语种 */
   keywordsDe: readonly string[]
   keywordsEn: readonly string[]
@@ -27,8 +28,20 @@ export interface Task3SearchIntentInput {
   limit: number
   location?: string
   country?: string
+  countries?: readonly string[]
   buyerType?: string
+  icp?: Task3SearchIcp
   detailLevel?: 'discovery' | 'full'
+}
+
+export interface Task3SearchIcp {
+  industryKeywords?: readonly string[]
+  countries?: readonly string[]
+  personTitles?: readonly string[]
+  seniorities?: readonly string[]
+  employeeRanges?: readonly string[]
+  departments?: readonly string[]
+  annualPurchaseMin?: { amount: number; currency: 'EUR' | 'USD' | 'CNY' }
 }
 
 /** 根据自然语言查询生成搜索策略（默认口径见 search.md Section 2） */
@@ -39,6 +52,7 @@ export function buildStrategy(query: string): SearchStrategy {
     role: intent.role,
     scale: intent.scale,
     region: intent.region,
+    countries: intent.countries,
     keywordsDe: [],
     keywordsEn: intent.keywords,
     qualifier: intent.qualifier,
@@ -61,7 +75,16 @@ export function buildTask3SearchInput(query: string): Task3SearchIntentInput {
     detailLevel: 'discovery',
     ...(intent.location ? { location: intent.location } : {}),
     ...(intent.country ? { country: intent.country } : {}),
+    ...(intent.countries.length > 0 ? { countries: intent.countries } : {}),
     ...(intent.buyerType ? { buyerType: intent.buyerType } : {}),
+    icp: {
+      industryKeywords: [intent.product],
+      countries: intent.countries,
+      ...(intent.role === 'Purchasing / Procurement'
+        ? { personTitles: ['Purchasing Manager', 'Procurement Manager', 'Head of Purchasing'], seniorities: ['manager', 'head', 'director'], departments: ['purchasing', 'supply_chain'] }
+        : {}),
+      ...(intent.annualPurchaseMin ? { annualPurchaseMin: intent.annualPurchaseMin } : {}),
+    },
   }
 }
 
@@ -80,13 +103,16 @@ function parseSearchIntent(query: string): {
   region: string
   keywords: string[]
   qualifier: string
+  countries: string[]
+  annualPurchaseMin?: { amount: number; currency: 'EUR' | 'USD' | 'CNY' }
   location?: string
   country?: string
   buyerType?: string
 } {
   const clean = query.trim().replace(/\s+/g, ' ')
   const normalized = clean.toLowerCase()
-  const country = detectCountry(normalized)
+  const countries = detectCountries(normalized)
+  const country = countries[0]
   const location = detectLocation(normalized)
   const product = inferProduct(clean, location)
   const role = inferRole(normalized)
@@ -96,24 +122,33 @@ function parseSearchIntent(query: string): {
     product,
     role,
     scale,
-    region: formatIntentRegion({ country, location }),
+    region: formatIntentRegion({ countries, country, location }),
+    countries,
     keywords: uniqueIntentKeywords([product, buyerType, clean]),
     qualifier: inferQualifier({ role, scale, normalized }),
     location,
     country,
     buyerType,
+    annualPurchaseMin: inferAnnualPurchaseMin(normalized),
   }
 }
 
-function detectCountry(normalized: string): string | undefined {
-  if (/\b(canada|toronto|ontario|vancouver|montreal|calgary|ottawa)\b/.test(normalized)) return 'Canada'
-  if (/\b(united states|usa|u\.s\.|us|little rock|arkansas|california|texas|florida|new york|ohio|michigan|illinois|pennsylvania|dallas|chicago|los angeles|houston)\b/.test(normalized)) return 'United States'
-  if (/\b(mexico|méxico)\b|墨西哥/.test(normalized)) return 'Mexico'
-  if (/阿联酋|海湾|中东|\b(uae|dubai)\b/.test(normalized)) return 'United Arab Emirates'
-  if (/越南|\bvietnam\b/.test(normalized)) return 'Vietnam'
-  if (/德国|\bgermany\b/.test(normalized)) return 'Germany'
-  if (/波兰|\bpoland\b/.test(normalized)) return 'Poland'
-  return undefined
+function detectCountries(normalized: string): string[] {
+  const candidates: Array<[RegExp, string]> = [
+    [/\b(canada|toronto|ontario|vancouver|montreal|calgary|ottawa)\b/, 'Canada'],
+    [/\b(united states|usa|u\.s\.|us|little rock|arkansas|california|texas|florida|new york|ohio|michigan|illinois|pennsylvania|dallas|chicago|los angeles|houston)\b/, 'United States'],
+    [/\b(france|french)\b|法国/, 'France'],
+    [/\b(mexico|méxico)\b|墨西哥/, 'Mexico'],
+    [/阿联酋|海湾|中东|\b(uae|dubai)\b/, 'United Arab Emirates'],
+    [/越南|\bvietnam\b/, 'Vietnam'],
+    [/德国|\bgermany\b/, 'Germany'],
+    [/波兰|\bpoland\b/, 'Poland'],
+  ]
+  return candidates
+    .map(([pattern, country]) => ({ country, index: normalized.search(pattern) }))
+    .filter(({ index }) => index >= 0)
+    .sort((left, right) => left.index - right.index)
+    .map(({ country }) => country)
 }
 
 function detectLocation(normalized: string): string | undefined {
@@ -145,7 +180,14 @@ function inferProduct(query: string, location: string | undefined): string {
     }
   }
   product = product
-    .replace(/\b(canada|ontario|united states|usa|us|arkansas|california|texas|florida|mexico)\b/gi, ' ')
+    .replace(/\b(canada|ontario|united states|usa|us|arkansas|california|texas|florida|mexico|france|germany|poland)\b/gi, ' ')
+    .replace(/德国|法国|波兰|德国和法国|德国和波兰/g, ' ')
+    .replace(/^(?:帮我)?(?:找|寻找|搜索)\s*/u, ' ')
+    .replace(/(?:目标是|希望联系|优先联系).*/u, ' ')
+    .replace(/年采购(?:规模|额|金额|量)?\s*[\d,.]+\s*(?:万|亿)?\s*(?:欧元|美元|人民币|元)?(?:以上|以下|起)?/u, ' ')
+    .replace(/采购负责人|采购经理|采购总监|采购主管|采购专员/g, ' ')
+    .replace(/(?:和|的)/gu, ' ')
+    .replace(/[，,]\s*$/u, ' ')
     .replace(/\s+/g, ' ')
     .trim()
   return product || query.trim() || '目标客户'
@@ -163,10 +205,23 @@ function inferScale(normalized: string): string {
   if (underEmployees?.[1]) return `under ${underEmployees[1]} employees`
   const overEmployees = normalized.match(/\b(?:over|more than|>)\s*(\d+)\s*(?:employees?|people|staff)\b/)
   if (overEmployees?.[1]) return `over ${overEmployees[1]} employees`
+  const annualPurchase = inferAnnualPurchaseMin(normalized)
+  if (annualPurchase) return `年采购规模 ≥ ${annualPurchase.amount.toLocaleString('en-US')} ${annualPurchase.currency}`
   return '按用户描述筛选'
 }
 
+function inferAnnualPurchaseMin(normalized: string): { amount: number; currency: 'EUR' | 'USD' | 'CNY' } | undefined {
+  const match = normalized.match(/年采购(?:规模|额|金额|量)?\s*(?:达到|超过|高于|大于|不少于|不低于|≥|>)?\s*([\d,.]+)\s*(万|亿)?\s*(欧元|美元|人民币|元|eur|usd|cny)?/u)
+  if (!match?.[1] || !match[3]) return undefined
+  const raw = Number(match[1].replace(/,/g, ''))
+  if (!Number.isFinite(raw) || raw <= 0) return undefined
+  const multiplier = match[2] === '亿' ? 100_000_000 : match[2] === '万' ? 10_000 : 1
+  const currency = match[3] === '美元' || match[3] === 'usd' ? 'USD' : match[3] === '人民币' || match[3] === '元' || match[3] === 'cny' ? 'CNY' : 'EUR'
+  return { amount: raw * multiplier, currency }
+}
+
 function inferBuyerType(input: { product: string; role: string; scale: string; normalized: string }): string {
+  if (input.role === 'Purchasing / Procurement' && input.scale.startsWith('年采购规模')) return input.role
   const rolePart = input.role === 'Owner / Founder' ? 'Owner-led' : input.role
   const scalePart = input.scale === '按用户描述筛选' ? '' : ` ${input.scale}`
   return `${rolePart} ${input.product}${scalePart}`.trim()
@@ -178,9 +233,9 @@ function inferQualifier(input: { role: string; scale: string; normalized: string
   return 'real-data search · company and contact verification'
 }
 
-function formatIntentRegion(input: { country?: string; location?: string }): string {
+function formatIntentRegion(input: { countries: string[]; country?: string; location?: string }): string {
   const parts = [
-    input.country,
+    ...(input.countries.length > 0 ? input.countries : [input.country]),
     ...(input.location ? input.location.split(',').map((item) => item.trim()).reverse() : []),
   ].filter(Boolean)
   return Array.from(new Set(parts)).join(' · ') || '目标市场'
