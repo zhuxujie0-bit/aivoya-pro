@@ -137,3 +137,9 @@ After all eight source correction groups were committed through `7f4a2b87`, the 
 - Full Web lint: 12 errors / 9 warnings, all a subset of the established baseline findings. The newly introduced Campaigns dependency warning is gone.
 
 The root-script result remains the earlier unchanged-script snapshot: 339/340 passed with the established `SECURITY_BINARY_FILE` failure. Root/backend suites were not rerun after the UI corrections. No browser or visual verification was performed; these checks do not establish pixel parity, overflow behavior, or interactive download behavior.
+
+### Search preset follow-up
+
+A subsequent browser preview exposed five missed app-authored search prompts: the default query and four suggestion chips. They now use `search.query*` catalog entries. Explicit preset metadata controls their display; typing, choosing history, or restoring a server query clears that metadata. The original exported query/template values and search request values remain unchanged. Text supplied by a user stays raw even when it exactly matches a preset.
+
+Verification of this follow-up used Node 24: the interface-copy guard passed with **2,990 keys**, Web typecheck and scoped ESLint passed, and all 18 focused SearchHero/data/i18n tests passed. All five Chinese catalog entries were compared directly with the original exported values. Browser checks confirmed the English default and four chips, exact Chinese values, selected presets updating across both languages, and custom input remaining unchanged across toggles, including user text identical to a preset. These browser checks cover the search input interaction; they do not constitute a full application visual audit.

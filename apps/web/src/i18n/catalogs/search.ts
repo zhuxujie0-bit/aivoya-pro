@@ -2,6 +2,11 @@ import { defineMessages } from "../types"
 
 export default defineMessages({
   zh: {
+    "search.queryDefault": "帮我找德国和波兰的座椅系统制造商，目标是采购负责人，年采购规模 500 万欧元以上",
+    "search.queryMexico": "墨西哥汽配经销商，有中国采购记录",
+    "search.queryUnitedStates": "美国 Tier1 内饰采购总监",
+    "search.queryUnitedArabEmirates": "阿联酋汽配贸易商，覆盖海湾市场",
+    "search.queryVietnam": "越南本土制造商，模具外协需求",
     "search.profileOneEmployee": "约 {count} 人（小微团队）",
     "search.profilePending": "待企业资料 / 官网确认",
     "search.profileWebsitePending": "官网待确认",
@@ -515,6 +520,11 @@ export default defineMessages({
     "search.timeYearsAgo": "{count} 年前",
   },
   en: {
+    "search.queryDefault": "Find seat system manufacturers in Germany and Poland, targeting procurement managers with annual purchases over €5 million",
+    "search.queryMexico": "Mexican auto parts distributors with purchasing history in China",
+    "search.queryUnitedStates": "Purchasing directors for interiors at US Tier 1 suppliers",
+    "search.queryUnitedArabEmirates": "UAE auto parts traders serving Gulf markets",
+    "search.queryVietnam": "Vietnamese manufacturers seeking outsourced mold production",
     "search.profileOneEmployee": "About {count} employee (micro team)",
     "search.profilePending": "Pending company profile / website verification",
     "search.profileWebsitePending": "Website pending verification",

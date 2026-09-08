@@ -3,11 +3,19 @@ import { motion } from 'framer-motion'
 import { ArrowRight, Sparkles } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
 import { QUERY_TEMPLATES } from './data'
+
+const QUERY_PRESETS = [
+  { value: QUERY_TEMPLATES[0], labelKey: 'search.queryMexico' },
+  { value: QUERY_TEMPLATES[1], labelKey: 'search.queryUnitedStates' },
+  { value: QUERY_TEMPLATES[2], labelKey: 'search.queryUnitedArabEmirates' },
+  { value: QUERY_TEMPLATES[3], labelKey: 'search.queryVietnam' },
+] as const
 
 interface SearchHeroProps {
   value: string
-  onChange: (v: string) => void
+  onChange: (v: string, presetKey?: TranslationKey) => void
   onGenerate: () => void
   /** 生成策略后收起为紧凑条（300ms layout 动画） */
   compact: boolean
@@ -78,17 +86,17 @@ export const SearchHero = forwardRef<HTMLInputElement, SearchHeroProps>(function
         {/* 快捷模板 chips */}
         {!compact && (
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-            {QUERY_TEMPLATES.map((template, i) => (
+            {QUERY_PRESETS.map((template, i) => (
               <motion.button
-                key={template}
+                key={template.labelKey}
                 type="button"
                 initial={{ scale: 0.8, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 transition={{ duration: 0.25, ease: [0.34, 1.56, 0.64, 1], delay: 0.15 + 0.05 * i }}
-                onClick={() => onChange(template)}
+                onClick={() => onChange(template.value, template.labelKey)}
                 className="cursor-pointer rounded-full border border-sand-200 bg-sand-50 px-3 py-1.5 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-300 hover:bg-pine-50 hover:text-pine-700"
               >
-                {template}
+                {t(template.labelKey)}
               </motion.button>
             ))}
           </div>

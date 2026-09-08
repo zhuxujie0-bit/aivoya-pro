@@ -109,7 +109,16 @@ export default function Search() {
   const { t } = useLanguage()
   const [searchParams, setSearchParams] = useSearchParams()
   const [phase, setPhase] = useState<Phase>('idle')
-  const [query, setQuery] = useState(DEFAULT_QUERY)
+  // Preset display follows the locale; requests keep the original query. Every
+  // edit or restored query clears this provenance, even if its text is identical.
+  const [queryInput, setQueryInput] = useState<{ value: string; presetKey?: TranslationKey }>({
+    value: DEFAULT_QUERY,
+    presetKey: 'search.queryDefault',
+  })
+  const query = queryInput.value
+  const setQuery = useCallback((value: string, presetKey?: TranslationKey) => {
+    setQueryInput({ value, presetKey })
+  }, [])
   const [strategy, setStrategy] = useState<SearchStrategy | null>(null)
   const [strategyOrigin, setStrategyOrigin] = useState<'local' | 'task3' | null>(null)
   const [campaignDraftBuyerIds, setCampaignDraftBuyerIds] = useState<ReadonlySet<string>>(new Set())
@@ -521,7 +530,7 @@ export default function Search() {
       {/* Section 1 — AI 搜索输入 */}
       <SearchHero
         ref={inputRef}
-        value={query}
+        value={queryInput.presetKey ? t(queryInput.presetKey) : query}
         onChange={setQuery}
         onGenerate={generate}
         compact={phase !== 'idle'}
