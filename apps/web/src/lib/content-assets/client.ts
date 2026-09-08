@@ -275,6 +275,17 @@ const definitiveSubmissionRejectionCodes = new Set([
   'CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED',
   'FACTORY_TOUR_IMAGES_REQUIRED',
   'DIGITAL_HUMAN_CONFIG_MISSING',
+  'CONTENT_ASSET_GENERATION_TYPE_NOT_CONNECTED',
+  'FACTORY_TOUR_PROVIDER_NOT_CONFIGURED',
+  'DIGITAL_HUMAN_LLM_NOT_CONFIGURED',
+  'DIGITAL_HUMAN_LLM_PROFILE_NOT_CONFIGURED',
+  'DIGITAL_HUMAN_HEYGEN_NOT_CONFIGURED',
+  'DIGITAL_HUMAN_VOICE_NOT_CONFIGURED',
+  'DIGITAL_HUMAN_AVATAR_NOT_CONFIGURED',
+  'DIGITAL_HUMAN_CDN_HOST_ALLOWLIST_NOT_CONFIGURED',
+  'DIGITAL_HUMAN_CONFIG_INVALID',
+  'DIGITAL_HUMAN_AVATAR_NOT_ALLOWED',
+  'DIGITAL_HUMAN_LUNA_NOT_ALLOWED',
 ])
 
 async function submitPendingJob(
@@ -289,7 +300,7 @@ async function submitPendingJob(
   } catch (error) {
     if (error instanceof ContentAssetClientError
       && !submission.restored
-      && (error.status === 400 || error.status === 422)
+      && (error.status === 400 || error.status === 422 || error.status === 503)
       && definitiveSubmissionRejectionCodes.has(error.code)) {
       storage?.removeItem(pendingSubmissionStorageKey(submission.productId))
     }

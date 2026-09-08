@@ -71,6 +71,17 @@ describe('browser content asset workflow port', () => {
     },
   )
 
+  it.each([
+    ['FACTORY_TOUR_PROVIDER_NOT_CONFIGURED', 503],
+    ['DIGITAL_HUMAN_HEYGEN_NOT_CONFIGURED', 400],
+  ] as const)('allows another generation type after fresh pre-commit availability rejection %s', async (code, status) => {
+    const storage = new MemoryStorage()
+    const fetchImpl = vi.fn(async () => json({ code }, status))
+    const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
+    await expect(port.start(submission, 'unavailable-fresh')).rejects.toMatchObject({ code, status })
+    expect(port.hasPendingIntent(productId)).toBe(false)
+  })
+
   it.each([400, 401, 403, 404, 408, 409, 422, 429, 500, 502, 503])(
     'keeps the pending intent when HTTP %s does not prove the submission was unaccepted',
     async (status) => {
