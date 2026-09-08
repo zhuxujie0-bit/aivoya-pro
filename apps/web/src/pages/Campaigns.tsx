@@ -196,7 +196,7 @@ export default function Campaigns() {
     toast.success(t('campaigns.removedFromLaunchList'))
   }
 
-  // 模板库：内置 12 套 + 用户「另存为授权模板」保存的（localStorage）。打开时刷新，
+  // 模板库：内置 12 套 + 用户保存的触达节奏模板（localStorage）。打开时刷新，
   // 以便刚在向导保存的模板即时出现。
   const openTemplates = () => {
     setTemplates(getOutreachTemplates())
@@ -418,7 +418,7 @@ export default function Campaigns() {
               <h3 className="text-body font-semibold text-sand-900">{t('campaigns.rhythmTemplateLibrary')}</h3>
               <button type="button" className="cursor-pointer rounded-md p-1 text-sand-400 hover:bg-sand-100" onClick={() => setTemplatesOpen(false)}>✕</button>
             </div>
-            <p className="mb-4 text-caption text-sand-500">{t('campaigns.templateLibraryDescription')}</p>
+            <p className="mb-4 text-caption text-sand-500">{t('cx-campaigns.templateLibraryDescription')}</p>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {templates.map((template) => (
                 <div key={template.id} className="rounded-lg border border-sand-200 p-3 transition-colors hover:border-pine-400">

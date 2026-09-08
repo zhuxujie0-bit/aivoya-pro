@@ -164,6 +164,25 @@ describe('CreateCampaignWizard 受众步骤', () => {
 })
 
 describe('CreateCampaignWizard 内容与提交准入', () => {
+  it('不提供未接线的活动级限额、收件人时区或免审授权控件', async () => {
+    render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
+    await reachContentStep()
+    fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
+    await waitFor(() => expect(screen.getAllByText(/已生成预览/)).toHaveLength(2))
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+
+    expect(screen.queryByLabelText('每日发送上限')).toBeNull()
+    expect(screen.queryByText('时区智能优化')).toBeNull()
+    expect(screen.getByText('发送速率与频次沿用系统设置中已连接发件账号的限制。')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+    expect(screen.queryByText('授权范围')).toBeNull()
+    expect(screen.queryByText('授权模板后自动')).toBeNull()
+    expect(screen.getByText('当前每次外发仍需人工审核。模板不会获得免审权限。')).toBeTruthy()
+    expect(screen.getByText('另存为触达模板')).toBeTruthy()
+    expect(screen.queryByText(/每日上限|时区优化/)).toBeNull()
+  })
+
   it('产品和渠道已选择但未成功生成所有预览时不能进入节奏步骤', async () => {
     contentClientMocks.generateCampaignContent.mockResolvedValue({
       ok: false,

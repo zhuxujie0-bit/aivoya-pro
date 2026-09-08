@@ -13,7 +13,6 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
 import { roleLabelsFor, CAMPAIGN_ROLE_KEYS } from '@/lib/audience/buyer-roles'
 import { ChannelIcon } from '@/components/shared'
 import { CHANNEL_MAP, fmtNum, type ChannelKey } from '@/data/mock'
@@ -23,7 +22,7 @@ import { listProducts, type ProductView } from '@/lib/products/client'
 import { cn } from '@/lib/utils'
 import { RhythmTimeline } from './RhythmTimeline'
 import { hasMissingAudienceCompany, useAudienceLeads, type AudienceLead } from './useAudienceLeads'
-import { saveOutreachTemplate, type OutreachTemplate, type TemplateAuthScope } from '@/lib/campaigns/templates'
+import { saveOutreachTemplate, type OutreachTemplate } from '@/lib/campaigns/templates'
 import type { RhythmStep } from './data'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText, type TranslationKey } from '@/i18n/types'
@@ -77,7 +76,7 @@ interface CreateCampaignWizardProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   onCreated: () => void
-  /** 「模板库」选中的预设：打开向导时带入渠道 + 节奏 + 角色 + 语气 + 授权范围。 */
+  /** 「模板库」选中的预设：打开向导时带入渠道 + 节奏 + 角色 + 语气。 */
   preset?: OutreachTemplate | null
   /** 线索页「发内容」带入的线索：打开向导时预勾选进受众（不在加载窗口内也会合并显示）。 */
   preselectLeads?: AudienceLead[]
@@ -99,14 +98,11 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   const previewInputVersion = useRef(0)
   const [rhythm, setRhythm] = useState<RhythmStep[]>(DEFAULT_RHYTHM)
   const [rhythmLabelKeys, setRhythmLabelKeys] = useState<(TranslationKey | null)[]>(DEFAULT_RHYTHM_LABEL_KEYS)
-  const [dailyCap, setDailyCap] = useState(200)
-  const [tzOptimize, setTzOptimize] = useState(true)
-  const [authScope, setAuthScope] = useState('batch')
   const [submitting, setSubmitting] = useState(false)
   const submitInFlight = useRef(false)
   const [templateName, setTemplateName] = useState('')
 
-  // 「模板库」带入预设：打开向导且携带 preset 时，套用其渠道 / 节奏 / 角色 / 语气 / 授权范围。
+  // 「模板库」带入预设：打开向导且携带 preset 时，套用其渠道 / 节奏 / 角色 / 语气。
   // 复制对象，避免与内置常量共享引用被后续编辑改动。
   useEffect(() => {
     if (!open || !preset) return
@@ -115,7 +111,6 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
     setRhythmLabelKeys(preset.builtin && BUILTIN_TEMPLATE_IDS.has(preset.id) ? preset.rhythm.map((_, index) => `campaigns.template.${preset.id}.rhythm.${index}`) : preset.rhythm.map(() => null))
     setRole(preset.role)
     setTone(preset.tone)
-    setAuthScope(preset.authScope)
     previewInputVersion.current += 1
     setPreviews({})
     setStep(0)
@@ -369,7 +364,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
     setRhythmLabelKeys((prev) => prev.map((key, i) => i === index ? (index === 0 ? 'campaigns.rhythmChannelFirst' : 'campaigns.rhythmChannelFollowUp') : key))
   }
 
-  /** 另存为授权模板：以节奏节点渠道为准落库，供「模板库」一键复用。 */
+  /** 另存为触达模板：以节奏节点渠道为准落库，供「模板库」一键复用。 */
   const saveAsTemplate = () => {
     const name = templateName.trim()
     if (!name) return
@@ -382,10 +377,9 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       rhythm: rhythm.map((s) => ({ ...s })),
       role,
       tone,
-      authScope: (authScope === 'template' ? 'template' : 'batch') as TemplateAuthScope,
     })
     setTemplateName('')
-    toast.success(t('campaigns.templateSaved'), { description: t('campaigns.templateSavedDescription', { name }) })
+    toast.success(t('cx-campaigns.templateSaved'), { description: t('cx-campaigns.templateSavedDescription', { name }) })
   }
 
   const submit = async () => {
@@ -496,10 +490,10 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
     () => [
       t('campaigns.summaryAudience', { count: audienceCount }),
       t('campaigns.summaryChannels', { channels: channels.map((c) => CHANNEL_MAP[c].label).join(' / ') || t('campaigns.notSelected') }),
-      t('campaigns.summaryRhythm', { count: rhythm.length, cap: dailyCap, timezone: t(tzOptimize ? 'campaigns.on' : 'campaigns.off') }),
+      t('cx-campaigns.summaryRhythm', { count: rhythm.length }),
       t('campaigns.summaryProduct', { product: productName, tone: tone === originalText('正式商务') ? t('campaigns.toneFormal') : tone === originalText('专业亲和') ? t('campaigns.toneWarm') : tone === originalText('简洁直接') ? t('campaigns.toneConcise') : tone }),
     ],
-    [channels, rhythm.length, dailyCap, tzOptimize, productName, tone, audienceCount, t],
+    [channels, rhythm.length, productName, tone, audienceCount, t],
   )
 
   const displayRhythm = useMemo(
@@ -714,7 +708,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                         </p>
                         {audienceCount > 0 ? (
                           <p className="mt-3 text-caption text-sand-600">
-                            {t('campaigns.estimatedReach', { count: audienceCount, cap: dailyCap })}
+                            {t('cx-campaigns.estimatedReach', { count: audienceCount })}
                           </p>
                         ) : (
                           <p className="mt-3 text-caption text-sand-500">{t('cx-flow.campaignSelectOneCustomer')}</p>
@@ -883,29 +877,11 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                     <p className="mb-3 text-body-sm font-medium text-sand-900">{t('campaigns.nodeArrangement')}</p>
                     <RhythmTimeline steps={displayRhythm} editable onWaitChange={onWaitChange} onRemove={onRemove} onAdd={onAdd} onChannelChange={onNodeChannelChange} />
                   </div>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <div className="rounded-md border border-sand-200 px-4 py-3">
-                      <label className="text-body-sm font-medium text-sand-900" htmlFor="daily-cap">{t('campaigns.dailySendLimit')}</label>
-                      <div className="mt-1.5 flex items-center gap-2">
-                        <input
-                          id="daily-cap"
-                          type="number"
-                          min={50}
-                          max={500}
-                          value={dailyCap}
-                          onChange={(e) => setDailyCap(Math.max(50, Number(e.target.value) || 50))}
-                          className="h-9 w-24 cursor-text rounded-md border border-sand-300 bg-white px-3 font-mono text-body-sm text-sand-800 focus:border-pine-600 focus:outline-none focus:ring-2 focus:ring-pine-600/20"
-                        />
-                        <span className="text-caption text-sand-500">{t('campaigns.emailsPerDay')}</span>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between rounded-md border border-sand-200 px-4 py-3">
-                      <div>
-                        <p className="text-body-sm font-medium text-sand-900">{t('campaigns.timezoneOptimization')}</p>
-                        <p className="mt-0.5 text-caption text-sand-500">{t('campaigns.timezoneOptimizationDescription')}</p>
-                      </div>
-                      <Switch checked={tzOptimize} onCheckedChange={setTzOptimize} className="cursor-pointer data-[state=checked]:bg-pine-600" />
-                    </div>
+                  <div className="rounded-md border border-sand-200 bg-sand-50/60 px-4 py-3">
+                    <p className="text-body-sm font-medium text-sand-900">{t('cx-campaigns.executionLimits')}</p>
+                    <p className="mt-1 text-caption text-sand-600">
+                      {t('cx-campaigns.executionLimitsDescription')}
+                    </p>
                   </div>
                 </div>
               )}
@@ -918,44 +894,19 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                       {t('campaigns.awaitingAuthorizationTitle')}
                     </p>
                     <p className="mt-2 text-body-sm leading-6 text-sand-800">
-                      {t('campaigns.authorizationIntro', { count: audienceCount })}
-                      <span className="font-semibold"> {t('campaigns.shouhengAgent')} </span>
-                      {t('campaigns.authorizationMiddle')}
-                      <span className="font-semibold text-amber-600">{t('campaigns.unauthorizedNotSent')}</span>{t('campaigns.authorizationEnd')}
+                      {t('cx-campaigns.reviewQueueIntro', { count: audienceCount })}
+                      <span className="font-semibold text-amber-600">{t('campaigns.unauthorizedNotSent')}</span>。
                     </p>
-                  </div>
-
-                  <div>
-                    <p className="mb-2 text-body-sm font-medium text-sand-900">{t('campaigns.authorizationScope')}</p>
-                    <RadioGroup value={authScope} onValueChange={setAuthScope} className="space-y-2">
-                      {[
-                        { v: 'batch', label: t('campaigns.batchAuthorization'), desc: t('campaigns.batchAuthorizationDescription') },
-                        { v: 'template', label: t('campaigns.templateAuthorization'), desc: t('campaigns.templateAuthorizationDescription') },
-                      ].map((o) => (
-                        <label
-                          key={o.v}
-                          className={cn(
-                            'flex cursor-pointer items-start gap-3 rounded-md border p-3.5 transition-colors duration-fast',
-                            authScope === o.v ? 'border-pine-600 bg-pine-50' : 'border-sand-200 hover:border-sand-300',
-                          )}
-                        >
-                          <RadioGroupItem value={o.v} className="mt-0.5" />
-                          <div>
-                            <p className="text-body-sm font-medium text-sand-900">{o.label}</p>
-                            <p className="mt-0.5 text-caption text-sand-500">{o.desc}</p>
-                          </div>
-                        </label>
-                      ))}
-                    </RadioGroup>
+                    <p className="mt-2 text-caption font-medium text-amber-700">{t('cx-campaigns.reviewRequiredNotice')}</p>
                   </div>
 
                   <div className="rounded-md border border-sand-200 p-4">
                     <p className="mb-1 flex items-center gap-2 text-body-sm font-medium text-sand-900">
                       <LayoutTemplate size={14} className="text-pine-600" />
-                      {t('campaigns.saveAsAuthorizationTemplate')}
+                      {t('cx-campaigns.saveAsOutreachTemplate')}
                     </p>
                     <p className="mb-3 text-caption text-sand-500">
-                      {t('campaigns.saveTemplateDescription')}
+                      {t('cx-campaigns.saveTemplateDescription')}
                     </p>
                     <div className="flex items-center gap-2">
                       <Input
