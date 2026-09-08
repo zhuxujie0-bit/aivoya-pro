@@ -10,6 +10,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { createManualCustomer, normalizeTask3ApiBaseUrl, type ManualCustomerInput } from "@/lib/search-leads/client"
 import { normalizeWebsiteUrl } from "@/lib/url/normalize-website-url"
+import { useLanguage } from "@/i18n/LanguageProvider"
+import type { TranslationKey, TranslationVars } from "@/i18n/types"
 
 interface ManualCustomerDialogProps {
   open: boolean
@@ -43,10 +45,14 @@ const FIELD_LIMITS: Record<FieldName, number> = {
   "contact.linkedinUrl": 2048,
 }
 
+type LocalMessage = { origin: "local"; key: TranslationKey; vars?: TranslationVars }
+type SubmitMessage = LocalMessage | { origin: "source"; text: string }
+
 export function ManualCustomerDialog({ open, onOpenChange, onSaved }: ManualCustomerDialogProps) {
+  const { t } = useLanguage()
   const [form, setForm] = useState<ManualCustomerInput>(EMPTY_FORM)
-  const [errors, setErrors] = useState<Partial<Record<FieldName, string>>>({})
-  const [submitError, setSubmitError] = useState<string | null>(null)
+  const [errors, setErrors] = useState<Partial<Record<FieldName, LocalMessage>>>({})
+  const [submitError, setSubmitError] = useState<SubmitMessage | null>(null)
   const [saving, setSaving] = useState(false)
   const mountedRef = useRef(true)
   const activeSubmissionRef = useRef<number | null>(null)
@@ -92,17 +98,21 @@ export function ManualCustomerDialog({ open, onOpenChange, onSaved }: ManualCust
       })
       if (!isCurrentSubmission(mountedRef, activeSubmissionRef, dismissedSubmissionRef, submissionId)) return
       if (!result.ok) {
-        setSubmitError(result.error?.message || "客户保存失败，请稍后重试。")
+        setSubmitError(result.error?.message
+          ? { origin: "source", text: result.error.message }
+          : { origin: "local", key: "leads.customerSaveFailed" })
         return
       }
       onSaved({ lead: result.lead, duplicate: result.duplicate })
       setForm(EMPTY_FORM)
       setErrors({})
       onOpenChange(false)
-      toast.success(result.duplicate ? "已更新现有客户" : "客户已添加")
+      toast.success(t(result.duplicate ? "leads.customerUpdated" : "leads.customerAdded"))
     } catch (error) {
       if (isCurrentSubmission(mountedRef, activeSubmissionRef, dismissedSubmissionRef, submissionId)) {
-        setSubmitError(error instanceof Error ? error.message : "客户保存失败，请稍后重试。")
+        setSubmitError(error instanceof Error
+          ? { origin: "source", text: error.message }
+          : { origin: "local", key: "leads.customerSaveFailed" })
       }
     } finally {
       if (mountedRef.current && activeSubmissionRef.current === submissionId) {
@@ -116,43 +126,43 @@ export function ManualCustomerDialog({ open, onOpenChange, onSaved }: ManualCust
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-h-[88vh] overflow-y-auto rounded-xl sm:max-w-[640px]">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2"><UserPlus size={18} className="text-pine-700" />添加客户</DialogTitle>
-          <DialogDescription>手动补充公司与主要联系人，保存后会进入线索池等待验证。</DialogDescription>
+          <DialogTitle className="flex items-center gap-2"><UserPlus size={18} className="text-pine-700" />{t('leads.addCustomer')}</DialogTitle>
+          <DialogDescription>{t('leads.manualCustomerDescription')}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-5 py-1">
           <section aria-labelledby="manual-customer-company">
-            <h3 id="manual-customer-company" className="text-body-sm font-semibold text-sand-900">公司信息</h3>
+            <h3 id="manual-customer-company" className="text-body-sm font-semibold text-sand-900">{t('leads.companyInformation')}</h3>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              <Field label="公司名称" field="company.name" value={form.company.name} error={errors["company.name"]} onChange={updateField} required />
-              <Field label="公司网站" field="company.website" value={form.company.website ?? ""} error={errors["company.website"]} onChange={updateField} type="url" placeholder="https://example.com" />
-              <Field label="行业 / 分类" field="company.category" value={form.company.category ?? ""} error={errors["company.category"]} onChange={updateField} />
-              <Field label="国家" field="company.country" value={form.company.country ?? ""} error={errors["company.country"]} onChange={updateField} />
-              <Field label="省 / 州" field="company.state" value={form.company.state ?? ""} error={errors["company.state"]} onChange={updateField} />
-              <Field label="城市" field="company.city" value={form.company.city ?? ""} error={errors["company.city"]} onChange={updateField} />
-              <Field label="详细地址" field="company.address" value={form.company.address ?? ""} error={errors["company.address"]} onChange={updateField} />
-              <Field label="公司电话" field="company.phone" value={form.company.phone ?? ""} error={errors["company.phone"]} onChange={updateField} type="tel" />
+              <Field label={t('leads.companyName')} field="company.name" value={form.company.name} error={renderMessage(errors["company.name"], t)} onChange={updateField} required />
+              <Field label={t('leads.companyWebsite')} field="company.website" value={form.company.website ?? ""} error={renderMessage(errors["company.website"], t)} onChange={updateField} type="url" placeholder="https://example.com" />
+              <Field label={t('leads.industryCategory')} field="company.category" value={form.company.category ?? ""} error={renderMessage(errors["company.category"], t)} onChange={updateField} />
+              <Field label={t('leads.country')} field="company.country" value={form.company.country ?? ""} error={renderMessage(errors["company.country"], t)} onChange={updateField} />
+              <Field label={t('leads.stateProvince')} field="company.state" value={form.company.state ?? ""} error={renderMessage(errors["company.state"], t)} onChange={updateField} />
+              <Field label={t('leads.city')} field="company.city" value={form.company.city ?? ""} error={renderMessage(errors["company.city"], t)} onChange={updateField} />
+              <Field label={t('leads.address')} field="company.address" value={form.company.address ?? ""} error={renderMessage(errors["company.address"], t)} onChange={updateField} />
+              <Field label={t('leads.companyPhone')} field="company.phone" value={form.company.phone ?? ""} error={renderMessage(errors["company.phone"], t)} onChange={updateField} type="tel" />
             </div>
           </section>
 
           <section aria-labelledby="manual-customer-contact">
-            <h3 id="manual-customer-contact" className="text-body-sm font-semibold text-sand-900">主要联系人</h3>
+            <h3 id="manual-customer-contact" className="text-body-sm font-semibold text-sand-900">{t('leads.primaryContact')}</h3>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
-              <Field label="联系人姓名" field="contact.fullName" value={form.contact.fullName} error={errors["contact.fullName"]} onChange={updateField} required />
-              <Field label="职位" field="contact.title" value={form.contact.title ?? ""} error={errors["contact.title"]} onChange={updateField} />
-              <Field label="邮箱" field="contact.email" value={form.contact.email ?? ""} error={errors["contact.email"]} onChange={updateField} type="email" />
-              <Field label="联系电话" field="contact.phone" value={form.contact.phone ?? ""} error={errors["contact.phone"]} onChange={updateField} type="tel" />
-              <Field label="LinkedIn 链接" field="contact.linkedinUrl" value={form.contact.linkedinUrl ?? ""} error={errors["contact.linkedinUrl"]} onChange={updateField} type="url" placeholder="https://www.linkedin.com/in/..." className="sm:col-span-2" />
+              <Field label={t('leads.contactName')} field="contact.fullName" value={form.contact.fullName} error={renderMessage(errors["contact.fullName"], t)} onChange={updateField} required />
+              <Field label={t('leads.jobTitle')} field="contact.title" value={form.contact.title ?? ""} error={renderMessage(errors["contact.title"], t)} onChange={updateField} />
+              <Field label={t('leads.email')} field="contact.email" value={form.contact.email ?? ""} error={renderMessage(errors["contact.email"], t)} onChange={updateField} type="email" />
+              <Field label={t('leads.contactPhone')} field="contact.phone" value={form.contact.phone ?? ""} error={renderMessage(errors["contact.phone"], t)} onChange={updateField} type="tel" />
+              <Field label={t('leads.linkedinUrl')} field="contact.linkedinUrl" value={form.contact.linkedinUrl ?? ""} error={renderMessage(errors["contact.linkedinUrl"], t)} onChange={updateField} type="url" placeholder="https://www.linkedin.com/in/..." className="sm:col-span-2" />
             </div>
           </section>
 
-          {submitError && <p role="alert" className="rounded-md border border-danger/20 bg-danger-bg px-3 py-2 text-caption text-danger">{submitError}</p>}
+          {submitError && <p role="alert" className="rounded-md border border-danger/20 bg-danger-bg px-3 py-2 text-caption text-danger">{submitError.origin === "local" ? t(submitError.key, submitError.vars) : submitError.text}</p>}
         </div>
 
         <DialogFooter>
-          <Button variant="ghost" className="text-sand-600" disabled={saving} onClick={() => handleOpenChange(false)}>取消</Button>
+          <Button variant="ghost" className="text-sand-600" disabled={saving} onClick={() => handleOpenChange(false)}>{t('leads.cancel')}</Button>
           <Button className="bg-pine-800 text-white hover:bg-pine-700" disabled={saving} onClick={() => void save()}>
-            {saving && <Loader2 size={14} className="animate-spin" />}{saving ? "保存中…" : "保存客户"}
+            {saving && <Loader2 size={14} className="animate-spin" />}{t(saving ? 'leads.saving' : 'leads.saveCustomer')}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -183,8 +193,8 @@ function Field({
   )
 }
 
-function validate(form: ManualCustomerInput): Partial<Record<FieldName, string>> {
-  const errors: Partial<Record<FieldName, string>> = {}
+function validate(form: ManualCustomerInput): Partial<Record<FieldName, LocalMessage>> {
+  const errors: Partial<Record<FieldName, LocalMessage>> = {}
   const values: Array<[FieldName, string | undefined]> = [
     ["company.name", form.company.name], ["company.website", form.company.website], ["company.category", form.company.category],
     ["company.country", form.company.country], ["company.state", form.company.state], ["company.city", form.company.city],
@@ -194,14 +204,18 @@ function validate(form: ManualCustomerInput): Partial<Record<FieldName, string>>
   ]
   for (const [field, value] of values) {
     const normalized = normalizeForValidation(value)
-    if (field === "company.name" && !normalized) errors[field] = "公司名称为必填项"
-    if (field === "contact.fullName" && !normalized) errors[field] = "联系人姓名为必填项"
-    if (normalized && normalized.length > FIELD_LIMITS[field]) errors[field] = `最多可输入 ${FIELD_LIMITS[field]} 个字符`
+    if (field === "company.name" && !normalized) errors[field] = { origin: "local", key: "leads.companyNameRequired" }
+    if (field === "contact.fullName" && !normalized) errors[field] = { origin: "local", key: "leads.contactNameRequired" }
+    if (normalized && normalized.length > FIELD_LIMITS[field]) errors[field] = { origin: "local", key: "leads.maxCharacters", vars: { count: FIELD_LIMITS[field] } }
   }
-  if (form.company.website?.trim() && !normalizeWebsiteUrl(form.company.website)) errors["company.website"] = "请输入有效的 http 或 https 链接"
-  if (form.contact.linkedinUrl?.trim() && !normalizeWebsiteUrl(form.contact.linkedinUrl)) errors["contact.linkedinUrl"] = "请输入有效的 http 或 https 链接"
-  if (form.contact.email?.trim() && !isBusinessEmail(form.contact.email)) errors["contact.email"] = "请输入有效的商务邮箱"
+  if (form.company.website?.trim() && !normalizeWebsiteUrl(form.company.website)) errors["company.website"] = { origin: "local", key: "leads.validHttpUrlRequired" }
+  if (form.contact.linkedinUrl?.trim() && !normalizeWebsiteUrl(form.contact.linkedinUrl)) errors["contact.linkedinUrl"] = { origin: "local", key: "leads.validHttpUrlRequired" }
+  if (form.contact.email?.trim() && !isBusinessEmail(form.contact.email)) errors["contact.email"] = { origin: "local", key: "leads.validBusinessEmailRequired" }
   return errors
+}
+
+function renderMessage(message: LocalMessage | undefined, t: ReturnType<typeof useLanguage>['t']): string | undefined {
+  return message ? t(message.key, message.vars) : undefined
 }
 
 function normalizeFormUrls(form: ManualCustomerInput): ManualCustomerInput {

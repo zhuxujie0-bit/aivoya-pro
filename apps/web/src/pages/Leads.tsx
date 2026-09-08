@@ -17,8 +17,9 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
-  ALL_SOURCES, ALL_STAGES, SCORE_BANDS,
-  type Lead, type LeadStageEx, type ScoreBand,
+  ALL_SOURCES, ALL_STAGES,
+  getLeadPresentation,
+  type Lead, type LeadSource, type LeadStageEx, type LocalizedLeadText, type ScoreBand,
 } from '@/components/pages/leads/leads-data'
 import { LeadsTable, type LeadClaimState, type SortKey, type SortState } from '@/components/pages/leads/LeadsTable'
 import { BatchBar } from '@/components/pages/leads/BatchBar'
@@ -40,17 +41,19 @@ import {
   type CompanyTradeDetailDto,
   type LeadPoolSummaryDto,
 } from '@/lib/search-leads/client'
-import { listTask3LeadPage, type LeadPageFacets } from '@/components/pages/leads/lead-page-client'
+import { getLocalLeadPageErrorKey, listTask3LeadPage, type LeadPageFacets } from '@/components/pages/leads/lead-page-client'
 import type { AudienceLead } from '@/components/pages/campaigns/useAudienceLeads'
 import { assignLeadOwner, listWorkspaceMembers } from '@/lib/crm/client'
 import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 import type { WorkspaceMemberDto } from '@/server/crm/crm-api'
-import { task3LeadToLead, leadRecordToDisplayResult } from '@/components/pages/leads/task3-leads-adapter'
-import { CompanyDrawer } from '@/components/pages/search/CompanyDrawer'
+import { getLeadDrawerSourceProvenance, task3LeadToLead, leadRecordToDisplayResult } from '@/components/pages/leads/task3-leads-adapter'
+import { CompanyDrawer, type BuyerDossierPresentation, type SearchResultPresentation } from '@/components/pages/search/CompanyDrawer'
 import {
   task3DisplayResultsToCustomers,
   task3DisplayResultsToProfiles,
   task3DisplayResultsToDossiers,
+  hasTradeStats,
+  type Task3DisplayResult,
 } from '@/components/pages/search/task3-real-data-workflow'
 import { VOYA_IMPORTED_LEAD_TOTAL, VOYA_VISIBLE_LEAD_LIMIT } from '@/components/pages/leads/voya-lead-library'
 import {
@@ -63,6 +66,8 @@ import {
   type LeadsPageSize,
   type LeadRelationFilter,
 } from '@/components/pages/leads/pagination'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText, type TranslationKey } from '@/i18n/types'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -96,10 +101,48 @@ const EMPTY_SUMMARY: LeadPoolSummaryDto = {
 }
 
 const VERIF_FILTERS = [
-  { idx: 0, label: '电话核验', icon: Phone },
-  { idx: 1, label: '邮箱核验', icon: MailCheck },
-  { idx: 2, label: '海关核验', icon: Ship },
+  { idx: 0, labelKey: 'leads.phoneVerification', icon: Phone },
+  { idx: 1, labelKey: 'leads.emailVerification', icon: MailCheck },
+  { idx: 2, labelKey: 'leads.customsVerification', icon: Ship },
 ] as const
+
+const STAGE_LABEL_KEYS: Record<LeadStageEx, TranslationKey> = {
+  [originalText('新发现')]: 'leads.stageNew',
+  [originalText('已验证')]: 'leads.stageVerified',
+  [originalText('已触达')]: 'leads.stageContacted',
+  [originalText('已回复')]: 'leads.stageReplied',
+  [originalText('询盘中')]: 'leads.stageInquiry',
+  [originalText('成交')]: 'leads.stageWon',
+  [originalText('高风险')]: 'leads.stageHighRisk',
+}
+
+const SOURCE_LABEL_KEYS: Record<LeadSource, TranslationKey> = {
+  [originalText('搜索')]: 'leads.sourceSearch',
+  [originalText('导入')]: 'leads.sourceImport',
+  [originalText('转介绍')]: 'leads.sourceReferral',
+  [originalText('买家情报')]: 'leads.sourceBuyerIntelligence',
+  [originalText('手动添加')]: 'leads.sourceManual',
+  [originalText('桌面端导入')]: 'leads.sourceDesktopImport',
+  [originalText('海外线索')]: 'leads.sourceOverseas',
+}
+
+const SCORE_BAND_LABEL_KEYS: Record<Exclude<ScoreBand, 'all'>, TranslationKey> = {
+  high: 'leads.priorityAtLeast80',
+  mid: 'leads.priority60To79',
+  low: 'leads.priorityBelow60',
+}
+
+const DRAWER_SOURCE_LABEL_KEYS = new Map<string, TranslationKey>([
+  ['importyeti', 'search.sourceBuyerSignals'],
+  ['outscraper', 'search.providerCompanyVerification'],
+  ['apollo', 'search.sourceContactEnrichment'],
+  ['zerobounce', 'search.providerEmailVerification'],
+  ['openai', 'search.providerAiAnalysis'],
+  ['google', 'search.sourcePublicVerification'],
+  ['linkedin', 'search.providerLinkedInSearch'],
+  ['mock', 'search.providerDemoData'],
+  ['manual', 'search.providerManualMode'],
+])
 
 /** 迷你统计（leads.md §1：caption + mono 数值，count-up 600ms） */
 function MiniStat({ label, value, suffix = '', decimals = 0 }: { label: string; value: number; suffix?: string; decimals?: number }) {
@@ -123,6 +166,9 @@ function toggleInSet<T>(set: ReadonlySet<T>, v: T): Set<T> {
 }
 
 export default function Leads() {
+  const { t } = useLanguage()
+  const tRef = useRef(t)
+  tRef.current = t
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   // Start empty and show only real persisted leads (loaded from the database
@@ -173,8 +219,8 @@ export default function Leads() {
     return options
   }, [facets.countries])
   const tabs: readonly { key: TabKey; label: string; count?: number; danger?: boolean }[] = [
-    { key: 'square', label: '线索广场', count: summary.leadCount },
-    { key: 'mine', label: '我的线索' },
+    { key: 'square', label: t('leads.leadSquare'), count: summary.leadCount },
+    { key: 'mine', label: t('leads.myLeads') },
   ]
   const rawLeadsRef = useRef<Map<string, unknown>>(new Map())
   const handledDeepLinkRef = useRef<string | null>(null)
@@ -190,7 +236,7 @@ export default function Leads() {
         if (cancelled) return
         const raw = response.ok ? response.lead : undefined
         if (!raw) {
-          toast.error('该会话尚未关联线索或线索不可见')
+          toast.error(tRef.current('leads.conversationLeadUnavailable'))
           return
         }
         const lead = task3LeadToLead(raw)
@@ -204,7 +250,7 @@ export default function Leads() {
         setPage(1)
       })
       .catch(() => {
-        if (!cancelled) toast.error('该会话尚未关联线索或线索不可见')
+        if (!cancelled) toast.error(tRef.current('leads.conversationLeadUnavailable'))
       })
     return () => { cancelled = true }
   }, [deepLinkedLeadId, leadApiConfig])
@@ -256,7 +302,12 @@ export default function Leads() {
       .then((response) => {
         if (ignored || controller.signal.aborted) return
         if (!response.ok) {
-          toast.error('真实数据线索加载失败', { description: response.error?.message || '请确认后端服务已启动' })
+          const localErrorKey = getLocalLeadPageErrorKey(response.error)
+          toast.error(tRef.current('leads.realDataLoadFailed'), {
+            description: localErrorKey
+              ? tRef.current(localErrorKey)
+              : response.error?.message || tRef.current('leads.confirmBackendStarted'),
+          })
           return
         }
         response.leads.forEach((record) => {
@@ -270,7 +321,7 @@ export default function Leads() {
       })
       .catch((error) => {
         if (ignored || controller.signal.aborted) return
-        toast.error('真实数据线索加载失败', { description: error instanceof Error ? error.message : '请确认后端服务已启动' })
+        toast.error(tRef.current('leads.realDataLoadFailed'), { description: error instanceof Error ? error.message : tRef.current('leads.confirmBackendStarted') })
       })
       .finally(() => {
         if (!ignored && !controller.signal.aborted) setLeadsLoading(false)
@@ -299,6 +350,18 @@ export default function Leads() {
   const drawerCustomer = useMemo(() => (drawerDisplay ? task3DisplayResultsToCustomers([drawerDisplay])[0] ?? null : null), [drawerDisplay])
   const drawerProfiles = useMemo(() => (drawerDisplay ? task3DisplayResultsToProfiles([drawerDisplay]) : undefined), [drawerDisplay])
   const drawerDossiers = useMemo(() => (drawerDisplay ? task3DisplayResultsToDossiers([drawerDisplay]) : undefined), [drawerDisplay])
+  const drawerPresentations = useMemo<ReadonlyMap<string, SearchResultPresentation> | undefined>(() => {
+    if (!drawerDisplay || !drawerCustomer) return undefined
+    const provenance = getLeadDrawerSourceProvenance(drawerDisplay)
+    return new Map([[drawerCustomer.id, {
+      countryLabel: provenance?.rawCountry === 'United States' ? t('leads.countryUnitedStates') : undefined,
+      primaryContactTitle: provenance?.missingContactTitle ? t('leads.procurementOrOwner') : undefined,
+    }]])
+  }, [drawerCustomer, drawerDisplay, t])
+  const drawerDossierPresentations = useMemo<ReadonlyMap<string, BuyerDossierPresentation> | undefined>(
+    () => drawerDisplay ? leadDrawerDossierPresentations(drawerDisplay, t) : undefined,
+    [drawerDisplay, t],
+  )
 
   const loadTradeDetail = useCallback(async (slug: string, options?: { force?: boolean }): Promise<CompanyTradeDetailDto | null> => {
     if (!slug) return null
@@ -312,18 +375,18 @@ export default function Leads() {
 
   const enrichSocials = useCallback(async (input: { domain: string; name?: string; force?: boolean }): Promise<CompanySocialLinksDto | null> => {
     const result = await enrichTask3CompanySocials(input, leadApiConfig, { force: input.force })
-    if (!result.ok) throw new Error(result.error?.message || '社媒补全失败')
+    if (!result.ok) throw new Error(result.error?.message || tRef.current('leads.socialEnrichmentFailed'))
     return result.socials ?? null
   }, [leadApiConfig])
   const refreshContacts = useCallback(async (leadId: string, options?: { force?: boolean }) => {
     const result = await refreshTask3LeadContacts(leadId, leadApiConfig, options)
-    if (!result.ok) throw new Error(result.error?.message || '联系人数据刷新失败')
+    if (!result.ok) throw new Error(result.error?.message || tRef.current('leads.contactRefreshFailed'))
     await refreshLeadPage()
     return { contacts: result.contacts ?? [], totalContacts: result.totalContacts ?? result.contacts?.length ?? 0, skipped: result.skipped, charged: result.charged }
   }, [leadApiConfig, refreshLeadPage])
   const loadContacts = useCallback(async (leadId: string) => {
     const result = await getTask3LeadDetail(leadId, leadApiConfig)
-    if (!result.ok) throw new Error(result.error?.message || '联系人数据读取失败')
+    if (!result.ok) throw new Error(result.error?.message || tRef.current('leads.contactLoadFailed'))
     const contacts = contactsFromTask3Lead(result.lead)
     return { contacts, totalContacts: contacts.length }
   }, [leadApiConfig])
@@ -341,17 +404,17 @@ export default function Leads() {
     const out: FilterChip[] = []
     for (const f of VERIF_FILTERS) {
       if (verifReq.has(f.idx)) {
-        out.push({ key: `v${f.idx}`, label: f.label, onRemove: () => setVerifReq((s) => toggleInSet(s, f.idx)) })
+        out.push({ key: `v${f.idx}`, label: t(f.labelKey), onRemove: () => setVerifReq((s) => toggleInSet(s, f.idx)) })
       }
     }
     if (scoreBand !== 'all') {
-      out.push({ key: 'band', label: SCORE_BANDS[scoreBand].label, onRemove: () => setScoreBand('all') })
+      out.push({ key: 'band', label: t(SCORE_BAND_LABEL_KEYS[scoreBand]), onRemove: () => setScoreBand('all') })
     }
     for (const c of countries) out.push({ key: `c-${c}`, label: c, onRemove: () => setCountries((s) => toggleInSet(s, c)) })
-    for (const s of stages) out.push({ key: `s-${s}`, label: s, onRemove: () => setStages((prev) => toggleInSet(prev, s)) })
-    for (const s of sources) out.push({ key: `src-${s}`, label: `来源：${s}`, onRemove: () => setSources((prev) => toggleInSet(prev, s)) })
+    for (const s of stages) out.push({ key: `s-${s}`, label: displayStage(s, t), onRemove: () => setStages((prev) => toggleInSet(prev, s)) })
+    for (const s of sources) out.push({ key: `src-${s}`, label: t('leads.sourceFilter', { source: displaySource(s, t) }), onRemove: () => setSources((prev) => toggleInSet(prev, s)) })
     return out
-  }, [verifReq, scoreBand, countries, stages, sources])
+  }, [verifReq, scoreBand, countries, stages, sources, t])
 
   const hasFilter = chips.length > 0 || search.trim() !== ''
   const resetFilters = () => {
@@ -385,12 +448,12 @@ export default function Leads() {
   /* ---------- 真实三级验证：everify 邮箱 + pverify 电话 + ImportYeti 海关 ---------- */
   const runVerification = async (ids: ReadonlySet<string>) => {
     if (ids.size === 0) {
-      toast.info('请先选择要验证的线索', { description: '勾选表格左侧复选框，或点击「批量验证」全选当前列表' })
+      toast.info(t('leads.selectLeadsToVerify'), { description: t('leads.selectLeadsToVerifyHint') })
       return
     }
     if (verifying.size > 0) return
     if (ids.size > 100) {
-      toast.warning('单次最多验证 100 条线索', { description: '请缩小当前页或分批选择后重试。' })
+      toast.warning(t('leads.verificationLimit'), { description: t('leads.verificationLimitHint') })
       return
     }
 
@@ -400,23 +463,23 @@ export default function Leads() {
         apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
         idempotencyKey: `lead-verify-${Date.now()}`,
       })
-      if (!response.ok) throw new Error(response.error?.message || '三级验证服务暂时不可用')
+      if (!response.ok) throw new Error(response.error?.message || t('leads.verificationServiceUnavailable'))
 
       const summary = response.summary
       if (summary.failed > 0 || summary.partial > 0) {
-        toast.warning('三级验证部分完成', {
-          description: `${summary.completed} 条完成 · ${summary.partial} 条部分完成 · ${summary.failed} 条失败；未拿到真实结果的项目保持待验证。`,
+        toast.warning(t('leads.verificationPartiallyCompleted'), {
+          description: t('leads.verificationPartialSummary', { completed: summary.completed, partial: summary.partial, failed: summary.failed }),
         })
       } else {
-        toast.success('三级验证完成', {
-          description: `${summary.completed} 条线索已通过真实服务核验，页面将显示各渠道实际结果。`,
+        toast.success(t('leads.verificationCompleted'), {
+          description: t(summary.completed === 1 ? 'leads.verificationOneCompletedSummary' : 'leads.verificationCompletedSummary', { count: summary.completed }),
         })
       }
       setSelected(new Set())
       refreshLeadPage()
     } catch (error) {
-      toast.error('三级验证失败', {
-        description: error instanceof Error ? error.message : '请稍后重试，既有验证结果未被覆盖。',
+      toast.error(t('leads.verificationFailed'), {
+        description: error instanceof Error ? error.message : t('leads.verificationFailedHint'),
       })
     } finally {
       setVerifying(new Set())
@@ -430,9 +493,9 @@ export default function Leads() {
   }
 
   const exportLeads = (list: readonly Lead[], name: string) => {
-    const header = '公司,国家,角色,联系人,职位,阶段,可信度,成熟度,优先级'
+    const header = t('leads.exportHeader')
     const rows = list.map((l) =>
-      [l.company, l.country, l.role, l.contact.name, l.contact.title, l.stage,
+      [displayLeadText(l.company, getLeadPresentation(l)?.company, t), displayLeadText(l.country, getLeadPresentation(l)?.country, t), displayLeadText(l.role, getLeadPresentation(l)?.role, t), displayLeadText(l.contact.name, getLeadPresentation(l)?.contactName, t), displayLeadText(l.contact.title, getLeadPresentation(l)?.contactTitle, t), displayStage(l.stage, t),
         l.scores.credibility, l.scores.maturity, l.scores.priority].join(','),
     )
     const blob = new Blob([`\ufeff${header}\n${rows.join('\n')}\n`], { type: 'text/csv;charset=utf-8' })
@@ -445,7 +508,7 @@ export default function Leads() {
   }
 
   const removeLeads = (ids: ReadonlySet<string>) => {
-    const confirmed = window.confirm('只会移除你与该线索的关系；线索仍保留在线索广场，不影响其他成员。以后可以再次认领或通过搜索重新加入。')
+    const confirmed = window.confirm(t('leads.removeConfirmation'))
     if (!confirmed) return
     void (async () => {
       let released = 0
@@ -454,9 +517,9 @@ export default function Leads() {
         if (result.ok) released += 1
       }
       if (released !== ids.size) {
-        toast.error('部分线索移出失败', { description: `已移出 ${released} / ${ids.size} 条` })
+        toast.error(t('leads.partialRemovalFailed'), { description: t('leads.removedCountFraction', { released, total: ids.size }) })
       } else {
-        toast.success(`已移出 ${released} 条线索`, { description: '线索仍保留在线索广场' })
+        toast.success(t(released === 1 ? 'leads.removedOneLead' : 'leads.removedLeads', { count: released }), { description: t('leads.leadsRemainInSquare') })
       }
       setSelected(new Set())
       refreshLeadPage()
@@ -470,16 +533,16 @@ export default function Leads() {
       const result = await claimTask3Lead(lead.id, `lead-claim-${lead.id}-${Date.now()}`, leadApiConfig)
       if (!result.ok) {
         if (result.error?.code === 'LEAD_ALREADY_CLAIMED') {
-          toast.info('该线索已被认领')
+          toast.info(t('leads.leadAlreadyClaimed'))
           refreshLeadPage()
           return
         }
-        throw new Error(result.error?.message || '认领失败')
+        throw new Error(result.error?.message || t('leads.claimFailed'))
       }
-      toast.success('认领成功', { description: `${lead.company} 已加入「我的线索」` })
+      toast.success(t('leads.claimSucceeded'), { description: t('leads.companyAddedToMyLeads', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t) }) })
       refreshLeadPage()
     } catch (error) {
-      toast.error('认领失败', { description: error instanceof Error ? error.message : '请稍后重试' })
+      toast.error(t('leads.claimFailed'), { description: error instanceof Error ? error.message : t('leads.tryAgainLater') })
     } finally {
       setClaiming((current) => {
         const next = new Set(current)
@@ -496,14 +559,14 @@ export default function Leads() {
       const response = await listTask3Leads({
         apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
       })
-      if (!response.ok) throw new Error(response.error?.message || '真实数据线索同步失败')
-      toast.success(`已同步 ${response.leads.length} 条真实数据线索`, {
-        description: response.leads.length > 0 ? '可继续运行三级验证或加入触达活动。' : '当前还没有通过 Task 3 入池的线索。',
+      if (!response.ok) throw new Error(response.error?.message || t('leads.realDataSyncFailed'))
+      toast.success(t(response.leads.length === 1 ? 'leads.syncedOneRealLead' : 'leads.syncedRealLeads', { count: response.leads.length }), {
+        description: response.leads.length > 0 ? t('leads.syncedLeadsNextStep') : t('leads.noTask3Leads'),
       })
       refreshLeadPage()
     } catch (error) {
-      toast.error('同步真实数据失败', {
-        description: error instanceof Error ? error.message : '请确认后端服务已启动',
+      toast.error(t('leads.syncRealDataFailed'), {
+        description: error instanceof Error ? error.message : t('leads.confirmBackendStarted'),
       })
     } finally {
       setSyncingTask3Leads(false)
@@ -539,11 +602,11 @@ export default function Leads() {
     setAssignTarget(null)
     setSelected(new Set())
     if (failed === 0) {
-      toast.success('已分配', { description: `${ok} 条线索已分配给 ${member.displayName}` })
+      toast.success(t('leads.assigned'), { description: t(ok === 1 ? 'leads.assignedOneLeadToMember' : 'leads.assignedLeadsToMember', { count: ok, member: member.displayName }) })
     } else if (ok === 0) {
-      toast.error('分配失败', { description: '仅管理员可分配线索归属，或服务暂时不可用。' })
+      toast.error(t('leads.assignmentFailed'), { description: t('leads.assignmentFailedHint') })
     } else {
-      toast.warning('部分分配成功', { description: `成功 ${ok} 条，失败 ${failed} 条` })
+      toast.warning(t('leads.assignmentPartiallySucceeded'), { description: t('leads.assignmentSummary', { succeeded: ok, failed }) })
     }
     // 重拉当前页,让「归属」列立即反映新归属。
     if (ok > 0) refreshLeadPage()
@@ -551,10 +614,10 @@ export default function Leads() {
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))
-    if (action === 'campaign') toast.success('已加入活动', { description: `${lead.company} 已加入「德国座椅系统 Q1」` })
+    if (action === 'campaign') toast.success(t('leads.addedToCampaign'), { description: t('leads.companyAddedToCampaign', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t), campaign: originalText('德国座椅系统 Q1') }) })
     if (action === 'export') {
-      exportLeads([lead], `aivoya-${lead.id}-名片.csv`)
-      toast.success('名片已导出', { description: lead.company })
+      exportLeads([lead], t('leads.businessCardFilename', { id: lead.id }))
+      toast.success(t('leads.businessCardExported'), { description: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t) })
     }
     if (action === 'remove') removeLeads(new Set([lead.id]))
   }
@@ -569,21 +632,21 @@ export default function Leads() {
 
       {/* Section 0 — PageHeader */}
       <PageHeader
-        title="线索"
-        description={`${fmtNum(summary.fullyVerifiedCount)} 条三级验证全通过 · 共 ${fmtNum(summary.leadCount)} 条线索 · 平均优先级 ${summary.averagePriority.toFixed(1)}`}
+        title={t('leads.title')}
+        description={t('leads.headerSummary', { verified: fmtNum(summary.fullyVerifiedCount), total: fmtNum(summary.leadCount), priority: summary.averagePriority.toFixed(1) })}
         actions={
           <>
             <Button variant="outline" onClick={() => setManualCustomerOpen(true)}>
               <UserPlus size={14} />
-              添加客户
+              {t('leads.addCustomer')}
             </Button>
             <Button variant="outline" onClick={() => setImportOpen(true)}>
               <Upload size={14} />
-              导入 CSV
+              {t('leads.importCsv')}
             </Button>
             <Button variant="outline" onClick={() => void syncTask3Leads()} disabled={syncingTask3Leads}>
               <RefreshCw size={14} className={syncingTask3Leads ? 'animate-spin' : undefined} />
-              同步真实数据
+              {t('leads.syncRealData')}
             </Button>
             <Button
               variant="outline"
@@ -591,7 +654,7 @@ export default function Leads() {
               disabled={verifying.size > 0 || leads.length === 0}
             >
               <ShieldCheck size={14} />
-              批量验证
+              {t('leads.batchVerify')}
             </Button>
             <Button
               className="bg-amber-500 text-pine-950 hover:bg-amber-400"
@@ -599,7 +662,7 @@ export default function Leads() {
               onClick={() => runVerification(selected)}
             >
               <ShieldCheck size={14} />
-              {verifying.size > 0 ? '验证中…' : '运行三级验证'}
+              {t(verifying.size > 0 ? 'leads.verifying' : 'leads.runThreeLevelVerification')}
             </Button>
           </>
         }
@@ -611,24 +674,24 @@ export default function Leads() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.45, delay: 0.04, ease: EASE }}
           className="mb-4 rounded-lg border border-pine-200 bg-white p-4 shadow-card"
-          aria-label="买家情报线索下一步"
+          aria-label={t('leads.buyerIntelligenceNextStep')}
         >
           <div className="flex flex-wrap items-center gap-3">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-pine-50 text-pine-700">
               <Sparkles size={18} />
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-body-sm font-semibold text-sand-900">已保存 {buyerIntelligenceLeads.length} 条买家情报线索</p>
+              <p className="text-body-sm font-semibold text-sand-900">{t(buyerIntelligenceLeads.length === 1 ? 'leads.savedOneBuyerIntelligenceLead' : 'leads.savedBuyerIntelligenceLeads', { count: buyerIntelligenceLeads.length })}</p>
               <p className="mt-0.5 text-caption text-sand-600">
-                这些线索来自客户搜索，已保留进口证据、推荐角色和触达角度。下一步可补全联系人或进入多渠道触达。
+                {t('leads.buyerIntelligenceDescription')}
               </p>
             </div>
-            <Button variant="outline" className="cursor-pointer border-sand-300 text-sand-700" onClick={() => setSources(new Set(['买家情报']))}>
-              只看买家情报
+            <Button variant="outline" className="cursor-pointer border-sand-300 text-sand-700" onClick={() => setSources(new Set([originalText('买家情报')]))}>
+              {t('leads.onlyBuyerIntelligence')}
             </Button>
             <Button className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700" onClick={() => navigate('/campaigns')}>
               <Megaphone size={14} />
-              去创建触达
+              {t('leads.createOutreach')}
             </Button>
           </div>
         </motion.section>
@@ -640,20 +703,20 @@ export default function Leads() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.45, delay: 0.06, ease: EASE }}
           className="mb-4 rounded-lg border border-info/20 bg-white p-4 shadow-card"
-          aria-label="Voya 线索库"
+          aria-label={t('leads.voyaLeadLibrary')}
         >
           <div className="flex flex-wrap items-center gap-3">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-info-bg text-info">
               <Sparkles size={18} />
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-body-sm font-semibold text-sand-900">已导入 Voya 线索库</p>
+              <p className="text-body-sm font-semibold text-sand-900">{t('leads.voyaLibraryImported')}</p>
               <p className="mt-0.5 text-caption text-sand-600">
-                保留 Voya 的公司、联系人、邮箱、国家、行业、职位、来源、验证状态、ICP 分数和阶段字段；当前页面展示前 {fmtNum(VOYA_VISIBLE_LEAD_LIMIT)} 条，完整生成库 {fmtNum(VOYA_IMPORTED_LEAD_TOTAL)} 条可用于后续持久化导入。
+                {t('leads.voyaLibraryDescription', { visible: fmtNum(VOYA_VISIBLE_LEAD_LIMIT), total: fmtNum(VOYA_IMPORTED_LEAD_TOTAL) })}
               </p>
             </div>
             <Button variant="outline" className="cursor-pointer border-sand-300 text-sand-700" onClick={() => setSources(new Set(['Voya']))}>
-              只看 Voya
+              {t('leads.onlyVoya')}
             </Button>
           </div>
         </motion.section>
@@ -667,7 +730,7 @@ export default function Leads() {
         className="mb-4"
       >
         <div className="flex items-end justify-between gap-4 border-b border-sand-200">
-          <div className="flex gap-1" role="tablist" aria-label="线索视图">
+          <div className="flex gap-1" role="tablist" aria-label={t('leads.leadViews')}>
             {tabs.map((t) => {
               const active = tab === t.key
               return (
@@ -707,12 +770,12 @@ export default function Leads() {
           </div>
         </div>
         {tab === 'mine' && (
-          <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="我的线索来源筛选">
+          <div className="mt-3 flex flex-wrap items-center gap-2" aria-label={t('leads.myLeadSourceFilters')}>
             {([
-              [undefined, '全部'],
-              ['searched', '我搜到的'],
-              ['claimed', '我认领的'],
-              ['imported', '我导入的'],
+              [undefined, t('leads.all')],
+              ['searched', t('leads.leadsISearched')],
+              ['claimed', t('leads.leadsIClaimed')],
+              ['imported', t('leads.leadsIImported')],
             ] as const).map(([value, label]) => (
               <button
                 key={value ?? 'all'}
@@ -729,10 +792,10 @@ export default function Leads() {
           </div>
         )}
         <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-2">
-          <MiniStat label="三级全通过" value={summary.fullyVerifiedRate} suffix="%" decimals={1} />
-          <MiniStat label="验证通过率（当前）" value={summary.verificationPassRate} suffix="%" decimals={1} />
-          <MiniStat label="平均线索可信度" value={summary.averageCredibility} />
-          <MiniStat label="高优先级（≥80）" value={summary.highPriorityCount} suffix=" 条" />
+          <MiniStat label={t('leads.allThreePassed')} value={summary.fullyVerifiedRate} suffix="%" decimals={1} />
+          <MiniStat label={t('leads.currentPassRate')} value={summary.verificationPassRate} suffix="%" decimals={1} />
+          <MiniStat label={t('leads.averageCredibility')} value={summary.averageCredibility} />
+          <MiniStat label={t('leads.highPriorityAtLeast80')} value={summary.highPriorityCount} suffix={t(summary.highPriorityCount === 1 ? 'leads.oneLeadUnit' : 'leads.leadUnit')} />
         </div>
       </motion.div>
 
@@ -745,12 +808,12 @@ export default function Leads() {
       >
         <div className="flex items-center gap-2 px-4 py-3">
           <ShieldCheck size={15} className="shrink-0 text-pine-600" />
-          <span className="text-body-sm font-semibold text-pine-800">三级可信验证体系</span>
-          <span className="ml-auto hidden text-caption text-sand-500 sm:block">验证数据每 30 天自动更新</span>
+          <span className="text-body-sm font-semibold text-pine-800">{t('leads.threeLevelTrustSystem')}</span>
+          <span className="ml-auto hidden text-caption text-sand-500 sm:block">{t('leads.verificationAutoUpdates')}</span>
           <button
             type="button"
             onClick={() => setExplainerOpen((v) => !v)}
-            aria-label={explainerOpen ? '折叠说明' : '展开说明'}
+            aria-label={t(explainerOpen ? 'leads.collapseExplanation' : 'leads.expandExplanation')}
             className="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-pine-600 hover:bg-pine-100"
           >
             <ChevronDown size={14} className={cn('transition-transform duration-base', !explainerOpen && '-rotate-90')} />
@@ -767,9 +830,9 @@ export default function Leads() {
             >
               <div className="grid gap-3 px-4 pb-3.5 sm:grid-cols-3">
                 {[
-                  { icon: Phone, name: '电话核验', desc: '海外号码状态、归属地、活跃度核验' },
-                  { icon: MailCheck, name: '邮箱核验', desc: '格式 / 域名 / 可达性 / 风险评级四重检查' },
-                  { icon: Ship, name: '反向海关核验', desc: '中国供应商关系与历史采购记录比对' },
+                  { icon: Phone, name: t('leads.phoneVerification'), desc: t('leads.phoneVerificationDescription') },
+                  { icon: MailCheck, name: t('leads.emailVerification'), desc: t('leads.emailVerificationDescription') },
+                  { icon: Ship, name: t('leads.reverseCustomsVerification'), desc: t('leads.customsVerificationDescription') },
                 ].map((item, i) => (
                   <motion.div
                     key={item.name}
@@ -802,7 +865,7 @@ export default function Leads() {
         <SectionCard noPadding>
           <div className="border-b border-sand-200 px-4 py-3">
             <FilterBar
-              searchPlaceholder="搜索公司 / 联系人"
+              searchPlaceholder={t('leads.searchCompanyOrContact')}
               searchValue={search}
               onSearchChange={(value) => {
                 setSearch(value)
@@ -827,7 +890,7 @@ export default function Leads() {
                                   setPage(1)
                                 }}
                                 aria-pressed={active}
-                                aria-label={`要求${f.label}通过`}
+                                aria-label={t('leads.requireVerificationPassed', { verification: t(f.labelKey) })}
                                 className={cn(
                                   'flex h-7 w-7 cursor-pointer items-center justify-center rounded transition-colors duration-fast',
                                   active ? 'bg-pine-600 text-white' : 'text-sand-400 hover:bg-sand-100 hover:text-sand-600',
@@ -837,7 +900,7 @@ export default function Leads() {
                               </button>
                             </TooltipTrigger>
                             <TooltipContent side="top" className="bg-pine-950 text-caption text-white">
-                              要求{f.label}已通过
+                              {t('leads.requireVerificationAlreadyPassed', { verification: t(f.labelKey) })}
                             </TooltipContent>
                           </Tooltip>
                         )
@@ -852,17 +915,17 @@ export default function Leads() {
                     }}
                   >
                     <SelectTrigger className="h-9 border-sand-300 bg-white text-body-sm text-sand-700">
-                      <SelectValue placeholder="评分区间" />
+                      <SelectValue placeholder={t('leads.scoreRange')} />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="all">评分区间：全部</SelectItem>
-                      <SelectItem value="high">优先级 ≥80</SelectItem>
-                      <SelectItem value="mid">优先级 60–79</SelectItem>
-                      <SelectItem value="low">优先级 &lt;60</SelectItem>
+                      <SelectItem value="all">{t('leads.scoreRangeAll')}</SelectItem>
+                      <SelectItem value="high">{t('leads.priorityAtLeast80')}</SelectItem>
+                      <SelectItem value="mid">{t('leads.priority60To79')}</SelectItem>
+                      <SelectItem value="low">{t('leads.priorityBelow60')}</SelectItem>
                     </SelectContent>
                   </Select>
                   <MultiSelect
-                    label="国家"
+                    label={t('leads.country')}
                     options={countryOptions}
                     selected={countries}
                     onToggle={(v) => {
@@ -871,22 +934,24 @@ export default function Leads() {
                     }}
                   />
                   <MultiSelect
-                    label="阶段"
+                    label={t('leads.stage')}
                     options={ALL_STAGES}
                     selected={stages}
                     onToggle={(v) => {
                       setStages((s) => toggleInSet(s, v as LeadStageEx))
                       setPage(1)
                     }}
+                    renderOption={(value) => displayStage(value, t)}
                   />
                   <MultiSelect
-                    label="来源"
+                    label={t('leads.source')}
                     options={ALL_SOURCES}
                     selected={sources}
                     onToggle={(v) => {
                       setSources((s) => toggleInSet(s, v))
                       setPage(1)
                     }}
+                    renderOption={(value) => displaySource(value, t)}
                   />
                 </>
               }
@@ -896,16 +961,16 @@ export default function Leads() {
           {leadsLoading && leads.length === 0 ? (
             <div className="flex items-center justify-center gap-2 rounded-lg border border-sand-200 bg-white p-12 text-body-sm text-sand-500 shadow-card">
               <Loader2 size={16} className="animate-spin" />
-              正在加载线索…
+              {t('leads.loadingLeads')}
             </div>
           ) : leads.length === 0 && pageMeta.total === 0 ? (
             <EmptyState
               icon={Target}
-              title={tab === 'square' ? '广场还没有线索' : '我的线索还是空的'}
+              title={t(tab === 'square' ? 'leads.squareEmpty' : 'leads.myLeadsEmpty')}
               description={tab === 'square'
-                ? '运行一次客户搜索，搜索结果会自动出现在这里。'
-                : relation ? '当前来源分类没有符合条件的线索。' : '你搜索到的线索会自动加入，也可以去线索广场认领。'}
-              actionLabel="去搜索"
+                ? t('leads.squareEmptyDescription')
+                : relation ? t('leads.relationEmptyDescription') : t('leads.myLeadsEmptyDescription')}
+              actionLabel={t('leads.goSearch')}
               onAction={() => navigate('/search')}
             />
           ) : (
@@ -936,7 +1001,7 @@ export default function Leads() {
                 onSendContent={(lead) => navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
                 onManualReview={(lead) =>
-                  toast.info('已提交人工复核', { description: `${lead.company} · 守衡 Agent 将在 2 小时内处理` })
+                  toast.info(t('leads.manualReviewSubmitted'), { description: t('leads.manualReviewByShouheng', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t) }) })
                 }
                 onRowAction={onRowAction}
                 showOwner={canAssign}
@@ -955,7 +1020,7 @@ export default function Leads() {
                 onSendContent={(lead) => navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
                 onManualReview={(lead) =>
-                  toast.info('已提交人工复核', { description: `${lead.company} · 守衡 Agent 将在 2 小时内处理` })
+                  toast.info(t('leads.manualReviewSubmitted'), { description: t('leads.manualReviewByShouheng', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t) }) })
                 }
                 onRowAction={onRowAction}
                 showOwner={canAssign}
@@ -965,7 +1030,7 @@ export default function Leads() {
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sand-200 px-4 py-2.5">
                 <div className="flex flex-wrap items-center gap-2 text-caption text-sand-500">
                   <span>
-                    共 {fmtNum(pageMeta.total)} 条 · 显示 {fmtNum(pageMeta.startItem)}-{fmtNum(pageMeta.endItem)}
+                    {t('leads.paginationSummary', { total: fmtNum(pageMeta.total), start: fmtNum(pageMeta.startItem), end: fmtNum(pageMeta.endItem) })}
                   </span>
                   <Select
                     value={String(pageSize)}
@@ -974,13 +1039,13 @@ export default function Leads() {
                       setPage(1)
                     }}
                   >
-                    <SelectTrigger aria-label="选择每页线索数量" className="h-8 w-[116px] border-sand-300 bg-white text-caption text-sand-700">
+                    <SelectTrigger aria-label={t('leads.selectPageSize')} className="h-8 w-[116px] border-sand-300 bg-white text-caption text-sand-700">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
                       {LEADS_PAGE_SIZE_OPTIONS.map((size) => (
                         <SelectItem key={size} value={String(size)}>
-                          {size} 条/页
+                          {t('leads.leadsPerPage', { count: size })}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -989,7 +1054,7 @@ export default function Leads() {
                 <div className="flex items-center gap-1">
                   {pageMeta.totalPages > 1 && (
                     <div className="mr-1 flex items-center gap-1 text-caption text-sand-500">
-                      <span className="hidden sm:inline">跳至第</span>
+                      <span className="hidden sm:inline">{t('leads.jumpToPagePrefix')}</span>
                       <input
                         type="number"
                         min={1}
@@ -1001,17 +1066,17 @@ export default function Leads() {
                         }}
                         onBlur={submitJump}
                         placeholder={String(pageMeta.page)}
-                        aria-label="跳至页码"
+                        aria-label={t('leads.jumpToPage')}
                         className="h-8 w-14 rounded-md border border-sand-300 bg-white px-2 text-center font-mono text-caption text-sand-800 outline-none focus:border-pine-500 focus:ring-1 focus:ring-pine-500"
                       />
-                    <span className="hidden sm:inline">页 / 共 {fmtNum(pageMeta.totalPages)} 页</span>
+                    <span className="hidden sm:inline">{t('leads.pageCountSuffix', { count: fmtNum(pageMeta.totalPages) })}</span>
                     </div>
                   )}
                   <button
                     type="button"
                     disabled={pageMeta.page <= 1}
                     onClick={() => goToPage(1)}
-                    aria-label="首页"
+                    aria-label={t('leads.firstPage')}
                     className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
                   >
                     <ChevronsLeft size={14} />
@@ -1020,7 +1085,7 @@ export default function Leads() {
                     type="button"
                     disabled={pageMeta.page <= 1}
                     onClick={() => goToPage(pageMeta.page - 1)}
-                    aria-label="上一页"
+                    aria-label={t('leads.previousPage')}
                     className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
                   >
                     <ChevronLeft size={14} />
@@ -1031,7 +1096,7 @@ export default function Leads() {
                         key={item}
                         type="button"
                         onClick={() => goToPage(item)}
-                        aria-label={`第 ${item} 页`}
+                        aria-label={t('leads.pageNumber', { page: item })}
                         aria-current={item === pageMeta.page ? 'page' : undefined}
                         className={cn(
                           'flex h-8 min-w-8 cursor-pointer items-center justify-center rounded-md px-2 font-mono text-caption transition-colors',
@@ -1056,7 +1121,7 @@ export default function Leads() {
                     type="button"
                     disabled={pageMeta.page >= pageMeta.totalPages}
                     onClick={() => goToPage(pageMeta.page + 1)}
-                    aria-label="下一页"
+                    aria-label={t('leads.nextPage')}
                     className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
                   >
                     <ChevronRight size={14} />
@@ -1065,7 +1130,7 @@ export default function Leads() {
                     type="button"
                     disabled={pageMeta.page >= pageMeta.totalPages}
                     onClick={() => goToPage(pageMeta.totalPages)}
-                    aria-label="末页"
+                    aria-label={t('leads.lastPage')}
                     className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors hover:bg-sand-100 hover:text-pine-800 disabled:cursor-not-allowed disabled:text-sand-300 disabled:hover:bg-transparent"
                   >
                     <ChevronsRight size={14} />
@@ -1084,13 +1149,13 @@ export default function Leads() {
         showAssign={canAssign}
         onVerify={() => runVerification(selected)}
         onAddToCampaign={() => {
-          toast.success('已加入活动', { description: `${selected.size} 条线索已加入「德国座椅系统 Q1」` })
+          toast.success(t('leads.addedToCampaign'), { description: t(selected.size === 1 ? 'leads.oneLeadAddedToCampaign' : 'leads.leadsAddedToCampaign', { count: selected.size, campaign: originalText('德国座椅系统 Q1') }) })
           setSelected(new Set())
         }}
         onAssign={() => setAssignTarget(selectedLeads)}
         onExport={() => {
-          exportLeads(selectedLeads, 'aivoya-线索导出.csv')
-          toast.success(`已导出 ${selected.size} 条线索`)
+          exportLeads(selectedLeads, t('leads.exportFilename'))
+          toast.success(t(selected.size === 1 ? 'leads.exportedOneLead' : 'leads.exportedLeads', { count: selected.size }))
         }}
         onDelete={() => removeLeads(selected)}
         onClear={() => setSelected(new Set())}
@@ -1110,6 +1175,8 @@ export default function Leads() {
       {/* 客户 360 Drawer — reuses the search CompanyDrawer for a consistent rich layout */}
       <CompanyDrawer
         customer={drawerCustomer}
+        presentations={drawerPresentations}
+        dossierPresentations={drawerDossierPresentations}
         profiles={drawerProfiles}
         dossiers={drawerDossiers}
         open={drawerOpen}
@@ -1125,23 +1192,23 @@ export default function Leads() {
               onClick={() => { setDrawerOpen(false); navigate('/inbox') }}
             >
               <Send size={14} />
-              发起触达
+              {t('leads.startOutreach')}
             </Button>
             <Button
               variant="outline"
               className="cursor-pointer border-sand-300 text-sand-700 hover:bg-sand-100"
-              onClick={() => toast.success('报价资料生成中', { description: `执笔 Agent 正在为 ${drawerLead?.company ?? '该客户'} 生成，完成后通知您` })}
+              onClick={() => toast.success(t('leads.quoteMaterialsGenerating'), { description: t('leads.zhibiGeneratingQuote', { company: drawerLead?.company ?? t('leads.thisCustomer') }) })}
             >
               <Handshake size={14} />
-              生成报价资料
+              {t('leads.generateQuoteMaterials')}
             </Button>
             <Button
               variant="ghost"
               className="cursor-pointer text-sand-600"
-              onClick={() => { toast.success('已转交', { description: `${drawerLead?.company ?? '该客户'} 已转交给 李婷（欧洲区）` }); setDrawerOpen(false) }}
+              onClick={() => { toast.success(t('leads.transferred'), { description: t('leads.transferredToColleague', { company: drawerLead?.company ?? t('leads.thisCustomer'), colleague: originalText('李婷（欧洲区）') }) }); setDrawerOpen(false) }}
             >
               <UserRoundPlus size={14} />
-              转交同事
+              {t('leads.transferToColleague')}
             </Button>
           </div>
         )}
@@ -1187,18 +1254,19 @@ function AssignOwnerDialog({
   onPick: (member: WorkspaceMemberDto) => void
   onClose: () => void
 }) {
+  const { t } = useLanguage()
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-sand-900/40 p-4" role="dialog" aria-modal="true">
       <div className="w-full max-w-sm rounded-lg border border-sand-200 bg-white shadow-xl">
         <div className="border-b border-sand-100 px-4 py-3">
-          <h3 className="text-body font-semibold text-sand-900">分配 {count} 条线索</h3>
-          <p className="mt-0.5 text-caption text-sand-500">选择一位销售，被分配的线索将出现在其线索池中。</p>
+          <h3 className="text-body font-semibold text-sand-900">{t(count === 1 ? 'leads.assignOneLead' : 'leads.assignLeadCount', { count })}</h3>
+          <p className="mt-0.5 text-caption text-sand-500">{t('leads.assignOwnerDescription')}</p>
         </div>
         <div className="max-h-72 overflow-y-auto p-2">
           {loading ? (
-            <p className="px-2 py-6 text-center text-caption text-sand-500">正在加载可分配成员…</p>
+            <p className="px-2 py-6 text-center text-caption text-sand-500">{t('leads.loadingAssignableMembers')}</p>
           ) : members.length === 0 ? (
-            <p className="px-2 py-6 text-center text-caption text-sand-500">暂无可分配成员，请先在「设置 · 团队与权限」中创建销售账号。</p>
+            <p className="px-2 py-6 text-center text-caption text-sand-500">{t('leads.noAssignableMembers')}</p>
           ) : (
             members.map((member) => (
               <button
@@ -1221,10 +1289,107 @@ function AssignOwnerDialog({
         </div>
         <div className="flex justify-end border-t border-sand-100 px-4 py-3">
           <Button size="sm" variant="outline" onClick={onClose} disabled={busy}>
-            取消
+            {t('leads.cancel')}
           </Button>
         </div>
       </div>
     </div>
   )
+}
+
+function displayLeadText(raw: string, descriptor: LocalizedLeadText | undefined, t: ReturnType<typeof useLanguage>['t']): string {
+  return descriptor ? t(descriptor.key, descriptor.vars) : raw
+}
+
+function leadDrawerDossierPresentations(
+  row: Task3DisplayResult,
+  t: ReturnType<typeof useLanguage>['t'],
+): ReadonlyMap<string, BuyerDossierPresentation> {
+  const provenance = getLeadDrawerSourceProvenance(row)
+  const contactFound = provenance ? !provenance.missingContactName : undefined
+  const contactRole = row.whoToContact || (!provenance?.missingContactTitle ? row.title : '')
+  const sourceLabels = Array.from(new Set(row.dataSources.map((sourceId) => {
+    const key = DRAWER_SOURCE_LABEL_KEYS.get(sourceId.trim().toLowerCase())
+    return t(key ?? 'search.dossierDataCapability')
+  })))
+  const tradeMetrics: BuyerDossierPresentation['tradeMetrics'] = hasTradeStats(row.tradeStats)
+    ? [
+      {
+        label: t('search.dossierImportRecords'),
+        value: row.tradeStats.shipments
+          ? t(row.tradeStats.shipments === 1 ? 'search.shipmentCountOne' : 'search.shipmentCount', { count: row.tradeStats.shipments.toLocaleString('en-US') })
+          : t('search.dossierHasRecords'),
+        note: t('search.dossierUsCustomsBills'),
+      },
+      {
+        label: t('search.dossierMatchedCategory'),
+        value: row.tradeStats.matchedShipments
+          ? t(row.tradeStats.matchedShipments === 1 ? 'search.shipmentCountOne' : 'search.shipmentCount', { count: row.tradeStats.matchedShipments })
+          : row.tradeStats.products?.length ? t('search.dossierHasMatch') : undefined,
+        note: row.tradeStats.products?.length ? undefined : t('search.dossierMatchesSearchCategory'),
+      },
+      {
+        label: t('search.dossierMainOriginPort'),
+        value: row.tradeStats.originPorts?.[0] ? undefined : t('search.pendingConfirmation'),
+        note: row.tradeStats.originPorts && row.tradeStats.originPorts.length > 1
+          ? undefined
+          : t('search.dossierOverseasShippingPort'),
+      },
+      {
+        label: t('search.purchaseLikelihood'),
+        note: contactFound === undefined
+          ? undefined
+          : contactFound ? contactRole || t('search.dossierContactFound') : t('search.dossierContactPending'),
+      },
+    ]
+    : [
+      { label: t('search.matchScore'), note: t('search.dossierClosedLoopScore') },
+      {
+        label: t('search.purchaseLikelihood'),
+        value: row.buyingLikelihood ? undefined : t('search.pendingConfirmation'),
+        note: row.outreachAngle ? undefined : t('search.dossierWaitingOutreachAngle'),
+      },
+      {
+        label: t('search.dossierContact'),
+        value: contactFound === undefined ? undefined : t(contactFound ? 'search.dossierContactFoundValue' : 'search.dossierContactPendingValue'),
+        note: contactFound === undefined ? undefined : contactRole || t('search.dossierContinueContactDetails'),
+      },
+      {
+        label: t('search.dossierDataCapability'),
+        value: t(row.dataSources.length === 1 ? 'search.dossierSourceCountOne' : 'search.dossierSourceCount', { count: row.dataSources.length }),
+        note: sourceLabels.length > 0 ? sourceLabels.join(' / ') : t('search.pendingConfirmation'),
+      },
+    ]
+  return new Map([[row.id, {
+    sourceBadge: t('search.dossierRealDataLoop'),
+    confidenceLabel: row.buyingLikelihood
+      ? t('search.dossierPurchaseLikelihoodValue', { value: row.buyingLikelihood })
+      : t('search.dossierPurchaseLikelihoodPending'),
+    freshnessLabel: sourceLabels.length > 0
+      ? t('search.dossierCapabilitiesValue', { sources: sourceLabels.join(' / ') })
+      : t('search.dossierCapabilitiesPending'),
+    tradeMetrics,
+    googleGroups: new Map([
+      ['identity', {
+        label: t('search.dossierGoogleIdentity'),
+        purposes: [t('search.dossierGoogleConfirmCompany'), t('search.dossierGoogleVerifyWebsite')],
+      }],
+      ['procurement', {
+        label: t('search.dossierGoogleProcurement'),
+        purposes: [t('search.dossierGoogleFindSupplierEntry'), t('search.dossierGoogleVerifyContact')],
+      }],
+      ['timing', {
+        label: t('search.dossierGoogleRecentSignals'),
+        purposes: [t('search.dossierGoogleFindRecentSignals')],
+      }],
+    ]),
+  }]])
+}
+
+function displayStage(stage: string, t: ReturnType<typeof useLanguage>['t']): string {
+  return Object.hasOwn(STAGE_LABEL_KEYS, stage) ? t(STAGE_LABEL_KEYS[stage as LeadStageEx]) : stage
+}
+
+function displaySource(source: string, t: ReturnType<typeof useLanguage>['t']): string {
+  return Object.hasOwn(SOURCE_LABEL_KEYS, source) ? t(SOURCE_LABEL_KEYS[source as LeadSource]) : source
 }
