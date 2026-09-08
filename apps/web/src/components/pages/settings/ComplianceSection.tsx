@@ -52,7 +52,7 @@ export function ComplianceSection() {
       <SettingsSection id="compliance" title="合规与安全 · 外发管控" description="守住「人始终在环」底线 · 变更实时同步至守衡 Agent">
         <div className="flex flex-col gap-3">
           {/* 主动回复·自动跟进 —— 真实后端开关 */}
-          <div className="flex items-center justify-between gap-4 rounded-md border border-pine-300 bg-pine-50/60 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-md border border-pine-300 bg-pine-50/60 p-4">
             <div className="min-w-0">
               <p className="flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
                 <Bot size={14} className="text-pine-700" />
@@ -64,7 +64,7 @@ export function ComplianceSection() {
                 频率上限：单会话 20 封 / 天，单租户 500 封 / 天。
               </p>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="ml-auto flex shrink-0 items-center gap-2">
               {autoReplyLoading || autoReplySaving ? (
                 <Loader2 size={14} className="animate-spin text-sand-400" />
               ) : (
@@ -83,7 +83,7 @@ export function ComplianceSection() {
             <div
               key={item.id}
               className={cn(
-                'flex items-center justify-between gap-4 rounded-md border p-4',
+                'flex flex-wrap items-center justify-between gap-4 rounded-md border p-4',
                 item.emphasize
                   ? 'border-amber-300 bg-amber-50'
                   : 'border-sand-200 bg-white',
@@ -105,7 +105,7 @@ export function ComplianceSection() {
                 </p>
                 <p className="mt-0.5 text-caption text-sand-600">{item.description}</p>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="ml-auto flex shrink-0 items-center gap-2">
                 <span className="text-caption text-sand-500">暂未接入</span>
                 <Switch
                   checked={false}

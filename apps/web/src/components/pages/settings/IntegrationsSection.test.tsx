@@ -47,6 +47,17 @@ describe('IntegrationsSection', () => {
     expect(screen.queryByText('域名信誉：优')).toBeNull()
   })
 
+  it('keeps integration cards and actions shrinkable at the narrow desktop width', async () => {
+    stubEmailFetch({ connections: [] })
+
+    render(<IntegrationsSection />)
+
+    const card = (await screen.findByText('企业邮箱（SMTP / IMAP）')).closest('div.flex.gap-3')
+    expect(card?.classList.contains('min-w-0')).toBe(true)
+    expect(card?.classList.contains('flex-wrap')).toBe(true)
+    expect(card?.querySelector('div.mt-2\\.5')).not.toBeNull()
+  })
+
   it('loads persisted WhatsApp account state on mount before its dialog is opened', async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input)

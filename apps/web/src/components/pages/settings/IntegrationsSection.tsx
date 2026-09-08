@@ -143,7 +143,7 @@ export function IntegrationsSection() {
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.2 }}
               transition={{ duration: 0.4, delay: (i % 2) * 0.06 + Math.floor(i / 2) * 0.06, ease: EASE }}
-              className="flex gap-3 rounded-lg border border-sand-200 bg-white p-5 shadow-card transition-all duration-fast hover:-translate-y-0.5 hover:shadow-raised"
+              className="flex min-w-0 flex-wrap gap-3 rounded-lg border border-sand-200 bg-white p-5 shadow-card transition-all duration-fast hover:-translate-y-0.5 hover:shadow-raised"
             >
               <span
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md"
@@ -179,7 +179,7 @@ export function IntegrationsSection() {
                     <p key={d} className="font-mono text-[11px] leading-4 text-sand-500">{d}</p>
                   ))}
                 </div>
-                <div className="mt-2.5 flex items-center gap-1.5">
+                <div className="mt-2.5 flex min-w-0 flex-wrap items-center gap-1.5">
                   {isConnected ? (
                     <>
                       <button

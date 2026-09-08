@@ -135,7 +135,7 @@ export function TeamSection() {
         title="团队与权限"
         description="新增登录账号、按功能授权、停用或启用成员"
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => {
@@ -170,7 +170,7 @@ export function TeamSection() {
           <p className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-caption text-red-700">{rowError}</p>
         )}
         {pendingMirror && (
-          <div className="mb-3 flex items-start justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
+          <div className="mb-3 flex flex-wrap items-start justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
             <p className="text-caption text-amber-800">
               <span className="font-medium">{pendingMirror.displayName}</span> 可以登录，但还没进入线索分配名单，
               暂时无法被指派为线索负责人。这一步不会自动完成，需要手动重试。
@@ -179,7 +179,7 @@ export function TeamSection() {
               type="button"
               disabled={retryingMirror}
               onClick={() => void retryMirror()}
-              className="inline-flex flex-none items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-caption text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+              className="ml-auto inline-flex flex-none items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-caption text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
             >
               {retryingMirror ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
               重试同步
@@ -296,7 +296,7 @@ function MemberRow({
       : '未分配功能'
 
   return (
-    <div className="flex items-center justify-between rounded-md border border-pine-200 bg-pine-50/40 p-3">
+    <div className="flex flex-wrap items-center justify-between rounded-md border border-pine-200 bg-pine-50/40 p-3">
       <div className="flex min-w-0 items-center gap-2.5">
         <span className="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-pine-800 text-body-sm font-semibold text-white">
           {Array.from(member.displayName.trim())[0] ?? '?'}
@@ -319,7 +319,7 @@ function MemberRow({
           <p className="truncate text-caption text-sand-600">{accessLabel}</p>
         </div>
       </div>
-      <div className="flex flex-none items-center gap-1.5">
+      <div className="ml-auto flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           onClick={onEdit}
@@ -518,7 +518,7 @@ function MemberDialog({
           {error && <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-caption text-red-700">{error}</p>}
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-sand-100 px-4 py-3">
+        <div className="flex flex-wrap justify-end gap-2 border-t border-sand-100 px-4 py-3">
           <button
             type="button"
             onClick={onClose}
@@ -568,7 +568,7 @@ function PendingInviteRow({
   const expires = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' }).format(new Date(invite.expiresAt))
 
   return (
-    <div className="flex items-center justify-between rounded-md border border-amber-200 bg-amber-50/50 p-3">
+    <div className="flex flex-wrap items-center justify-between rounded-md border border-amber-200 bg-amber-50/50 p-3">
       <div className="flex min-w-0 items-center gap-2.5">
         <span className="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-amber-500/90 text-white">
           <Mail size={14} />
@@ -588,7 +588,7 @@ function PendingInviteRow({
           <p className="truncate text-caption text-sand-600">{accessLabel} · 有效期至 {expires}</p>
         </div>
       </div>
-      <div className="flex flex-none items-center gap-1.5">
+      <div className="ml-auto flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           disabled={busy}
@@ -722,7 +722,7 @@ function InviteDialog({
           {error && <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-caption text-red-700">{error}</p>}
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-sand-100 px-4 py-3">
+        <div className="flex flex-wrap justify-end gap-2 border-t border-sand-100 px-4 py-3">
           <button
             type="button"
             onClick={onClose}
@@ -781,7 +781,7 @@ function InviteLinkDialog({ invite, onClose, reset = false }: { invite: InviteVi
           <p className="rounded-md border border-pine-100 bg-pine-50/60 px-3 py-2 text-caption text-pine-800">
             {hint}
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <input
               type="text"
               readOnly
@@ -792,7 +792,7 @@ function InviteLinkDialog({ invite, onClose, reset = false }: { invite: InviteVi
             <button
               type="button"
               onClick={() => void copy()}
-              className="inline-flex flex-none items-center gap-1.5 rounded-md bg-pine-800 px-3 py-1.5 text-body-sm font-medium text-white transition hover:bg-pine-900"
+              className="ml-auto inline-flex flex-none items-center gap-1.5 rounded-md bg-pine-800 px-3 py-1.5 text-body-sm font-medium text-white transition hover:bg-pine-900"
             >
               <Copy size={14} />
               复制链接
@@ -800,7 +800,7 @@ function InviteLinkDialog({ invite, onClose, reset = false }: { invite: InviteVi
           </div>
         </div>
 
-        <div className="flex justify-end gap-2 border-t border-sand-100 px-4 py-3">
+        <div className="flex flex-wrap justify-end gap-2 border-t border-sand-100 px-4 py-3">
           <button
             type="button"
             onClick={onClose}
@@ -831,7 +831,7 @@ function ReadOnlyCard({ session, pending }: { session: WorkspaceSession | null; 
 
   return (
     <SettingsSection id="team" title="团队与权限" description="当前账户与功能权限">
-      <div className="flex items-center justify-between rounded-md border border-pine-200 bg-pine-50/50 p-3">
+      <div className="flex flex-wrap items-center justify-between rounded-md border border-pine-200 bg-pine-50/50 p-3">
         <div className="flex items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-full bg-pine-800 text-body-sm font-semibold text-white">
             {Array.from(session.displayName.trim())[0] ?? '?'}
@@ -847,7 +847,7 @@ function ReadOnlyCard({ session, pending }: { session: WorkspaceSession | null; 
             <p className="font-mono text-caption text-sand-500">{session.email}</p>
           </div>
         </div>
-        <span className="text-caption text-sand-600">{pending ? '加载中…' : accessLabel}</span>
+        <span className="ml-auto text-caption text-sand-600">{pending ? '加载中…' : accessLabel}</span>
       </div>
     </SettingsSection>
   )

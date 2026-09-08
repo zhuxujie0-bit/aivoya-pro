@@ -76,4 +76,17 @@ describe('BillingSection', () => {
     expect(screen.getAllByText(/购买接口暂未配置/).length).toBeGreaterThan(0)
     expect(onClose).not.toHaveBeenCalled()
   })
+
+  it('keeps billing summary and avatar quota content shrinkable', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      entitlements: [{ key: 'digital_human.avatars', kind: 'QUOTA', enabled: true, limit: '2', used: '1', reserved: '0' }],
+    }), { headers: { 'Content-Type': 'application/json' } })))
+
+    render(<BillingSection />)
+
+    const summary = screen.getByText('账单与额度').closest('div.rounded-xl')
+    expect(summary?.classList.contains('min-w-0')).toBe(true)
+    const avatar = (await screen.findAllByText('数字人形象'))[1]
+    expect(avatar.closest('div.flex.items-center.gap-3')?.classList.contains('flex-wrap')).toBe(true)
+  })
 })

@@ -170,15 +170,16 @@ export function BrandSection() {
         {loadError && <p className="mt-3 text-caption text-amber-700">品牌资料暂不可读取，当前为空表单。</p>}
 
         {/* 品牌资产行 */}
-        <div className="mt-4 flex items-center gap-3 rounded-md border border-sand-200 bg-sand-50 p-3">
+        <div className="mt-4 flex min-w-0 flex-wrap items-center gap-3 rounded-md border border-sand-200 bg-sand-50 p-3">
           <span className="flex h-10 w-10 items-center justify-center rounded-md bg-pine-950">
             <img src="./logo.svg" alt="Aivoya" className="h-7 w-7" />
           </span>
-          <div className="flex-1">
+          <div className="min-w-0 flex-1">
             <p className="text-body-sm font-medium text-sand-900">品牌 Logo</p>
             <p className="text-caption text-sand-500">SVG · 用于 Landing Page 与邮件页眉</p>
           </div>
           <Button
+            className="ml-auto"
             variant="ghost"
             size="sm"
             onClick={() => toast.info('上传功能暂未接入', { description: 'Logo 上传接口接入后开放' })}

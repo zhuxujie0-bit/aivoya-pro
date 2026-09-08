@@ -47,4 +47,13 @@ describe('ComplianceSection', () => {
     expect(await screen.findByText(/合规开关接口暂未接入/)).toBeTruthy()
     expect(screen.getAllByRole('switch').slice(1).every((control) => (control as HTMLButtonElement).disabled)).toBe(true)
   })
+
+  it('allows compliance controls to wrap at the narrow desktop width', () => {
+    render(<ComplianceSection />)
+
+    const automation = screen.getByText('主动回复 · 自动跟进（信任模式）').closest('div.rounded-md')
+    expect(automation?.classList.contains('flex-wrap')).toBe(true)
+    const manual = screen.getByText('全部外发内容需人工授权').closest('div.rounded-md')
+    expect(manual?.classList.contains('flex-wrap')).toBe(true)
+  })
 })
