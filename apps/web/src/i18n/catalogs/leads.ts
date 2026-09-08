@@ -2,6 +2,8 @@ import { defineMessages } from "../types"
 
 export default defineMessages({
   zh: {
+    "leads.priorityChip60To79": "60–79",
+    "leads.priorityChipBelow60": "<60",
     "leads.title": "线索",
     "leads.headerSummary": "{verified} 条三级验证全通过 · 共 {total} 条线索 · 平均优先级 {priority}",
     "leads.addCustomer": "添加客户",
@@ -321,6 +323,8 @@ export default defineMessages({
     "leads.targetBuyer": "目标买家",
   },
   en: {
+    "leads.priorityChip60To79": "60–79",
+    "leads.priorityChipBelow60": "<60",
     "leads.title": "Leads",
     "leads.headerSummary": "Passed all three checks: {verified} · Total leads: {total} · Average priority {priority}",
     "leads.addCustomer": "Add customer",

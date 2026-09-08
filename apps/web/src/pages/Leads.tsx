@@ -128,8 +128,8 @@ const SOURCE_LABEL_KEYS: Record<LeadSource, TranslationKey> = {
 
 const SCORE_BAND_LABEL_KEYS: Record<Exclude<ScoreBand, 'all'>, TranslationKey> = {
   high: 'leads.priorityAtLeast80',
-  mid: 'leads.priority60To79',
-  low: 'leads.priorityBelow60',
+  mid: 'leads.priorityChip60To79',
+  low: 'leads.priorityChipBelow60',
 }
 
 const DRAWER_SOURCE_LABEL_KEYS = new Map<string, TranslationKey>([
@@ -495,7 +495,7 @@ export default function Leads() {
   const exportLeads = (list: readonly Lead[], name: string) => {
     const header = t('leads.exportHeader')
     const rows = list.map((l) =>
-      [displayLeadText(l.company, getLeadPresentation(l)?.company, t), displayLeadText(l.country, getLeadPresentation(l)?.country, t), displayLeadText(l.role, getLeadPresentation(l)?.role, t), displayLeadText(l.contact.name, getLeadPresentation(l)?.contactName, t), displayLeadText(l.contact.title, getLeadPresentation(l)?.contactTitle, t), displayStage(l.stage, t),
+      [l.company, l.country, l.role, l.contact.name, l.contact.title, l.stage,
         l.scores.credibility, l.scores.maturity, l.scores.priority].join(','),
     )
     const blob = new Blob([`\ufeff${header}\n${rows.join('\n')}\n`], { type: 'text/csv;charset=utf-8' })
