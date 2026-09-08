@@ -15,6 +15,12 @@ import type { TranslationKey } from '@/i18n/types'
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
 const STATUS_LABEL_KEYS: Record<string, TranslationKey> = {
+  RUNNING: 'agents.statusRunning',
+  SUCCEEDED: 'agents.statusSucceeded',
+  FAILED: 'agents.statusFailed',
+  CANCELLED: 'agents.statusCancelled',
+  BLOCKED: 'agents.statusBlocked',
+  ABORTED: 'agents.statusAborted',
   pending: 'agents.statusPending',
   running: 'agents.statusRunning',
   done: 'agents.statusSucceeded',

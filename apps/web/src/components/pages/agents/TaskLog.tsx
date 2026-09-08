@@ -4,12 +4,21 @@ import { Loader2, TriangleAlert } from 'lucide-react'
 import { AGENTS, AGENT_MAP, type AgentKey } from '@/data/mock'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { GrowthRunStepStatus } from '@/lib/products/client'
+import type { AgentTaskStatus as CanonicalAgentTaskStatus } from './agent-run-helpers'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { AGENT_PROFILE_MESSAGE_KEYS } from './data'
 import type { TranslationKey } from '@/i18n/types'
 
-const STATUS_META: Record<GrowthRunStepStatus, { labelKey: TranslationKey; className: string }> = {
+type AgentTaskStatus = CanonicalAgentTaskStatus | GrowthRunStepStatus
+
+const STATUS_META: Record<AgentTaskStatus, { labelKey: TranslationKey; className: string }> = {
+  RUNNING: { labelKey: 'agents.statusRunning', className: 'bg-info-bg text-info' },
+  SUCCEEDED: { labelKey: 'agents.statusSucceeded', className: 'bg-success-bg text-success' },
+  FAILED: { labelKey: 'agents.statusFailed', className: 'bg-danger-bg text-danger' },
+  CANCELLED: { labelKey: 'agents.statusCancelled', className: 'bg-sand-100 text-sand-600' },
+  BLOCKED: { labelKey: 'agents.statusBlocked', className: 'bg-warning-bg text-warning' },
+  ABORTED: { labelKey: 'agents.statusAborted', className: 'bg-sand-100 text-sand-600' },
   pending: { labelKey: 'agents.statusPending', className: 'bg-sand-100 text-sand-600' },
   running: { labelKey: 'agents.statusRunning', className: 'bg-info-bg text-info' },
   done: { labelKey: 'agents.statusSucceeded', className: 'bg-success-bg text-success' },
@@ -19,7 +28,7 @@ const STATUS_META: Record<GrowthRunStepStatus, { labelKey: TranslationKey; class
 export interface GrowthRunTaskItem {
   readonly id: string
   readonly agentKey: string
-  readonly status: GrowthRunStepStatus
+  readonly status: AgentTaskStatus
   readonly summary: string | null
   readonly startedAt: string | null
   readonly finishedAt: string | null
@@ -46,7 +55,7 @@ interface TaskLogProps {
 export function TaskLog({ items, loading, error, stale }: TaskLogProps) {
   const { locale, t } = useLanguage()
   const [agentFilter, setAgentFilter] = useState<Set<AgentKey>>(new Set())
-  const [statusFilter, setStatusFilter] = useState<'all' | GrowthRunStepStatus>('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | AgentTaskStatus>('all')
 
   const filtered = useMemo(
     () =>
@@ -120,16 +129,16 @@ export function TaskLog({ items, loading, error, stale }: TaskLogProps) {
               </button>
             )}
           </div>
-          <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as 'all' | GrowthRunStepStatus)}>
+          <Select value={statusFilter} onValueChange={(v) => setStatusFilter(v as 'all' | AgentTaskStatus)}>
             <SelectTrigger size="sm" className="h-8 w-[112px] border-sand-200 text-body-sm">
               <SelectValue placeholder={t('agents.allStatuses')} />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t('agents.allStatuses')}</SelectItem>
-              <SelectItem value="pending">{t('agents.statusPending')}</SelectItem>
-              <SelectItem value="running">{t('agents.statusRunning')}</SelectItem>
-              <SelectItem value="done">{t('agents.statusSucceeded')}</SelectItem>
-              <SelectItem value="failed">{t('agents.statusFailed')}</SelectItem>
+              <SelectItem value="RUNNING">{t('agents.statusRunning')}</SelectItem>
+              <SelectItem value="SUCCEEDED">{t('agents.statusSucceeded')}</SelectItem>
+              <SelectItem value="FAILED">{t('agents.statusFailed')}</SelectItem>
+              <SelectItem value="BLOCKED">{t('agents.statusBlocked')}</SelectItem>
             </SelectContent>
           </Select>
         </div>

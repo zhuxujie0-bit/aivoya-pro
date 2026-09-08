@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getGrowthRunAgentStats, listGrowthRuns, type GrowthRunAgentStatsResponse, type GrowthRunRecord } from '@/lib/products/client'
+import { listGrowthRuns, type GrowthRunRecord } from '@/lib/products/client'
 import Agents from './Agents'
 
 vi.mock('@/lib/products/client', () => ({
@@ -11,7 +11,19 @@ vi.mock('@/lib/products/client', () => ({
 }))
 
 vi.mock('@/lib/agent-runs/use-agent-runs', () => ({
-  useAgentRunsPolling: () => ({ loading: false, error: false, summary: null, recent: [], stale: false }),
+  useAgentRunsPolling: () => ({
+    loading: false,
+    error: false,
+    stale: false,
+    summary: {
+      statusCounts: { RUNNING: 0, SUCCEEDED: 1, FAILED: 0, CANCELLED: 0, BLOCKED: 0, ABORTED: 0 },
+      completedLast24Hours: 1,
+      lastUpdatedAt: '2026-09-06T03:05:00.000Z',
+      today: { executionCount: 1, successRate: 1, averageDurationMs: 60_000 },
+      byKind: [{ kind: 'xiwei', running: 0, succeededLast24Hours: 1, failedLast24Hours: 0, todayExecutionCount: 1, todaySuccessRate: 1, todayAverageDurationMs: 60_000 }],
+    },
+    recent: [{ id: '11111111-1111-4111-8111-111111111111', kind: 'xiwei', status: 'SUCCEEDED', createdAt: '2026-09-06T03:00:00.000Z', updatedAt: '2026-09-06T03:01:00.000Z', summary: '页面拿到的真实 Agent 摘要' }],
+  }),
 }))
 
 vi.mock('@/lib/campaigns/client', () => ({
@@ -67,11 +79,6 @@ function renderAgents() {
 
 beforeEach(() => {
   vi.mocked(listGrowthRuns).mockResolvedValue({ runs: [RUN] })
-  vi.mocked(getGrowthRunAgentStats).mockResolvedValue({
-    agents: [{ agentKey: 'xiwei', running: 0, succeededLast24Hours: 1, failedLast24Hours: 0, latest: { status: 'done', summary: '页面拿到的真实 Agent 摘要', finishedAt: RUN.finishedAt } }],
-    today: { executionCount: 1, successRate: 1, averageDurationMs: 60_000 },
-    running: 0,
-  } satisfies GrowthRunAgentStatsResponse)
   vi.stubGlobal('IntersectionObserver', class {
     readonly root = null
     readonly rootMargin = '0px'
@@ -198,14 +205,6 @@ describe('Agents growth-run orchestration canvas', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('运行记录加载失败，请稍后重试')
     expect(screen.queryByText('尚无运行记录')).toBeNull()
     expect(screen.queryByText(/演示数据/)).toBeNull()
-  })
-
-  it('shows a distinct failure state when Agent stats request fails', async () => {
-    vi.mocked(getGrowthRunAgentStats).mockRejectedValue(new Error('stats unavailable'))
-    renderAgents()
-
-    expect(await screen.findByText('运行统计加载失败')).toBeTruthy()
-    expect(screen.queryByText('近期暂无运行记录')).toBeNull()
   })
 
   it('shows loading and empty states without inventing a run', async () => {

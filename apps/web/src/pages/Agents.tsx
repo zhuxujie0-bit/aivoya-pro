@@ -20,10 +20,11 @@ import {
   rejectCampaignReview,
   type ReviewItemDto,
 } from '@/lib/campaigns/client'
-import { getGrowthRunAgentStats, listGrowthRuns, type GrowthRunAgentStatsResponse, type GrowthRunRecord } from '@/lib/products/client'
-import type { GrowthRunTaskItem } from '@/components/pages/agents/TaskLog'
+import { listGrowthRuns, type GrowthRunAgentStatsResponse, type GrowthRunRecord } from '@/lib/products/client'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText } from '@/i18n/types'
+import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
+import { toLatestRunByKind, toTaskLogItems } from '@/components/pages/agents/agent-run-helpers'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 const GROWTH_RUN_POLL_INTERVAL_MS = 30_000
@@ -80,14 +81,11 @@ export default function Agents() {
     zhibi: false, shouheng: false, feishu: false, fupan: false,
   })
   const [growthRun, setGrowthRun] = useState<GrowthRunRecord | null>(null)
-  const [growthRuns, setGrowthRuns] = useState<readonly GrowthRunRecord[]>([])
   const [growthRunLoading, setGrowthRunLoading] = useState(true)
   const [growthRunError, setGrowthRunError] = useState(false)
-  const [agentStats, setAgentStats] = useState<GrowthRunAgentStatsResponse | null>(null)
-  const [agentStatsLoading, setAgentStatsLoading] = useState(true)
-  const [agentStatsError, setAgentStatsError] = useState(false)
+  const agentRuns = useAgentRunsPolling({ includeRecent: true, recentLimit: 40 })
 
-  // 增长闭环使用 growth-run 历史接口，和 canonical agent_runs 保持独立；无论当前是否有运行都固定轮询。
+  // 编排画布继续使用 growth-run 的产品链路；Agent 状态网格/任务流使用下方 canonical agent-runs 读模型。
   useEffect(() => {
     let cancelled = false
     let timer: number | undefined
@@ -105,7 +103,6 @@ export default function Agents() {
         const result = await listGrowthRuns()
         if (cancelled) return
         latestRun = result.runs[0] ?? null
-        setGrowthRuns(result.runs)
         setGrowthRun(latestRun)
         setGrowthRunLoading(false)
         setGrowthRunError(false)
@@ -125,58 +122,25 @@ export default function Agents() {
     }
   }, [])
 
-  useEffect(() => {
-    let cancelled = false
-    let timer: number | undefined
-
-    const scheduleNextPoll = () => {
-      timer = window.setTimeout(() => {
-        timer = undefined
-        void loadStats()
-      }, GROWTH_RUN_POLL_INTERVAL_MS)
-    }
-
-    const loadStats = async () => {
-      try {
-        const result = await getGrowthRunAgentStats()
-        if (cancelled) return
-        setAgentStats(result)
-        setAgentStatsLoading(false)
-        setAgentStatsError(false)
-        scheduleNextPoll()
-      } catch {
-        if (cancelled) return
-        setAgentStatsLoading(false)
-        setAgentStatsError(true)
-        // 保留上一拍真实数据，但继续让界面明确呈现本次请求失败。
-        scheduleNextPoll()
+  const canonicalRecent = useMemo(() => toTaskLogItems(agentRuns.recent), [agentRuns.recent])
+  const canonicalStats = useMemo<GrowthRunAgentStatsResponse['agents']>(() => {
+    if (!agentRuns.summary) return []
+    const latestByKind = toLatestRunByKind(agentRuns.recent)
+    return agentRuns.summary.byKind.map((item) => {
+      const latest = latestByKind[item.kind]
+      return {
+        agentKey: item.kind,
+        running: item.running,
+        succeededLast24Hours: item.succeededLast24Hours,
+        failedLast24Hours: item.failedLast24Hours,
+        latest: latest ? {
+          status: latest.status === 'RUNNING' ? 'running' : latest.status === 'SUCCEEDED' ? 'done' : 'failed',
+          summary: latest.summary,
+          finishedAt: latest.status === 'RUNNING' ? null : latest.updatedAt,
+        } : null,
       }
-    }
-
-    void loadStats()
-    return () => {
-      cancelled = true
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [])
-
-  const growthRunSteps = useMemo<readonly GrowthRunTaskItem[]>(() => {
-    const steps = growthRuns.flatMap((run) => run.steps.map((step) => ({
-      id: `${run.id}:${step.agentKey}`,
-      agentKey: step.agentKey,
-      status: step.status,
-      summary: step.summary,
-      startedAt: step.startedAt,
-      finishedAt: step.finishedAt,
-    })))
-    return steps
-      .sort((a, b) => {
-        const aTime = a.finishedAt ? Date.parse(a.finishedAt) : Number.NEGATIVE_INFINITY
-        const bTime = b.finishedAt ? Date.parse(b.finishedAt) : Number.NEGATIVE_INFINITY
-        return bTime - aTime
-      })
-      .slice(0, 20)
-  }, [growthRuns])
+    })
+  }, [agentRuns.recent, agentRuns.summary])
   const [realItems, setRealItems] = useState<ReviewItem[]>([])
   const realItemIds = useMemo(() => new Set(realItems.map((i) => i.id)), [realItems])
   const [reviewStates, setReviewStates] = useState<Record<string, ReviewState>>(() => ({}))
@@ -267,12 +231,12 @@ export default function Agents() {
 
       <div className="flex flex-col gap-4">
         <StatusBar
-          runningCount={agentStats?.running ?? null}
-          today={agentStats?.today ?? null}
+          runningCount={agentRuns.summary?.statusCounts.RUNNING ?? null}
+          today={agentRuns.summary?.today ?? null}
           pendingCount={pendingCount}
           onGoReview={scrollToReview}
-          loading={agentStatsLoading}
-          error={agentStatsError}
+          loading={agentRuns.loading}
+          error={agentRuns.error}
         />
 
         <motion.div
@@ -293,9 +257,9 @@ export default function Agents() {
         <AgentGrid
           onSelect={setDrawerAgent}
           takeover={takeover}
-          stats={agentStats?.agents ?? []}
-          loading={agentStatsLoading}
-          error={agentStatsError}
+          stats={canonicalStats}
+          loading={agentRuns.loading}
+          error={agentRuns.error}
         />
 
         <motion.div
@@ -305,10 +269,10 @@ export default function Agents() {
           transition={{ duration: 0.5, ease: EASE }}
         >
           <TaskLog
-            items={growthRunSteps}
-            loading={growthRunLoading}
-            error={growthRunError}
-            stale={growthRunError && growthRunSteps.length > 0}
+            items={canonicalRecent}
+            loading={agentRuns.loading}
+            error={agentRuns.error}
+            stale={agentRuns.stale}
             onGoReview={scrollToReview}
           />
         </motion.div>
@@ -334,12 +298,12 @@ export default function Agents() {
         onClose={() => setDrawerAgent(null)}
         takeover={takeover}
         onTakeover={setAgentTakeover}
-        stats={agentStats?.agents ?? []}
-        recent={growthRunSteps}
-        statsLoading={agentStatsLoading}
-        statsError={agentStatsError}
-        recentLoading={growthRunLoading}
-        recentError={growthRunError}
+        stats={canonicalStats}
+        recent={canonicalRecent}
+        statsLoading={agentRuns.loading}
+        statsError={agentRuns.error}
+        recentLoading={agentRuns.loading}
+        recentError={agentRuns.error}
       />
       <Toaster position="top-right" duration={4000} />
     </div>
