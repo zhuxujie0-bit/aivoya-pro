@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { StrictMode } from 'react'
 
 import { listGrowthRuns, type GrowthRunRecord } from '@/lib/products/client'
+import { CAMPAIGN_REVIEWS_CHANGED_EVENT, listCampaignReviews, listCampaigns } from '@/lib/campaigns/client'
 import Agents from './Agents'
 
 vi.mock('@/lib/products/client', () => ({
@@ -31,6 +33,7 @@ vi.mock('@/lib/jobs/use-related-jobs', () => ({
 }))
 
 vi.mock('@/lib/campaigns/client', () => ({
+  CAMPAIGN_REVIEWS_CHANGED_EVENT: 'aivoya:campaign-reviews-changed',
   approveCampaignReview: vi.fn(),
   listCampaignReviews: vi.fn(),
   listCampaigns: vi.fn(),
@@ -44,7 +47,12 @@ vi.mock('@/components/pages/agents/AgentGrid', () => ({ AgentGrid: (props: { sta
   </div>
 ) }))
 vi.mock('@/components/pages/agents/TaskLog', () => ({ TaskLog: () => null }))
-vi.mock('@/components/pages/agents/ReviewQueue', () => ({ ReviewQueue: () => null }))
+vi.mock('@/components/pages/agents/ReviewQueue', () => ({ ReviewQueue: (props: { items: readonly { id: string; title: string }[]; loading: boolean; error: boolean; stale: boolean; onRetry(): void }) => (
+  <div data-testid="review-queue-state" data-count={props.items.length} data-loading={String(props.loading)} data-error={String(props.error)} data-stale={String(props.stale)}>
+    {props.items.map((item) => <span key={item.id}>{item.title}</span>)}
+    <button type="button" onClick={props.onRetry}>retry reviews</button>
+  </div>
+) }))
 vi.mock('@/components/pages/agents/AgentDrawer', () => ({ AgentDrawer: () => null }))
 
 const RUN: GrowthRunRecord = {
@@ -83,6 +91,8 @@ function renderAgents() {
 
 beforeEach(() => {
   vi.mocked(listGrowthRuns).mockResolvedValue({ runs: [RUN] })
+  vi.mocked(listCampaigns).mockResolvedValue({ ok: true, campaigns: [] })
+  vi.mocked(listCampaignReviews).mockResolvedValue({ ok: true, items: [] })
   vi.stubGlobal('IntersectionObserver', class {
     readonly root = null
     readonly rootMargin = '0px'
@@ -106,6 +116,61 @@ beforeEach(() => {
     observe() {}
     unobserve() {}
     disconnect() {}
+  })
+})
+
+const REVIEW = {
+  messageId: 'message-1', campaignId: 'campaign-1', campaignName: '德国客户触达', leadCompany: 'Bayern GmbH',
+  recipient: 'buyer@example.com', channel: 'email', status: 'pending-approval', subject: 'Hello', body: 'Body',
+  submittedBy: 'zhibi' as const, createdAt: '2026-09-08T00:00:00.000Z',
+}
+
+describe('Agents review queue consistency', () => {
+  it('loads after the StrictMode cancellation/remount cycle', async () => {
+    vi.mocked(listCampaigns).mockResolvedValue({ ok: true, campaigns: [{ id: 'campaign-1', pendingReviewCount: 1 } as never] })
+    vi.mocked(listCampaignReviews).mockResolvedValue({ ok: true, items: [REVIEW] })
+    render(<StrictMode><Agents /></StrictMode>)
+    expect(await screen.findByText('德国客户触达 · Bayern GmbH')).toBeTruthy()
+  })
+
+  it('distinguishes initial failure from a successful empty queue', async () => {
+    vi.mocked(listCampaigns).mockResolvedValue({ ok: false, campaigns: [], error: { message: 'offline' } })
+    renderAgents()
+    await waitFor(() => expect(screen.getByTestId('review-queue-state').dataset.error).toBe('true'))
+    expect(screen.getByTestId('review-queue-state').dataset.count).toBe('0')
+  })
+
+  it('does not swallow a campaign review request failure and can retry', async () => {
+    vi.mocked(listCampaigns).mockResolvedValue({ ok: true, campaigns: [{ id: 'campaign-1', pendingReviewCount: 1 } as never] })
+    vi.mocked(listCampaignReviews).mockResolvedValueOnce({ ok: false, items: [], error: { message: 'offline' } })
+      .mockResolvedValue({ ok: true, items: [REVIEW] })
+    renderAgents()
+    await waitFor(() => expect(screen.getByTestId('review-queue-state').dataset.error).toBe('true'))
+    fireEvent.click(screen.getByRole('button', { name: 'retry reviews' }))
+    expect(await screen.findByText('德国客户触达 · Bayern GmbH')).toBeTruthy()
+    expect(screen.getByTestId('review-queue-state').dataset.error).toBe('false')
+  })
+
+  it('event refresh clears the queue only after a complete successful zero result', async () => {
+    vi.mocked(listCampaigns).mockResolvedValueOnce({ ok: true, campaigns: [{ id: 'campaign-1', pendingReviewCount: 1 } as never] })
+      .mockResolvedValue({ ok: true, campaigns: [] })
+    vi.mocked(listCampaignReviews).mockResolvedValue({ ok: true, items: [REVIEW, REVIEW] })
+    renderAgents()
+    await waitFor(() => expect(screen.getByTestId('review-queue-state').dataset.count).toBe('1'))
+    window.dispatchEvent(new Event(CAMPAIGN_REVIEWS_CHANGED_EVENT))
+    await waitFor(() => expect(screen.getByTestId('review-queue-state').dataset.count).toBe('0'))
+    expect(screen.getByTestId('review-queue-state').dataset.error).toBe('false')
+  })
+
+  it('preserves the last successful items as stale when refresh fails', async () => {
+    vi.mocked(listCampaigns).mockResolvedValueOnce({ ok: true, campaigns: [{ id: 'campaign-1', pendingReviewCount: 1 } as never] })
+      .mockResolvedValue({ ok: false, campaigns: [], error: { message: 'offline' } })
+    vi.mocked(listCampaignReviews).mockResolvedValue({ ok: true, items: [REVIEW] })
+    renderAgents()
+    await screen.findByText('德国客户触达 · Bayern GmbH')
+    window.dispatchEvent(new Event(CAMPAIGN_REVIEWS_CHANGED_EVENT))
+    await waitFor(() => expect(screen.getByTestId('review-queue-state').dataset.stale).toBe('true'))
+    expect(screen.getByTestId('review-queue-state').dataset.count).toBe('1')
   })
 })
 

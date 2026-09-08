@@ -73,14 +73,41 @@ export function useNotifications(): NotificationsState {
   }, [])
 
   useEffect(() => {
+    let cancelled = false
+    let timer: number | undefined
+    let inFlight = false
+    let queued = false
+    const controller = new AbortController()
+    const schedule = () => { timer = window.setTimeout(refreshReviewCount, 15_000) }
     const refreshReviewCount = () => {
-      void listCampaigns().then((result) => {
-        if (!mountedRef.current || !result.ok) return
+      if (inFlight) {
+        queued = true
+        return
+      }
+      inFlight = true
+      void listCampaigns({ signal: controller.signal }).then((result) => {
+        if (cancelled || !mountedRef.current || !result.ok) return
         setState((current) => ({ ...current, pendingReviewCount: countPendingCampaignReviews(result.campaigns) }))
-      }).catch(() => undefined)
+      }).catch(() => undefined).finally(() => {
+        if (!cancelled) {
+          inFlight = false
+          if (queued) {
+            queued = false
+            refreshReviewCount()
+          } else {
+            schedule()
+          }
+        }
+      })
     }
     window.addEventListener(CAMPAIGN_REVIEWS_CHANGED_EVENT, refreshReviewCount)
-    return () => window.removeEventListener(CAMPAIGN_REVIEWS_CHANGED_EVENT, refreshReviewCount)
+    schedule()
+    return () => {
+      cancelled = true
+      controller.abort()
+      if (timer !== undefined) window.clearTimeout(timer)
+      window.removeEventListener(CAMPAIGN_REVIEWS_CHANGED_EVENT, refreshReviewCount)
+    }
   }, [])
 
   return state
