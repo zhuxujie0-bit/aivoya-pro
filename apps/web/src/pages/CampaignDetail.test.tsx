@@ -24,13 +24,14 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: v
 
 const mocks = vi.hoisted(() => ({
   getCampaign: vi.fn(), approveCampaignReview: vi.fn(), startCampaign: vi.fn(),
-  updateCampaignSteps: vi.fn(), updateCampaignStatus: vi.fn(),
+  updateCampaignSteps: vi.fn(), updateCampaignStatus: vi.fn(), materializeCampaign: vi.fn(),
 }))
 vi.mock('@/lib/campaigns/client', () => mocks)
 
 const campaign = {
   id: 'campaign-1', name: '德国客户触达', channel: 'email', status: 'draft', statusLabel: '草稿',
   audienceCount: 1, pendingReviewCount: 1, reached: 0, createdAt: '2026-09-08T00:00:00.000Z', startedAt: null,
+  materialization: { status: 'ready' as const, errorCode: null, attempts: 1, updatedAt: '2026-09-08T00:01:00.000Z' },
   metrics: { sent: 0, openRate: null, replyRate: null, bounceRate: null, replied: 0, bounced: 0, unsubscribed: 0 },
 }
 
@@ -44,6 +45,7 @@ beforeEach(() => {
     reviews: [{ messageId: 'msg-1', campaignId: 'campaign-1', campaignName: '德国客户触达', leadCompany: 'Bayern GmbH', recipient: 'ada@example.com', channel: 'email', status: 'pending-approval', subject: '供应稳定性', body: '正文内容', submittedBy: 'zhibi', createdAt: '2026-09-08T00:00:00.000Z' }],
   })
   mocks.approveCampaignReview.mockResolvedValue({ ok: true, approved: true, sent: false })
+  mocks.materializeCampaign.mockResolvedValue({ ok: true, created: 1, alreadyDone: 0, skipped: 0 })
   mocks.startCampaign.mockResolvedValue({ ok: true, campaign: { ...campaign, status: 'running', statusLabel: '进行中', pendingReviewCount: 0, startedAt: '2026-09-08T10:00:00.000Z' }, scheduled: 1, alreadyDone: 0 })
 })
 
@@ -92,5 +94,22 @@ describe('CampaignDetail review and explicit start', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => expect(mocks.updateCampaignSteps).toHaveBeenCalledOnce())
     expect(mocks.updateCampaignSteps.mock.calls[0]![1][1]).toMatchObject({ id: 'step-2', channel: 'whatsapp' })
+  })
+
+  it('shows a persisted materialization failure after refresh and retries without starting or sending', async () => {
+    const failedCampaign = { ...campaign, materialization: { status: 'failed' as const, errorCode: 'materialization_failed', attempts: 1, updatedAt: '2026-09-08T00:01:00.000Z' } }
+    const readyCampaign = { ...campaign, materialization: { status: 'ready' as const, errorCode: null, attempts: 2, updatedAt: '2026-09-08T00:02:00.000Z' } }
+    const baseResponse = {
+      ok: true, steps: [], audience: [{ leadId: 'lead-1', company: 'Bayern GmbH', contactName: 'Ada', email: 'ada@example.com', stage: 'new' }],
+      metrics: { ...campaign.metrics, opened: 0, audienceCount: 1 }, trend: [], execution: { executable: true, blockers: [] }, reviews: [], sender: null,
+    }
+    mocks.getCampaign.mockResolvedValueOnce({ ...baseResponse, campaign: failedCampaign }).mockResolvedValueOnce({ ...baseResponse, campaign: readyCampaign })
+    render(<MemoryRouter initialEntries={['/campaigns/campaign-1']}><Routes><Route path="/campaigns/:id" element={<CampaignDetail />} /></Routes></MemoryRouter>)
+
+    expect(await screen.findByText('待审核内容生成失败')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '重试生成待审核内容' }))
+    await waitFor(() => expect(mocks.materializeCampaign).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByText('待审核内容生成失败')).toBeNull())
+    expect(mocks.startCampaign).not.toHaveBeenCalled()
   })
 })

@@ -55,6 +55,12 @@ export interface CampaignDto {
   createdAt: string
   startedAt: string | null
   pendingReviewCount: number
+  materialization: {
+    status: "pending" | "ready" | "failed"
+    errorCode: string | null
+    attempts: number
+    updatedAt: string | null
+  }
 }
 
 export interface CampaignStepDto {
@@ -148,6 +154,14 @@ export function toCampaignDto(campaign: CampaignRow, counts: CampaignMetricsCoun
     createdAt: campaign.createdAt.toISOString(),
     startedAt: campaign.startedAt?.toISOString() ?? null,
     pendingReviewCount,
+    materialization: {
+      status: campaign.reviewMaterializationStatus === "ready" || campaign.reviewMaterializationStatus === "failed"
+        ? campaign.reviewMaterializationStatus
+        : "pending",
+      errorCode: campaign.reviewMaterializationError ?? null,
+      attempts: campaign.reviewMaterializationAttempts ?? 0,
+      updatedAt: campaign.reviewMaterializationUpdatedAt?.toISOString() ?? null,
+    },
   }
 }
 
@@ -527,7 +541,39 @@ async function handleMaterializeReviews(
   const { actor, repository } = context
   const existing = await repository.findCampaign(actor.tenantId, id, campaignScope(actor))
   if (!existing) return notFound(`Campaign ${id} was not found.`)
-  const result = await repository.materializeReviews(actor.tenantId, id)
+  let result: Awaited<ReturnType<CampaignRepository["materializeReviews"]>>
+  try {
+    result = await repository.materializeReviews(actor.tenantId, id)
+  } catch {
+    await repository.recordReviewMaterialization(actor.tenantId, id, {
+      status: "failed",
+      errorCode: "materialization_failed",
+    })
+    return errorResponse(
+      "campaign_materialization_failed",
+      "待审核内容生成失败，活动草稿已保留，可在详情页重试。",
+      true,
+      503,
+    )
+  }
+  const incomplete = result.skipped > 0 || result.created + result.alreadyDone === 0
+  await repository.recordReviewMaterialization(actor.tenantId, id, {
+    status: incomplete ? "failed" : "ready",
+    errorCode: incomplete ? "materialization_incomplete" : null,
+  })
+  if (incomplete) {
+    return jsonResponse({
+      ok: false,
+      created: result.created,
+      alreadyDone: result.alreadyDone,
+      skipped: result.skipped,
+      error: {
+        category: "campaign_materialization_incomplete",
+        message: "部分待审核内容尚未生成，活动草稿已保留，可在详情页重试。",
+        retryable: true,
+      },
+    }, 409)
+  }
   return jsonResponse({
     ok: true,
     created: result.created,

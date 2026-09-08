@@ -26,6 +26,12 @@ export interface CampaignDto {
   createdAt: string
   startedAt?: string | null
   pendingReviewCount?: number
+  materialization?: {
+    status: "pending" | "ready" | "failed"
+    errorCode: string | null
+    attempts: number
+    updatedAt: string | null
+  }
 }
 
 export interface CampaignStepDto {

@@ -464,6 +464,10 @@ model Campaign {
   // (all pre-RBAC rows) means admin-only visibility.
   createdByUserId   String?
   startedAt         DateTime?
+  reviewMaterializationStatus    String    @default("pending") // pending | ready | failed
+  reviewMaterializationError     String?
+  reviewMaterializationAttempts  Int       @default(0)
+  reviewMaterializationUpdatedAt DateTime?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 

@@ -126,6 +126,7 @@ suite('campaign creation persistence (isolated PostgreSQL schema)', () => {
       ],
     })
     await repository.materializeReviews('tenant-a', campaign.id)
+    await repository.recordReviewMaterialization('tenant-a', campaign.id, { status: 'ready', errorCode: null })
     await expect(repository.startCampaign('tenant-a', campaign.id, new Date('2026-09-08T10:00:00.000Z')))
       .resolves.toMatchObject({ kind: 'blocked', blockers: expect.arrayContaining([expect.objectContaining({ code: 'pending_reviews' })]) })
     const review = await client.message.findFirstOrThrow({ where: { tenantId: 'tenant-a' } })
@@ -166,6 +167,7 @@ suite('campaign creation persistence (isolated PostgreSQL schema)', () => {
       steps: [{ position: 0, dayOffset: 0, channel: 'email', body: 'First' }],
     })
     await repository.materializeReviews('tenant-a', campaign.id)
+    await repository.recordReviewMaterialization('tenant-a', campaign.id, { status: 'ready', errorCode: null })
     const leadAConversation = await client.conversation.findFirstOrThrow({ where: { tenantId: 'tenant-a', campaignId: campaign.id, leadId: 'lead-a' } })
     const leadAReview = await client.message.findFirstOrThrow({ where: { tenantId: 'tenant-a', conversationId: leadAConversation.id } })
     await repository.approveReview('tenant-a', leadAReview.id)
@@ -187,6 +189,7 @@ suite('campaign creation persistence (isolated PostgreSQL schema)', () => {
       steps: [{ position: 0, dayOffset: 0, channel: 'linkedin', body: 'Connect' }],
     })
     await repository.materializeReviews('tenant-a', campaign.id)
+    await repository.recordReviewMaterialization('tenant-a', campaign.id, { status: 'ready', errorCode: null })
     const review = await client.message.findFirstOrThrow({ where: { tenantId: 'tenant-a' } })
     await repository.approveReview('tenant-a', review.id)
     await client.contact.update({ where: { id: 'contact-a' }, data: { email: null } })
@@ -210,10 +213,44 @@ suite('campaign creation persistence (isolated PostgreSQL schema)', () => {
       steps: [{ position: 0, dayOffset: 0, channel: 'email', body: 'First' }],
     })
     await repository.materializeReviews('tenant-a', campaign.id)
+    await repository.recordReviewMaterialization('tenant-a', campaign.id, { status: 'ready', errorCode: null })
     const review = await client.message.findFirstOrThrow({ where: { tenantId: 'tenant-a' } })
     await repository.approveReview('tenant-a', review.id)
     await repository.startCampaign('tenant-a', campaign.id, new Date('2026-09-08T10:00:00.000Z'))
     await repository.updateStatus('tenant-a', campaign.id, 'paused')
     await expect(repository.listDueSendJobs('tenant-a', new Date('2026-09-09T00:00:00.000Z'), 10)).resolves.toEqual([])
+  })
+
+  it('persists an incomplete materialization and retry fills only the missing review', async () => {
+    const campaign = await repository.createCampaign('tenant-a', {
+      ...input,
+      leadIds: ['lead-a', 'lead-c'],
+      steps: [{ position: 0, dayOffset: 0, channel: 'email', body: 'First' }],
+    })
+    await client.lead.delete({ where: { id: 'lead-c' } })
+
+    const first = await repository.materializeReviews('tenant-a', campaign.id)
+    expect(first).toEqual({ created: 1, alreadyDone: 0, skipped: 1 })
+    await repository.recordReviewMaterialization('tenant-a', campaign.id, { status: 'failed', errorCode: 'materialization_incomplete' })
+    expect(await client.campaign.findUniqueOrThrow({ where: { id: campaign.id } })).toMatchObject({
+      reviewMaterializationStatus: 'failed', reviewMaterializationError: 'materialization_incomplete', reviewMaterializationAttempts: 1,
+    })
+
+    await client.lead.create({ data: { id: 'lead-c', tenantId: 'tenant-a', dedupKey: 'c-retry', companyId: 'company-c', contactId: 'contact-c', sourceIds: [], evidenceIds: [], scores: {} } })
+    const retry = await repository.materializeReviews('tenant-a', campaign.id)
+    expect(retry).toEqual({ created: 1, alreadyDone: 1, skipped: 0 })
+    await repository.recordReviewMaterialization('tenant-a', campaign.id, { status: 'ready', errorCode: null })
+
+    expect(await client.message.count({ where: { tenantId: 'tenant-a' } })).toBe(2)
+    expect(await client.sendJob.count({ where: { campaignId: campaign.id } })).toBe(0)
+    expect(await client.campaign.findUniqueOrThrow({ where: { id: campaign.id } })).toMatchObject({
+      reviewMaterializationStatus: 'ready', reviewMaterializationError: null, reviewMaterializationAttempts: 2,
+    })
+    await Promise.all([
+      repository.materializeReviews('tenant-a', campaign.id),
+      repository.materializeReviews('tenant-a', campaign.id),
+    ])
+    expect(await client.message.count({ where: { tenantId: 'tenant-a' } })).toBe(2)
+    expect(await client.sendJob.count({ where: { campaignId: campaign.id } })).toBe(0)
   })
 })

@@ -7,7 +7,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowRight, CalendarClock, Check, ChevronRight, Loader2, MailOpen, Pause, Pencil, Play, Reply, ShieldCheck, X } from 'lucide-react'
+import { ArrowRight, CalendarClock, Check, ChevronRight, Loader2, MailOpen, Pause, Pencil, Play, RefreshCw, Reply, ShieldCheck, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -27,6 +27,7 @@ import type { TranslationKey } from '@/i18n/types'
 import {
   getCampaign,
   approveCampaignReview,
+  materializeCampaign,
   startCampaign,
   updateCampaignSteps,
   updateCampaignStatus,
@@ -118,6 +119,7 @@ export default function CampaignDetail() {
   const [startBlockers, setStartBlockers] = useState<CampaignStartBlockerDto[]>([])
   const [reviewPending, setReviewPending] = useState<string | null>(null)
   const [startPending, setStartPending] = useState(false)
+  const [materializePending, setMaterializePending] = useState(false)
   const [senderEmail, setSenderEmail] = useState('')
   const [statusPending, setStatusPending] = useState(false)
   // 发送节奏编辑态：editingSteps 为草稿副本，保存/取消前不写回 steps。
@@ -201,6 +203,32 @@ export default function CampaignDetail() {
     setReviews((current) => current.map((item) => item.status === 'approved' ? { ...item, status: 'scheduled' } : item))
     setStartBlockers([])
     toast.success(t('cx-campaigns.campaignStarted'), { description: t('cx-campaigns.jobsScheduled', { count: res.scheduled }) })
+  }
+
+  async function retryMaterialization() {
+    if (!id || materializePending) return
+    setMaterializePending(true)
+    const retry = await materializeCampaign(id)
+    if (!retry.ok) {
+      setMaterializePending(false)
+      toast.error(retry.error?.message ?? t('cx-campaigns.materializationRetryFailed'))
+      return
+    }
+    const refreshed = await getCampaign(id)
+    setMaterializePending(false)
+    if (!refreshed.ok || !refreshed.campaign) {
+      toast.error(t('cx-campaigns.materializationRefreshFailed'))
+      return
+    }
+    setCampaign(refreshed.campaign)
+    setSteps(refreshed.steps ?? [])
+    setAudience(refreshed.audience ?? [])
+    setMetrics(refreshed.metrics ?? null)
+    setTrend(refreshed.trend ?? [])
+    setExecution(refreshed.execution ?? null)
+    setReviews(refreshed.reviews ?? [])
+    setSenderEmail(refreshed.sender?.email ?? '')
+    toast.success(t('cx-campaigns.materializationRecovered'))
   }
 
   function startEditRhythm() {
@@ -322,7 +350,7 @@ export default function CampaignDetail() {
           <div className="flex shrink-0 items-center gap-2">
             {draft ? <Button
               className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
-              disabled={startPending || reviews.length === 0 || reviews.some((item) => item.status !== 'approved') || execution?.executable === false}
+              disabled={startPending || campaign.materialization?.status !== 'ready' || reviews.length === 0 || reviews.some((item) => item.status !== 'approved') || execution?.executable === false}
               onClick={startDraftCampaign}
             >
               {startPending ? <Loader2 size={14} className="mr-1.5 animate-spin" /> : <Play size={14} className="mr-1.5" />}
@@ -348,6 +376,19 @@ export default function CampaignDetail() {
         <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-body-sm text-amber-900">
           <p className="font-medium">{t('cx-campaigns.currentRhythmNotExecutable')}</p>
           {execution.blockers.map((blocker) => <p key={blocker.code} className="mt-1 text-caption">{blocker.message}</p>)}
+        </div>
+      ) : null}
+
+      {campaign.materialization?.status !== 'ready' ? (
+        <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-body-sm text-amber-900">
+          <p className="font-medium">{t(campaign.materialization?.status === 'failed' ? 'cx-campaigns.materializationFailedTitle' : 'cx-campaigns.materializationPendingTitle')}</p>
+          <p className="mt-1 text-caption">{t('cx-campaigns.materializationFailedDescription')}</p>
+          {campaign.status === 'draft' ? (
+            <Button variant="outline" size="sm" className="mt-3 cursor-pointer border-amber-400 bg-white" disabled={materializePending} onClick={retryMaterialization}>
+              {materializePending ? <Loader2 size={13} className="mr-1.5 animate-spin" /> : <RefreshCw size={13} className="mr-1.5" />}
+              {t('cx-campaigns.retryMaterialization')}
+            </Button>
+          ) : null}
         </div>
       ) : null}
 

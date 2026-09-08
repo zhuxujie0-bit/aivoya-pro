@@ -99,6 +99,7 @@ describe("toCampaignDto", () => {
     expect(dto.metrics.bounceRate).toBe("10%")
     expect(dto.metrics.openRate).toBeNull()
     expect(dto.createdAt).toBe("2026-08-01T00:00:00.000Z")
+    expect(dto.materialization).toEqual({ status: "pending", errorCode: null, attempts: 0, updatedAt: null })
   })
 
   it("full metrics dto exposes opened and audienceCount", () => {
@@ -214,6 +215,58 @@ describe("campaign approval and explicit start contract", () => {
       { actor, repository },
     )
     expect(await response.json()).toMatchObject({ ok: true, scheduled: 2, campaign: { status: "running", startedAt: "2026-09-08T10:00:00.000Z" } })
+  })
+})
+
+describe("campaign review materialization recovery", () => {
+  const actor: RequestActor = { tenantId: "default" } as RequestActor
+
+  it("persists a retryable failure when materialization throws", async () => {
+    const recordReviewMaterialization = vi.fn(async () => undefined)
+    const repository = {
+      findCampaign: async () => ({ id: "campaign-1" }),
+      materializeReviews: async () => { throw new Error("temporary database error") },
+      recordReviewMaterialization,
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/campaign-1/materialize", { method: "POST" }),
+      { actor, repository },
+    )
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ ok: false, error: { category: "campaign_materialization_failed", retryable: true } })
+    expect(recordReviewMaterialization).toHaveBeenCalledWith("default", "campaign-1", expect.objectContaining({ status: "failed", errorCode: "materialization_failed" }))
+  })
+
+  it("persists incomplete counts and remains retryable", async () => {
+    const recordReviewMaterialization = vi.fn(async () => undefined)
+    const repository = {
+      findCampaign: async () => ({ id: "campaign-1" }),
+      materializeReviews: async () => ({ created: 1, alreadyDone: 0, skipped: 1 }),
+      recordReviewMaterialization,
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/campaign-1/materialize", { method: "POST" }),
+      { actor, repository },
+    )
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ ok: false, created: 1, skipped: 1, error: { category: "campaign_materialization_incomplete", retryable: true } })
+    expect(recordReviewMaterialization).toHaveBeenCalledWith("default", "campaign-1", expect.objectContaining({ status: "failed", errorCode: "materialization_incomplete" }))
+  })
+
+  it("persists ready after a complete idempotent retry", async () => {
+    const recordReviewMaterialization = vi.fn(async () => undefined)
+    const repository = {
+      findCampaign: async () => ({ id: "campaign-1" }),
+      materializeReviews: async () => ({ created: 0, alreadyDone: 2, skipped: 0 }),
+      recordReviewMaterialization,
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/campaign-1/materialize", { method: "POST" }),
+      { actor, repository },
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ ok: true, created: 0, alreadyDone: 2, skipped: 0 })
+    expect(recordReviewMaterialization).toHaveBeenCalledWith("default", "campaign-1", expect.objectContaining({ status: "ready", errorCode: null }))
   })
 })
 

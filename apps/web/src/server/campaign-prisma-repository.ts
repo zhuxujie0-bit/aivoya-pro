@@ -30,6 +30,10 @@ export interface CampaignRow {
   /** Canonical User.id of the creator; null on pre-RBAC rows. */
   createdByUserId?: string | null
   startedAt?: Date | null
+  reviewMaterializationStatus?: string
+  reviewMaterializationError?: string | null
+  reviewMaterializationAttempts?: number
+  reviewMaterializationUpdatedAt?: Date | null
   createdAt: Date
   updatedAt: Date
 }
@@ -163,7 +167,7 @@ export interface PendingReviewRecord {
 }
 
 export interface CampaignStartBlocker {
-  code: "empty_audience" | "empty_steps" | "empty_step_content" | "unsupported_step_channel" | "pending_reviews" | "unapproved_audience" | "invalid_recipient" | "sender_not_connected" | "invalid_status"
+  code: "materialization_not_ready" | "empty_audience" | "empty_steps" | "empty_step_content" | "unsupported_step_channel" | "pending_reviews" | "unapproved_audience" | "invalid_recipient" | "sender_not_connected" | "invalid_status"
   message: string
   leadIds?: string[]
   stepIds?: string[]
@@ -247,6 +251,11 @@ export interface MaterializeReviewsResult {
   created: number
   alreadyDone: number
   skipped: number
+}
+
+export interface ReviewMaterializationOutcome {
+  status: "ready" | "failed"
+  errorCode: string | null
 }
 
 export interface CampaignRepository {
@@ -333,6 +342,7 @@ export interface CampaignRepository {
    * are not duplicated when a review row already exists for that lead.
    */
   materializeReviews(tenantId: string, campaignId: string): Promise<MaterializeReviewsResult>
+  recordReviewMaterialization(tenantId: string, campaignId: string, outcome: ReviewMaterializationOutcome): Promise<void>
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -366,6 +376,10 @@ function toCampaignRow(row: {
   pauseReason: string | null
   createdByUserId?: string | null
   startedAt?: Date | null
+  reviewMaterializationStatus?: string
+  reviewMaterializationError?: string | null
+  reviewMaterializationAttempts?: number
+  reviewMaterializationUpdatedAt?: Date | null
   createdAt: Date
   updatedAt: Date
 }): CampaignRow {
@@ -378,6 +392,10 @@ function toCampaignRow(row: {
     pauseReason: row.pauseReason,
     createdByUserId: row.createdByUserId ?? null,
     startedAt: row.startedAt ?? null,
+    reviewMaterializationStatus: row.reviewMaterializationStatus ?? "pending",
+    reviewMaterializationError: row.reviewMaterializationError ?? null,
+    reviewMaterializationAttempts: row.reviewMaterializationAttempts ?? 0,
+    reviewMaterializationUpdatedAt: row.reviewMaterializationUpdatedAt ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   }
@@ -843,6 +861,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         }
         const blockers: CampaignStartBlocker[] = []
         if (campaign.status !== "draft") blockers.push({ code: "invalid_status", message: "只有草稿活动可以启动。" })
+        if (campaign.reviewMaterializationStatus !== "ready") blockers.push({ code: "materialization_not_ready", message: "待审核内容尚未完整生成，请先重试恢复。" })
         const [steps, audience, conversations, sender] = await Promise.all([
           transaction.campaignStep.findMany({ where: { tenantId, campaignId }, orderBy: { position: "asc" } }),
           transaction.campaignAudience.findMany({ where: { tenantId, campaignId }, select: { leadId: true } }),
@@ -1205,23 +1224,32 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         if (existingConversation) {
           conversationId = existingConversation.id
         } else {
-          const conversation = await client.conversation.create({
-            data: {
-              id: `conversation-${randomUUID()}`,
-              tenantId,
-              leadId: member.leadId,
-              campaignId,
-              channel,
-              externalThreadId,
-              customerName: contactName,
-              customerCompany: company,
-              subject: firstStep.subject ?? "",
-              intent: "多渠道触达",
-              status: "waiting",
-            },
-            select: { id: true },
-          })
-          conversationId = conversation.id
+          conversationId = `campaign-review-conversation:${campaignId}:${member.leadId}`
+          try {
+            await client.conversation.create({
+              data: {
+                id: conversationId,
+                tenantId,
+                leadId: member.leadId,
+                campaignId,
+                channel,
+                externalThreadId,
+                customerName: contactName,
+                customerCompany: company,
+                subject: firstStep.subject ?? "",
+                intent: "多渠道触达",
+                status: "waiting",
+              },
+            })
+          } catch (error) {
+            if ((error as { code?: string }).code !== "P2002") throw error
+            const concurrentConversation = await client.conversation.findFirst({
+              where: { tenantId, campaignId, externalThreadId },
+              select: { id: true },
+            })
+            if (!concurrentConversation) throw error
+            conversationId = concurrentConversation.id
+          }
         }
 
         // Skip if a review message already exists for this conversation (in any
@@ -1235,25 +1263,42 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
           continue
         }
 
-        await client.message.create({
-          data: {
-            id: `message-${randomUUID()}`,
-            tenantId,
-            conversationId,
-            channel,
-            direction: "outgoing",
-            fromName: "执笔 Agent",
-            // Prefer contact Email for readiness. The row remains reviewable
-            // without one, but explicit start will block.
-            toHandle: contactEmail || company,
-            originalText: firstStep.body,
-            status: "pending-approval",
-          },
-        })
-        created += 1
+        try {
+          await client.message.create({
+            data: {
+              id: `campaign-review-message:${campaignId}:${member.leadId}`,
+              tenantId,
+              conversationId,
+              channel,
+              direction: "outgoing",
+              fromName: "执笔 Agent",
+              // Prefer contact Email for readiness. The row remains reviewable
+              // without one, but explicit start will block.
+              toHandle: contactEmail || company,
+              originalText: firstStep.body,
+              status: "pending-approval",
+            },
+          })
+          created += 1
+        } catch (error) {
+          if ((error as { code?: string }).code !== "P2002") throw error
+          alreadyDone += 1
+        }
       }
 
       return { created, alreadyDone, skipped }
+    },
+
+    async recordReviewMaterialization(tenantId, campaignId, outcome) {
+      await client.campaign.updateMany({
+        where: { tenantId, id: campaignId },
+        data: {
+          reviewMaterializationStatus: outcome.status,
+          reviewMaterializationError: outcome.errorCode,
+          reviewMaterializationAttempts: { increment: 1 },
+          reviewMaterializationUpdatedAt: new Date(),
+        },
+      })
     },
   }
 }
