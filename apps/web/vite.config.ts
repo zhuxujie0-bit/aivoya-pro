@@ -183,10 +183,16 @@ export function createAuthProxyConfig(
     // permissions) lives on the API (3355). The web embedded server owns no /members
     // route, so proxy it through to the canonical RBAC tables.
     "/api/v1/members": { target },
+    // Public invite preview/accept path (no session yet). Proxy to the API so the
+    // AcceptInvite page can read an invite and set the session cookie on accept.
+    "/api/v1/invites": { target },
     "/api/v1/products": { target },
     // Canonical product/content job status lives on the API (3355). The SPA uses a
     // relative /api/v1 base by default, so proxy job polling through to the API.
     "/api/v1/jobs": { target },
+    // Operator console (system.admin) — cross-tenant billing admin lives on the API (3355).
+    // The console calls /api/v1/admin/* with a relative base, so proxy it through.
+    "/api/v1/admin": { target },
   }
 }
 

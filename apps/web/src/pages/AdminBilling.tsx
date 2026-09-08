@@ -58,6 +58,7 @@ export default function AdminBilling() {
   const [error, setError] = useState<string | null>(null)
   const [adjustFor, setAdjustFor] = useState<TenantRow | null>(null)
   const [planFor, setPlanFor] = useState<TenantRow | null>(null)
+  const [creating, setCreating] = useState(false)
 
   const reload = useCallback(() => {
     setError(null)
@@ -70,7 +71,11 @@ export default function AdminBilling() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title="运营控制台" subtitle="跨租户管理套餐与额度 · 仅限内部" />
+      <PageHeader
+        title="运营控制台"
+        description="跨租户管理套餐与额度 · 仅限内部"
+        actions={<Button size="sm" onClick={() => setCreating(true)}>新建客户公司</Button>}
+      />
 
       {error && <p className="rounded-md border border-danger/30 bg-danger/5 p-4 text-body-sm text-danger">{error}</p>}
       {!tenants && !error && <p className="text-body-sm text-sand-500">正在读取租户…</p>}
@@ -121,7 +126,116 @@ export default function AdminBilling() {
       {planFor && (
         <ChangePlanDialog tenant={planFor} onClose={() => setPlanFor(null)} onDone={() => { setPlanFor(null); reload() }} />
       )}
+      {creating && (
+        <CreateTenantDialog onClose={() => setCreating(false)} onDone={() => { setCreating(false); reload() }} />
+      )}
     </div>
+  )
+}
+
+interface CreatedTenant {
+  tenant: { tenantId: string; slug: string; name: string }
+  plan: { planKey: string }
+  adminInvite: { acceptUrl: string; expiresAt: string }
+}
+
+/** 新建客户公司：创建租户 + 套餐 + 管理员邀请，成功后展示可复制的管理员邀请链接。 */
+function CreateTenantDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [tenantName, setTenantName] = useState('')
+  const [tenantSlug, setTenantSlug] = useState('')
+  const [planKey, setPlanKey] = useState<PlanKey>('pro')
+  const [adminEmail, setAdminEmail] = useState('')
+  const [adminDisplayName, setAdminDisplayName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<CreatedTenant | null>(null)
+
+  const submit = async () => {
+    if (!tenantName.trim()) { toast.error('请填写公司名称'); return }
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(tenantSlug.trim())) { toast.error('标识只能包含小写字母、数字与连字符'); return }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail.trim())) { toast.error('请填写有效的管理员邮箱'); return }
+    if (!adminDisplayName.trim()) { toast.error('请填写管理员姓名'); return }
+    setBusy(true)
+    try {
+      const created = await api<CreatedTenant>('/admin/tenants', {
+        method: 'POST',
+        body: JSON.stringify({
+          tenantName: tenantName.trim(),
+          tenantSlug: tenantSlug.trim(),
+          planKey,
+          adminEmail: adminEmail.trim().toLowerCase(),
+          adminDisplayName: adminDisplayName.trim(),
+        }),
+      })
+      toast.success(`已创建客户公司「${created.tenant.name}」`)
+      setResult(created)
+    } catch (err) {
+      // api() throws Error(`${status}`)。409 → 标识已被占用。
+      toast.error(err instanceof Error && err.message === '409' ? '标识已被占用' : '创建失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const copy = async () => {
+    if (!result) return
+    try {
+      await navigator.clipboard.writeText(result.adminInvite.acceptUrl)
+      toast.success('管理员邀请链接已复制')
+    } catch {
+      toast.error('复制失败，请手动选择链接复制')
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && (result ? onDone() : onClose())}>
+      <DialogContent className="sm:max-w-[460px]">
+        {result ? (
+          <>
+            <DialogHeader>
+              <DialogTitle>客户公司已创建 · {result.tenant.name}</DialogTitle>
+              <DialogDescription>把此链接发给该公司管理员，他们打开后自行设置密码即可登录。链接只显示这一次。</DialogDescription>
+            </DialogHeader>
+            <div className="flex items-center gap-2">
+              <Input readOnly value={result.adminInvite.acceptUrl} onFocus={(e) => e.currentTarget.select()} className="font-mono text-caption" />
+              <Button onClick={copy}>复制链接</Button>
+            </div>
+            <DialogFooter>
+              <Button onClick={onDone}>完成</Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <>
+            <DialogHeader>
+              <DialogTitle>新建客户公司</DialogTitle>
+              <DialogDescription>创建租户、分配套餐并生成管理员邀请链接。</DialogDescription>
+            </DialogHeader>
+            <div className="flex flex-col gap-3">
+              <label className="text-caption text-sand-600">公司名称</label>
+              <Input value={tenantName} onChange={(e) => setTenantName(e.target.value)} placeholder="宁波示例贸易有限公司" />
+              <label className="text-caption text-sand-600">标识 slug</label>
+              <Input value={tenantSlug} onChange={(e) => setTenantSlug(e.target.value.toLowerCase())} placeholder="ningbo-example" />
+              <p className="-mt-1 text-caption text-sand-400">仅小写字母、数字与连字符，例如 ningbo-example</p>
+              <label className="text-caption text-sand-600">套餐</label>
+              <select
+                className="h-9 rounded-md border border-sand-200 bg-white px-3 text-body-sm"
+                value={planKey}
+                onChange={(e) => setPlanKey(e.target.value as PlanKey)}
+              >
+                {PLAN_KEYS.map((k) => <option key={k} value={k}>{PLANS[k].name}</option>)}
+              </select>
+              <label className="text-caption text-sand-600">管理员邮箱</label>
+              <Input type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} placeholder="admin@example.com" />
+              <label className="text-caption text-sand-600">管理员姓名</label>
+              <Input value={adminDisplayName} onChange={(e) => setAdminDisplayName(e.target.value)} placeholder="张三" />
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={onClose} disabled={busy}>取消</Button>
+              <Button onClick={submit} disabled={busy}>创建</Button>
+            </DialogFooter>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   )
 }
 

@@ -9,6 +9,13 @@ import {
   type MemberView,
   type UpdateMemberRequest,
 } from "@aivoya/contracts/auth/members"
+import {
+  inviteListSchema,
+  inviteViewSchema,
+  type CreateInviteRequest,
+  type InvitePending,
+  type InviteView,
+} from "@aivoya/contracts/auth/invites"
 
 // Thin browser client for the canonical team/members API (apps/api, proxied at /api/v1/members).
 // Same-origin, so the session cookie rides along automatically — no credentials option needed.
@@ -30,6 +37,9 @@ const ERROR_MESSAGES: Record<string, string> = {
   TENANT_ADMIN_ROLE_MISSING: "未找到管理员角色，无法授予管理员权限。",
   VALIDATION_FAILED: "请求内容无效，请检查邮箱、姓名与密码（至少 12 位）。",
   FORBIDDEN: "你没有管理团队成员的权限。",
+  INVITE_NOT_FOUND: "未找到该邀请，可能已被撤销或已过期。",
+  INVITE_EMAIL_IN_USE: "该邮箱已被工作区占用，无法再次邀请。",
+  INVITE_ALREADY_ACCEPTED: "该邀请已被接受。",
 }
 
 export function listMembers(fetcher: typeof fetch = fetch): Promise<MembersResult<MemberView[]>> {
@@ -67,6 +77,74 @@ export function updateMember(
 function parseMember(json: unknown): MemberView | null {
   const parsed = memberViewSchema.safeParse(json)
   return parsed.success ? parsed.data : null
+}
+
+/**
+ * 团队邀请 —— 复用同一个 request 助手与中文错误映射。
+ * 与成员接口不同，这些函数把结果拆包为「成功即返回值 / 失败即 throw Error(message)」，
+ * 方便对话框直接 try/catch。acceptUrl 仅在 createInvite 的响应里返回一次（见 contracts）。
+ */
+export async function createInvite(
+  input: CreateInviteRequest,
+  fetcher: typeof fetch = fetch,
+): Promise<InviteView> {
+  const result = await request<InviteView>(
+    `${BASE}/invites`,
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) },
+    fetcher,
+    (json) => {
+      const parsed = inviteViewSchema.safeParse(json)
+      return parsed.success ? parsed.data : null
+    },
+  )
+  if (!result.ok) throw new Error(result.error.message)
+  return result.data
+}
+
+export async function listInvites(fetcher: typeof fetch = fetch): Promise<InvitePending[]> {
+  const result = await request<InvitePending[]>(
+    `${BASE}/invites`,
+    { method: "GET" },
+    fetcher,
+    (json) => {
+      const parsed = inviteListSchema.safeParse(json)
+      return parsed.success ? parsed.data.invites : null
+    },
+  )
+  if (!result.ok) throw new Error(result.error.message)
+  return result.data
+}
+
+/**
+ * 管理员为忘记密码的成员生成一条「重置密码」链接（保留其原有角色/权限，并使旧会话失效）。
+ * 与 createInvite 一样返回一次性 acceptUrl，成员打开后自行设置新密码即可重新登录。
+ */
+export async function resetMemberPassword(
+  membershipId: string,
+  fetcher: typeof fetch = fetch,
+): Promise<InviteView> {
+  const result = await request<InviteView>(
+    `${BASE}/${encodeURIComponent(membershipId)}/reset-password`,
+    { method: "POST" },
+    fetcher,
+    (json) => {
+      const parsed = inviteViewSchema.safeParse(json)
+      return parsed.success ? parsed.data : null
+    },
+  )
+  if (!result.ok) throw new Error(result.error.message)
+  return result.data
+}
+
+export async function revokeInvite(id: string, fetcher: typeof fetch = fetch): Promise<void> {
+  const result = await request<true>(
+    `${BASE}/invites/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+    fetcher,
+    // 204 无正文：json() 失败会得到 null，视为成功。
+    () => true,
+  )
+  if (!result.ok) throw new Error(result.error.message)
 }
 
 async function request<T>(
