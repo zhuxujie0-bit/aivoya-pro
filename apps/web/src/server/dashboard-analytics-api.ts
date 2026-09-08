@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@prisma/client"
 
+import { normalizeCountryIdentity } from "../lib/country-normalization"
 import type { RequestActor, ActorResolver } from "./request-actor"
 
 export const DASHBOARD_ANALYTICS_PATH = "/api/v1/dashboard/analytics"
@@ -267,19 +268,20 @@ async function aggregateMarkets(prisma: PrismaClient, tenantId: string, range: W
     prisma.lead.findMany({ where: { tenantId }, select: { id: true, companyId: true, createdAt: true } }),
     prisma.company.findMany({ where: { tenantId }, select: { id: true, country: true } }),
   ])
-  const countries = new Map((companies as Array<{ id: string; country: string | null }>).map((row) => [row.id, row.country?.trim() ?? ""]))
+  const countries = new Map((companies as Array<{ id: string; country: string | null }>).map((row) => [row.id, normalizeCountryIdentity(row.country)]))
   const monthStart = new Date(Date.UTC(range.end.getUTCFullYear(), range.end.getUTCMonth(), 1))
-  const grouped = new Map<string, { country: string; customers: number; monthlyNew: number }>()
+  const grouped = new Map<string, { country: string; iso: string; customers: number; monthlyNew: number }>()
   for (const lead of leads as Array<{ id: string; companyId: string; createdAt: Date }>) {
-    const country = countries.get(lead.companyId) ?? ""
+    const country = countries.get(lead.companyId) ?? null
     if (!country) continue
-    const current = grouped.get(country) ?? { country, customers: 0, monthlyNew: 0 }
+    const current = grouped.get(country.iso) ?? {
+      country: country.enName, iso: country.iso, customers: 0, monthlyNew: 0,
+    }
     current.customers += 1
     if (lead.createdAt >= monthStart && lead.createdAt < range.end) current.monthlyNew += 1
-    grouped.set(country, current)
+    grouped.set(country.iso, current)
   }
   return [...grouped.values()]
-    .map((row) => ({ ...row, iso: countryIso(row.country) }))
     .sort((a, b) => b.customers - a.customers)
 }
 
@@ -349,21 +351,6 @@ function makeRange(range: RangeKey, end: Date): WindowRange {
     start.setTime(end.getTime() - days * 24 * 60 * 60 * 1000)
   }
   return { start, end }
-}
-
-function countryIso(country: string): string {
-  const normalized = country.trim().toLowerCase()
-  const aliases: Record<string, string> = {
-    "德国": "DE", germany: "DE", de: "DE",
-    "美国": "US", "美国合众国": "US", usa: "US", us: "US",
-    "墨西哥": "MX", mexico: "MX", mx: "MX",
-    "波兰": "PL", poland: "PL", pl: "PL",
-    "阿联酋": "AE", "阿拉伯联合酋长国": "AE", "united arab emirates": "AE", ae: "AE",
-    "越南": "VN", vietnam: "VN", vn: "VN",
-    "巴西": "BR", brazil: "BR", br: "BR",
-  }
-  if (aliases[normalized]) return aliases[normalized]
-  return /^[a-z]{2}$/i.test(country.trim()) ? country.trim().toUpperCase() : ""
 }
 
 function json(body: unknown, status = 200): Response {

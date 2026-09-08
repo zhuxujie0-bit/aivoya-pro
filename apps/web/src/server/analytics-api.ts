@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@prisma/client"
 
+import { normalizeCountryIdentity, type CanonicalCountryIdentity } from "../lib/country-normalization"
 import type { ActorResolver, RequestActor } from "./request-actor"
 
 export const ANALYTICS_PATH = "/api/v1/analytics/overview"
@@ -362,22 +363,23 @@ async function aggregateMarkets(prisma: PrismaClient, tenantId: string, range: W
     where: { tenantId, id: { in: [...relevantLeadIds] } },
     select: { id: true, companyId: true },
   })
-  const countries = new Map(companies.map((row) => [row.id, row.country?.trim() ?? ""]))
-  const leadCountries = new Map(leads.map((row) => [row.id, countries.get(row.companyId) ?? ""]))
-  const grouped = new Map<string, { country: string; reached: number; replied: number; inquiries: number }>()
+  const countries = new Map(companies.map((row) => [row.id, normalizeCountryIdentity(row.country)]))
+  const leadCountries = new Map(leads.map((row) => [row.id, countries.get(row.companyId) ?? null]))
+  const grouped = new Map<string, { country: string; iso: string; reached: number; replied: number; inquiries: number }>()
   for (const country of leadCountries.values()) {
     if (!country) continue
-    if (!grouped.has(country)) grouped.set(country, { country, reached: 0, replied: 0, inquiries: 0 })
+    if (!grouped.has(country.iso)) grouped.set(country.iso, {
+      country: country.enName, iso: country.iso, reached: 0, replied: 0, inquiries: 0,
+    })
   }
   for (const leadId of reached) incrementMarket(grouped, leadCountries.get(leadId), "reached")
   for (const leadId of replied) incrementMarket(grouped, leadCountries.get(leadId), "replied")
   for (const leadId of inquiries) incrementMarket(grouped, leadCountries.get(leadId), "inquiries")
   return [...grouped.values()]
     .map((row) => {
-      const countryLeadIds = new Set([...relevantLeadIds].filter((leadId) => leadCountries.get(leadId) === row.country))
+      const countryLeadIds = new Set([...relevantLeadIds].filter((leadId) => leadCountries.get(leadId)?.iso === row.iso))
       return {
         ...row,
-        iso: countryIso(row.country),
         replyRate: cohortRate(
           new Set([...reached].filter((leadId) => countryLeadIds.has(leadId))),
           new Set([...replied].filter((leadId) => countryLeadIds.has(leadId))),
@@ -497,12 +499,12 @@ function average(values: number[]): number {
 }
 
 function incrementMarket(
-  grouped: Map<string, { country: string; reached: number; replied: number; inquiries: number }>,
-  country: string | undefined,
+  grouped: Map<string, { country: string; iso: string; reached: number; replied: number; inquiries: number }>,
+  country: CanonicalCountryIdentity | null | undefined,
   field: "reached" | "replied" | "inquiries",
 ) {
   if (!country) return
-  const row = grouped.get(country)
+  const row = grouped.get(country.iso)
   if (row) row[field] += 1
 }
 
@@ -525,17 +527,6 @@ function messageEventAt(message: { createdAt: Date; sentAt?: Date | null; receiv
 
 function isActuallySent(status: string): boolean {
   return status === "provider-accepted" || status === "sent" || status === "delivered" || status === "read"
-}
-
-function countryIso(country: string): string {
-  const aliases: Record<string, string> = {
-    "德国": "DE", germany: "DE", de: "DE", "美国": "US", usa: "US", us: "US",
-    "墨西哥": "MX", mexico: "MX", mx: "MX", "波兰": "PL", poland: "PL", pl: "PL",
-    "阿联酋": "AE", "阿拉伯联合酋长国": "AE", "united arab emirates": "AE", ae: "AE",
-    "越南": "VN", vietnam: "VN", vn: "VN", "巴西": "BR", brazil: "BR", br: "BR",
-  }
-  const normalized = country.trim().toLowerCase()
-  return aliases[normalized] ?? (/^[a-z]{2}$/i.test(country.trim()) ? country.trim().toUpperCase() : "")
 }
 
 function json(body: unknown, status = 200): Response {

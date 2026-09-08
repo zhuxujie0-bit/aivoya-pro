@@ -125,7 +125,7 @@ describe('analytics overview aggregation', () => {
       ],
       company: [
         { tenantId: 'tenant-a', id: 'company-a', country: 'Germany' },
-        { tenantId: 'tenant-a', id: 'company-old', country: 'Germany' },
+        { tenantId: 'tenant-a', id: 'company-old', country: '德国' },
       ],
       campaign: [{ tenantId: 'tenant-a', id: 'campaign-a', channel: 'email' }],
       campaignStep: [{ tenantId: 'tenant-a', id: 'step-linkedin', campaignId: 'campaign-a', channel: 'linkedin' }],
@@ -158,5 +158,20 @@ describe('analytics overview aggregation', () => {
     const email = body.channels.find(({ key }) => key === 'email')!
     expect(email).toMatchObject({ reached: 0, replied: 1, inquiry: 1, replyRate: null, inquiryRate: null, firstResponseMinutes: 30 })
     expect(body.markets).toContainEqual(expect.objectContaining({ country: 'Germany', reached: 1, replied: 2, inquiries: 1, replyRate: 100 }))
+  })
+
+  it('keeps an unknown-country send in event totals without inventing a market', async () => {
+    const current = new Date('2026-09-05T10:30:00Z')
+    const { context } = contextFor({
+      lead: [{ tenantId: 'tenant-a', id: 'lead-unknown', companyId: 'company-unknown', createdAt: new Date('2026-01-01T00:00:00Z') }],
+      company: [{ tenantId: 'tenant-a', id: 'company-unknown', country: 'Europe' }],
+      campaignStep: [{ tenantId: 'tenant-a', id: 'step-email', channel: 'email' }],
+      sendJob: [{ tenantId: 'tenant-a', status: 'sent', stepId: 'step-email', leadId: 'lead-unknown', updatedAt: current }],
+    })
+
+    const body = await get(context)
+
+    expect(body.funnel.find(({ key }) => key === 'reached')?.value).toBe(1)
+    expect(body.markets).toEqual([])
   })
 })

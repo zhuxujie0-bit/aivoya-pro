@@ -2,6 +2,7 @@ import { motion } from 'framer-motion'
 import { formatAnalyticsNumber } from '@/lib/analytics/client'
 import { AnalyticsLoading, AnalyticsUnavailable } from './AnalyticsBlockState'
 import { useLanguage } from '@/i18n/LanguageProvider'
+import { countryDisplayName } from '@/lib/country-normalization'
 
 export interface AnalyticsMarket {
   country: string
@@ -13,7 +14,7 @@ export interface AnalyticsMarket {
 }
 
 export function MarketHeat({ markets, loading = false, error = null }: { markets: AnalyticsMarket[] | null; loading?: boolean; error?: string | null }) {
-  const { t } = useLanguage()
+  const { locale, t } = useLanguage()
   if (loading) return <AnalyticsLoading />
   if (error) return <AnalyticsUnavailable message={error} />
   if (!markets) return null
@@ -31,7 +32,7 @@ export function MarketHeat({ markets, loading = false, error = null }: { markets
         </tr></thead>
         <tbody>{markets.map((market, index) => (
           <motion.tr key={`${market.country}-${market.iso}`} initial={{ opacity: 0, y: 8 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.4 }} transition={{ duration: 0.3, delay: index * 0.06, ease: [0.16, 1, 0.3, 1] }} className="border-b border-sand-200 transition-colors duration-fast last:border-0 hover:bg-sand-100">
-            <td className="px-3 py-2.5"><span className="inline-flex items-center gap-2"><span className="rounded bg-sand-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sand-600">{market.iso || '—'}</span><span className="text-body-sm font-medium text-sand-800">{market.country}</span></span></td>
+            <td className="px-3 py-2.5"><span className="inline-flex items-center gap-2"><span className="rounded bg-sand-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sand-600">{market.iso || '—'}</span><span className="text-body-sm font-medium text-sand-800">{countryDisplayName(market.iso, locale)}</span></span></td>
             <td className="px-2 py-2.5 text-right font-mono text-body-sm text-sand-800">{formatAnalyticsNumber(market.reached)}</td>
             <td className="px-2 py-2.5 text-right font-mono text-body-sm text-sand-800">{market.replyRate === null ? '—' : `${market.replyRate.toFixed(1)}%`}</td>
             <td className="px-2 py-2.5 text-right font-mono text-body-sm font-medium text-sand-900">{market.inquiries}</td>
