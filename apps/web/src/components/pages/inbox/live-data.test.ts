@@ -117,6 +117,57 @@ describe("live Unibox data adapter", () => {
     expect(conversation.dealProbability).toBe(31)
   })
 
+  it("maps a qualified CRM lead to verified instead of inquiry", () => {
+    const conversation = mapLiveConversation(dto({
+      customer: {
+        ...dto().customer!,
+        stage: "qualified",
+      },
+      messages: [],
+    }))
+
+    expect(conversation.customer?.stage).toBe("已验证")
+  })
+
+  it.each(["", "unknown", "replied"]) (
+    "does not map an unknown CRM stage %j to replied without an incoming message",
+    (stage) => {
+      const conversation = mapLiveConversation(dto({
+        customer: {
+          ...dto().customer!,
+          stage,
+        },
+        messages: [{
+          id: "outgoing-only",
+          direction: "outgoing",
+          text: "Following up.",
+          createdAt: "2026-07-29T08:05:00.000Z",
+          attachments: [],
+        }],
+      }))
+
+      expect(conversation.customer?.stage).toBe("新发现")
+    },
+  )
+
+  it("uses replied only when the live conversation contains an incoming message", () => {
+    const conversation = mapLiveConversation(dto({
+      customer: {
+        ...dto().customer!,
+        stage: "unknown",
+      },
+      messages: [{
+        id: "incoming-real",
+        direction: "incoming",
+        text: "Please send the catalog.",
+        createdAt: "2026-07-29T08:00:00.000Z",
+        attachments: [],
+      }],
+    }))
+
+    expect(conversation.customer?.stage).toBe("已回复")
+  })
+
   it("keeps uncalibrated conversion empty instead of reusing classifier confidence", () => {
     const conversation = mapLiveConversation(dto({
       confidence: 0.99,

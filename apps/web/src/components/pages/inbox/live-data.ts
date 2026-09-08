@@ -15,7 +15,8 @@ export function mapLiveConversation(dto: LiveConversationDto): Conversation {
       ?? (channel === 'email' ? emailDomain(dto.customerHandle) : null)
   const displayName = contactName
     ?? (companyName ? `未识别联系人 · ${companyName}` : dto.customerHandle)
-  const customer = mapCustomer(dto, uncertain, { displayName, companyName, channel })
+  const hasIncomingMessage = dto.messages.some((message) => message.direction === 'incoming')
+  const customer = mapCustomer(dto, uncertain, { displayName, companyName, channel }, hasIncomingMessage)
   const draft = uncertain ? null : dto.draft
   return {
     conversationId: dto.id,
@@ -116,6 +117,7 @@ function mapCustomer(
     companyName: string | null
     channel: Conversation['channel']
   },
+  hasIncomingMessage: boolean,
 ): InboxCustomer {
   const fallbackRole = identity.channel === 'whatsapp'
     ? 'WhatsApp 联系人'
@@ -130,7 +132,7 @@ function mapCustomer(
       contact: { name: identity.displayName, title: fallbackRole },
       verification: ['pending', 'pending', 'pending'],
       scores: { credibility: null, maturity: null, priority: null },
-      stage: '已回复',
+      stage: leadStage(undefined, hasIncomingMessage),
     }
   }
   const live = dto.customer
@@ -156,7 +158,7 @@ function mapCustomer(
     },
     verification: ['pending', 'pass', 'pending'],
     scores,
-    stage: leadStage(live?.stage),
+    stage: leadStage(live?.stage, hasIncomingMessage),
   }
 }
 
@@ -217,11 +219,11 @@ function calibratedConversion(dto: LiveConversationDto): number | null {
   return Math.round(Math.max(0, Math.min(1, value)) * 100)
 }
 
-function leadStage(value: string | undefined): LeadStage {
-  if (value === 'qualified') return '询盘中'
+function leadStage(value: string | undefined, hasIncomingMessage: boolean): LeadStage {
+  if (value === 'new') return '新发现'
+  if (value === 'qualified' || value === 'verified') return '已验证'
   if (value === 'in_campaign') return '已触达'
-  if (value === 'verified') return '已验证'
-  return value ? '已回复' : '已回复'
+  return hasIncomingMessage ? '已回复' : '新发现'
 }
 
 function timeLabel(value: string): string {
