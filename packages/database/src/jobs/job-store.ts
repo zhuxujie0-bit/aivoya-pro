@@ -1,4 +1,4 @@
-import { jobViewSchema, type JobView } from '@aivoya/contracts'
+import { jobListResponseSchema, jobViewSchema, type JobListResponse, type JobView } from '@aivoya/contracts/jobs'
 import {
   PRODUCT_PREPARE_EVIDENCE_JOB_TYPE,
   productImageProgressSchema,
@@ -203,6 +203,37 @@ export class JobStore {
     })
   }
 
+  /** Read recent non-Agent jobs with only safe lifecycle and known object identity fields. */
+  async listView(tx: Prisma.TransactionClient, tenantId: string, limit: number): Promise<JobListResponse> {
+    const rows = await tx.backgroundJob.findMany({
+      where: { tenantId, NOT: { type: { startsWith: 'agent.' } } },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+      take: limit,
+      select: {
+        id: true, type: true, status: true, progress: true, errorCode: true,
+        createdAt: true, updatedAt: true, result: true,
+        parseJob: { select: { productId: true, productFileId: true } },
+        generationRecord: { select: { assetVersion: { select: { assetId: true, asset: { select: { productId: true } } } } } },
+      },
+    })
+    return jobListResponseSchema.parse({ items: rows.map((row) => {
+      const result = jsonRecord(row.result)
+      const generationAsset = row.generationRecord?.assetVersion
+      return {
+        id: row.id,
+        type: row.type,
+        status: row.status,
+        progress: row.progress,
+        errorCode: row.errorCode,
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+        productId: row.parseJob?.productId ?? generationAsset?.asset.productId ?? null,
+        productFileId: row.parseJob?.productFileId ?? null,
+        assetId: generationAsset?.assetId ?? uuidValue(result.contentAssetId),
+      }
+    }) })
+  }
+
   /** Read the latest valid visual-image checkpoint emitted by the worker. */
   async getImageProgress(tx: Prisma.TransactionClient, jobId: string) {
     const event = await tx.systemEvent.findFirst({
@@ -217,4 +248,14 @@ export class JobStore {
     const parsed = productImageProgressSchema.safeParse((checkpoint as Record<string, unknown>).imageProgress)
     return parsed.success ? parsed.data : undefined
   }
+}
+
+function jsonRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+function uuidValue(value: unknown): string | null {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)
+    ? value
+    : null
 }

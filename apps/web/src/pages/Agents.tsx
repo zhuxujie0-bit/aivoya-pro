@@ -25,6 +25,8 @@ import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText } from '@/i18n/types'
 import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
 import { toLatestRunByKind, toTaskLogItems } from '@/components/pages/agents/agent-run-helpers'
+import { RelatedJobsPanel } from '@/components/pages/agents/RelatedJobsPanel'
+import { useRelatedJobsPolling } from '@/lib/jobs/use-related-jobs'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 const GROWTH_RUN_POLL_INTERVAL_MS = 30_000
@@ -84,6 +86,7 @@ export default function Agents() {
   const [growthRunLoading, setGrowthRunLoading] = useState(true)
   const [growthRunError, setGrowthRunError] = useState(false)
   const agentRuns = useAgentRunsPolling({ includeRecent: true, recentLimit: 40 })
+  const relatedJobs = useRelatedJobsPolling(50)
 
   // 编排画布继续使用 growth-run 的产品链路；Agent 状态网格/任务流使用下方 canonical agent-runs 读模型。
   useEffect(() => {
@@ -274,6 +277,19 @@ export default function Agents() {
             error={agentRuns.error}
             stale={agentRuns.stale}
             onGoReview={scrollToReview}
+          />
+        </motion.div>
+
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.5, delay: 0.15, ease: EASE }}
+        >
+          <RelatedJobsPanel
+            jobs={relatedJobs.jobs}
+            loading={relatedJobs.loading}
+            error={relatedJobs.error}
+            stale={relatedJobs.stale}
           />
         </motion.div>
 

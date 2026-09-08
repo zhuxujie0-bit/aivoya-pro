@@ -26,6 +26,10 @@ vi.mock('@/lib/agent-runs/use-agent-runs', () => ({
   }),
 }))
 
+vi.mock('@/lib/jobs/use-related-jobs', () => ({
+  useRelatedJobsPolling: () => ({ jobs: [], loading: false, error: false, stale: false }),
+}))
+
 vi.mock('@/lib/campaigns/client', () => ({
   approveCampaignReview: vi.fn(),
   listCampaignReviews: vi.fn(),

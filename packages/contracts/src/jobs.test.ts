@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { fixedContentAssetJobResultSchema } from './jobs.js'
+import { fixedContentAssetJobResultSchema, jobListItemSchema, jobListQuerySchema } from './jobs.js'
 
 const base = {
   generationRecordId: '11111111-1111-4111-8111-111111111111',
@@ -55,5 +55,17 @@ describe('fixedContentAssetJobResultSchema provider provenance', () => {
       truthLabel: 'OFFLINE_FIXTURE',
       filename: 'spokesperson-360-argb-aio-v2.mp4',
     })).not.toHaveProperty('provenance')
+  })
+})
+
+describe('job list read contract', () => {
+  it('bounds recent reads to fifty and excludes unsafe payload fields', () => {
+    expect(jobListQuerySchema.safeParse({ limit: 51 }).success).toBe(false)
+    expect(jobListQuerySchema.parse({ limit: '50' })).toEqual({ limit: 50 })
+    expect(jobListItemSchema.safeParse({
+      id: '11111111-1111-4111-8111-111111111111', type: 'product.parse.v1', status: 'RUNNING', progress: 10,
+      errorCode: null, createdAt: '2026-09-08T10:00:00.000Z', updatedAt: '2026-09-08T10:00:00.000Z',
+      productId: null, productFileId: null, assetId: null, input: { secret: true },
+    }).success).toBe(false)
   })
 })
