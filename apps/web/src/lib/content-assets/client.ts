@@ -193,7 +193,7 @@ export function createBrowserContentAssetWorkflowPort(
         if (pending.operationKey !== operationKey) {
           throw new ContentAssetClientError('CONTENT_ASSET_PENDING_SUBMISSION_EXISTS')
         }
-        return submitJob(baseUrl, fetchImpl, pending, requestOptions.signal)
+        return submitPendingJob(baseUrl, fetchImpl, storage, pending, requestOptions.signal)
       }
       const sourceFileIds = submission.sourceFileIds?.length
         ? [...submission.sourceFileIds]
@@ -206,14 +206,14 @@ export function createBrowserContentAssetWorkflowPort(
         locale: customerFacingLocale,
       }
       writePendingSubmission(storage, next)
-      return submitJob(baseUrl, fetchImpl, next, requestOptions.signal)
+      return submitPendingJob(baseUrl, fetchImpl, storage, next, requestOptions.signal)
     },
 
     async resumePending(productId, signal) {
       validateProductId(productId)
       const pending = readPendingSubmission(storage, productId)
       if (!pending) return null
-      return submitJob(requireApiBaseUrl(), fetchImpl, pending, signal)
+      return submitPendingJob(requireApiBaseUrl(), fetchImpl, storage, pending, signal)
     },
 
     hasPendingIntent(productId) {
@@ -260,6 +260,30 @@ interface PendingSubmission {
   readonly sourceFileIds?: readonly string[]
   readonly generationType: ContentAssetGenerationType
   readonly locale: ContentAssetLocale
+}
+
+// These responses reject the request before the canonical transaction can commit a job. Keep
+// 408/409/429 and 5xx intents: they can represent a lost response, an existing idempotent run, or
+// an intermediary failure, so deleting their operation key could trigger a duplicate submission.
+const definitiveSubmissionRejectionStatuses = new Set([400, 401, 403, 404, 405, 413, 415, 422])
+
+async function submitPendingJob(
+  baseUrl: string,
+  fetchImpl: typeof fetch,
+  storage: BrowserPortOptions['storage'],
+  submission: PendingSubmission,
+  signal: AbortSignal | undefined,
+): Promise<ContentAssetJob> {
+  try {
+    return await submitJob(baseUrl, fetchImpl, submission, signal)
+  } catch (error) {
+    if (error instanceof ContentAssetClientError
+      && error.status !== undefined
+      && definitiveSubmissionRejectionStatuses.has(error.status)) {
+      storage?.removeItem(pendingSubmissionStorageKey(submission.productId))
+    }
+    throw error
+  }
 }
 
 async function submitJob(

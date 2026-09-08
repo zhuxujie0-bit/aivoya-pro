@@ -4,7 +4,11 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useState } from 'react'
 
-import { type ContentAssetGenerationType, ContentAssetClientError } from '@/lib/content-assets/client'
+import {
+  type ContentAssetGenerationType,
+  ContentAssetClientError,
+  createBrowserContentAssetWorkflowPort,
+} from '@/lib/content-assets/client'
 import type {
   ContentAssetGenerationSubmission,
   ContentAssetJob,
@@ -39,6 +43,28 @@ afterEach(() => {
 })
 
 describe('ContentAssetWorkflowDialog', () => {
+  it('does not offer to abandon an intent after the API definitively rejects the submission', async () => {
+    vi.mocked(listProducts).mockResolvedValue({ items: [product()], nextCursor: null })
+    vi.mocked(listProductFiles).mockResolvedValue({
+      items: [productFile('text-file', 'manual.docx', 'PARSED')], nextCursor: null,
+    })
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      code: 'CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED',
+      message: 'no grounded knowledge',
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } }))
+    const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl: 'https://api.test/api/v1', fetchImpl })
+    const user = userEvent.setup()
+
+    render(<ContentAssetWorkflowDialog open onOpenChange={() => {}} port={port} />)
+    await user.selectOptions(await screen.findByLabelText('产品'), productId)
+    await screen.findByText('将自动使用该产品已解析的 1 份资料')
+    await user.click(screen.getByRole('button', { name: '开始生成' }))
+
+    expect(await screen.findByText('该产品还没有可用的产品知识，请先完成资料解析')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '放弃旧尝试' })).toBeNull()
+    expect(localStorage.getItem(`aivoya.content-asset.pending-submission:${productId}`)).toBeNull()
+  })
+
   it('automatically counts all parsed product files without a selector, then previews and downloads generated outputs', async () => {
     vi.mocked(listProducts).mockResolvedValue({ items: [product()], nextCursor: null })
     vi.mocked(listProductFiles).mockResolvedValue({

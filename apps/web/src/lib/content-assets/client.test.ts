@@ -57,6 +57,65 @@ describe('browser content asset workflow port', () => {
     expect(userFacingError(error)).toBe('数字人功能需要额外服务配置，暂未开通')
   })
 
+  it.each([400, 401, 403, 404, 405, 413, 415, 422])(
+    'clears a pending intent after a definitive HTTP %s submission rejection',
+    async (status) => {
+      const storage = new MemoryStorage()
+      const fetchImpl = vi.fn(async () => json({ code: `HTTP_${status}` }, status))
+      const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
+
+      await expect(port.start(submission, `definitive-${status}`)).rejects.toMatchObject({ status })
+
+      expect(port.hasPendingIntent(productId)).toBe(false)
+      expect(storage.getItem(`aivoya.content-asset.pending-submission:${productId}`)).toBeNull()
+    },
+  )
+
+  it.each([408, 409, 429, 500, 502, 503])(
+    'keeps the pending intent when HTTP %s does not prove the submission was unaccepted',
+    async (status) => {
+      const storage = new MemoryStorage()
+      const fetchImpl = vi.fn(async () => json({ code: `HTTP_${status}` }, status))
+      const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
+
+      await expect(port.start(submission, `uncertain-${status}`)).rejects.toMatchObject({ status })
+
+      expect(port.hasPendingIntent(productId)).toBe(true)
+      expect(storage.getItem(`aivoya.content-asset.pending-submission:${productId}`))
+        .toContain(`uncertain-${status}`)
+    },
+  )
+
+  it('keeps the pending intent when a successful submission response is lost while parsing', async () => {
+    const storage = new MemoryStorage()
+    const fetchImpl = vi.fn(async () => new Response('not-json', { status: 202 }))
+    const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
+
+    await expect(port.start(submission, 'accepted-response-lost'))
+      .rejects.toMatchObject({ code: 'API_RESPONSE_INVALID' })
+
+    expect(port.hasPendingIntent(productId)).toBe(true)
+  })
+
+  it('removes a previously recoverable intent when resume receives a definitive rejection', async () => {
+    const storage = new MemoryStorage()
+    let attempts = 0
+    const fetchImpl = vi.fn(async () => {
+      attempts += 1
+      if (attempts === 1) throw new TypeError('response lost after submit')
+      return json({ code: 'CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED' }, 400)
+    })
+    const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
+
+    await expect(port.start(submission, 'recover-then-reject')).rejects.toThrow('response lost after submit')
+    expect(port.hasPendingIntent(productId)).toBe(true)
+
+    await expect(port.resumePending(productId)).rejects.toMatchObject({ status: 400 })
+    expect(port.hasPendingIntent(productId)).toBe(false)
+    await expect(port.resumePending(productId)).resolves.toBeNull()
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
   it.each([
     { productId, generationType: 'PRODUCT_MANUAL' as const },
     { productId, sourceFileIds: [], generationType: 'PRODUCT_MANUAL' as const },
