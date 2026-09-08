@@ -167,6 +167,8 @@ export default defineMessages({
     "leads.chooseFile": "选择文件",
     "leads.chooseCsvFile": "选择 CSV 文件",
     "leads.templateFormat": "模板格式（首行为表头）",
+    "leads.importTemplateHeader": "公司,官网,国家,国家ISO,角色,联系人,职位,邮箱,来源",
+    "leads.importTemplateExample": "{company},{website},德国,{countryIso},座椅系统制造商,{contact},采购经理,{email},导入",
     "leads.downloadTemplate": "下载模板",
     "leads.importTemplateFilename": "aivoya-线索导入模板.csv",
 
@@ -488,6 +490,8 @@ export default defineMessages({
     "leads.chooseFile": "Choose file",
     "leads.chooseCsvFile": "Choose CSV file",
     "leads.templateFormat": "Template format (first row is the header)",
+    "leads.importTemplateHeader": "Company,Website,Country,Country ISO,Role,Contact,Title,Email,Source",
+    "leads.importTemplateExample": "{company},{website},Germany,{countryIso},Seating system manufacturer,{contact},Procurement Manager,{email},Import",
     "leads.downloadTemplate": "Download template",
     "leads.importTemplateFilename": "aivoya-lead-import-template.csv",
 

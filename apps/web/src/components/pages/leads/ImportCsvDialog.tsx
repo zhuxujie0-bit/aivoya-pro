@@ -7,13 +7,18 @@ import {
 } from '@/components/ui/dialog'
 import { importTask3LeadsCsv, normalizeTask3ApiBaseUrl, type LeadImportSummaryDto } from '@/lib/search-leads/client'
 import { useLanguage } from '@/i18n/LanguageProvider'
-import { originalText } from '@/i18n/types'
 
-const TEMPLATE_HEADER = originalText('公司,官网,国家,国家ISO,角色,联系人,职位,邮箱,来源')
-const TEMPLATE_EXAMPLE = originalText('Nordwind Automotive GmbH,nordwind.example,德国,DE,座椅系统制造商,Jan Becker,采购经理,jan@nordwind.example,导入')
+// These identities belong to the built-in example; uploaded CSV rows never pass through this template.
+const TEMPLATE_IDENTITIES = {
+  company: 'Nordwind Automotive GmbH',
+  website: 'nordwind.example',
+  countryIso: 'DE',
+  contact: 'Jan Becker',
+  email: 'jan@nordwind.example',
+}
 
-function downloadTemplate(filename: string) {
-  const csv = `\uFEFF${TEMPLATE_HEADER}\n${TEMPLATE_EXAMPLE}\n`
+function downloadTemplate(filename: string, header: string, example: string) {
+  const csv = `\uFEFF${header}\n${example}\n`
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
@@ -32,6 +37,8 @@ interface ImportCsvDialogProps {
 /** 导入 CSV（leads.md §0：outline「导入 CSV」） */
 export function ImportCsvDialog({ open, onOpenChange, onImported }: ImportCsvDialogProps) {
   const { t } = useLanguage()
+  const templateHeader = t('leads.importTemplateHeader')
+  const templateExample = t('leads.importTemplateExample', TEMPLATE_IDENTITIES)
   const fileRef = useRef<HTMLInputElement>(null)
   const [dragOver, setDragOver] = useState(false)
   const [importing, setImporting] = useState(false)
@@ -107,12 +114,12 @@ export function ImportCsvDialog({ open, onOpenChange, onImported }: ImportCsvDia
 
         <div className="rounded-lg bg-sand-50 px-3.5 py-2.5 text-caption text-sand-600">
           <p className="font-medium text-sand-700">{t('leads.templateFormat')}</p>
-          <p className="mt-1 font-mono text-[11px] leading-5">{TEMPLATE_HEADER}</p>
-          <p className="font-mono text-[11px] leading-5 text-sand-500">{TEMPLATE_EXAMPLE}</p>
+          <p className="mt-1 font-mono text-[11px] leading-5">{templateHeader}</p>
+          <p className="font-mono text-[11px] leading-5 text-sand-500">{templateExample}</p>
         </div>
 
         <DialogFooter>
-          <Button variant="ghost" className="text-sand-600" onClick={() => downloadTemplate(t('leads.importTemplateFilename'))}>
+          <Button variant="ghost" className="text-sand-600" onClick={() => downloadTemplate(t('leads.importTemplateFilename'), templateHeader, templateExample)}>
             <Download size={14} />
             {t('leads.downloadTemplate')}
           </Button>
