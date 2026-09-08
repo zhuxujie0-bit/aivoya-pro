@@ -4,22 +4,24 @@ import type { LucideIcon } from 'lucide-react'
 import { Handshake, MessageCircle, Radar, RefreshCw, Send, ShieldCheck } from 'lucide-react'
 import { useCountUp } from '@/components/shared'
 import { formatAnalyticsNumber } from '@/lib/analytics/client'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
 
 /* ============================== 环形循环图 ============================== */
 
 interface LoopNode {
-  label: string
+  labelKey: TranslationKey
   icon: LucideIcon
   color: string
 }
 
 const NODES: readonly LoopNode[] = [
-  { label: '发现', icon: Radar, color: '#D98E2B' },
-  { label: '验证', icon: ShieldCheck, color: '#7AAE97' },
-  { label: '触达', icon: Send, color: '#3D9A63' },
-  { label: '回复', icon: MessageCircle, color: '#2B6C9C' },
-  { label: '成交', icon: Handshake, color: '#BE4A38' },
-  { label: '归因优化', icon: RefreshCw, color: '#E4A94F' },
+  { labelKey: 'analytics.loopDiscover', icon: Radar, color: '#D98E2B' },
+  { labelKey: 'analytics.loopVerify', icon: ShieldCheck, color: '#7AAE97' },
+  { labelKey: 'analytics.loopReach', icon: Send, color: '#3D9A63' },
+  { labelKey: 'analytics.loopReply', icon: MessageCircle, color: '#2B6C9C' },
+  { labelKey: 'analytics.loopDeal', icon: Handshake, color: '#BE4A38' },
+  { labelKey: 'analytics.loopAttributionOptimization', icon: RefreshCw, color: '#E4A94F' },
 ]
 
 const CX = 160
@@ -33,6 +35,7 @@ function nodePos(i: number): { x: number; y: number } {
 
 /** 中心呼吸 mark（4s，隔离为 memo 微组件，避免父级重渲染重置动画） */
 const BreathingMark = memo(function BreathingMark() {
+  const { t } = useLanguage()
   return (
     <motion.g
       animate={{ scale: [1, 1.06, 1] }}
@@ -41,7 +44,7 @@ const BreathingMark = memo(function BreathingMark() {
     >
       <image href="./logo-light.svg" x={CX - 14} y={CY - 22} width={28} height={28} />
       <text x={CX} y={CY + 24} textAnchor="middle" fontSize={11} fill="#7AAE97">
-        数据回流
+        {t('analytics.dataFeedback')}
       </text>
     </motion.g>
   )
@@ -49,6 +52,7 @@ const BreathingMark = memo(function BreathingMark() {
 
 /** 环形循环图（analytics.md §6：6 节点圆环 + 双 dash 弧线反向流动） */
 function LoopRing() {
+  const { t } = useLanguage()
   return (
     <motion.div
       initial={{ opacity: 0, rotate: -8 }}
@@ -57,7 +61,7 @@ function LoopRing() {
       transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
       className="mx-auto w-full max-w-[320px]"
     >
-      <svg viewBox="0 0 320 320" className="block h-auto w-full" role="img" aria-label="数据回流循环图">
+      <svg viewBox="0 0 320 320" className="block h-auto w-full" role="img" aria-label={t('analytics.feedbackLoopAria')}>
         {/* 基环 */}
         <circle cx={CX} cy={CY} r={R} fill="none" stroke="#12332A" strokeWidth={1.5} />
         {/* 两条 dash 弧线反向流动（3s 线性循环） */}
@@ -79,7 +83,7 @@ function LoopRing() {
           const Icon = n.icon
           return (
             <motion.g
-              key={n.label}
+              key={n.labelKey}
               initial={{ opacity: 0, scale: 0 }}
               whileInView={{ opacity: 1, scale: 1 }}
               viewport={{ once: true, amount: 0.3 }}
@@ -89,7 +93,7 @@ function LoopRing() {
               <circle cx={x} cy={y} r={25} fill="#0C2620" stroke="#1B4638" strokeWidth={1} />
               <Icon x={x - 9} y={y - 9} width={18} height={18} color={n.color} />
               <text x={x} y={y + 38} textAnchor="middle" fontSize={11} fill="#C9D8CE">
-                {n.label}
+                {t(n.labelKey)}
               </text>
             </motion.g>
           )
@@ -130,8 +134,9 @@ export interface AnalyticsLoop {
 }
 
 export function LoopCard({ loop, loading = false, error = null }: { loop: AnalyticsLoop | null; loading?: boolean; error?: string | null }) {
-  if (loading) return <div className="rounded-xl bg-pine-950 px-6 py-12 text-center text-body-sm text-[#9DB3A6]">正在加载真实分析数据…</div>
-  if (error) return <div className="rounded-xl bg-pine-950 px-6 py-12 text-center text-body-sm text-[#9DB3A6]">数据暂不可用</div>
+  const { t } = useLanguage()
+  if (loading) return <div className="rounded-xl bg-pine-950 px-6 py-12 text-center text-body-sm text-[#9DB3A6]">{t('analytics.loadingRealData')}</div>
+  if (error) return <div className="rounded-xl bg-pine-950 px-6 py-12 text-center text-body-sm text-[#9DB3A6]">{t('analytics.dataUnavailable')}</div>
   if (!loop) return null
   const replyDelta = loop.replyRate !== null && loop.previousReplyRate !== null ? loop.replyRate - loop.previousReplyRate : null
   return (
@@ -145,23 +150,23 @@ export function LoopCard({ loop, loading = false, error = null }: { loop: Analyt
         {/* 左：文案 + 数据 */}
         <div className="lg:col-span-5">
           <div className="flex items-center gap-2">
-            <p className="text-micro-upper text-amber-400">Self-Improving Loop</p>
+            <p className="text-micro-upper text-amber-400">{t('analytics.loopEyebrow')}</p>
           </div>
-          <h2 className="mt-2 text-h2 text-[#F2F7F4]">越用越准的增长飞轮</h2>
+          <h2 className="mt-2 text-h2 text-[#F2F7F4]">{t('analytics.loopTitle')}</h2>
           <p className="mt-3 max-w-[440px] text-body-sm leading-relaxed text-[#9DB3A6]">
-            每一次打开、点击、回复、询盘、成交都会反向归因到客户、渠道、内容与价值点，驱动 8 类 Agent 持续优化策略。
+            {t('analytics.loopDescription')}
           </p>
           <div className="mt-6 flex flex-wrap gap-8">
-            <DarkStat label="所选时间窗回流事件（条）" value={loop.eventCount} />
-            <DarkStat label="模型迭代（尚无数据来源）" value={null} />
-            <DarkStat label="回复率环比" value={replyDelta} decimals={1} prefix={replyDelta !== null && replyDelta >= 0 ? '+' : ''} suffix="pt" />
+            <DarkStat label={t('analytics.feedbackEvents')} value={loop.eventCount} />
+            <DarkStat label={t('analytics.modelIterationsNoSource')} value={null} />
+            <DarkStat label={t('analytics.replyRatePeriodChange')} value={replyDelta} decimals={1} prefix={replyDelta !== null && replyDelta >= 0 ? '+' : ''} suffix="pt" />
           </div>
         </div>
 
         {/* 右：环形循环图 + 迭代记录 chips */}
         <div className="lg:col-span-6">
           <LoopRing />
-          <p className="mt-5 text-center text-caption text-[#9DB3A6]">模型迭代明细尚无数据来源</p>
+          <p className="mt-5 text-center text-caption text-[#9DB3A6]">{t('analytics.modelIterationDetailsNoSource')}</p>
         </div>
       </div>
     </section>

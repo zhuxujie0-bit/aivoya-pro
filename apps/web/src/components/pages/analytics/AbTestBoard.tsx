@@ -1,5 +1,7 @@
 import { AnalyticsNoSource } from './AnalyticsBlockState'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 export function AbTestBoard() {
-  return <AnalyticsNoSource description="现有数据表没有 A/B 实验、版本分流与实验结果的关联来源。" />
+  const { t } = useLanguage()
+  return <AnalyticsNoSource description={t('analytics.abTestNoSource')} />
 }

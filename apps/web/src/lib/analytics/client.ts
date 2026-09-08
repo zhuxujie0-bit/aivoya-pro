@@ -1,8 +1,11 @@
 import type { AnalyticsDto } from '@/server/analytics-api'
+import { originalText, type Locale } from '@/i18n/types'
+
+const ANALYTICS_UNAVAILABLE_FALLBACK = originalText('数据暂不可用，请稍后重试。')
 
 export type AnalyticsResult =
   | { ok: true; analytics: AnalyticsDto }
-  | { ok: false; message: string }
+  | { ok: false; message: string; localFallback?: true }
 
 export async function getAnalytics(
   range: string,
@@ -15,11 +18,15 @@ export async function getAnalytics(
       signal: options.signal,
     })
     const body = await response.json() as Partial<AnalyticsDto> & { error?: { message?: string } }
-    if (!response.ok || body.ok !== true) return { ok: false, message: body.error?.message ?? '数据暂不可用，请稍后重试。' }
+    if (!response.ok || body.ok !== true) {
+      return body.error?.message
+        ? { ok: false, message: body.error.message }
+        : { ok: false, message: ANALYTICS_UNAVAILABLE_FALLBACK, localFallback: true }
+    }
     return { ok: true, analytics: body as AnalyticsDto }
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error
-    return { ok: false, message: '数据暂不可用，请稍后重试。' }
+    return { ok: false, message: ANALYTICS_UNAVAILABLE_FALLBACK, localFallback: true }
   }
 }
 
@@ -27,8 +34,8 @@ export function formatAnalyticsNumber(value: number): string {
   return value.toLocaleString('en-US')
 }
 
-export function formatAnalyticsTimestamp(value: string): string {
+export function formatAnalyticsTimestamp(value: string, locale: Locale = 'zh'): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return '—'
-  return date.toLocaleString('zh-CN', { hour12: false })
+  return date.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US', { hour12: false })
 }

@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion'
 import { formatAnalyticsNumber } from '@/lib/analytics/client'
 import { AnalyticsLoading, AnalyticsUnavailable } from './AnalyticsBlockState'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 export interface AnalyticsMarket {
   country: string
@@ -12,20 +13,21 @@ export interface AnalyticsMarket {
 }
 
 export function MarketHeat({ markets, loading = false, error = null }: { markets: AnalyticsMarket[] | null; loading?: boolean; error?: string | null }) {
+  const { t } = useLanguage()
   if (loading) return <AnalyticsLoading />
   if (error) return <AnalyticsUnavailable message={error} />
   if (!markets) return null
-  if (markets.length === 0) return <p className="py-10 text-center text-body-sm text-sand-500">近期开窗内没有市场记录。</p>
+  if (markets.length === 0) return <p className="py-10 text-center text-body-sm text-sand-500">{t('analytics.noMarketRecords')}</p>
   const maxInquiries = Math.max(...markets.map((market) => market.inquiries), 0)
   return (
     <div className="overflow-x-auto">
       <table className="w-full border-collapse text-left">
         <thead><tr className="bg-sand-100">
-          <th className="rounded-l-md px-3 py-2 text-caption font-medium text-sand-600">国家</th>
-          <th className="px-2 py-2 text-right text-caption font-medium text-sand-600">触达</th>
-          <th className="px-2 py-2 text-right text-caption font-medium text-sand-600">回复率</th>
-          <th className="px-2 py-2 text-right text-caption font-medium text-sand-600">询盘</th>
-          <th className="rounded-r-md px-3 py-2 text-caption font-medium text-sand-600">热力</th>
+          <th className="rounded-l-md px-3 py-2 text-caption font-medium text-sand-600">{t('analytics.headerCountry')}</th>
+          <th className="px-2 py-2 text-right text-caption font-medium text-sand-600">{t('analytics.headerReached')}</th>
+          <th className="px-2 py-2 text-right text-caption font-medium text-sand-600">{t('analytics.headerReplyRate')}</th>
+          <th className="px-2 py-2 text-right text-caption font-medium text-sand-600">{t('analytics.headerInquiries')}</th>
+          <th className="rounded-r-md px-3 py-2 text-caption font-medium text-sand-600">{t('analytics.headerHeat')}</th>
         </tr></thead>
         <tbody>{markets.map((market, index) => (
           <motion.tr key={`${market.country}-${market.iso}`} initial={{ opacity: 0, y: 8 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true, amount: 0.4 }} transition={{ duration: 0.3, delay: index * 0.06, ease: [0.16, 1, 0.3, 1] }} className="border-b border-sand-200 transition-colors duration-fast last:border-0 hover:bg-sand-100">

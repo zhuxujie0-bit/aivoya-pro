@@ -3,6 +3,7 @@ import { MoveDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { formatAnalyticsNumber } from '@/lib/analytics/client'
 import { AnalyticsLoading, AnalyticsUnavailable } from './AnalyticsBlockState'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 /** 阶段色：pine-600 → amber-500 线性插值（design.md §7.6） */
 function stageColor(t: number): string {
@@ -34,6 +35,7 @@ interface CompareFunnelProps {
 
 /** 漏斗对比（analytics.md §2：本期实条 + 上期幻影条 50% 高叠于后，转化率标签带 delta） */
 export function CompareFunnel({ compare, funnel, loading = false, error = null, className }: CompareFunnelProps) {
+  const { t } = useLanguage()
   if (loading) return <AnalyticsLoading />
   if (error) return <AnalyticsUnavailable message={error} />
   if (!funnel) return null
@@ -46,10 +48,10 @@ export function CompareFunnel({ compare, funnel, loading = false, error = null, 
       {/* 图例 */}
       <div className="mb-3 flex items-center gap-4 text-caption text-sand-500">
         <span className="inline-flex items-center gap-1.5">
-          <span className="h-2 w-3 rounded-[2px] bg-pine-600" /> 本期
+          <span className="h-2 w-3 rounded-[2px] bg-pine-600" /> {t('analytics.currentPeriod')}
         </span>
         <span className={cn('inline-flex items-center gap-1.5 transition-opacity duration-fast', !compare && 'opacity-40')}>
-          <span className="h-2 w-3 rounded-[2px] bg-sand-300" /> 上期
+          <span className="h-2 w-3 rounded-[2px] bg-sand-300" /> {t('analytics.previousPeriod')}
         </span>
       </div>
 
