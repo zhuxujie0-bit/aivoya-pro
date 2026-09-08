@@ -4,6 +4,7 @@
  */
 import type { ChannelKey, Customer } from '@/data/mock'
 import type { EvidenceItem, TrioScores } from '@/components/shared'
+import { originalText, type TranslationKey, type TranslationVars } from '@/i18n/types'
 
 export type Intent = '询盘' | '要资料' | '约会议' | '砍价' | '一般沟通' | '投诉'
 
@@ -75,6 +76,45 @@ export interface Conversation {
   }
 }
 
+export interface LocalizedInboxText {
+  key: TranslationKey
+  vars?: TranslationVars
+}
+
+export interface InboxPresentation {
+  displayName?: LocalizedInboxText
+  companyName?: LocalizedInboxText
+  language?: LocalizedInboxText
+  city?: LocalizedInboxText
+  customerCompany?: LocalizedInboxText
+  customerCountry?: LocalizedInboxText
+  customerTitle?: LocalizedInboxText
+  customerStage?: LocalizedInboxText
+  draftBasedOn?: LocalizedInboxText
+  draftEvidenceTimes?: ReadonlyArray<LocalizedInboxText | undefined>
+  touchTimeline?: ReadonlyArray<LocalizedInboxText | undefined>
+  conversionLabel?: LocalizedInboxText
+}
+
+const INBOX_PRESENTATIONS = new WeakMap<Conversation, InboxPresentation>()
+
+export function setInboxPresentation(conversation: Conversation, presentation: InboxPresentation): Conversation {
+  INBOX_PRESENTATIONS.set(conversation, presentation)
+  return conversation
+}
+
+export function getInboxPresentation(conversation: Conversation): InboxPresentation | undefined {
+  return INBOX_PRESENTATIONS.get(conversation)
+}
+
+export function copyInboxPresentation(
+  source: Conversation,
+  target: Conversation,
+  patch: Partial<InboxPresentation> = {},
+): Conversation {
+  return setInboxPresentation(target, { ...getInboxPresentation(source), ...patch })
+}
+
 export function customerOf(conv: Conversation): InboxCustomer {
   if (!conv.customer) throw new Error(`conversation ${conv.conversationId} has no customer payload`)
   return conv.customer
@@ -82,10 +122,10 @@ export function customerOf(conv: Conversation): InboxCustomer {
 
 /** 「关系」语气追加的收尾句（按客户语言） */
 export const WARM_CLOSE: Record<string, string> = {
-  '德语': 'Wir freuen uns auf die Zusammenarbeit mit Ihrem Team.',
-  '葡萄牙语': 'Será um prazer trabalhar com você!',
-  '英语': 'Looking forward to supporting your program.',
-  '西班牙语': 'Queremos ser su socio de largo plazo en México.',
-  '波兰语': 'Zapraszamy do współpracy!',
-  '越南语': 'Chúc anh và gia đình một kỳ nghỉ Tết vui vẻ!',
+  [originalText('德语')]: 'Wir freuen uns auf die Zusammenarbeit mit Ihrem Team.',
+  [originalText('葡萄牙语')]: 'Será um prazer trabalhar com você!',
+  [originalText('英语')]: 'Looking forward to supporting your program.',
+  [originalText('西班牙语')]: 'Queremos ser su socio de largo plazo en México.',
+  [originalText('波兰语')]: 'Zapraszamy do współpracy!',
+  [originalText('越南语')]: 'Chúc anh và gia đình một kỳ nghỉ Tết vui vẻ!',
 }

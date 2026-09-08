@@ -9,6 +9,9 @@ import { Button } from '@/components/ui/button'
 import { SettingsSection } from './Section'
 import { CreditPurchaseDialog } from './CreditPurchaseDialog'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
+import { pricingCreditLabel, pricingCreditDescription } from '@/lib/pricing/presentation'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -42,6 +45,14 @@ interface QuotaBar {
   reserved: string | null
 }
 
+const ENTITLEMENT_LABEL_KEYS: Record<string, TranslationKey> = {
+  'phase0.test.jobs': 'settings.billing.quota.agentTasks',
+  'product.parse': 'settings.billing.quota.productParsing',
+  'content.generate-text': 'settings.billing.quota.contentGeneration',
+  'buyer.discovery.runs': 'settings.billing.quota.buyerSearch',
+  'buyer.discovery.provider_requests': 'settings.billing.quota.buyerRequests',
+}
+
 // Order the meters the way the pricing catalog does, and label them from the same
 // single source of truth so the billing screen stays in sync with plans/prices.
 const CREDIT_ORDER = new Map(CREDIT_DISPLAY_ORDER.map((key, index) => [key as string, index]))
@@ -52,7 +63,7 @@ function toQuotaBars(entitlements: readonly MeEntitlement[]): QuotaBar[] {
     .map((entitlement) => ({
       key: entitlement.key,
       label: creditLabel(entitlement.key),
-      desc: CREDITS[entitlement.key as keyof typeof CREDITS]?.desc ?? '',
+      desc: Object.hasOwn(CREDITS, entitlement.key) ? CREDITS[entitlement.key as keyof typeof CREDITS].desc : '',
       used: entitlement.used,
       limit: entitlement.limit,
       reserved: entitlement.reserved,
@@ -78,6 +89,7 @@ function displayCount(value: string | null): string {
  * 花钱入口（额度不足购买 CTA、数字人增购）。购买/升级属于管理员（老板）的决策。
  */
 export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}) {
+  const { t, date } = useLanguage()
   const [quotaBars, setQuotaBars] = useState<QuotaBar[] | null>(null)
   const [billingSummary, setBillingSummary] = useState<MeResponse | null>(null)
   const [billingLoading, setBillingLoading] = useState(true)
@@ -114,9 +126,9 @@ export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}
   const accountManagerName = billingSummary?.tenant?.accountManagerName ?? null
   const accountManagerEmail = billingSummary?.tenant?.accountManagerEmail ?? null
   const endsAt = subscription?.endsAt
-    ? new Intl.DateTimeFormat('zh-CN').format(new Date(subscription.endsAt))
+    ? date(new Date(subscription.endsAt))
     : subscription
-      ? '长期有效'
+      ? t('settings.billing.longTerm')
       : '—'
 
   return (
@@ -133,23 +145,23 @@ export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <p className="text-micro-upper text-amber-400">Billing</p>
-            <h2 className="mt-1 text-h2 text-[#E9F0EA]">账单与额度</h2>
+            <h2 className="mt-1 text-h2 text-[#E9F0EA]">{t('settings.billing.title')}</h2>
             <p className="mt-1.5 text-caption text-pine-200">
-              {billingLoading ? '正在读取当前租户的账单数据…' : quotaBars?.length ? '额度来自当前租户的实时授权数据' : '暂无账单数据'}
+              {billingLoading ? t('settings.billing.loadingTenant') : quotaBars?.length ? t('settings.billing.liveTenantData') : t('settings.billing.noData')}
             </p>
           </div>
         </div>
         <div className="mt-6 grid gap-3 border-t border-pine-800 pt-5 sm:grid-cols-3">
           <div>
-            <p className="text-caption text-pine-300">当前套餐</p>
+            <p className="text-caption text-pine-300">{t('settings.billing.currentPlan')}</p>
             <p className="mt-1 text-body-sm font-medium text-[#E9F0EA]">{subscription?.planName ?? '—'}</p>
           </div>
           <div>
-            <p className="text-caption text-pine-300">合约到期日</p>
+            <p className="text-caption text-pine-300">{t('settings.billing.contractEnd')}</p>
             <p className="mt-1 text-body-sm font-medium text-[#E9F0EA]">{endsAt}</p>
           </div>
           <div>
-            <p className="text-caption text-pine-300">客户经理</p>
+            <p className="text-caption text-pine-300">{t('settings.billing.accountManager')}</p>
             <p className="mt-1 text-body-sm font-medium text-[#E9F0EA]">{accountManagerName ?? accountManagerEmail ?? '—'}</p>
             {accountManagerEmail && (
               <>
@@ -158,7 +170,7 @@ export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}
                   className="mt-2 inline-flex text-caption font-medium text-amber-400 underline-offset-2 hover:underline"
                   href={`mailto:${accountManagerEmail}`}
                 >
-                  联系客户经理
+                  {t('settings.billing.contactManager')}
                 </a>
               </>
             )}
@@ -167,7 +179,7 @@ export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}
       </motion.div>
 
       {/* 用量 */}
-      <SettingsSection id="billing-usage" title="本月用量" description="来自当前租户 /api/v1/me 的额度数据">
+      <SettingsSection id="billing-usage" title={t('settings.billing.usageTitle')} description={t('settings.billing.usageDescription')}>
         <div className="flex flex-col gap-4">
           {quotaBars?.map((bar, i) => {
             const used = countValue(bar.used)
@@ -186,10 +198,12 @@ export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}
             return (
               <div key={bar.key}>
                 <div className="mb-1.5 flex items-baseline justify-between">
-                  <span className="text-body-sm font-medium text-sand-800" title={bar.desc}>{bar.label}</span>
+                  <span className="text-body-sm font-medium text-sand-800" title={pricingCreditDescription(bar.key, t, bar.desc)}>
+                    {pricingCreditLabel(bar.key, t, Object.hasOwn(ENTITLEMENT_LABEL_KEYS, bar.key) ? t(ENTITLEMENT_LABEL_KEYS[bar.key]) : bar.label)}
+                  </span>
                   <span className="text-caption text-sand-600">
-                    还剩 <span className={cn('font-mono font-medium', critical ? 'text-red-600' : low ? 'text-amber-600' : 'text-sand-800')}>{remaining === null ? '—' : fmtNum(remaining)}</span>
-                    <span className="ml-1 font-mono text-[11px] text-sand-500">（{displayCount(bar.used)}/{displayCount(bar.limit)}）</span>
+                    {t('settings.billing.remainingPrefix')}<span className={cn('font-mono font-medium', critical ? 'text-red-600' : low ? 'text-amber-600' : 'text-sand-800')}>{remaining === null ? '—' : fmtNum(remaining)}</span>
+                    <span className="ml-1 font-mono text-[11px] text-sand-500">{t('settings.billing.usageFraction', { used: displayCount(bar.used), limit: displayCount(bar.limit) })}</span>
                   </span>
                 </div>
                 <div className="h-1.5 overflow-hidden rounded-full bg-sand-200">
@@ -210,21 +224,21 @@ export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}
                         onClick={() => setBuyPack(pack)}
                         className={cn('text-[11px] font-medium hover:underline', critical ? 'text-red-600' : 'text-amber-600')}
                       >
-                        额度不足 · 购买额度 →
+                        {t('settings.billing.buyLowCredits')}
                       </button>
                     ) : <span />
                   })()}
                   {bar.reserved !== null && countValue(bar.reserved) ? (
-                    <p className="font-mono text-[11px] text-sand-500">已预留 {displayCount(bar.reserved)}</p>
+                    <p className="font-mono text-[11px] text-sand-500">{t('settings.billing.reserved', { count: displayCount(bar.reserved) })}</p>
                   ) : null}
                 </div>
               </div>
             )
           })}
           {!billingLoading && quotaBars?.length === 0 && (
-            <p className="py-4 text-center text-body-sm text-sand-500">暂无账单数据</p>
+            <p className="py-4 text-center text-body-sm text-sand-500">{t('settings.billing.noData')}</p>
           )}
-          {billingLoading && <p className="py-4 text-center text-body-sm text-sand-500">正在读取账单数据…</p>}
+          {billingLoading && <p className="py-4 text-center text-body-sm text-sand-500">{t('settings.billing.loading')}</p>}
         </div>
 
         {/* 附加服务：数字人形象加购入口（仅管理员可见）。用量数字来自实时额度桶，非写死。 */}
@@ -235,10 +249,10 @@ export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}
           const limit = countValue(avatarBar.limit)
           const remaining = used !== null && limit !== null ? Math.max(0, limit - used) : null
           const status = remaining === null
-            ? '增购后可训练新的多语言数字人形象'
+            ? t('settings.billing.avatarQuotaMore')
             : remaining === 0
-              ? '已用满 · 增购后可训练新的多语言数字人形象'
-              : `还剩 ${fmtNum(remaining)} · 增购后可训练新的多语言数字人形象`
+              ? t('settings.billing.avatarQuotaFull')
+              : t('settings.billing.avatarQuotaRemaining', { count: fmtNum(remaining) })
           const avatarPack = PACKS.find((pack) => pack.creditKey === 'digital_human.avatars')
           return (
             <div className="mt-5 flex min-w-0 flex-wrap items-center gap-3 rounded-md border border-sand-200 bg-sand-50 p-4">
@@ -247,14 +261,14 @@ export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}
               </span>
               <div className="min-w-0 flex-1">
                 <p className="text-body-sm font-medium text-sand-900">
-                  {avatarBar.label} <span className="ml-1 font-mono text-caption text-sand-600">{displayCount(avatarBar.used)} / {displayCount(avatarBar.limit)}</span>
+                  {pricingCreditLabel(avatarBar.key, t, avatarBar.label)} <span className="ml-1 font-mono text-caption text-sand-600">{displayCount(avatarBar.used)} / {displayCount(avatarBar.limit)}</span>
                 </p>
                 <p className="text-caption text-sand-500">{status}</p>
               </div>
               {avatarPack && (
                 <Button className="ml-auto" variant="ghost" size="sm" onClick={() => setBuyPack(avatarPack)}>
                   <Plus size={14} />
-                  增购
+                  {t('settings.billing.purchase')}
                 </Button>
               )}
             </div>

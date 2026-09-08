@@ -1,11 +1,16 @@
 import { useState } from 'react'
-import { loginFailureMessage, loginResponseError } from '@/lib/team/login-errors'
+import { loginFailureKey, loginResponseError } from '@/lib/team/login-errors'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { Eye, EyeOff, Loader2, ShieldCheck } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { clearSession, setSession } from '@/lib/team/session'
 import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { LanguageToggle } from '@/i18n/LanguageToggle'
+import { originalText } from '@/i18n/types'
+
+const COPYRIGHT_COMPANY = originalText('© 2026 宁波引擎数智人工智能有限公司')
 
 /**
  * 运营后台内部登录（与客户端登录分离）。
@@ -16,6 +21,7 @@ import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
  */
 export default function AdminLogin() {
   const [needsWebVerification, setNeedsWebVerification] = useState(false)
+  const { t } = useLanguage()
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -27,7 +33,7 @@ export default function AdminLogin() {
     event?.preventDefault()
     if (loading) return
     if (!email.trim() || !password.trim()) {
-      setError('请输入邮箱与密码')
+      setError('admin.loginRequired')
       return
     }
     setLoading(true)
@@ -74,12 +80,12 @@ export default function AdminLogin() {
       setNeedsWebVerification(code === 'CHALLENGE')
       setError(
         code === 'NOT_OPERATOR'
-          ? '此账号不是 Aivoya 内部运营账号，无法访问运营后台。'
+          ? 'admin.notOperator'
           : code === 'CHALLENGE'
-            ? '此账号需要人机验证，请前往网页登录验证，成功后将自动进入运营后台。'
+            ? 'cx-auth.failure.operatorChallenge'
             : code === 'UNAVAILABLE'
-              ? '认证服务暂时不可用，请稍后重试。'
-              : loginFailureMessage(err),
+              ? 'admin.authUnavailable'
+              : loginFailureKey(err),
       )
       setLoading(false)
     }
@@ -95,14 +101,15 @@ export default function AdminLogin() {
         }}
       />
       <div className="relative w-full max-w-[400px] rounded-xl border border-pine-800 bg-pine-900/60 p-8 shadow-2xl backdrop-blur">
+        <div className="mb-5 flex justify-end"><LanguageToggle /></div>
         <div className="flex items-center gap-2.5">
           <img src="./logo-light.svg" alt="Aivoya" className="h-8 w-8" />
-          <span className="font-display text-body font-bold text-[#E9F0EA]">Aivoya 运营后台</span>
+          <span className="font-display text-body font-bold text-[#E9F0EA]">{t('admin.brand')}</span>
         </div>
-        <h1 className="mt-5 text-h2 text-[#F2F7F4]">内部登录</h1>
+        <h1 className="mt-5 text-h2 text-[#F2F7F4]">{t('admin.internalLogin')}</h1>
         <p className="mt-1 flex items-center gap-1.5 text-body-sm text-pine-300">
           <ShieldCheck size={14} />
-          仅限 Aivoya 内部团队访问
+          {t('admin.internalOnly')}
         </p>
 
         <form onSubmit={submit} className="mt-6 flex flex-col gap-3">
@@ -111,7 +118,7 @@ export default function AdminLogin() {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="internal@szyqai.com"
-            aria-label="邮箱"
+            aria-label={t('admin.email')}
             autoComplete="username"
             className="h-11 w-full rounded-md border border-pine-700 bg-pine-950/60 px-3.5 text-body text-[#E9F0EA] placeholder:text-pine-400 outline-none transition focus:border-amber-400/70 focus:ring-2 focus:ring-amber-400/20"
           />
@@ -120,8 +127,8 @@ export default function AdminLogin() {
               type={showPwd ? 'text' : 'password'}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="请输入密码"
-              aria-label="密码"
+              placeholder={t('admin.passwordPlaceholder')}
+              aria-label={t('admin.password')}
               autoComplete="current-password"
               className="h-11 w-full rounded-md border border-pine-700 bg-pine-950/60 px-3.5 pr-10 text-body text-[#E9F0EA] placeholder:text-pine-400 outline-none transition focus:border-amber-400/70 focus:ring-2 focus:ring-amber-400/20"
             />
@@ -129,7 +136,7 @@ export default function AdminLogin() {
               type="button"
               onClick={() => setShowPwd((v) => !v)}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-pine-400 hover:text-pine-200"
-              aria-label={showPwd ? '隐藏密码' : '显示密码'}
+              aria-label={t(showPwd ? 'admin.hidePassword' : 'admin.showPassword')}
               tabIndex={-1}
             >
               {showPwd ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -137,10 +144,10 @@ export default function AdminLogin() {
           </div>
           {error && (
             <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-caption text-red-300">
-              {error}
+              {t(error)}
             </p>
           )}
-          {needsWebVerification && <button type="button" className="text-sm text-amber-300 underline" onClick={() => navigate('/login')}>前往网页登录验证</button>}
+          {needsWebVerification && <button type="button" className="text-sm text-amber-300 underline" onClick={() => navigate('/login')}>{t('cx-auth.failure.openWebVerification')}</button>}
           <button
             type="submit"
             disabled={loading}
@@ -151,15 +158,15 @@ export default function AdminLogin() {
             {loading ? (
               <>
                 <Loader2 size={15} className="animate-spin" />
-                正在进入运营后台…
+                {t('admin.signingIn')}
               </>
             ) : (
-              '登 录'
+              t('admin.signIn')
             )}
           </button>
         </form>
 
-        <p className="mt-6 text-center text-caption text-pine-400">© 2026 宁波引擎数智人工智能有限公司 · 内部系统</p>
+        <p className="mt-6 text-center text-caption text-pine-400">{t('admin.copyright', { company: COPYRIGHT_COMPANY })}</p>
       </div>
     </div>
   )

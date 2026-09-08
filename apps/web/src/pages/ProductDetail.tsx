@@ -9,6 +9,7 @@ import { AgentAvatar, EmptyState, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -16,7 +17,7 @@ import {
 import { AnalyzedKnowledgePanel } from '@/components/pages/products/AnalyzedKnowledgePanel'
 import { useAnalyzedProduct } from '@/lib/products/useAnalyzedProducts'
 import type { AnalyzedProduct } from '@/lib/products/analyzed-store'
-import { ANALYZED_FALLBACK_COVER, relativeTime } from '@/components/pages/products/analyzed-card'
+import { ANALYZED_FALLBACK_COVER } from '@/components/pages/products/analyzed-card'
 import { GrowthRunPanel } from '@/components/pages/products/GrowthRunPanel'
 import { useGrowthRunRef } from '@/lib/products/useGrowthRun'
 import {
@@ -31,17 +32,40 @@ import { CanonicalKnowledgePanel } from '@/components/pages/products/CanonicalKn
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
 import { ProductGeneratedImage, type GeneratedImageState } from '@/components/pages/products/ProductGeneratedImage'
 import { ProductRadarChart, type ProductRadarScores } from '@/components/pages/products/ProductRadarChart'
-import { PRODUCT_FILE_KIND_ICON, PRODUCT_FILE_KIND_LABEL, PRODUCT_FILE_KIND_TINT } from '@/components/pages/products/ProductFilesPreview'
+import { PRODUCT_FILE_KIND_ICON, PRODUCT_FILE_KIND_TINT } from '@/components/pages/products/ProductFilesPreview'
+
+type Translator = ReturnType<typeof useLanguage>['t']
+type UiMessage = { readonly key: string } | { readonly text: string }
+
+const PRODUCT_FILE_KIND_LABEL_KEY: Readonly<Record<ProductFileView['kind'], string>> = {
+  DOCUMENT: 'products.fileKind.DOCUMENT',
+  IMAGE: 'products.fileKind.IMAGE',
+  VIDEO: 'products.fileKind.VIDEO',
+  ARCHIVE: 'products.fileKind.ARCHIVE',
+  OTHER: 'products.fileKind.OTHER',
+}
+
+function uiMessageText(message: UiMessage | null, t: Translator): string {
+  if (!message) return ''
+  return 'text' in message ? message.text : t(message.key)
+}
 
 /** 资料的 kind 在部分历史/测试数据里可能缺失；缺失时按「其他」的中性视觉兜底，绝不因此崩溃。 */
 function fileKindIcon(kind: ProductFileView['kind'] | undefined): LucideIcon {
-  return (kind && PRODUCT_FILE_KIND_ICON[kind]) || File
+  return kind && Object.prototype.hasOwnProperty.call(PRODUCT_FILE_KIND_ICON, kind)
+    ? PRODUCT_FILE_KIND_ICON[kind]
+    : File
 }
-function fileKindLabel(kind: ProductFileView['kind'] | undefined): string {
-  return (kind && PRODUCT_FILE_KIND_LABEL[kind]) || '文件'
+function fileKindLabel(kind: ProductFileView['kind'] | undefined, t: Translator): string {
+  if (!kind) return t('products.file')
+  return Object.prototype.hasOwnProperty.call(PRODUCT_FILE_KIND_LABEL_KEY, kind)
+    ? t(PRODUCT_FILE_KIND_LABEL_KEY[kind])
+    : String(kind)
 }
 function fileKindTint(kind: ProductFileView['kind'] | undefined): string {
-  return (kind && PRODUCT_FILE_KIND_TINT[kind]) || 'bg-sand-100 text-sand-600'
+  return kind && Object.prototype.hasOwnProperty.call(PRODUCT_FILE_KIND_TINT, kind)
+    ? PRODUCT_FILE_KIND_TINT[kind]
+    : 'bg-sand-100 text-sand-600'
 }
 
 /** 产品简介默认展开的条数：够看出这个产品是什么，又不把下面的区块推出屏幕。 */
@@ -60,6 +84,7 @@ function generatedImageFromState(state: ProductProfileImageState): GeneratedImag
 
 /** 知识档案详情（products.md 视图 B：档案头 + 七维价值结构 + 价值主张生成器） */
 export default function ProductDetail() {
+  const { t } = useLanguage()
   const { id } = useParams()
   const navigate = useNavigate()
   const analyzed = useAnalyzedProduct(id)
@@ -105,7 +130,7 @@ export default function ProductDetail() {
       } catch {
         if (!active) return
         setCanonicalKnowledge([])
-        setCanonicalKnowledgeError('已解析产品知识暂时无法读取，请稍后重试。')
+        setCanonicalKnowledgeError('products.knowledgeUnavailable')
       } finally {
         if (active) setCanonicalKnowledgeLoading(false)
       }
@@ -118,10 +143,10 @@ export default function ProductDetail() {
         if (!active) return
         setCanonicalParseJobs([])
         setCanonicalParseJobsReady(false)
-        setCanonicalError('解析任务状态暂时无法读取，已暂停启动。')
+        setCanonicalError('products.parseStatusUnavailablePaused')
       }
     }).catch(() => {
-      if (active) { setCanonicalProduct(null); setCanonicalError('产品详情加载失败') }
+      if (active) { setCanonicalProduct(null); setCanonicalError('products.productDetailLoadFailed') }
     }).finally(() => {
       if (active) {
         setCanonicalLoading(false)
@@ -134,7 +159,7 @@ export default function ProductDetail() {
   const canonicalPending = Boolean(id && isCanonicalId(id) && (canonicalLoading || canonicalRequestId !== id))
 
   if (canonicalPending) {
-    return <SectionCard noPadding><div className="p-8 text-body-sm text-sand-500">正在读取产品档案…</div></SectionCard>
+    return <SectionCard noPadding><div className="p-8 text-body-sm text-sand-500">{t('products.readingProductProfile')}</div></SectionCard>
   }
 
   if (canonicalProduct && canonicalRequestId === id && canonicalProduct.id === id && canonicalProduct.status !== 'ACTIVE') {
@@ -142,9 +167,9 @@ export default function ProductDetail() {
       <SectionCard noPadding>
         <EmptyState
           icon={Boxes}
-          title="该产品已删除"
-          description="这个产品已被删除，相关资料不再显示。"
-          actionLabel="返回产品资料库"
+          title={t('products.productHasBeenDeleted')}
+          description={t('products.deletedProductDescription')}
+          actionLabel={t('products.backToLibrary')}
           onAction={() => navigate('/products')}
         />
       </SectionCard>
@@ -157,10 +182,10 @@ export default function ProductDetail() {
       files={canonicalFiles}
       knowledge={canonicalKnowledge}
       knowledgeLoading={canonicalKnowledgeLoading}
-      knowledgeError={canonicalKnowledgeError}
+      knowledgeError={canonicalKnowledgeError ? t(canonicalKnowledgeError) : ''}
       parseJobs={canonicalParseJobs}
       parseJobsReady={canonicalParseJobsReady}
-      error={canonicalError}
+      errorKey={canonicalError}
       onFilesChange={setCanonicalFiles}
       onParseJobsChange={setCanonicalParseJobs}
       onParseJobsReady={setCanonicalParseJobsReady}
@@ -180,9 +205,9 @@ export default function ProductDetail() {
     <SectionCard noPadding>
       <EmptyState
         icon={Boxes}
-        title="未找到该产品档案"
-        description="档案可能已被移除，请返回产品资料库查看当前档案。"
-        actionLabel="返回资料库"
+        title={t('products.productProfileNotFound')}
+        description={t('products.productProfileNotFoundDescription')}
+        actionLabel={t('products.backToShortLibrary')}
         onAction={() => navigate('/products')}
       />
     </SectionCard>
@@ -193,6 +218,7 @@ export default function ProductDetail() {
 
 /** 析微实时分析出的产品详情（档案头 + summary + 七维字符串列表）。 */
 function AnalyzedDetail({ analyzed, onBack }: { analyzed: AnalyzedProduct; onBack: () => void }) {
+  const { t } = useLanguage()
   const cover = analyzed.thumbnailDataUrl ?? ANALYZED_FALLBACK_COVER
   const growthRun = useGrowthRunRef(analyzed.id)
 
@@ -210,7 +236,7 @@ function AnalyzedDetail({ analyzed, onBack }: { analyzed: AnalyzedProduct; onBac
         className="mb-3 inline-flex cursor-pointer items-center gap-1 text-body-sm text-sand-500 transition-colors duration-fast hover:text-pine-700"
       >
         <ArrowLeft size={14} />
-        返回产品资料库
+        {t('products.backToLibrary')}
       </button>
 
       {/* 档案头 */}
@@ -230,22 +256,22 @@ function AnalyzedDetail({ analyzed, onBack }: { analyzed: AnalyzedProduct; onBac
             <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="text-h1 text-sand-900">{analyzed.productName}</h1>
               <span className="rounded-full bg-success px-2 py-0.5 text-caption font-medium text-white">
-                可信度 {analyzed.confidence}%
+                {t('products.confidenceValue', { value: analyzed.confidence })}
               </span>
               <span className="rounded-full bg-amber-100 px-2 py-0.5 text-caption font-medium text-amber-600">
-                本次分析
+                {t('products.currentAnalysis')}
               </span>
             </div>
             {analyzed.summary && <p className="mt-2.5 text-body text-sand-700">{analyzed.summary}</p>}
             <p className="mt-2.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-caption text-sand-500">
               <span className="inline-flex items-center gap-1.5">
                 <AgentAvatar agent="xiwei" size={16} />
-                由 析微 Agent 基于「{analyzed.fileName || '上传资料'}」实时分析构建
+                {t('products.analyzedByXiwei', { file: analyzed.fileName || t('products.uploadedMaterials') })}
               </span>
               <span className="text-sand-300">·</span>
-              <span>最近更新 {relativeTime(analyzed.analyzedAt)}</span>
+              <span>{t('products.recentlyUpdated', { time: analyzedRelativeTime(analyzed.analyzedAt, t) })}</span>
               <span className="text-sand-300">·</span>
-              <span className="text-pine-700">{analyzed.knowledgeCount} 条七维知识点</span>
+              <span className="text-pine-700">{t(analyzed.knowledgeCount === 1 ? 'products.sevenDimensionKnowledgePointCountOne' : 'products.sevenDimensionKnowledgePointCountMany', { count: analyzed.knowledgeCount })}</span>
             </p>
           </div>
         </div>
@@ -284,7 +310,7 @@ function CanonicalProductDetail({
   knowledgeError,
   parseJobs,
   parseJobsReady,
-  error,
+  errorKey,
   onFilesChange,
   onParseJobsChange,
   onParseJobsReady,
@@ -300,7 +326,7 @@ function CanonicalProductDetail({
   knowledgeError: string
   parseJobs: readonly ProductParseJobView[]
   parseJobsReady: boolean
-  error: string
+  errorKey: string
   onFilesChange: (files: readonly ProductFileView[]) => void
   onParseJobsChange: (jobs: readonly ProductParseJobView[]) => void
   onParseJobsReady: (ready: boolean) => void
@@ -309,6 +335,7 @@ function CanonicalProductDetail({
   onKnowledgeErrorChange: (error: string) => void
   onBack: () => void
 }) {
+  const { t } = useLanguage()
   const [generationOpen, setGenerationOpen] = useState(false)
   const [overviewExpanded, setOverviewExpanded] = useState(false)
   const [displayName, setDisplayName] = useState(product.name)
@@ -317,7 +344,7 @@ function CanonicalProductDetail({
   const [renaming, setRenaming] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const [fileError, setFileError] = useState(error)
+  const [fileError, setFileError] = useState<UiMessage | null>(errorKey ? { key: errorKey } : null)
   const [removeTarget, setRemoveTarget] = useState<ProductFileView | null>(null)
   const [removing, setRemoving] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -371,7 +398,7 @@ function CanonicalProductDetail({
       onKnowledgeChange(page.items)
       onKnowledgeErrorChange('')
     } catch {
-      onKnowledgeErrorChange('已解析产品知识暂时无法读取，请稍后重试。')
+      onKnowledgeErrorChange('products.knowledgeUnavailable')
     } finally {
       onKnowledgeLoadingChange(false)
     }
@@ -392,14 +419,14 @@ function CanonicalProductDetail({
           && !listedJobIds.has(id))
         onParseJobsChange([...parseJobPage.items, ...stillAccepted])
         onParseJobsReady(true)
-        setFileError('')
+        setFileError(null)
       } else {
         onParseJobsReady(false)
-        setFileError('解析任务状态暂时无法读取，正在自动重试…')
+        setFileError({ key: 'products.parseStatusUnavailableRetrying' })
       }
     } catch (loadError) {
       if (sequence !== refreshSequence.current) return
-      setFileError(loadError instanceof Error ? loadError.message : '资料状态刷新失败')
+      setFileError(loadError instanceof Error ? { text: loadError.message } : { key: 'products.materialStatusRefreshFailed' })
     }
   }, [onFilesChange, onParseJobsChange, onParseJobsReady, parseJobs, parsedCount, product.id, refreshKnowledge])
 
@@ -431,10 +458,10 @@ function CanonicalProductDetail({
       }
       onParseJobsChange([acceptedJob, ...parseJobs.filter((job) => job.productFileId !== file.id)])
       onParseJobsReady(true)
-      setFileError('')
+      setFileError(null)
       void refreshFiles()
     } catch (parseError) {
-      setFileError(parseError instanceof Error ? parseError.message : '解析任务启动失败')
+      setFileError(parseError instanceof Error ? { text: parseError.message } : { key: 'products.parseStartFailed' })
     }
   }
   const removeFile = async () => {
@@ -444,10 +471,10 @@ function CanonicalProductDetail({
       await removeProductFile(product.id, removeTarget.id)
       onFilesChange(files.filter(({ id }) => id !== removeTarget.id))
       setRemoveTarget(null)
-      setFileError('')
-      toast.success('资料已从该产品移除', { description: '原始文件字节未被删除。' })
+      setFileError(null)
+      toast.success(t('products.materialRemoved'), { description: t('products.originalBytesKept') })
     } catch (removeError) {
-      setFileError(removeError instanceof Error ? removeError.message : '资料移除失败')
+      setFileError(removeError instanceof Error ? { text: removeError.message } : { key: 'products.materialRemovalFailed' })
       setRemoveTarget(null)
     } finally {
       setRemoving(false)
@@ -461,9 +488,9 @@ function CanonicalProductDetail({
       const updatedProduct = await updateProductName(product.id, nextName)
       setDisplayName(updatedProduct.name)
       setRenameOpen(false)
-      toast.success('已重命名')
+      toast.success(t('products.renamed'))
     } catch {
-      toast.error('重命名失败，请稍后重试。')
+      toast.error(t('products.renameFailed'))
     } finally {
       setRenaming(false)
     }
@@ -473,10 +500,10 @@ function CanonicalProductDetail({
     try {
       await archiveProduct(product.id)
       setDeleteOpen(false)
-      toast.success('产品已删除')
+      toast.success(t('products.productDeleted'))
       onBack()
     } catch {
-      toast.error('删除产品失败，请稍后重试。')
+      toast.error(t('products.deleteProductFailed'))
     } finally {
       setDeleting(false)
     }
@@ -485,7 +512,7 @@ function CanonicalProductDetail({
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
       <Toaster position="top-right" richColors closeButton />
       <button type="button" onClick={onBack} className="mb-3 inline-flex items-center gap-1 text-body-sm text-sand-500 hover:text-pine-700">
-        <ArrowLeft size={14} /> 返回产品资料库
+        <ArrowLeft size={14} /> {t('products.backToLibrary')}
       </button>
       <section className="rounded-lg border border-sand-200 bg-white p-6 shadow-card">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -510,18 +537,20 @@ function CanonicalProductDetail({
                     setRenameOpen(true)
                   }}
                 >
-                  <Pencil size={14} /> 重命名
+                  <Pencil size={14} /> {t('products.rename')}
                 </Button>
               </div>
               {product.description && <p className="mt-2 max-w-3xl text-body text-sand-600">{product.description}</p>}
               <div className="mt-2.5 flex flex-wrap items-center gap-2 text-caption text-sand-600">
                 <span className="inline-flex items-center gap-1 rounded-full bg-sand-100 px-2 py-0.5">
                   <File size={11} className="shrink-0 text-sand-400" aria-hidden="true" />
-                  <span className="font-mono font-medium text-sand-900">{files.length}</span> 份资料
+                  <span className="font-mono font-medium text-sand-900">{files.length}</span>
+                  {t(files.length === 1 ? 'products.materialCountSuffixOne' : 'products.materialCountSuffixMany')}
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-sand-100 px-2 py-0.5">
                   <Boxes size={11} className="shrink-0 text-sand-400" aria-hidden="true" />
-                  <span className="font-mono font-medium text-sand-900">{product.knowledgePointCount}</span> 条知识点
+                  <span className="font-mono font-medium text-sand-900">{product.knowledgePointCount}</span>
+                  {t(product.knowledgePointCount === 1 ? 'products.knowledgePointCountSuffixOne' : 'products.knowledgePointCountSuffixMany')}
                 </span>
                 <span
                   className={cn(
@@ -529,7 +558,11 @@ function CanonicalProductDetail({
                     product.status === 'ACTIVE' ? 'bg-pine-50 text-pine-700' : 'bg-sand-100 text-sand-500',
                   )}
                 >
-                  {product.status === 'ACTIVE' ? '生效中' : '已删除'}
+                  {product.status === 'ACTIVE'
+                    ? t('products.statusActive')
+                    : product.status === 'ARCHIVED'
+                      ? t('products.statusDeleted')
+                      : String(product.status)}
                 </span>
               </div>
             </div>
@@ -552,15 +585,15 @@ function CanonicalProductDetail({
                 variant="outline"
                 onClick={() => addMaterialPicker.current()}
               >
-                <Upload size={15} /> 添加资料
+                <Upload size={15} /> {t('products.addMaterials')}
               </Button>
               <Button
                 className="bg-pine-800 text-white hover:bg-pine-700"
                 disabled={parsedCount === 0}
-                title={parsedCount === 0 ? '至少需要一份已解析资料' : undefined}
+                title={parsedCount === 0 ? t('products.requiresParsedMaterial') : undefined}
                 onClick={() => setGenerationOpen(true)}
               >
-                <Sparkles size={15} /> 生成内容资产
+                <Sparkles size={15} /> {t('products.generateContentAssets')}
               </Button>
               <Button
                 type="button"
@@ -568,7 +601,7 @@ function CanonicalProductDetail({
                 className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
                 onClick={() => setDeleteOpen(true)}
               >
-                <Trash2 size={15} /> 删除产品
+                <Trash2 size={15} /> {t('products.deleteProduct')}
               </Button>
             </div>
           </div>
@@ -577,21 +610,21 @@ function CanonicalProductDetail({
       <section className="mt-4 rounded-lg border border-sand-200 bg-white p-5 shadow-card" aria-labelledby="product-overview-heading">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
-            <h2 id="product-overview-heading" className="text-h3 text-sand-900">产品简介 / 产品定位</h2>
-            <p className="mt-1 text-caption text-sand-500">只展示资料中可追溯的事实证据</p>
+            <h2 id="product-overview-heading" className="text-h3 text-sand-900">{t('products.productOverviewPositioning')}</h2>
+            <p className="mt-1 text-caption text-sand-500">{t('products.traceableFactsOnly')}</p>
           </div>
           {dimensionScores && (
             <span className="text-caption text-sand-500">
-              {dimensionScores.materialSummary.parsed} / {dimensionScores.materialSummary.total} 份资料已解析
+              {t('products.materialsParsedSummary', { parsed: dimensionScores.materialSummary.parsed, total: dimensionScores.materialSummary.total })}
             </span>
           )}
         </div>
-        {scoreLoading && !dimensionScores && <p className="mt-4 text-body-sm text-sand-500">正在读取产品简介…</p>}
+        {scoreLoading && !dimensionScores && <p className="mt-4 text-body-sm text-sand-500">{t('products.loadingProductOverview')}</p>}
         {!scoreLoading && scoreError && !dimensionScores && (
-          <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">产品简介暂时无法读取，请稍后重试。</p>
+          <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">{t('products.productOverviewUnavailable')}</p>
         )}
         {!scoreLoading && dimensionScores && !dimensionScores.overview.hasData && (
-          <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">暂无已解析的产品简介或定位证据。</p>
+          <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">{t('products.noProductOverviewEvidence')}</p>
         )}
         {dimensionScores?.overview.hasData && (
           <>
@@ -619,7 +652,7 @@ function CanonicalProductDetail({
                           <span>{source.location}</span>
                         </span>
                       ))
-                      : <span className="text-sand-400">该条内容暂未定位到具体来源。</span>}
+                      : <span className="text-sand-400">{t('products.sourceNotLocated')}</span>}
                   </p>
                 </article>
               ))}
@@ -632,7 +665,7 @@ function CanonicalProductDetail({
                 className="mt-3"
                 onClick={() => setOverviewExpanded((expanded) => !expanded)}
               >
-                {overviewExpanded ? '收起' : `展开全部 ${dimensionScores.overview.items.length} 条`}
+                {overviewExpanded ? t('products.collapseOverview') : t('products.expandAllOverview', { count: dimensionScores.overview.items.length })}
               </Button>
             )}
           </>
@@ -640,9 +673,9 @@ function CanonicalProductDetail({
       </section>
       <section className="mt-4 rounded-lg border border-sand-200 bg-white p-5 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-h3 text-sand-900">产品资料</h2>
+          <h2 className="text-h3 text-sand-900">{t(files.length === 1 ? 'products.productMaterialOne' : 'products.productMaterialsMany')}</h2>
           <Button variant="outline" size="sm" onClick={() => addMaterialPicker.current()}>
-            添加资料
+            {t('products.addMaterials')}
           </Button>
         </div>
         <Button
@@ -659,9 +692,9 @@ function CanonicalProductDetail({
             }
           }}
         >
-          <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />刷新状态
+          <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />{t('products.refreshStatus')}
         </Button>
-        {fileError && <p role="alert" className="mt-2 text-caption text-red-700">{fileError}</p>}
+        {fileError && <p role="alert" className="mt-2 text-caption text-red-700">{uiMessageText(fileError, t)}</p>}
         <ul className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           {files.map((file) => {
             const KindIcon = fileKindIcon(file.kind)
@@ -672,18 +705,18 @@ function CanonicalProductDetail({
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-body-sm font-medium text-sand-800" title={file.originalName}>{file.originalName}</p>
-                  <p className="truncate text-caption text-sand-500">{fileKindLabel(file.kind)} · 归属产品：{displayName}</p>
+                  <p className="truncate text-caption text-sand-500">{t('products.materialBelongsTo', { kind: fileKindLabel(file.kind, t), product: displayName })}</p>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{productFileStatusLabel(file, parseJobs)}</span>
+                    <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{productFileStatusLabel(file, parseJobs, t)}</span>
                     {parseJobsReady && file.status === 'READY' && !isParseActive(file, parseJobs) && !hasSucceededParseJob(file, parseJobs) && (
-                      <Button size="sm" variant="outline" onClick={() => void startParse(file)}>开始解析</Button>
+                      <Button size="sm" variant="outline" onClick={() => void startParse(file)}>{t('products.startParsing')}</Button>
                     )}
                     {parseProgress(file, parseJobs) !== undefined && (
                       <span className="font-mono text-caption text-sand-500">{parseProgress(file, parseJobs)}%</span>
                     )}
-                    {parseError(file, parseJobs) && <span className="text-caption text-danger">{parseError(file, parseJobs)}</span>}
+                    {parseError(file, parseJobs, t) && <span className="text-caption text-danger">{parseError(file, parseJobs, t)}</span>}
                     <Button size="sm" variant="outline" className="ml-auto text-danger hover:text-danger" onClick={() => setRemoveTarget(file)}>
-                      <Trash2 size={13} /> 从该产品移除
+                      <Trash2 size={13} /> {t('products.removeFromProduct')}
                     </Button>
                   </div>
                 </div>
@@ -691,7 +724,7 @@ function CanonicalProductDetail({
             )
           })}
         </ul>
-        {parsedCount === 0 && <p className="mt-3 text-caption text-amber-700">资料尚未解析完成，完成后即可生成内容。</p>}
+        {parsedCount === 0 && <p className="mt-3 text-caption text-amber-700">{t('products.materialsNotParsed')}</p>}
       </section>
       <div className="mt-4">
         <UploadPanel
@@ -734,18 +767,18 @@ function CanonicalProductDetail({
       <AlertDialog open={removeTarget !== null} onOpenChange={(open) => !open && !removing && setRemoveTarget(null)}>
         <AlertDialogContent className="rounded-xl sm:max-w-[440px]">
           <AlertDialogHeader>
-            <AlertDialogTitle>从该产品移除资料？</AlertDialogTitle>
+            <AlertDialogTitle>{t('products.removeMaterialQuestion')}</AlertDialogTitle>
             <AlertDialogDescription>
-              这只会移除该资料与产品的关联，绝不会删除原始文件字节。
+              {t('products.removeMaterialDescription')}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={removing}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={removing}>{t('products.cancel')}</AlertDialogCancel>
             <AlertDialogAction className="bg-danger text-white hover:bg-danger/90" disabled={removing} onClick={(event) => {
               event.preventDefault()
               void removeFile()
             }}>
-              {removing && <LoaderCircle className="animate-spin" />} {removing ? '正在移除…' : '确认移除'}
+              {removing && <LoaderCircle className="animate-spin" />} {removing ? t('products.removing') : t('products.confirmRemove')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -753,18 +786,18 @@ function CanonicalProductDetail({
       <AlertDialog open={renameOpen} onOpenChange={(open) => !open && !renaming && setRenameOpen(false)}>
         <AlertDialogContent className="rounded-xl sm:max-w-[440px]">
           <AlertDialogHeader>
-            <AlertDialogTitle>重命名产品</AlertDialogTitle>
-            <AlertDialogDescription>请输入新的产品名称。</AlertDialogDescription>
+            <AlertDialogTitle>{t('products.renameProduct')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('products.enterNewProductName')}</AlertDialogDescription>
           </AlertDialogHeader>
           <Input
-            aria-label="产品名称"
+            aria-label={t('products.productName')}
             value={renameName}
             onChange={(event) => setRenameName(event.target.value)}
             disabled={renaming}
             autoFocus
           />
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={renaming}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={renaming}>{t('products.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               disabled={renaming || renameName.trim().length === 0}
               onClick={(event) => {
@@ -772,7 +805,7 @@ function CanonicalProductDetail({
                 void renameProduct()
               }}
             >
-              {renaming && <LoaderCircle className="animate-spin" />} {renaming ? '正在保存…' : '确认重命名'}
+              {renaming && <LoaderCircle className="animate-spin" />} {renaming ? t('products.saving') : t('products.confirmRename')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -780,11 +813,11 @@ function CanonicalProductDetail({
       <AlertDialog open={deleteOpen} onOpenChange={(open) => !open && !deleting && setDeleteOpen(false)}>
         <AlertDialogContent className="rounded-xl sm:max-w-[440px]">
           <AlertDialogHeader>
-            <AlertDialogTitle>删除产品？</AlertDialogTitle>
-            <AlertDialogDescription>删除后该产品及其资料将不再显示。</AlertDialogDescription>
+            <AlertDialogTitle>{t('products.deleteProductQuestion')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('products.deleteProductDescription')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>取消</AlertDialogCancel>
+            <AlertDialogCancel disabled={deleting}>{t('products.cancel')}</AlertDialogCancel>
             <AlertDialogAction
               className="bg-danger text-white hover:bg-danger/90"
               disabled={deleting}
@@ -793,7 +826,7 @@ function CanonicalProductDetail({
                 void deleteProduct()
               }}
             >
-              {deleting && <LoaderCircle className="animate-spin" />} {deleting ? '正在删除…' : '确认删除'}
+              {deleting && <LoaderCircle className="animate-spin" />} {deleting ? t('products.deleting') : t('products.confirmDelete')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -802,20 +835,34 @@ function CanonicalProductDetail({
   )
 }
 
+function analyzedRelativeTime(iso: string, t: Translator): string {
+  const then = new Date(iso).getTime()
+  if (Number.isNaN(then)) return t('products.timeJustNow')
+  const minutes = Math.floor((Date.now() - then) / 60_000)
+  if (minutes < 1) return t('products.timeJustNow')
+  if (minutes < 60) return t(minutes === 1 ? 'products.timeMinuteAgoOne' : 'products.timeMinuteAgoMany', { count: minutes })
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return t(hours === 1 ? 'products.timeHourAgoOne' : 'products.timeHourAgoMany', { count: hours })
+  const days = Math.floor(hours / 24)
+  return t(days === 1 ? 'products.timeDayAgoOne' : 'products.timeDayAgoMany', { count: days })
+}
+
 function hasSucceededParseJob(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): boolean {
   return parseJobs.some(({ productFileId, status }) => productFileId === file.id && status === 'SUCCEEDED')
 }
 
-function productFileStatusLabel(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): string {
-  if (file.status === 'PARSED') return '已解析'
-  if (file.status === 'FAILED') return '解析失败'
-  if (hasSucceededParseJob(file, parseJobs)) return '已解析'
+function productFileStatusLabel(file: ProductFileView, parseJobs: readonly ProductParseJobView[], t: Translator): string {
+  if (file.status === 'PARSED') return t('products.fileStatusParsed')
+  if (file.status === 'FAILED') return t('products.fileStatusParseFailed')
+  if (hasSucceededParseJob(file, parseJobs)) return t('products.fileStatusParsed')
   const job = parseJobs.find(({ productFileId }) => productFileId === file.id)
-  if (job?.status === 'DEAD' || job?.status === 'CANCELLED' || job?.status === 'BLOCKED') return '解析失败'
-  if (job?.status === 'ACCEPTED') return '排队中'
-  if (job?.status === 'QUEUED') return '已入队'
-  if (job?.status === 'RUNNING' || file.status === 'PROCESSING') return '解析中'
-  return '待解析'
+  if (job?.status === 'DEAD' || job?.status === 'CANCELLED' || job?.status === 'BLOCKED') return t('products.fileStatusParseFailed')
+  if (job?.status === 'ACCEPTED') return t('products.fileStatusQueued')
+  if (job?.status === 'QUEUED') return t('products.fileStatusEnqueued')
+  if (job?.status === 'RUNNING' || file.status === 'PROCESSING') return t('products.fileStatusParsing')
+  if (file.status === 'READY') return t('products.fileStatusPending')
+  if (file.status === 'DELETED') return t('products.statusDeleted')
+  return String(file.status)
 }
 
 function isParseActive(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): boolean {
@@ -831,21 +878,23 @@ function parseProgress(file: ProductFileView, parseJobs: readonly ProductParseJo
   return job.progress
 }
 
-function parseError(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): string | undefined {
-  if (file.status === 'FAILED') return '产品资料解析失败'
+function parseError(file: ProductFileView, parseJobs: readonly ProductParseJobView[], t: Translator): string | undefined {
+  if (file.status === 'FAILED') return t('products.productMaterialParseFailed')
   const job = parseJobs.find(({ productFileId }) => productFileId === file.id)
   if (!job || !['DEAD', 'CANCELLED', 'BLOCKED'].includes(job.status)) return undefined
-  return friendlyParseError(job.errorCode)
+  return friendlyParseError(job.errorCode, t)
 }
 
-function friendlyParseError(code: string | null): string {
+function friendlyParseError(code: string | null, t: Translator): string {
   const messages: Record<string, string> = {
-    PARSE_DOCUMENT_ENCRYPTED: '文件已加密或受密码保护，无法安全解析。',
-    PARSE_INVALID_DOCUMENT: '文件为空、损坏或不是有效的 Office/PDF/图片资料。',
-    PARSE_MIME_MISMATCH: '文件内容与声明格式不一致。',
+    PARSE_DOCUMENT_ENCRYPTED: 'products.parseDocumentEncryptedSafe',
+    PARSE_INVALID_DOCUMENT: 'products.parseInvalidDocumentCompact',
+    PARSE_MIME_MISMATCH: 'products.parseMimeMismatchCompact',
   }
   // 未收录的内部码不透传到界面。
-  return messages[code ?? ''] ?? '产品资料解析失败'
+  return code && Object.prototype.hasOwnProperty.call(messages, code)
+    ? t(messages[code])
+    : t('products.productMaterialParseFailed')
 }
 
 async function retryParseJobListing(productId: string, maxAttempts = 3): Promise<{ items: ProductParseJobView[]; nextCursor: null }> {

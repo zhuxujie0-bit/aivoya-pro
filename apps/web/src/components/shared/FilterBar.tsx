@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Search, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { fmtNum } from '@/data/mock'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 export interface FilterChip {
   key: string
@@ -25,7 +26,7 @@ interface FilterBarProps {
 
 /** 筛选条（design.md §7.9：搜索 200px + 筛选控件 + chip 化已选值 + 重置 + 结果计数） */
 export function FilterBar({
-  searchPlaceholder = '搜索…',
+  searchPlaceholder,
   searchValue,
   onSearchChange,
   filters,
@@ -34,6 +35,10 @@ export function FilterBar({
   total,
   className,
 }: FilterBarProps) {
+  const { t } = useLanguage()
+  const resolvedSearchPlaceholder = searchPlaceholder === undefined
+    ? t('shared.searchPlaceholder')
+    : searchPlaceholder
   return (
     <div className={cn('flex flex-wrap items-center gap-2', className)}>
       <div className="relative">
@@ -42,7 +47,7 @@ export function FilterBar({
           type="text"
           value={searchValue}
           onChange={(e) => onSearchChange?.(e.target.value)}
-          placeholder={searchPlaceholder}
+          placeholder={resolvedSearchPlaceholder}
           className="h-9 w-[200px] rounded-md border border-sand-300 bg-white pl-8 pr-3 text-body-sm text-sand-800 placeholder:text-sand-400 focus:border-pine-600 focus:ring-2 focus:ring-pine-600/20"
         />
       </div>
@@ -58,7 +63,7 @@ export function FilterBar({
               type="button"
               onClick={chip.onRemove}
               className="cursor-pointer rounded-full p-0.5 hover:bg-pine-200"
-              aria-label={`移除筛选 ${chip.label}`}
+              aria-label={t('shared.removeFilter', { filter: chip.label })}
             >
               <X size={11} />
             </button>
@@ -72,10 +77,14 @@ export function FilterBar({
             onClick={onReset}
             className="cursor-pointer text-body-sm text-sand-500 transition-colors duration-fast hover:text-sand-800"
           >
-            重置
+            {t('shared.reset')}
           </button>
         )}
-        {total !== undefined && <span className="text-caption text-sand-500">共 {fmtNum(total)} 条</span>}
+        {total !== undefined && (
+          <span className="text-caption text-sand-500">
+            {t(total === 1 ? 'shared.oneResultTotal' : 'shared.resultTotal', { count: fmtNum(total) })}
+          </span>
+        )}
       </div>
     </div>
   )

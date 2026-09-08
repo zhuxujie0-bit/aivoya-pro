@@ -15,6 +15,7 @@ import { fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { CampaignStatusBadge, ChannelTrio, MiniGantt } from './bits'
 import type { CampaignItem } from './data'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 interface CampaignCardProps {
   campaign: CampaignItem
@@ -24,6 +25,7 @@ interface CampaignCardProps {
 
 export function CampaignCard({ campaign, index, onToast }: CampaignCardProps) {
   const navigate = useNavigate()
+  const { t } = useLanguage()
   const pct = campaign.total > 0 ? Math.round((campaign.reached / campaign.total) * 100) : 0
   const isReview = campaign.status === 'review'
 
@@ -45,7 +47,7 @@ export function CampaignCard({ campaign, index, onToast }: CampaignCardProps) {
         className="absolute right-4 top-4 z-10 flex items-center gap-1 rounded-full bg-white/95 px-1 shadow-card backdrop-blur-sm opacity-0 transition-opacity duration-fast group-hover:opacity-100"
         onClick={(e) => e.stopPropagation()}
       >
-        <Button variant="ghost" size="icon" className="h-8 w-8 text-sand-500 hover:text-pine-700" title="查看详情" onClick={goDetail}>
+        <Button variant="ghost" size="icon" className="h-8 w-8 text-sand-500 hover:text-pine-700" title={t('campaigns.viewDetails')} onClick={goDetail}>
           <Eye size={15} />
         </Button>
         {!isReview && campaign.status !== 'done' && (
@@ -53,22 +55,22 @@ export function CampaignCard({ campaign, index, onToast }: CampaignCardProps) {
             variant="ghost"
             size="icon"
             className="h-8 w-8 text-sand-500 hover:text-pine-700"
-            title="暂停活动"
-            onClick={() => onToast(`已暂停「${campaign.name}」· 恢复前不会继续外发`)}
+            title={t('campaigns.pauseCampaign')}
+            onClick={() => onToast(t('campaigns.pausedToast', { name: campaign.name }))}
           >
             <Pause size={15} />
           </Button>
         )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8 text-sand-500 hover:text-pine-700" title="更多">
+            <Button variant="ghost" size="icon" className="h-8 w-8 text-sand-500 hover:text-pine-700" title={t('campaigns.more')}>
               <MoreHorizontal size={15} />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-44">
-            <DropdownMenuItem className="cursor-pointer" onClick={goDetail}>查看详情</DropdownMenuItem>
-            <DropdownMenuItem className="cursor-pointer" onClick={() => onToast('已复制活动结构与内容为草稿')}>复制活动</DropdownMenuItem>
-            <DropdownMenuItem className="cursor-pointer" onClick={() => onToast('已导出活动效果报告（CSV）')}>导出报告</DropdownMenuItem>
+            <DropdownMenuItem className="cursor-pointer" onClick={goDetail}>{t('campaigns.viewDetails')}</DropdownMenuItem>
+            <DropdownMenuItem className="cursor-pointer" onClick={() => onToast(t('campaigns.copiedCampaignToast'))}>{t('campaigns.copyCampaign')}</DropdownMenuItem>
+            <DropdownMenuItem className="cursor-pointer" onClick={() => onToast(t('campaigns.exportedReportToast'))}>{t('campaigns.exportReport')}</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -93,7 +95,7 @@ export function CampaignCard({ campaign, index, onToast }: CampaignCardProps) {
             {isReview && (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-caption font-medium text-amber-600">
                 <ShieldCheck size={11} />
-                {campaign.reviewCount} 条内容待授权
+                {t('campaigns.contentAwaitingAuthorization', { count: campaign.reviewCount ?? 0 })}
               </span>
             )}
           </div>
@@ -101,7 +103,7 @@ export function CampaignCard({ campaign, index, onToast }: CampaignCardProps) {
           <div className="mt-4">
             <div className="flex items-center justify-between text-caption">
               <span className="text-sand-600">
-                已触达 <span className="font-mono text-sand-800">{fmtNum(campaign.reached)}</span>
+                {t('campaigns.reached')} <span className="font-mono text-sand-800">{fmtNum(campaign.reached)}</span>
                 <span className="text-sand-400"> / {fmtNum(campaign.total)}</span>
               </span>
               <span className="font-mono text-sand-700">{pct}%</span>
@@ -126,7 +128,7 @@ export function CampaignCard({ campaign, index, onToast }: CampaignCardProps) {
                   }}
                 >
                   <ShieldCheck size={14} className="mr-1.5" />
-                  去审核
+                  {t('campaigns.goReview')}
                 </Button>
               </div>
             )}
@@ -137,18 +139,18 @@ export function CampaignCard({ campaign, index, onToast }: CampaignCardProps) {
         <div className="border-sand-200 lg:col-span-5 lg:border-l lg:pl-5">
           {isReview ? (
             <div className="flex h-full min-h-[96px] flex-col items-start justify-center rounded-md bg-amber-50 px-4 py-3">
-              <p className="text-body-sm font-medium text-amber-600">等待人工授权后启动</p>
+              <p className="text-body-sm font-medium text-amber-600">{t('campaigns.waitingForAuthorization')}</p>
               <p className="mt-1 text-caption text-sand-600">
-                {campaign.reviewCount} 条首轮内容已通过 守衡 Agent 预检，授权前不会外发。
+                {t('campaigns.precheckPassed', { count: campaign.reviewCount ?? 0 })}
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-4 gap-2">
               {[
-                { label: '打开率', value: campaign.metrics.open },
-                { label: '回复率', value: campaign.metrics.reply },
-                { label: '询盘', value: campaign.metrics.inquiry !== undefined ? fmtNum(campaign.metrics.inquiry) : undefined },
-                { label: '退信率', value: campaign.metrics.bounce },
+                { label: t('campaigns.openRate'), value: campaign.metrics.open },
+                { label: t('campaigns.replyRate'), value: campaign.metrics.reply },
+                { label: t('campaigns.inquiries'), value: campaign.metrics.inquiry !== undefined ? fmtNum(campaign.metrics.inquiry) : undefined },
+                { label: t('campaigns.bounceRate'), value: campaign.metrics.bounce },
               ].map((m) => (
                 <div key={m.label}>
                   <p className="font-mono text-[15px] font-medium leading-5 text-sand-900">{m.value ?? '—'}</p>

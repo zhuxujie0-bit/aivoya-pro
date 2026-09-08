@@ -9,8 +9,9 @@ import { AgentAvatar, EvidenceChip } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
-import { REVIEW_TYPE_LABEL, type ReviewItem, type ReviewState, type ReviewType } from './data'
+import { REVIEW_TYPE_LABEL_KEY, type ReviewItem, type ReviewState, type ReviewType } from './data'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -35,6 +36,7 @@ interface ReviewQueueProps {
 
 /** 人机协同审核队列（agents.md §Section 4：12 条待审核，操作实时更新 + Toast） */
 export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResolve }: ReviewQueueProps) {
+  const { locale, t } = useLanguage()
   const isReal = (id: string) => realItemIds?.has(id) ?? false
   const [tab, setTab] = useState<ReviewType>('content')
   const [processing, setProcessing] = useState<Record<string, 'approve' | 'rollback' | null>>({})
@@ -64,9 +66,9 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
         setProcessing((p) => ({ ...p, [item.id]: null }))
         if (ok) {
           onResolve(item.id, 'approved')
-          toast.success('已授权', { description: '飞书 Agent 将在下一发送窗口执行' })
+          toast.success(t('agents.authorized'), { description: t('agents.feishuExecutesNextWindow') })
         } else {
-          toast.error('授权失败', { description: '后端未确认该操作，请稍后重试' })
+          toast.error(t('agents.authorizationFailed'), { description: t('agents.backendNotConfirmed') })
         }
       })
       return
@@ -75,13 +77,13 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
     window.setTimeout(() => {
       onResolve(item.id, 'approved')
       setProcessing((p) => ({ ...p, [item.id]: null }))
-      toast.success('已授权', {
+      toast.success(t('agents.authorized'), {
         description:
           item.type === 'content'
-            ? '拾节 Agent 将在下一发送窗口执行'
+            ? t('agents.shijieExecutesNextWindow')
             : item.type === 'strategy'
-              ? '复盘 Agent 已应用策略变更，全链路留痕'
-              : '操作已记录审计日志',
+              ? t('agents.fupanAppliedStrategy')
+              : t('agents.operationAuditLogged'),
       })
     }, 600)
   }
@@ -91,7 +93,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
     window.setTimeout(() => {
       onResolve(item.id, 'rolledback')
       setProcessing((p) => ({ ...p, [item.id]: null }))
-      toast.success('已回滚至人工版本', { description: `${item.title} · 操作留痕可撤销` })
+      toast.success(t('agents.rolledBackManual'), { description: t('agents.rollbackToastDescription', { title: item.title }) })
     }, 600)
   }
 
@@ -107,21 +109,21 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
         setProcessing((p) => ({ ...p, [target.id]: null }))
         if (ok) {
           onResolve(target.id, 'rejected')
-          toast.success('已驳回', { description: reason ? `理由：${reason}` : '已转人工复核' })
+          toast.success(t('agents.rejected'), { description: reason ? t('agents.reason', { reason }) : t('agents.sentToManualReview') })
         } else {
-          toast.error('驳回失败', { description: '后端未确认该操作，请稍后重试' })
+          toast.error(t('agents.rejectionFailed'), { description: t('agents.backendNotConfirmed') })
         }
       })
       return
     }
     onResolve(target.id, 'rejected')
-    toast.success('已驳回', { description: reason ? `理由：${reason}` : '执笔 Agent 将按批注重新生成' })
+    toast.success(t('agents.rejected'), { description: reason ? t('agents.reason', { reason }) : t('agents.zhibiRegenerates') })
   }
 
   const submitSensitive = () => {
     if (!confirmTarget) return
     onResolve(confirmTarget.id, 'approved')
-    toast.success('已授权导出', { description: `理由已记录：${confirmReason.trim() || '业务需要'} · 全程审计留痕` })
+    toast.success(t('agents.exportAuthorized'), { description: t('agents.exportReasonLogged', { reason: confirmReason.trim() || t('agents.businessNeed') }) })
     setConfirmTarget(null)
     setConfirmReason('')
   }
@@ -141,14 +143,46 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
     })
     setConfirmAllOpen(false)
     setConfirmAllText('')
-    toast.success(`已批量授权 ${targets.length} 项`, { description: '拾节 Agent 将按发送窗口依次执行，全部留痕可回滚' })
+    toast.success(t(targets.length === 1 ? 'agents.bulkAuthorizedOne' : 'agents.bulkAuthorized', { count: targets.length }), { description: t('agents.bulkExecutionDescription') })
   }
 
   const TABS: { key: ReviewType; label: string }[] = [
-    { key: 'content', label: '内容外发' },
-    { key: 'strategy', label: '策略变更' },
-    { key: 'data', label: '数据操作' },
+    { key: 'content', label: t('agents.reviewTypeContent') },
+    { key: 'strategy', label: t('agents.reviewTypeStrategy') },
+    { key: 'data', label: t('agents.reviewTypeData') },
   ]
+
+  const displaySubmittedAt = (item: ReviewItem): string => {
+    const iso = item.presentation?.submittedAtIso
+    const diffMinutes = item.presentation?.submittedAtDiffMinutes
+    if (!iso || diffMinutes === undefined) return item.submittedAt
+    const timestamp = Date.parse(iso)
+    if (Number.isNaN(timestamp)) return item.submittedAt
+    if (diffMinutes < 1) return t('agents.timeJustNow')
+    if (diffMinutes < 60) return t(diffMinutes === 1 ? 'agents.timeMinuteAgo' : 'agents.timeMinutesAgo', { count: diffMinutes })
+    const diffHours = Math.round(diffMinutes / 60)
+    if (diffHours < 24) return t(diffHours === 1 ? 'agents.timeHourAgo' : 'agents.timeHoursAgo', { count: diffHours })
+    return new Date(timestamp).toLocaleDateString(locale === 'zh' ? 'zh-CN' : 'en-US')
+  }
+
+  const displayCompliance = (item: ReviewItem) => item.presentation?.complianceKey
+    ? t(item.presentation.complianceKey)
+    : item.compliance.text
+
+  const displayImpact = (item: ReviewItem) => item.presentation?.impactKind === 'company' && item.presentation.impactCompany
+    ? t('agents.reviewImpactCompany', { company: item.presentation.impactCompany })
+    : item.presentation?.impactKind === 'queue'
+      ? t('agents.reviewImpactQueue')
+      : item.impact
+
+  const reviewTypeLabel = (type: ReviewType) => {
+    const key = Object.hasOwn(REVIEW_TYPE_LABEL_KEY, type) ? REVIEW_TYPE_LABEL_KEY[type] : undefined
+    return typeof key === 'string' ? t(key) : type
+  }
+
+  const reviewTypeClass = (type: ReviewType) => Object.hasOwn(TYPE_CHIP, type) && typeof TYPE_CHIP[type] === 'string'
+    ? TYPE_CHIP[type]
+    : 'bg-sand-100 text-sand-600'
 
   return (
     <section id="review" className="scroll-mt-20">
@@ -157,9 +191,9 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
         <div>
           <h2 className="flex items-center gap-2 text-h2 text-sand-900">
             <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
-            等待人工授权（{pending.length}）
+            {t('agents.awaitingAuthorization', { count: pending.length })}
           </h2>
-          <p className="mt-1 text-caption text-sand-600">未授权内容不会外发 · 全部操作留痕可回滚</p>
+          <p className="mt-1 text-caption text-sand-600">{t('agents.reviewQueueDescription')}</p>
         </div>
         <div className="flex items-center gap-2">
           {/* 筛选 Tabs（下划线式，计数实时更新） */}
@@ -194,7 +228,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
             disabled={pending.length === 0}
             onClick={() => setConfirmAllOpen(true)}
           >
-            全部通过
+            {t('agents.approveAll')}
           </Button>
         </div>
       </div>
@@ -210,16 +244,16 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
             <span className="flex h-14 w-14 items-center justify-center rounded-full bg-success-bg text-success">
               <ShieldCheck size={28} />
             </span>
-            <h3 className="mt-4 text-h3 text-sand-900">全部内容已处理，增长引擎持续运转</h3>
+            <h3 className="mt-4 text-h3 text-sand-900">{t('agents.allContentProcessed')}</h3>
             <p className="mt-1.5 max-w-sm text-caption text-sand-600">
-              八位 Agent 仍在后台协同工作，新的待授权事项会实时出现在这里。
+              {t('agents.agentsStillWorking')}
             </p>
           </div>
         </motion.div>
       ) : countOf(tab) === 0 ? (
         <div className="rounded-lg border border-dashed border-sand-300 bg-white/60 px-6 py-10 text-center">
-          <p className="text-body-sm text-sand-600">「{REVIEW_TYPE_LABEL[tab]}」分类暂无待审核事项</p>
-          <p className="mt-1 text-caption text-sand-500">其他分类仍有 {pending.length} 项等待授权</p>
+          <p className="text-body-sm text-sand-600">{t('agents.noReviewItemsInCategory', { type: reviewTypeLabel(tab) })}</p>
+          <p className="mt-1 text-caption text-sand-500">{t(pending.length === 1 ? 'agents.otherItemAwaiting' : 'agents.otherItemsAwaiting', { count: pending.length })}</p>
         </div>
       ) : (
         <div className="flex flex-col gap-3">
@@ -248,8 +282,8 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                   {/* 左：类型 + 标题 + 提交者 + 预览 + 预检结论 */}
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className={cn('rounded px-1.5 py-0.5 text-caption font-medium', TYPE_CHIP[item.type])}>
-                        {REVIEW_TYPE_LABEL[item.type]}
+                      <span className={cn('rounded px-1.5 py-0.5 text-caption font-medium', reviewTypeClass(item.type))}>
+                        {reviewTypeLabel(item.type)}
                       </span>
                       <h3 className="text-body-sm font-semibold text-sand-900">{item.title}</h3>
                     </div>
@@ -262,13 +296,13 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                         <AgentAvatar agent={item.submittedBy as AgentKey} size={20} />
                       )}
                       <span>{item.submittedBy === 'human' ? item.submitterName : undefined}</span>
-                      <span>· {item.submittedAt}</span>
+                      <span>· {displaySubmittedAt(item)}</span>
                     </div>
 
                     {item.preview && (
                       <div className="mt-3 rounded-md border border-sand-200 bg-sand-50 p-3">
                         {item.preview.subject && (
-                          <p className="text-body-sm font-medium text-sand-800">主题：{item.preview.subject}</p>
+                          <p className="text-body-sm font-medium text-sand-800">{t('agents.subject', { subject: item.preview.subject })}</p>
                         )}
                         {editingId === item.id ? (
                           <div className="mt-1.5">
@@ -286,9 +320,9 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                                   approve(item)
                                 }}
                               >
-                                保存并授权
+                                {t('agents.saveAndAuthorize')}
                               </Button>
-                              <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>取消</Button>
+                              <Button size="sm" variant="ghost" onClick={() => setEditingId(null)}>{t('agents.cancel')}</Button>
                             </div>
                           </div>
                         ) : (
@@ -301,7 +335,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                               onClick={() => setExpandedId((v) => (v === item.id ? null : item.id))}
                               className="mt-1 flex cursor-pointer items-center gap-0.5 text-caption text-pine-600 hover:text-pine-700"
                             >
-                              {expandedId === item.id ? '收起' : '展开全文'}
+                              {t(expandedId === item.id ? 'agents.collapse' : 'agents.expandFullText')}
                               <ChevronDown size={12} className={cn('transition-transform duration-fast', expandedId === item.id && 'rotate-180')} />
                             </button>
                           </>
@@ -317,7 +351,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                       )}
                     >
                       {item.compliance.level === 'pass' ? <ShieldCheck size={13} /> : <CircleAlert size={13} />}
-                      {item.compliance.text}
+                      {displayCompliance(item)}
                     </div>
                   </div>
 
@@ -325,8 +359,8 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                   <div className="flex flex-col gap-3 border-t border-sand-100 pt-4 md:border-l md:border-t-0 md:pl-5 md:pt-0">
                     {item.evidenceCount ? <EvidenceChip count={item.evidenceCount} /> : null}
                     <p className="text-caption leading-5 text-sand-600">
-                      <span className="font-medium text-sand-700">影响说明：</span>
-                      {item.impact}
+                      <span className="font-medium text-sand-700">{t('agents.impactDescription')}</span>
+                      {displayImpact(item)}
                     </p>
                     <div className="mt-auto flex flex-col gap-2">
                       <Button
@@ -341,7 +375,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                         ) : (
                           <Check size={14} />
                         )}
-                        {item.type === 'content' ? '授权发送' : item.type === 'strategy' ? '批准策略' : '授权导出'}
+                        {t(item.type === 'content' ? 'agents.authorizeSend' : item.type === 'strategy' ? 'agents.approveStrategy' : 'agents.authorizeExport')}
                       </Button>
                       {item.type === 'content' && item.preview && editingId !== item.id && (
                         <Button
@@ -353,7 +387,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                             setEditText(item.preview?.body ?? '')
                           }}
                         >
-                          编辑后授权
+                          {t('agents.editThenAuthorize')}
                         </Button>
                       )}
                       <div className="flex gap-2">
@@ -367,7 +401,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                           }}
                         >
                           <X size={14} />
-                          驳回
+                          {t('agents.reject')}
                         </Button>
                         {item.type === 'content' && (
                           <Button
@@ -381,7 +415,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                             ) : (
                               <Undo2 size={14} />
                             )}
-                            回滚
+                            {t('agents.rollback')}
                           </Button>
                         )}
                       </div>
@@ -399,16 +433,16 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                   transition={{ duration: 0.4, delay: idx * 0.06, ease: EASE }}
                   className="flex flex-wrap items-center gap-3 rounded-lg border border-sand-200 bg-white px-4 py-3 shadow-card"
                 >
-                  <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-caption font-medium', TYPE_CHIP[item.type])}>
-                    {REVIEW_TYPE_LABEL[item.type]}
+                  <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-caption font-medium', reviewTypeClass(item.type))}>
+                    {reviewTypeLabel(item.type)}
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-body-sm font-medium text-sand-900">{item.title}</p>
-                    <p className="truncate text-caption text-sand-500">{item.impact}</p>
+                    <p className="truncate text-caption text-sand-500">{displayImpact(item)}</p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5 text-caption text-sand-500">
                     {item.submittedBy !== 'human' && <AgentAvatar agent={item.submittedBy as AgentKey} size={20} />}
-                    <span className="hidden sm:inline">{item.submittedAt}</span>
+                    <span className="hidden sm:inline">{displaySubmittedAt(item)}</span>
                   </div>
                   <div className="flex shrink-0 gap-1.5">
                     <Button
@@ -418,7 +452,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                       onClick={() => approve(item)}
                     >
                       {processing[item.id] === 'approve' ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
-                      通过
+                      {t('agents.approve')}
                     </Button>
                     <Button
                       size="sm"
@@ -431,7 +465,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                       }}
                     >
                       <X size={13} />
-                      驳回
+                      {t('agents.reject')}
                     </Button>
                   </div>
                 </motion.div>
@@ -445,18 +479,18 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
       <Dialog open={rejectTarget != null} onOpenChange={(o) => !o && setRejectTarget(null)}>
         <DialogContent className="rounded-xl sm:max-w-[440px]">
           <DialogHeader>
-            <DialogTitle>驳回并注明理由</DialogTitle>
-            <DialogDescription>{rejectTarget?.title} · 理由将回传给生成 Agent 并记录审计日志</DialogDescription>
+            <DialogTitle>{t('agents.rejectWithReason')}</DialogTitle>
+            <DialogDescription>{rejectTarget ? t('agents.rejectDescription', { title: rejectTarget.title }) : ''}</DialogDescription>
           </DialogHeader>
           <Textarea
             value={rejectReason}
             onChange={(e) => setRejectReason(e.target.value)}
-            placeholder="例如：价格承诺表述需软化，避免绝对化用语…"
+            placeholder={t('agents.rejectPlaceholder')}
             className="min-h-[96px] border-sand-300"
           />
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setRejectTarget(null)}>取消</Button>
-            <Button variant="destructive" onClick={submitReject}>确认驳回</Button>
+            <Button variant="ghost" onClick={() => setRejectTarget(null)}>{t('agents.cancel')}</Button>
+            <Button variant="destructive" onClick={submitReject}>{t('agents.confirmReject')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -467,22 +501,22 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-danger">
               <CircleAlert size={16} />
-              二次确认 · 敏感数据操作
+              {t('agents.sensitiveDataConfirm')}
             </DialogTitle>
-            <DialogDescription>{confirmTarget?.title} · {confirmTarget?.impact}</DialogDescription>
+            <DialogDescription>{confirmTarget ? t('agents.sensitiveDescription', { title: confirmTarget.title, impact: displayImpact(confirmTarget) }) : ''}</DialogDescription>
           </DialogHeader>
           <div>
-            <label className="mb-1.5 block text-caption font-medium text-sand-700">操作理由（必填，写入审计日志）</label>
+            <label className="mb-1.5 block text-caption font-medium text-sand-700">{t('agents.operationReasonLabel')}</label>
             <Textarea
               value={confirmReason}
               onChange={(e) => setConfirmReason(e.target.value)}
-              placeholder="例如：德国展会邀约名单，用于 2 月线下活动…"
+              placeholder={t('agents.operationReasonPlaceholder')}
               className="min-h-[80px] border-sand-300"
             />
           </div>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setConfirmTarget(null)}>取消</Button>
-            <Button variant="destructive" disabled={!confirmReason.trim()} onClick={submitSensitive}>确认导出</Button>
+            <Button variant="ghost" onClick={() => setConfirmTarget(null)}>{t('agents.cancel')}</Button>
+            <Button variant="destructive" disabled={!confirmReason.trim()} onClick={submitSensitive}>{t('agents.confirmExport')}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -491,14 +525,14 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
       <Dialog open={confirmAllOpen} onOpenChange={setConfirmAllOpen}>
         <DialogContent className="rounded-xl sm:max-w-[480px]">
           <DialogHeader>
-            <DialogTitle>批量授权 {pending.length} 项待审核内容</DialogTitle>
-            <DialogDescription>授权后将按发送窗口依次执行 · 全部留痕可回滚（演示环境可跳过输入）</DialogDescription>
+            <DialogTitle>{t(pending.length === 1 ? 'agents.bulkAuthorizeTitleOne' : 'agents.bulkAuthorizeTitle', { count: pending.length })}</DialogTitle>
+            <DialogDescription>{t('agents.bulkAuthorizeDescription')}</DialogDescription>
           </DialogHeader>
           <div data-lenis-prevent className="max-h-[220px] overflow-y-auto rounded-md border border-sand-200 bg-sand-50 p-3">
             {pending.map((item) => (
               <div key={item.id} className="flex items-center gap-2 border-b border-sand-200 py-1.5 last:border-0">
-                <span className={cn('shrink-0 rounded px-1 py-px text-[10px] font-medium', TYPE_CHIP[item.type])}>
-                  {REVIEW_TYPE_LABEL[item.type]}
+                <span className={cn('shrink-0 rounded px-1 py-px text-[10px] font-medium', reviewTypeClass(item.type))}>
+                  {reviewTypeLabel(item.type)}
                 </span>
                 <p className="truncate text-caption text-sand-700">{item.title}</p>
               </div>
@@ -507,14 +541,14 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
           <input
             value={confirmAllText}
             onChange={(e) => setConfirmAllText(e.target.value)}
-            placeholder='输入「确认」二字（演示可跳过）'
+            placeholder={t('agents.bulkConfirmPlaceholder')}
             className="h-9 w-full rounded-md border border-sand-300 bg-white px-3 text-body-sm outline-none focus:border-pine-600 focus:ring-2 focus:ring-pine-600/20"
           />
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setConfirmAllOpen(false)}>取消</Button>
+            <Button variant="ghost" onClick={() => setConfirmAllOpen(false)}>{t('agents.cancel')}</Button>
             <Button className="bg-pine-800 text-white hover:bg-pine-700" onClick={approveAll}>
               <Check size={14} />
-              确认全部授权
+              {t('agents.confirmAllAuthorization')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -533,6 +567,7 @@ function ResolvedStrip({
   state: ReviewState
   onUndo: () => void
 }) {
+  const { t } = useLanguage()
   const rejected = state === 'rejected'
   return (
     <motion.div
@@ -554,14 +589,14 @@ function ResolvedStrip({
         'shrink-0 rounded-full px-2 py-0.5 text-caption font-medium',
         rejected ? 'bg-danger-bg text-danger' : 'bg-sand-200 text-sand-600',
       )}>
-        {rejected ? '已驳回' : '已回滚至人工版本'}
+        {t(rejected ? 'agents.rejected' : 'agents.rolledBackToManualVersion')}
       </span>
       <button
         type="button"
         onClick={onUndo}
         className="shrink-0 cursor-pointer text-caption text-pine-600 hover:text-pine-700"
       >
-        撤销
+        {t('agents.undo')}
       </button>
     </motion.div>
   )

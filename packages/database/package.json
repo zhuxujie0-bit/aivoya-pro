@@ -16,6 +16,7 @@
     "db:preset-accounts": "tsx src/admin/preset-account-cli.ts",
     "db:create-operator": "tsx src/admin/operator-account-cli.ts",
     "db:provision-integration-content-quota": "tsx src/admin/integration-content-quota-cli.ts",
+    "db:reset-monthly-quotas": "tsx src/admin/monthly-quota-reset-cli.ts",
     "db:seed": "tsx prisma/seed.ts",
     "db:validate": "prisma validate --config ../../prisma.config.ts",
     "build": "npm run db:generate && tsc -p tsconfig.json",

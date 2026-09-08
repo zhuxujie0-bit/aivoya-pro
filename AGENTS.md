@@ -27,6 +27,7 @@ The commands below assume the verified wrapper prefix `scripts/use-node26`, for 
 - `npm run build` — `prisma generate` + `tsc -b` + `vite build`
 - `npm run lint` — ESLint
 - `npm test` — Vitest (jsdom; config in `vite.config.test.ts`)
+- `npm run check:i18n --workspace @aivoya/web` — reject untranslated Han UI copy and invalid bilingual catalogs or static translation keys
 - `npm run test:deploy` — offline contract tests for the GitHub Actions workflow and fail-safe VPS release script; never connects to production.
 - `npm run validate --workspace @aivoya/agent-contracts` — validate all Aivoya agent manifests, skills, schemas, fixtures, tool boundaries, and workflow handoffs
 - `npm run agent:run-file -- --case <dir> --out <dir> --module <agent>` — portable file CLI entry; it fails closed while the default registry is empty and does not activate production modules

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { motion } from 'framer-motion'
 import { ShieldCheck } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 interface MiniStatProps {
   label: string
@@ -26,13 +27,15 @@ function MiniStat({ label, value, accent = false, extra }: MiniStatProps) {
 
 /** 今日任务概况（dashboard.md §4 右卡：2×2 迷你统计 + 等待人工授权提示条） */
 export function TaskOverview() {
+  const { t } = useLanguage()
+
   return (
     <div className="flex h-full flex-col gap-3">
       <div className="grid grid-cols-2 gap-3">
-        <MiniStat label="今日执行任务" value="—" />
-        <MiniStat label="任务成功率" value="—" />
-        <MiniStat label="平均任务耗时" value="—" />
-        <MiniStat label="待人工审核" value="—" accent />
+        <MiniStat label={t('dashboard.tasksExecutedToday')} value="—" />
+        <MiniStat label={t('dashboard.taskSuccessRate')} value="—" />
+        <MiniStat label={t('dashboard.averageTaskDuration')} value="—" />
+        <MiniStat label={t('dashboard.pendingManualReview')} value="—" accent />
       </div>
 
       {/* 等待人工授权提示条 */}
@@ -48,9 +51,9 @@ export function TaskOverview() {
         </span>
         <div className="min-w-0 flex-1">
           <p className="text-body-sm font-semibold text-sand-900">
-            暂无审核统计数据
+            {t('dashboard.reviewStatsUnavailable')}
           </p>
-          <p className="text-caption text-sand-600">当前摘要接口未提供待审核数量</p>
+          <p className="text-caption text-sand-600">{t('dashboard.reviewStatsUnavailableDescription')}</p>
         </div>
       </motion.div>
     </div>

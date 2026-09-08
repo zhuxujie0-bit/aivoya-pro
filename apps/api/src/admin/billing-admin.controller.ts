@@ -23,6 +23,8 @@ const changePlanSchema = z.object({
   planKey: z.enum(['free', 'pro', 'team', 'enterprise']),
 }).strict()
 
+const uuidSchema = z.string().uuid()
+
 const createTenantSchema = z.object({
   tenantName: z.string().min(1).max(160),
   tenantSlug: z.string().regex(/^[a-z0-9-]{2,63}$/u),
@@ -66,5 +68,22 @@ export class BillingAdminController {
       requestId: req.requestId,
       ...parsed.data,
     })
+  }
+
+  @Get('billing-intents')
+  async listBillingIntents() {
+    return { intents: await this.service.listBillingIntents() }
+  }
+
+  @Post('billing-intents/:id/approve')
+  async approveBillingIntent(@Req() req: AuthRequest, @Param('id') id: string) {
+    if (!uuidSchema.safeParse(id).success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+    return this.service.approveBillingIntent(id, req.auth.actorId, req.requestId)
+  }
+
+  @Post('billing-intents/:id/reject')
+  async rejectBillingIntent(@Req() req: AuthRequest, @Param('id') id: string) {
+    if (!uuidSchema.safeParse(id).success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+    return this.service.rejectBillingIntent(id, req.auth.actorId)
   }
 }

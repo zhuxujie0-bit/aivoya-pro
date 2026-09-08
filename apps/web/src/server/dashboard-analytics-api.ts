@@ -149,7 +149,7 @@ export async function handleDashboardAnalyticsRequest(
     } satisfies DashboardAnalyticsDto)
   } catch (error) {
     console.warn("[dashboard-analytics] query failed:", error)
-    return json({ ok: false, error: { message: "仪表盘数据暂时不可用，请稍后重试。" } }, 500)
+    return json({ ok: false, error: { code: "dashboard_analytics_unavailable", message: "仪表盘数据暂时不可用，请稍后重试。" } }, 500)
   }
 }
 

@@ -20,6 +20,7 @@ import { CampaignPerformance } from '@/components/pages/analytics/CampaignPerfor
 import { InfoTip } from '@/components/pages/analytics/InfoTip'
 import { getAnalytics, formatAnalyticsTimestamp } from '@/lib/analytics/client'
 import type { AnalyticsDto } from '@/server/analytics-api'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -41,11 +42,12 @@ function Section({ i, className, children }: { i: number; className?: string; ch
 const RANGE_DAYS: Record<string, number> = { '7d': 7, '30d': 30, '90d': 90 }
 
 export default function Analytics() {
+  const { locale, t } = useLanguage()
   const [range, setRange] = useState('30d')
   const [compare, setCompare] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [analytics, setAnalytics] = useState<AnalyticsDto | null>(null)
-  const [analyticsError, setAnalyticsError] = useState<string | null>(null)
+  const [analyticsError, setAnalyticsError] = useState<{ message: string; localFallback: boolean } | null>(null)
   const [analyticsLoading, setAnalyticsLoading] = useState(true)
   const rangeDays = RANGE_DAYS[range] ?? 30
 
@@ -54,11 +56,13 @@ export default function Analytics() {
     void getAnalytics(range, { signal: controller.signal }).then((result) => {
       if (controller.signal.aborted) return
       if (result.ok) setAnalytics(result.analytics)
-      else setAnalyticsError(result.message)
+      else setAnalyticsError({ message: result.message, localFallback: result.localFallback === true })
       setAnalyticsLoading(false)
     }).catch((error) => {
       if (!controller.signal.aborted) {
-        setAnalyticsError(error instanceof Error ? error.message : '数据暂不可用，请稍后重试。')
+        setAnalyticsError(error instanceof Error
+          ? { message: error.message, localFallback: false }
+          : { message: '', localFallback: true })
         setAnalyticsLoading(false)
       }
     })
@@ -75,6 +79,10 @@ export default function Analytics() {
     window.setTimeout(() => setRefreshing(false), 250)
   }
 
+  const analyticsErrorMessage = analyticsError
+    ? analyticsError.localFallback ? t('analytics.unavailableRetry') : analyticsError.message
+    : null
+
   return (
     <div>
       {/* Section 0 — PageHeader */}
@@ -84,22 +92,24 @@ export default function Analytics() {
         transition={{ duration: 0.5, ease: EASE }}
       >
         <PageHeader
-          title="效果分析"
-          description={analytics ? `数据更新于 ${formatAnalyticsTimestamp(analytics.lastUpdatedAt)} · 来源：当前租户数据库` : analyticsError ? '数据暂不可用' : '正在读取真实数据…'}
+          title={t('analytics.title')}
+          description={analytics
+            ? t('analytics.updatedAtSource', { timestamp: formatAnalyticsTimestamp(analytics.lastUpdatedAt, locale) })
+            : analyticsError ? t('analytics.dataUnavailable') : t('analytics.readingRealData')}
           actions={
             <>
               <label className="flex cursor-pointer items-center gap-2 text-caption text-sand-600">
-                对比上期
-                <Switch checked={compare} onCheckedChange={setCompare} aria-label="对比上期" />
+                {t('analytics.comparePreviousPeriod')}
+                <Switch checked={compare} onCheckedChange={setCompare} aria-label={t('analytics.comparePreviousPeriod')} />
               </label>
               <Select value={range} onValueChange={onRangeChange}>
                 <SelectTrigger className="h-9 w-[112px] border-sand-300 bg-white text-body-sm">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="7d">近 7 天</SelectItem>
-                  <SelectItem value="30d">近 30 天</SelectItem>
-                  <SelectItem value="90d">近 90 天</SelectItem>
+                  <SelectItem value="7d">{t('analytics.range7Days')}</SelectItem>
+                  <SelectItem value="30d">{t('analytics.range30Days')}</SelectItem>
+                  <SelectItem value="90d">{t('analytics.range90Days')}</SelectItem>
                 </SelectContent>
               </Select>
               <TooltipProvider delayDuration={150}>
@@ -108,12 +118,12 @@ export default function Analytics() {
                     <span tabIndex={0} className="inline-flex">
                       <Button variant="outline" className="border-sand-300 bg-white" disabled>
                         <Download size={15} />
-                        导出报告（PDF）
+                        {t('analytics.exportPdf')}
                       </Button>
                     </span>
                   </TooltipTrigger>
                   <TooltipContent side="bottom" className="bg-pine-950 text-caption text-white">
-                    即将上线
+                    {t('analytics.comingSoon')}
                   </TooltipContent>
                 </Tooltip>
               </TooltipProvider>
@@ -129,8 +139,8 @@ export default function Analytics() {
           <SectionCard
             title={
               <span className="inline-flex items-center gap-1.5">
-                活动效果总览
-                <InfoTip text="由活动服务实时汇总：累计发送、平均回复率 / 退信率、进行中活动数与逐活动拆解" />
+                {t('analytics.campaignOverview')}
+                <InfoTip text={t('analytics.campaignOverviewTip')} />
               </span>
             }
           >
@@ -142,7 +152,7 @@ export default function Analytics() {
         <Section i={1}>
           <SectionCard noPadding>
             <div className="p-6">
-              <TrendChart points={analytics?.trend ?? null} replyRate={analytics?.loop.replyRate ?? null} previousReplyRate={analytics?.loop.previousReplyRate ?? null} loading={analyticsLoading} error={analyticsError} />
+              <TrendChart points={analytics?.trend ?? null} replyRate={analytics?.loop.replyRate ?? null} previousReplyRate={analytics?.loop.previousReplyRate ?? null} loading={analyticsLoading} error={analyticsErrorMessage} />
             </div>
           </SectionCard>
         </Section>
@@ -153,23 +163,23 @@ export default function Analytics() {
             className="xl:col-span-2"
             title={
               <span className="inline-flex items-center gap-1.5">
-                漏斗对比 · 本期 vs 上期
-                <InfoTip text="实条为本期，sand 幻影条为上期；数据按当前租户的线索、触达、互动、会话与成交记录聚合" />
+                {t('analytics.funnelComparison')}
+                <InfoTip text={t('analytics.funnelComparisonTip')} />
               </span>
             }
           >
-            <CompareFunnel compare={compare} funnel={analytics?.funnel.map((stage, index) => ({ ...stage, prev: analytics.previousFunnel[index]?.value ?? 0 })) ?? null} loading={analyticsLoading} error={analyticsError} />
+            <CompareFunnel compare={compare} funnel={analytics?.funnel.map((stage, index) => ({ ...stage, prev: analytics.previousFunnel[index]?.value ?? 0 })) ?? null} loading={analyticsLoading} error={analyticsErrorMessage} />
           </SectionCard>
 
           <SectionCard
             title={
               <span className="inline-flex items-center gap-1.5">
-                阶段洞察
-                <InfoTip text="基于本期与上期真实漏斗值生成，不使用固定基准或人工结论" />
+                {t('analytics.stageInsights')}
+                <InfoTip text={t('analytics.stageInsightsTip')} />
               </span>
             }
           >
-            <StageInsights funnel={analytics?.funnel.map((stage, index) => ({ ...stage, prev: analytics.previousFunnel[index]?.value ?? 0 })) ?? null} loading={analyticsLoading} error={analyticsError} />
+            <StageInsights funnel={analytics?.funnel.map((stage, index) => ({ ...stage, prev: analytics.previousFunnel[index]?.value ?? 0 })) ?? null} loading={analyticsLoading} error={analyticsErrorMessage} />
           </SectionCard>
         </Section>
 
@@ -178,12 +188,12 @@ export default function Analytics() {
           <SectionCard
             title={
               <span className="inline-flex items-center gap-1.5">
-                渠道对比
-                <InfoTip text="按当前租户的发送、互动、会话与消息记录聚合；没有成本来源的字段明确留空" />
+                {t('analytics.channelComparison')}
+                <InfoTip text={t('analytics.channelComparisonTip')} />
               </span>
             }
           >
-            <ChannelCompare channels={analytics?.channels ?? null} loading={analyticsLoading} error={analyticsError} />
+            <ChannelCompare channels={analytics?.channels ?? null} loading={analyticsLoading} error={analyticsErrorMessage} />
           </SectionCard>
         </Section>
 
@@ -193,8 +203,8 @@ export default function Analytics() {
             className="xl:col-span-7"
             title={
               <span className="inline-flex items-center gap-1.5">
-                成交归因流
-                <InfoTip text="现有数据库没有来源→渠道→价值点→成交金额的可关联记录" />
+                {t('analytics.dealAttributionFlow')}
+                <InfoTip text={t('analytics.dealAttributionFlowTip')} />
               </span>
             }
           >
@@ -205,8 +215,8 @@ export default function Analytics() {
             className="xl:col-span-5"
             title={
               <span className="inline-flex items-center gap-1.5">
-                高转化价值点 Top 5
-                <InfoTip text="现有数据库没有结构化价值点出现记录或成交金额来源" />
+                {t('analytics.topValuePoints')}
+                <InfoTip text={t('analytics.topValuePointsTip')} />
               </span>
             }
           >
@@ -220,20 +230,20 @@ export default function Analytics() {
             className="xl:col-span-5"
             title={
               <span className="inline-flex items-center gap-1.5">
-                市场热力
-                <InfoTip text="按当前时间窗内的线索所属公司国家，关联触达、回复与询盘记录" />
+                {t('analytics.marketHeat')}
+                <InfoTip text={t('analytics.marketHeatTip')} />
               </span>
             }
           >
-            <MarketHeat markets={analytics?.markets ?? null} loading={analyticsLoading} error={analyticsError} />
+            <MarketHeat markets={analytics?.markets ?? null} loading={analyticsLoading} error={analyticsErrorMessage} />
           </SectionCard>
 
           <SectionCard
             className="xl:col-span-7"
             title={
               <span className="inline-flex items-center gap-1.5">
-                内容 A/B 测试榜
-                <InfoTip text="现有数据库没有实验分流、版本与结果的关联来源" />
+                {t('analytics.abTestBoard')}
+                <InfoTip text={t('analytics.abTestBoardTip')} />
               </span>
             }
           >
@@ -243,7 +253,7 @@ export default function Analytics() {
 
         {/* Section 6 — 数据回流正循环（收官深底大卡） */}
         <Section i={6}>
-          <LoopCard loop={analytics?.loop ?? null} loading={analyticsLoading} error={analyticsError} />
+          <LoopCard loop={analytics?.loop ?? null} loading={analyticsLoading} error={analyticsErrorMessage} />
         </Section>
       </motion.div>
     </div>

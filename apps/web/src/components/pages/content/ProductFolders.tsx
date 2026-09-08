@@ -10,6 +10,7 @@ import { motion } from 'framer-motion'
 import { FolderOpen, Layers } from 'lucide-react'
 import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
 import type { ContentAsset } from './data'
 import { countByProduct } from './countByProduct'
 
@@ -40,6 +41,7 @@ interface FolderEntry {
 }
 
 export function ProductFolders({ assets, product, onSelect, onAssetDrop, productNames = {} }: ProductFoldersProps) {
+  const { t } = useLanguage()
   const analyzedProducts = useAnalyzedProducts()
   const { counts, unclassified } = countByProduct(assets)
   const total = assets.length
@@ -70,20 +72,20 @@ export function ProductFolders({ assets, product, onSelect, onAssetDrop, product
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ delay: 0.04, duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-      aria-label="产品文件夹"
+      aria-label={t('content.productFolders')}
       className="rounded-lg border border-sand-200 bg-white p-3 shadow-card"
     >
       <div className="mb-2.5 flex items-center gap-1.5 px-1">
         <FolderOpen size={14} className="text-pine-700" />
-        <h3 className="text-body-sm font-medium text-sand-800">产品文件夹</h3>
-        <span className="text-caption text-sand-400">按产品自动归档</span>
+        <h3 className="text-body-sm font-medium text-sand-800">{t('content.productFolders')}</h3>
+        <span className="text-caption text-sand-400">{t('content.autoArchiveByProduct')}</span>
       </div>
 
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
         {/* 全部文件夹 */}
         <FolderCard
           key="all"
-          label="全部资产"
+          label={t('content.allAssets')}
           count={total}
           active={product === 'all'}
           onClick={() => onSelect('all')}
@@ -107,7 +109,7 @@ export function ProductFolders({ assets, product, onSelect, onAssetDrop, product
         {unclassified > 0 && (
           <FolderCard
             key="unclassified"
-            label="未归类"
+            label={t('content.unclassified')}
             count={unclassified}
             active={product === UNCLASSIFIED_PRODUCT}
             onClick={() => onSelect(product === UNCLASSIFIED_PRODUCT ? 'all' : UNCLASSIFIED_PRODUCT)}
@@ -132,6 +134,7 @@ interface FolderCardProps {
 }
 
 function FolderCard({ label, count, active, cover, onClick, dropTargetId, onAssetDrop }: FolderCardProps) {
+  const { t } = useLanguage()
   const [dragOver, setDragOver] = useState(false)
   const droppable = dropTargetId !== undefined && onAssetDrop !== undefined
   return (
@@ -194,7 +197,7 @@ function FolderCard({ label, count, active, cover, onClick, dropTargetId, onAsse
           {label}
         </span>
         <span className="mt-0.5 block font-mono text-[10px] text-sand-500">
-          {count} 份资产
+          {t(count === 1 ? 'content.assetCountOne' : 'content.assetCountMany', { count })}
         </span>
       </span>
     </button>

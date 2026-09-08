@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { toast } from 'sonner'
 import { BillingSection } from './BillingSection'
 import { CreditPurchaseDialog } from './CreditPurchaseDialog'
 import { PACKS } from '@aivoya/contracts/pricing/catalog'
@@ -21,6 +22,7 @@ vi.mock('framer-motion', async () => {
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.clearAllMocks()
 })
 
 describe('BillingSection', () => {
@@ -65,15 +67,31 @@ describe('BillingSection', () => {
     expect(screen.queryByText('联系客户经理')).toBeNull()
   })
 
-  it('does not claim that a top-up intent was recorded without a purchase API', () => {
+  it('submits a real billing intent and closes only after the API accepts it', async () => {
     const onClose = vi.fn()
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe('/api/v1/me/billing-intent')
+      expect(init?.method).toBe('POST')
+      expect(JSON.parse(String(init?.body))).toEqual({ kind: 'topup', packId: PACKS[0].id, quantity: 1 })
+      return new Response(null, { status: 201 })
+    })
+    vi.stubGlobal('fetch', fetch)
     render(<CreditPurchaseDialog pack={PACKS[0]} onClose={onClose} />)
 
-    const purchase = screen.getByRole('button', { name: /购买接口暂未配置/ })
-    expect((purchase as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.click(purchase)
+    fireEvent.click(screen.getByRole('button', { name: '确认购买' }))
 
-    expect(screen.getAllByText(/购买接口暂未配置/).length).toBeGreaterThan(0)
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(toast.success).toHaveBeenCalled()
+  })
+
+  it('keeps the dialog open and reports an API failure without claiming payment completed', async () => {
+    const onClose = vi.fn()
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })))
+    render(<CreditPurchaseDialog pack={PACKS[0]} onClose={onClose} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '确认购买' }))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
     expect(onClose).not.toHaveBeenCalled()
   })
 

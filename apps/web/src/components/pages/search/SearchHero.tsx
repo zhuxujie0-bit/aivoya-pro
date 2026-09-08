@@ -2,11 +2,20 @@ import { forwardRef } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowRight, Sparkles } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
 import { QUERY_TEMPLATES } from './data'
+
+const QUERY_PRESETS = [
+  { value: QUERY_TEMPLATES[0], labelKey: 'search.queryMexico' },
+  { value: QUERY_TEMPLATES[1], labelKey: 'search.queryUnitedStates' },
+  { value: QUERY_TEMPLATES[2], labelKey: 'search.queryUnitedArabEmirates' },
+  { value: QUERY_TEMPLATES[3], labelKey: 'search.queryVietnam' },
+] as const
 
 interface SearchHeroProps {
   value: string
-  onChange: (v: string) => void
+  onChange: (v: string, presetKey?: TranslationKey) => void
   onGenerate: () => void
   /** 生成策略后收起为紧凑条（300ms layout 动画） */
   compact: boolean
@@ -18,6 +27,8 @@ export const SearchHero = forwardRef<HTMLInputElement, SearchHeroProps>(function
   { value, onChange, onGenerate, compact, disabled = false },
   inputRef,
 ) {
+  const { t } = useLanguage()
+
   return (
     <motion.section
       layout
@@ -52,7 +63,7 @@ export const SearchHero = forwardRef<HTMLInputElement, SearchHeroProps>(function
             value={value}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && !disabled && onGenerate()}
-            placeholder="用自然语言描述你的理想客户…"
+            placeholder={t('search.heroPlaceholder')}
             className={cn(
               'min-w-0 flex-1 bg-transparent text-sand-800 placeholder:text-sand-400 focus:outline-none',
               compact ? 'text-body-sm' : 'text-[15px]',
@@ -67,7 +78,7 @@ export const SearchHero = forwardRef<HTMLInputElement, SearchHeroProps>(function
               compact ? 'h-8 px-3 text-body-sm' : 'h-11 px-4 text-body-sm',
             )}
           >
-            生成搜索策略
+            {t('search.generateStrategy')}
             <ArrowRight size={14} />
           </button>
         </motion.div>
@@ -75,17 +86,17 @@ export const SearchHero = forwardRef<HTMLInputElement, SearchHeroProps>(function
         {/* 快捷模板 chips */}
         {!compact && (
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-            {QUERY_TEMPLATES.map((t, i) => (
+            {QUERY_PRESETS.map((template, i) => (
               <motion.button
-                key={t}
+                key={template.labelKey}
                 type="button"
                 initial={{ scale: 0.8, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
                 transition={{ duration: 0.25, ease: [0.34, 1.56, 0.64, 1], delay: 0.15 + 0.05 * i }}
-                onClick={() => onChange(t)}
+                onClick={() => onChange(template.value, template.labelKey)}
                 className="cursor-pointer rounded-full border border-sand-200 bg-sand-50 px-3 py-1.5 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-300 hover:bg-pine-50 hover:text-pine-700"
               >
-                {t}
+                {t(template.labelKey)}
               </motion.button>
             ))}
           </div>

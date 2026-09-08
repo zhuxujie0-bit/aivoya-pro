@@ -13,7 +13,9 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { cn } from '@/lib/utils'
 import { StageBadge } from './StageBadge'
 import { VerificationDetailPanel } from './VerificationDetailPanel'
-import type { Lead } from './leads-data'
+import { getLeadPresentation, type Lead, type LeadSource, type LocalizedLeadText } from './leads-data'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText, type TranslationKey } from '@/i18n/types'
 
 export type SortKey = 'priority' | 'company'
 export interface SortState {
@@ -23,6 +25,7 @@ export interface SortState {
 
 /** 验证中：三图标依次 shimmer 扫描（leads.md §交互补充，每图标 600ms） */
 function VerifyingTrio() {
+  const { t } = useLanguage()
   const icons = [Phone, MailCheck, Ship]
   return (
     <span className="inline-flex items-center gap-1.5">
@@ -42,7 +45,7 @@ function VerifyingTrio() {
           </span>
         ))}
       </span>
-      <span className="text-caption text-pine-600">验证中…</span>
+      <span className="text-caption text-pine-600">{t('leads.verifying')}</span>
     </span>
   )
 }
@@ -78,6 +81,22 @@ export type LeadClaimState = 'AVAILABLE' | 'ALREADY_IN_MY_LEADS' | 'CLAIMED_BY_O
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
+const RELATION_LABEL_KEYS: Record<NonNullable<Lead['relationTypes']>[number], TranslationKey> = {
+  SEARCHED: 'leads.relationSearched',
+  CLAIMED: 'leads.relationClaimed',
+  IMPORTED: 'leads.relationImported',
+}
+
+const SOURCE_LABEL_KEYS: Record<LeadSource, TranslationKey> = {
+  [originalText('搜索')]: 'leads.sourceSearch',
+  [originalText('导入')]: 'leads.sourceImport',
+  [originalText('转介绍')]: 'leads.sourceReferral',
+  [originalText('买家情报')]: 'leads.sourceBuyerIntelligence',
+  [originalText('手动添加')]: 'leads.sourceManual',
+  [originalText('桌面端导入')]: 'leads.sourceDesktopImport',
+  [originalText('海外线索')]: 'leads.sourceOverseas',
+}
+
 export function LeadsTable({
   leads, selected, onToggleSelect, onToggleSelectAll,
   expandedId, onToggleExpand, onOpenDrawer,
@@ -87,6 +106,7 @@ export function LeadsTable({
   showPoolDetails = false, poolDetailsForLead,
   showClaim = false, claiming, claimStateForLead, onClaim,
 }: LeadsTableProps) {
+  const { t } = useLanguage()
   const allSelected = leads.length > 0 && leads.every((l) => selected.has(l.id))
   const someSelected = leads.some((l) => selected.has(l.id))
   const columnCount = 9 + (showOwner ? 1 : 0) + (showPoolDetails ? 1 : 0)
@@ -101,7 +121,7 @@ export function LeadsTable({
                 <Checkbox
                   checked={allSelected ? true : someSelected ? 'indeterminate' : false}
                   onCheckedChange={onToggleSelectAll}
-                  aria-label="全选"
+                  aria-label={t('leads.selectAll')}
                 />
               </th>
               <th className="w-[28px] bg-sand-100" />
@@ -114,13 +134,13 @@ export function LeadsTable({
                     sort.key === 'company' && 'text-pine-700',
                   )}
                 >
-                  客户
+                  {t('leads.customer')}
                   <ArrowUpDown size={11} className={cn(sort.key === 'company' && sort.dir === 'asc' && 'rotate-180')} />
                 </button>
               </th>
-              <th className="bg-sand-100 px-3 py-2.5">国家</th>
-              {showPoolDetails && <th className="bg-sand-100 px-3 py-2.5">线索信息</th>}
-              <th className="bg-sand-100 px-3 py-2.5">三级验证</th>
+              <th className="bg-sand-100 px-3 py-2.5">{t('leads.country')}</th>
+              {showPoolDetails && <th className="bg-sand-100 px-3 py-2.5">{t('leads.leadInformation')}</th>}
+              <th className="bg-sand-100 px-3 py-2.5">{t('leads.threeLevelVerification')}</th>
               <th className="bg-sand-100 px-3 py-2.5">
                 <span className="inline-flex items-center gap-1">
                   <button
@@ -131,7 +151,7 @@ export function LeadsTable({
                       sort.key === 'priority' && 'text-pine-700',
                     )}
                   >
-                    三维评分
+                    {t('leads.threeDimensionScore')}
                     <ArrowUpDown size={11} className={cn(sort.key === 'priority' && sort.dir === 'asc' && 'rotate-180')} />
                   </button>
                   <Tooltip>
@@ -139,15 +159,15 @@ export function LeadsTable({
                       <Info size={12} className="cursor-help text-sand-400" />
                     </TooltipTrigger>
                     <TooltipContent side="top" className="max-w-[240px] bg-pine-950 text-caption text-white">
-                      线索可信度 · 采购成熟度 · 触达优先级。默认按触达优先级降序，≥80 高优先级。
+                      {t('leads.scoreExplanation')}
                     </TooltipContent>
                   </Tooltip>
                 </span>
               </th>
-              <th className="bg-sand-100 px-3 py-2.5">阶段</th>
-              {showOwner && <th className="bg-sand-100 px-3 py-2.5">归属</th>}
-              <th className="bg-sand-100 px-3 py-2.5">最近活动</th>
-              <th className="w-[110px] bg-sand-100 px-3 py-2.5 text-right">操作</th>
+              <th className="bg-sand-100 px-3 py-2.5">{t('leads.stage')}</th>
+              {showOwner && <th className="bg-sand-100 px-3 py-2.5">{t('leads.owner')}</th>}
+              <th className="bg-sand-100 px-3 py-2.5">{t('leads.recentActivity')}</th>
+              <th className="w-[110px] bg-sand-100 px-3 py-2.5 text-right">{t('leads.actions')}</th>
             </tr>
           </thead>
           <tbody>
@@ -156,6 +176,7 @@ export function LeadsTable({
                 const isSelected = selected.has(lead.id)
                 const isExpanded = expandedId === lead.id
                 const isVerifying = verifying.has(lead.id)
+                const presentation = getLeadPresentation(lead)
                 return (
                   <Fragment key={lead.id}>
                     <motion.tr
@@ -175,14 +196,14 @@ export function LeadsTable({
                         <Checkbox
                           checked={isSelected}
                           onCheckedChange={() => onToggleSelect(lead.id)}
-                          aria-label={`选择 ${lead.company}`}
+                          aria-label={t('leads.selectCompany', { company: displayLeadText(lead.company, presentation?.company, t) })}
                         />
                       </td>
                       <td className="pr-1" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
                           onClick={() => onToggleExpand(lead.id)}
-                          aria-label={isExpanded ? '收起验证详情' : '展开验证详情'}
+                          aria-label={t(isExpanded ? 'leads.collapseVerificationDetails' : 'leads.expandVerificationDetails')}
                           className="flex h-6 w-6 cursor-pointer items-center justify-center rounded text-sand-400 hover:bg-sand-200 hover:text-sand-700"
                         >
                           <ChevronRight
@@ -193,15 +214,15 @@ export function LeadsTable({
                       </td>
                       <td className="px-3 py-2">
                         <div className="flex min-w-0 flex-col">
-                          <span className="truncate font-semibold text-sand-900">{lead.company}</span>
+                          <span className="truncate font-semibold text-sand-900">{displayLeadText(lead.company, presentation?.company, t)}</span>
                           <span className="truncate text-caption text-sand-500">
-                            {lead.contact.name} · {lead.contact.title} · {lead.email?.address ?? '邮箱待补全'}
+                            {displayLeadText(lead.contact.name, presentation?.contactName, t)} · {displayLeadText(lead.contact.title, presentation?.contactTitle, t)} · {lead.email?.address ?? t('leads.emailPending')}
                           </span>
                           {lead.relationTypes && lead.relationTypes.length > 0 && (
                             <span className="mt-1 flex flex-wrap gap-1">
                               {lead.relationTypes.map((relationType) => (
                                 <span key={relationType} className="rounded-full bg-pine-50 px-1.5 py-px text-[10px] text-pine-700">
-                                  {{ SEARCHED: '搜索', CLAIMED: '认领', IMPORTED: '导入' }[relationType]}
+                                  {Object.hasOwn(RELATION_LABEL_KEYS, relationType) ? t(RELATION_LABEL_KEYS[relationType]) : relationType}
                                 </span>
                               ))}
                             </span>
@@ -213,17 +234,17 @@ export function LeadsTable({
                           <span className="rounded border border-sand-200 bg-sand-100 px-1 font-mono text-[10px] font-medium leading-4 text-sand-600">
                             {lead.countryIso}
                           </span>
-                          <span className="text-caption text-sand-700">{lead.country}</span>
+                          <span className="text-caption text-sand-700">{displayLeadText(lead.country, presentation?.country, t)}</span>
                         </span>
-                        {showPoolDetails && <span className="mt-1 block truncate text-caption text-sand-500">{lead.role}</span>}
+                        {showPoolDetails && <span className="mt-1 block truncate text-caption text-sand-500">{displayLeadText(lead.role, presentation?.role, t)}</span>}
                       </td>
                       {showPoolDetails && (() => {
                         const details = poolDetailsForLead?.(lead)
                         return (
                           <td className="max-w-[190px] px-3 py-2">
-                            <span className="block truncate text-caption text-sand-700">{details?.sourceCategory ?? lead.source}</span>
-                            {details?.updatedAt && <span className="block truncate text-caption text-sand-500">发现于 {details.updatedAt.slice(0, 10)}</span>}
-                            <span className="block truncate text-caption text-sand-500">{lead.email ? '1 个邮箱' : '暂无邮箱'}</span>
+                            <span className="block truncate text-caption text-sand-700">{details?.sourceCategory ?? displaySource(lead.source, t)}</span>
+                            {details?.updatedAt && <span className="block truncate text-caption text-sand-500">{t('leads.discoveredOn', { date: details.updatedAt.slice(0, 10) })}</span>}
+                            <span className="block truncate text-caption text-sand-500">{lead.email ? t('leads.oneEmail') : t('leads.noEmail')}</span>
                           </td>
                         )
                       })()}
@@ -263,7 +284,7 @@ export function LeadsTable({
                         </td>
                       )}
                       <td className="max-w-[180px] px-3 py-2">
-                        <span className="block truncate text-caption text-sand-500">{lead.lastActivity}</span>
+                        <span className="block truncate text-caption text-sand-500">{displayLeadText(lead.lastActivity, presentation?.lastActivity, t)}</span>
                       </td>
                       <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-end gap-0.5">
@@ -279,7 +300,7 @@ export function LeadsTable({
                                 className="h-7 px-2 text-caption bg-pine-800 text-white hover:bg-pine-700 disabled:bg-sand-200 disabled:text-sand-500"
                               >
                                 {isClaiming ? <Loader2 size={13} className="animate-spin" /> : null}
-                                {claimState === 'ALREADY_IN_MY_LEADS' ? '已在我的线索' : claimState === 'CLAIMED_BY_OTHER' ? '已被认领' : isClaiming ? '认领中…' : '认领'}
+                                {t(claimState === 'ALREADY_IN_MY_LEADS' ? 'leads.alreadyInMyLeads' : claimState === 'CLAIMED_BY_OTHER' ? 'leads.alreadyClaimed' : isClaiming ? 'leads.claiming' : 'leads.claim')}
                               </Button>
                             )
                           })()}
@@ -290,13 +311,13 @@ export function LeadsTable({
                                 <button
                                   type="button"
                                   onClick={() => onAssign(lead)}
-                                  aria-label="分配销售"
+                                  aria-label={t('leads.assignSalesperson')}
                                   className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
                                 >
                                   <UserRoundPlus size={14} />
                                 </button>
                               </TooltipTrigger>
-                              <TooltipContent side="top" className="bg-pine-950 text-caption text-white">分配销售</TooltipContent>
+                              <TooltipContent side="top" className="bg-pine-950 text-caption text-white">{t('leads.assignSalesperson')}</TooltipContent>
                             </Tooltip>
                             )}
                             <Tooltip>
@@ -304,32 +325,32 @@ export function LeadsTable({
                               <button
                                 type="button"
                                 onClick={() => onSendContent(lead)}
-                                aria-label="发内容"
+                                aria-label={t('leads.sendContent')}
                                 className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
                               >
                                 <Mail size={14} />
                               </button>
                             </TooltipTrigger>
-                            <TooltipContent side="top" className="bg-pine-950 text-caption text-white">发内容</TooltipContent>
+                            <TooltipContent side="top" className="bg-pine-950 text-caption text-white">{t('leads.sendContent')}</TooltipContent>
                             </Tooltip>
                             <Tooltip>
                             <TooltipTrigger asChild>
                               <button
                                 type="button"
                                 onClick={() => onOpenDrawer(lead)}
-                                aria-label="客户 360"
+                                aria-label={t('leads.customer360')}
                                 className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
                               >
                                 <UserRound size={14} />
                               </button>
                             </TooltipTrigger>
-                            <TooltipContent side="top" className="bg-pine-950 text-caption text-white">客户 360</TooltipContent>
+                            <TooltipContent side="top" className="bg-pine-950 text-caption text-white">{t('leads.customer360')}</TooltipContent>
                             </Tooltip>
                             <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <button
                                 type="button"
-                                aria-label="更多操作"
+                                aria-label={t('leads.moreActions')}
                                 className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
                               >
                                 <MoreHorizontal size={14} />
@@ -337,20 +358,20 @@ export function LeadsTable({
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-40 rounded-lg">
                               <DropdownMenuItem className="cursor-pointer" onSelect={() => onRowAction('recheck', lead)}>
-                                重新验证
+                                {t('leads.reverify')}
                               </DropdownMenuItem>
                               <DropdownMenuItem className="cursor-pointer" onSelect={() => onRowAction('campaign', lead)}>
-                                加入活动
+                                {t('leads.addToCampaign')}
                               </DropdownMenuItem>
                               <DropdownMenuItem className="cursor-pointer" onSelect={() => onRowAction('export', lead)}>
-                                导出名片
+                                {t('leads.exportBusinessCard')}
                               </DropdownMenuItem>
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
                                 className="cursor-pointer text-danger focus:text-danger"
                                 onSelect={() => onRowAction('remove', lead)}
                               >
-                                移出我的线索
+                                {t('leads.removeFromMyLeads')}
                               </DropdownMenuItem>
                             </DropdownMenuContent>
                             </DropdownMenu>
@@ -393,4 +414,12 @@ export function LeadsTable({
       </div>
     </TooltipProvider>
   )
+}
+
+function displayLeadText(raw: string, descriptor: LocalizedLeadText | undefined, t: ReturnType<typeof useLanguage>['t']): string {
+  return descriptor ? t(descriptor.key, descriptor.vars) : raw
+}
+
+function displaySource(source: string, t: ReturnType<typeof useLanguage>['t']): string {
+  return Object.hasOwn(SOURCE_LABEL_KEYS, source) ? t(SOURCE_LABEL_KEYS[source as LeadSource]) : source
 }

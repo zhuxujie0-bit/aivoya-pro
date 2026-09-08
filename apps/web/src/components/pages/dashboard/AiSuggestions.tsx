@@ -10,6 +10,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useGrowthSuggestions } from './useGrowthSuggestions'
 import type { GrowthSuggestionDto, GrowthSuggestionType } from '@/lib/growth/client'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 /** 建议类型 → 图标 + chip 配色（视觉沿用原 mock 卡片）。 */
 const TYPE_STYLE: Record<GrowthSuggestionType, { icon: LucideIcon; chipClass: string }> = {
@@ -20,18 +21,27 @@ const TYPE_STYLE: Record<GrowthSuggestionType, { icon: LucideIcon; chipClass: st
   响应提醒: { icon: MessageSquareReply, chipClass: 'bg-amber-100 text-amber-600' },
 }
 
+const TYPE_LABEL_KEYS: Partial<Record<GrowthSuggestionType, string>> = {
+  市场窗口: 'dashboard.suggestionTypeMarketWindow',
+  内容优化: 'dashboard.suggestionTypeContentOptimization',
+  线索补全: 'dashboard.suggestionTypeLeadEnrichment',
+  触达优化: 'dashboard.suggestionTypeOutreachOptimization',
+  响应提醒: 'dashboard.suggestionTypeResponseReminder',
+}
+
 /**
  * AI 增长建议（dashboard.md §5）：复盘 Agent 基于近 30 天真实经营数据产出的建议卡。
  * 无编造：数据来自 /api/v1/growth-suggestions；空/失败时给出真实空态，采纳为真实跳转。
  */
 export function AiSuggestions() {
   const navigate = useNavigate()
+  const { t } = useLanguage()
   const { loading, generating, suggestions, error, regenerate } = useGrowthSuggestions()
   const [dismissed, setDismissed] = useState<Record<string, boolean>>({})
 
   const adopt = (s: GrowthSuggestionDto) => {
     navigate(s.primaryRoute)
-    toast.success(`已打开：${s.title}`, { description: '由 复盘 Agent 基于近 30 天数据生成 · 可溯源' })
+    toast.success(t('dashboard.suggestionOpened', { title: s.title }), { description: t('dashboard.suggestionTraceable') })
   }
 
   const onSecondary = (s: GrowthSuggestionDto) => {
@@ -66,19 +76,19 @@ export function AiSuggestions() {
         <Lightbulb size={22} className="text-sand-400" />
         <div>
           <p className="text-body-sm font-medium text-sand-800">
-            {generating ? '复盘 Agent 正在生成建议…' : '暂无增长建议'}
+            {generating ? t('dashboard.suggestionsGenerating') : t('dashboard.suggestionsEmpty')}
           </p>
           <p className="mt-1 text-caption text-sand-500">
             {error
               ? error
               : generating
-                ? '基于近 30 天真实经营数据（活动 / 会话 / 线索）'
-                : '近 30 天数据尚不足以生成可执行建议，积累后再来看看。'}
+                ? t('dashboard.suggestionsDataBasis')
+                : t('dashboard.suggestionsInsufficientData')}
           </p>
         </div>
         <Button size="sm" variant="outline" className="border-sand-300" disabled={generating} onClick={regenerate}>
           {generating ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
-          {generating ? '生成中' : '生成一次'}
+          {generating ? t('dashboard.generating') : t('dashboard.generateOnce')}
         </Button>
       </div>
     )
@@ -89,7 +99,9 @@ export function AiSuggestions() {
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <AnimatePresence initial={false}>
           {visible.map((s, i) => {
-            const style = TYPE_STYLE[s.type] ?? TYPE_STYLE.市场窗口
+            const hasKnownType = Object.prototype.hasOwnProperty.call(TYPE_STYLE, s.type)
+            const style = hasKnownType ? TYPE_STYLE[s.type] : TYPE_STYLE.市场窗口
+            const typeLabelKey = hasKnownType ? TYPE_LABEL_KEYS[s.type] : undefined
             const Icon = style.icon
             return (
               <motion.div
@@ -111,7 +123,7 @@ export function AiSuggestions() {
                     className={cn('inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption font-medium', style.chipClass)}
                   >
                     <Icon size={11} />
-                    {s.type}
+                    {typeof typeLabelKey === 'string' ? t(typeLabelKey) : s.type}
                   </motion.span>
                   <EvidenceChip count={s.evidenceCount} />
                 </div>
@@ -149,7 +161,7 @@ export function AiSuggestions() {
       {generating && (
         <p className="mt-3 inline-flex items-center gap-1.5 text-caption text-sand-500">
           <Loader2 size={12} className="animate-spin" />
-          复盘 Agent 正在刷新建议…
+          {t('dashboard.suggestionsRefreshing')}
         </p>
       )}
     </div>

@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 export const CONTACT_INFO_HISTORY_KEY = 'aivoya.contactInfo.history'
 export const CONTACT_INFO_HISTORY_LIMIT = 8
@@ -55,6 +56,7 @@ export interface ContactInfoInputProps {
 }
 
 export function ContactInfoInput({ value, onChange }: ContactInfoInputProps) {
+  const { t } = useLanguage()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [history, setHistory] = useState<string[]>(() => readHistory())
 
@@ -85,7 +87,7 @@ export function ContactInfoInput({ value, onChange }: ContactInfoInputProps) {
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onInput={autoResize}
-        placeholder="联系方式（选填）：手机号 / WhatsApp / 邮箱…将印在海报上"
+        placeholder={t('content.contactInfoPlaceholder')}
         className="w-full resize-none overflow-hidden rounded-md border border-sand-200 bg-white px-3 py-2 text-body-sm leading-5 text-sand-900 placeholder:text-sand-400 focus:border-pine-600 focus:outline-none focus:ring-2 focus:ring-pine-600/20"
       />
       {history.length > 0 && (
@@ -105,7 +107,7 @@ export function ContactInfoInput({ value, onChange }: ContactInfoInputProps) {
               </button>
               <button
                 type="button"
-                aria-label={`删除历史：${item}`}
+                aria-label={t('content.deleteContactHistory', { item })}
                 onClick={() => forgetContactInfo(item)}
                 className="cursor-pointer rounded-full p-0.5 text-sand-400 hover:bg-sand-200 hover:text-sand-700"
               >

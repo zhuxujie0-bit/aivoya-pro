@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Copy, KeyRound, Loader2, Mail, Pause, Play, Plus, RefreshCw, Settings2, ShieldCheck, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import type { MemberView } from '@aivoya/contracts'
@@ -9,6 +9,7 @@ import { getSession, type WorkspaceSession } from '@/lib/team/session'
 import {
   createInvite,
   createMember,
+  getMemberErrorCopy,
   listInvites,
   listMembers,
   resetMemberPassword,
@@ -22,6 +23,32 @@ import {
   isGrantableFunction,
   type WorkspaceFunctionId,
 } from '@/lib/team/workspace-access'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey, TranslationVars } from '@/i18n/types'
+
+const FUNCTION_COPY: Record<string, { labelKey: TranslationKey; descriptionKey: TranslationKey }> = {
+  leads: { labelKey: 'settings.team.function.leads.label', descriptionKey: 'settings.team.function.leads.description' },
+  discovery: { labelKey: 'settings.team.function.discovery.label', descriptionKey: 'settings.team.function.discovery.description' },
+  campaigns: { labelKey: 'settings.team.function.campaigns.label', descriptionKey: 'settings.team.function.campaigns.description' },
+  inbox: { labelKey: 'settings.team.function.inbox.label', descriptionKey: 'settings.team.function.inbox.description' },
+  content: { labelKey: 'settings.team.function.content.label', descriptionKey: 'settings.team.function.content.description' },
+  analytics: { labelKey: 'settings.team.function.analytics.label', descriptionKey: 'settings.team.function.analytics.description' },
+  integrations: { labelKey: 'settings.team.function.integrations.label', descriptionKey: 'settings.team.function.integrations.description' },
+  billing: { labelKey: 'settings.team.function.billing.label', descriptionKey: 'settings.team.function.billing.description' },
+  compliance: { labelKey: 'settings.team.function.compliance.label', descriptionKey: 'settings.team.function.compliance.description' },
+  team: { labelKey: 'settings.team.function.team.label', descriptionKey: 'settings.team.function.team.description' },
+}
+
+type LocalMessage = { kind: 'local'; key: TranslationKey; vars?: TranslationVars }
+type ErrorMessage =
+  | LocalMessage
+  | { kind: 'source'; message: string }
+  | { kind: 'mirror'; message?: string }
+
+function memberErrorMessage(error: { message: string }): ErrorMessage {
+  const copy = getMemberErrorCopy(error)
+  return copy ? { kind: 'local', ...copy } : { kind: 'source', message: error.message }
+}
 
 /**
  * 团队与权限：管理员在此新增真实登录账号、按功能勾选授权、停用/启用成员。
@@ -29,6 +56,9 @@ import {
  * 保证普通成员与离线场景仍能看到自己的身份与权限。
  */
 export function TeamSection() {
+  const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const fallback = useMemo(() => getSession(), [])
   const [members, setMembers] = useState<MemberView[] | null>(null)
   const [invites, setInvites] = useState<InvitePending[]>([])
@@ -37,8 +67,8 @@ export function TeamSection() {
   const [createdInvite, setCreatedInvite] = useState<InviteView | null>(null)
   const [resetLink, setResetLink] = useState<InviteView | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
-  const [rowError, setRowError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<LocalMessage | null>(null)
+  const [rowError, setRowError] = useState<ErrorMessage | null>(null)
   const [pendingMirror, setPendingMirror] = useState<MirrorInput | null>(null)
   const [retryingMirror, setRetryingMirror] = useState(false)
 
@@ -72,10 +102,10 @@ export function TeamSection() {
     const result = await updateMember(member.membershipId, { status: next })
     setBusyId(null)
     if (!result.ok) {
-      setRowError(result.error.message)
+      setRowError(memberErrorMessage(result.error))
       return
     }
-    setNotice(next === 'SUSPENDED' ? '已停用该账号' : '已启用该账号')
+    setNotice({ kind: 'local', key: next === 'SUSPENDED' ? 'settings.team.accountSuspended' : 'settings.team.accountEnabled' })
     await refresh()
   }
 
@@ -86,9 +116,9 @@ export function TeamSection() {
     try {
       const link = await resetMemberPassword(member.membershipId)
       setResetLink(link)
-      setNotice(`已生成 ${member.displayName} 的重置密码链接`)
+      setNotice({ kind: 'local', key: 'settings.team.resetGeneratedFor', vars: { name: member.displayName } })
     } catch (err) {
-      setRowError(err instanceof Error ? err.message : '生成重置链接失败')
+      setRowError(err instanceof Error ? memberErrorMessage(err) : { kind: 'local', key: 'settings.team.resetFailed' })
     } finally {
       setBusyId(null)
     }
@@ -99,10 +129,10 @@ export function TeamSection() {
     setBusyId(invite.id)
     try {
       await revokeInvite(invite.id)
-      setNotice(`已撤销对 ${invite.email} 的邀请`)
+      setNotice({ kind: 'local', key: 'settings.team.inviteRevokedFor', vars: { email: invite.email } })
       await refreshInvites()
     } catch (err) {
-      setRowError(err instanceof Error ? err.message : '撤销邀请失败')
+      setRowError(err instanceof Error ? memberErrorMessage(err) : { kind: 'local', key: 'settings.team.revokeFailed' })
     } finally {
       setBusyId(null)
     }
@@ -116,12 +146,12 @@ export function TeamSection() {
     if (!mirror.ok) {
       // The CRM client hands back the response body verbatim, so `error` is only present
       // when the service shaped it that way. Never dereference it blindly.
-      setRowError(`仍未同步成功：${mirror.error?.message ?? '线索分配服务未返回原因。'}`)
+      setRowError({ kind: 'mirror', message: mirror.error?.message })
       return
     }
     setPendingMirror(null)
     setRowError(null)
-    setNotice(`${pendingMirror.displayName} 已进入线索分配名单`)
+    setNotice({ kind: 'local', key: 'settings.team.mirrorSuccess', vars: { name: pendingMirror.displayName } })
   }
 
   if (!canManage) {
@@ -132,8 +162,8 @@ export function TeamSection() {
     <>
       <SettingsSection
         id="team"
-        title="团队与权限"
-        description="新增登录账号、按功能授权、停用或启用成员"
+        title={t('settings.team.title')}
+        description={t('settings.team.description')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -146,7 +176,7 @@ export function TeamSection() {
               className="inline-flex items-center gap-1.5 rounded-md border border-pine-300 bg-white px-3 py-1.5 text-body-sm font-medium text-pine-800 transition hover:bg-pine-50"
             >
               <Mail size={14} />
-              邀请成员
+              {t('settings.team.inviteMember')}
             </button>
             <button
               type="button"
@@ -158,22 +188,28 @@ export function TeamSection() {
               className="inline-flex items-center gap-1.5 rounded-md bg-pine-800 px-3 py-1.5 text-body-sm font-medium text-white transition hover:bg-pine-900"
             >
               <Plus size={14} />
-              新增账号
+              {t('settings.team.addAccount')}
             </button>
           </div>
         }
       >
         {notice && (
-          <p className="mb-3 rounded-md border border-pine-200 bg-pine-50 px-3 py-2 text-caption text-pine-800">{notice}</p>
+          <p className="mb-3 rounded-md border border-pine-200 bg-pine-50 px-3 py-2 text-caption text-pine-800">{t(notice.key, notice.vars)}</p>
         )}
         {rowError && (
-          <p className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-caption text-red-700">{rowError}</p>
+          <p className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-caption text-red-700">
+            {rowError.kind === 'source'
+              ? rowError.message
+              : rowError.kind === 'mirror'
+                ? t('settings.team.mirrorRetryFailed', { message: rowError.message ?? t('settings.team.mirrorReasonMissing') })
+                : t(rowError.key, rowError.vars)}
+          </p>
         )}
         {pendingMirror && (
           <div className="mb-3 flex flex-wrap items-start justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
             <p className="text-caption text-amber-800">
-              <span className="font-medium">{pendingMirror.displayName}</span> 可以登录，但还没进入线索分配名单，
-              暂时无法被指派为线索负责人。这一步不会自动完成，需要手动重试。
+              <span className="font-medium">{pendingMirror.displayName}</span>{' '}
+              {t('settings.team.mirrorPendingSuffix')}
             </p>
             <button
               type="button"
@@ -182,7 +218,7 @@ export function TeamSection() {
               className="ml-auto inline-flex flex-none items-center gap-1 rounded-md border border-amber-300 bg-white px-2.5 py-1 text-caption text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
             >
               {retryingMirror ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-              重试同步
+              {t('settings.team.retrySync')}
             </button>
           </div>
         )}
@@ -203,14 +239,14 @@ export function TeamSection() {
           ))}
           {members.length === 0 && (
             <p className="rounded-md border border-dashed border-sand-200 px-3 py-6 text-center text-caption text-sand-500">
-              暂无成员，点击「新增账号」创建第一个销售账号。
+              {t('settings.team.empty')}
             </p>
           )}
         </div>
 
         {invites.length > 0 && (
           <div className="mt-5">
-            <p className="mb-2 text-caption font-medium text-sand-600">待接受邀请</p>
+            <p className="mb-2 text-caption font-medium text-sand-600">{t('settings.team.pendingInvites')}</p>
             <div className="flex flex-col gap-2">
               {invites.map((invite) => (
                 <PendingInviteRow
@@ -231,7 +267,8 @@ export function TeamSection() {
           onCreated={async (invite) => {
             setDialog(null)
             setCreatedInvite(invite)
-            toast.success('邀请链接已生成', { description: '把链接复制发给同事即可' })
+            const currentT = tRef.current
+            toast.success(currentT('settings.team.inviteGenerated'), { description: currentT('settings.team.inviteGeneratedDescription') })
             await refreshInvites()
           }}
         />
@@ -241,9 +278,9 @@ export function TeamSection() {
         <MemberDialog
           state={dialog}
           onClose={() => setDialog(null)}
-          onSaved={async (message, mirrorToRetry) => {
+          onSaved={async (messageKey, mirrorToRetry) => {
             setDialog(null)
-            setNotice(message)
+            setNotice({ kind: 'local', key: messageKey })
             setPendingMirror(mirrorToRetry ?? null)
             await refresh()
           }}
@@ -288,12 +325,13 @@ function MemberRow({
   onToggleStatus: () => void
   onResetPassword: () => void
 }) {
+  const { locale, t } = useLanguage()
   const suspended = member.status === 'SUSPENDED'
   const accessLabel = member.isAdmin
-    ? '全部功能'
+    ? t('settings.team.allFunctions')
     : member.functions.length
-      ? member.functions.map(functionLabel).join('、')
-      : '未分配功能'
+      ? member.functions.map((id) => Object.hasOwn(FUNCTION_COPY, id) ? t(FUNCTION_COPY[id].labelKey) : functionLabel(id)).join(locale === 'zh' ? '、' : ', ')
+      : t('settings.team.noFunctions')
 
   return (
     <div className="flex flex-wrap items-center justify-between rounded-md border border-pine-200 bg-pine-50/40 p-3">
@@ -307,12 +345,12 @@ function MemberRow({
             {member.isAdmin && (
               <span className="inline-flex flex-none items-center gap-1 rounded-full bg-pine-800 px-2 py-0.5 text-caption font-medium text-white">
                 <ShieldCheck size={11} />
-                管理员
+                {t('settings.team.admin')}
               </span>
             )}
-            {member.isSelf && <span className="flex-none text-caption text-sand-400">（你）</span>}
+            {member.isSelf && <span className="flex-none text-caption text-sand-400">{t('settings.team.you')}</span>}
             {suspended && (
-              <span className="flex-none rounded-full bg-sand-200 px-2 py-0.5 text-caption text-sand-600">已停用</span>
+              <span className="flex-none rounded-full bg-sand-200 px-2 py-0.5 text-caption text-sand-600">{t('settings.team.suspended')}</span>
             )}
           </p>
           <p className="truncate font-mono text-caption text-sand-500">{member.email}</p>
@@ -326,27 +364,27 @@ function MemberRow({
           className="inline-flex items-center gap-1 rounded-md border border-sand-200 px-2.5 py-1 text-caption text-sand-700 transition hover:bg-sand-50"
         >
           <Settings2 size={12} />
-          编辑权限
+          {t('settings.team.editPermissions')}
         </button>
         <button
           type="button"
           disabled={busy}
           onClick={onResetPassword}
-          title="生成一条重置密码链接发给该成员"
+          title={t('settings.team.resetPasswordHint')}
           className="inline-flex items-center gap-1 rounded-md border border-sand-200 px-2.5 py-1 text-caption text-sand-700 transition hover:bg-sand-50 disabled:cursor-not-allowed disabled:opacity-40"
         >
           {busy ? <Loader2 size={12} className="animate-spin" /> : <KeyRound size={12} />}
-          重置密码
+          {t('settings.team.resetPassword')}
         </button>
         <button
           type="button"
           disabled={busy || member.isSelf}
           onClick={onToggleStatus}
-          title={member.isSelf ? '无法停用自己的账号' : undefined}
+          title={member.isSelf ? t('settings.team.cannotSuspendSelf') : undefined}
           className="inline-flex items-center gap-1 rounded-md border border-sand-200 px-2.5 py-1 text-caption text-sand-700 transition hover:bg-sand-50 disabled:cursor-not-allowed disabled:opacity-40"
         >
           {busy ? <Loader2 size={12} className="animate-spin" /> : suspended ? <Play size={12} /> : <Pause size={12} />}
-          {suspended ? '启用' : '停用'}
+          {t(suspended ? 'settings.team.enable' : 'settings.team.suspend')}
         </button>
       </div>
     </div>
@@ -360,8 +398,9 @@ function MemberDialog({
 }: {
   state: DialogState
   onClose: () => void
-  onSaved: (message: string, mirrorToRetry?: MirrorInput | null) => Promise<void>
+  onSaved: (messageKey: TranslationKey, mirrorToRetry?: MirrorInput | null) => Promise<void>
 }) {
+  const { t } = useLanguage()
   const editing = state.mode === 'edit'
   const existing = editing ? state.member : null
   const [email, setEmail] = useState(existing?.email ?? '')
@@ -369,7 +408,7 @@ function MemberDialog({
   const [password, setPassword] = useState('')
   const [isAdmin, setIsAdmin] = useState(existing?.isAdmin ?? false)
   const [functions, setFunctions] = useState<WorkspaceFunctionId[]>(existing?.functions ?? ['leads', 'inbox'])
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<ErrorMessage | null>(null)
   const [saving, setSaving] = useState(false)
 
   function toggle(id: WorkspaceFunctionId, enabled: boolean) {
@@ -385,15 +424,15 @@ function MemberDialog({
     setError(null)
     if (!editing) {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-        setError('请输入有效的邮箱地址。')
+        setError({ kind: 'local', key: 'settings.team.invalidEmail' })
         return
       }
       if (!displayName.trim()) {
-        setError('请输入姓名。')
+        setError({ kind: 'local', key: 'settings.team.nameRequired' })
         return
       }
       if (password.length < 12) {
-        setError('初始密码至少 12 位。')
+        setError({ kind: 'local', key: 'settings.team.passwordTooShort' })
         return
       }
     }
@@ -405,10 +444,10 @@ function MemberDialog({
       const result = await updateMember(existing.membershipId, { functions: grantable, isAdmin })
       setSaving(false)
       if (!result.ok) {
-        setError(result.error.message)
+        setError(memberErrorMessage(result.error))
         return
       }
-      await onSaved('已更新成员权限')
+      await onSaved('settings.team.permissionsUpdated')
       return
     }
 
@@ -421,7 +460,7 @@ function MemberDialog({
     })
     if (!result.ok) {
       setSaving(false)
-      setError(result.error.message)
+      setError(memberErrorMessage(result.error))
       return
     }
     // Mirror into the web pool so this account becomes an assignable + self-scoped owner.
@@ -431,14 +470,14 @@ function MemberDialog({
     const pending = mirrorInputFor(result.data)
     const mirror = await createWorkspaceMember(pending)
     setSaving(false)
-    await onSaved(mirror.ok ? '账号已创建' : '账号已创建，但未进入线索分配名单', mirror.ok ? null : pending)
+    await onSaved(mirror.ok ? 'settings.team.accountCreated' : 'settings.team.accountCreatedMirrorPending', mirror.ok ? null : pending)
   }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-sand-900/40 p-4" role="dialog" aria-modal="true">
       <div className="w-full max-w-md rounded-lg border border-sand-200 bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-sand-100 px-4 py-3">
-          <h3 className="text-body font-semibold text-sand-900">{editing ? '编辑成员权限' : '新增账号'}</h3>
+          <h3 className="text-body font-semibold text-sand-900">{t(editing ? 'settings.team.editMemberPermissions' : 'settings.team.addAccount')}</h3>
           <button type="button" onClick={onClose} className="text-sand-400 transition hover:text-sand-700">
             <X size={16} />
           </button>
@@ -452,7 +491,7 @@ function MemberDialog({
             </div>
           ) : (
             <>
-              <Field label="邮箱">
+              <Field label={t('settings.team.email')}>
                 <input
                   type="email"
                   value={email}
@@ -461,21 +500,21 @@ function MemberDialog({
                   className="w-full rounded-md border border-sand-200 px-2.5 py-1.5 text-body-sm outline-none focus:border-pine-500"
                 />
               </Field>
-              <Field label="姓名">
+              <Field label={t('settings.team.name')}>
                 <input
                   type="text"
                   value={displayName}
                   onChange={(event) => setDisplayName(event.target.value)}
-                  placeholder="张三"
+                  placeholder={t('settings.team.namePlaceholder')}
                   className="w-full rounded-md border border-sand-200 px-2.5 py-1.5 text-body-sm outline-none focus:border-pine-500"
                 />
               </Field>
-              <Field label="初始密码（至少 12 位）">
+              <Field label={t('settings.team.initialPassword')}>
                 <input
                   type="text"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
-                  placeholder="至少 12 位，交付给该销售登录"
+                  placeholder={t('settings.team.passwordPlaceholder')}
                   className="w-full rounded-md border border-sand-200 px-2.5 py-1.5 font-mono text-body-sm outline-none focus:border-pine-500"
                 />
               </Field>
@@ -484,22 +523,23 @@ function MemberDialog({
 
           <label className="flex items-center gap-2 text-body-sm text-sand-800">
             <input type="checkbox" checked={isAdmin} onChange={(event) => setIsAdmin(event.target.checked)} />
-            设为管理员（拥有全部功能与团队管理权限）
+            {t('settings.team.makeAdmin')}
           </label>
 
           <div>
-            <p className="mb-1.5 text-caption font-medium text-sand-600">功能权限</p>
+            <p className="mb-1.5 text-caption font-medium text-sand-600">{t('settings.team.functionPermissions')}</p>
             <div className="grid grid-cols-2 gap-1.5">
               {WORKSPACE_FUNCTIONS.map((fn) => {
                 const checked = isAdmin || functions.includes(fn.id)
                 const disabled = isAdmin || fn.adminOnly
+                const copy = Object.hasOwn(FUNCTION_COPY, fn.id) ? FUNCTION_COPY[fn.id] : null
                 return (
                   <label
                     key={fn.id}
                     className={`flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-caption ${
                       disabled ? 'border-sand-100 bg-sand-50 text-sand-400' : 'border-sand-200 text-sand-800'
                     }`}
-                    title={fn.adminOnly ? '仅管理员可拥有' : fn.description}
+                    title={fn.adminOnly ? t('settings.team.adminOnly') : copy ? t(copy.descriptionKey) : fn.description}
                   >
                     <input
                       type="checkbox"
@@ -507,15 +547,19 @@ function MemberDialog({
                       disabled={disabled}
                       onChange={(event) => toggle(fn.id, event.target.checked)}
                     />
-                    {fn.label}
+                    {copy ? t(copy.labelKey) : fn.label}
                   </label>
                 )
               })}
             </div>
-            {isAdmin && <p className="mt-1.5 text-caption text-sand-400">管理员默认拥有全部功能，无需单独勾选。</p>}
+            {isAdmin && <p className="mt-1.5 text-caption text-sand-400">{t('settings.team.adminHasAll')}</p>}
           </div>
 
-          {error && <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-caption text-red-700">{error}</p>}
+          {error && (
+            <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-caption text-red-700">
+              {error.kind === 'source' ? error.message : error.kind === 'local' ? t(error.key, error.vars) : null}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap justify-end gap-2 border-t border-sand-100 px-4 py-3">
@@ -524,7 +568,7 @@ function MemberDialog({
             onClick={onClose}
             className="rounded-md border border-sand-200 px-3 py-1.5 text-body-sm text-sand-700 transition hover:bg-sand-50"
           >
-            取消
+            {t('settings.team.cancel')}
           </button>
           <button
             type="button"
@@ -533,7 +577,7 @@ function MemberDialog({
             className="inline-flex items-center gap-1.5 rounded-md bg-pine-800 px-3 py-1.5 text-body-sm font-medium text-white transition hover:bg-pine-900 disabled:opacity-50"
           >
             {saving && <Loader2 size={14} className="animate-spin" />}
-            {editing ? '保存' : '创建账号'}
+            {t(editing ? 'settings.team.save' : 'settings.team.createAccount')}
           </button>
         </div>
       </div>
@@ -560,12 +604,13 @@ function PendingInviteRow({
   busy: boolean
   onRevoke: () => void
 }) {
+  const { locale, t, date } = useLanguage()
   const accessLabel = invite.isAdmin
-    ? '全部功能'
+    ? t('settings.team.allFunctions')
     : invite.functions.length
-      ? invite.functions.map(functionLabel).join('、')
-      : '未分配功能'
-  const expires = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' }).format(new Date(invite.expiresAt))
+      ? invite.functions.map((id) => Object.hasOwn(FUNCTION_COPY, id) ? t(FUNCTION_COPY[id].labelKey) : functionLabel(id)).join(locale === 'zh' ? '、' : ', ')
+      : t('settings.team.noFunctions')
+  const expires = date(new Date(invite.expiresAt), { dateStyle: 'medium' })
 
   return (
     <div className="flex flex-wrap items-center justify-between rounded-md border border-amber-200 bg-amber-50/50 p-3">
@@ -579,13 +624,13 @@ function PendingInviteRow({
             {invite.isAdmin && (
               <span className="inline-flex flex-none items-center gap-1 rounded-full bg-pine-800 px-2 py-0.5 text-caption font-medium text-white">
                 <ShieldCheck size={11} />
-                管理员
+                {t('settings.team.admin')}
               </span>
             )}
-            <span className="flex-none rounded-full bg-amber-200 px-2 py-0.5 text-caption text-amber-800">待接受</span>
+            <span className="flex-none rounded-full bg-amber-200 px-2 py-0.5 text-caption text-amber-800">{t('settings.team.pendingAcceptance')}</span>
           </p>
           <p className="truncate font-mono text-caption text-sand-500">{invite.email}</p>
-          <p className="truncate text-caption text-sand-600">{accessLabel} · 有效期至 {expires}</p>
+          <p className="truncate text-caption text-sand-600">{t('settings.team.inviteAccessExpiry', { access: accessLabel, expires })}</p>
         </div>
       </div>
       <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -596,7 +641,7 @@ function PendingInviteRow({
           className="inline-flex items-center gap-1 rounded-md border border-sand-200 px-2.5 py-1 text-caption text-sand-700 transition hover:bg-sand-50 disabled:cursor-not-allowed disabled:opacity-40"
         >
           {busy ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
-          撤销
+          {t('settings.team.revoke')}
         </button>
       </div>
     </div>
@@ -611,11 +656,12 @@ function InviteDialog({
   onClose: () => void
   onCreated: (invite: InviteView) => Promise<void>
 }) {
+  const { t } = useLanguage()
   const [email, setEmail] = useState('')
   const [displayName, setDisplayName] = useState('')
   const [isAdmin, setIsAdmin] = useState(false)
   const [functions, setFunctions] = useState<WorkspaceFunctionId[]>(['leads', 'inbox'])
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<ErrorMessage | null>(null)
   const [saving, setSaving] = useState(false)
 
   function toggle(id: WorkspaceFunctionId, enabled: boolean) {
@@ -630,11 +676,11 @@ function InviteDialog({
   async function submit() {
     setError(null)
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setError('请输入有效的邮箱地址。')
+      setError({ kind: 'local', key: 'settings.team.invalidEmail' })
       return
     }
     if (!displayName.trim()) {
-      setError('请输入姓名。')
+      setError({ kind: 'local', key: 'settings.team.nameRequired' })
       return
     }
     const grantable = isAdmin ? [] : functions.filter(isGrantableFunction)
@@ -649,7 +695,7 @@ function InviteDialog({
       await onCreated(invite)
     } catch (err) {
       setSaving(false)
-      setError(err instanceof Error ? err.message : '生成邀请失败')
+      setError(err instanceof Error ? memberErrorMessage(err) : { kind: 'local', key: 'settings.team.inviteFailed' })
     }
   }
 
@@ -657,7 +703,7 @@ function InviteDialog({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-sand-900/40 p-4" role="dialog" aria-modal="true">
       <div className="w-full max-w-md rounded-lg border border-sand-200 bg-white shadow-xl">
         <div className="flex items-center justify-between border-b border-sand-100 px-4 py-3">
-          <h3 className="text-body font-semibold text-sand-900">邀请成员</h3>
+          <h3 className="text-body font-semibold text-sand-900">{t('settings.team.inviteMember')}</h3>
           <button type="button" onClick={onClose} className="text-sand-400 transition hover:text-sand-700">
             <X size={16} />
           </button>
@@ -665,9 +711,9 @@ function InviteDialog({
 
         <div className="flex flex-col gap-3 px-4 py-4">
           <p className="rounded-md border border-pine-100 bg-pine-50/60 px-3 py-2 text-caption text-pine-800">
-            生成一条邀请链接，把它发给同事。他们打开后自行设置密码即可登录，无需你代设密码。
+            {t('settings.team.inviteInstructions')}
           </p>
-          <Field label="邮箱">
+          <Field label={t('settings.team.email')}>
             <input
               type="email"
               value={email}
@@ -676,34 +722,35 @@ function InviteDialog({
               className="w-full rounded-md border border-sand-200 px-2.5 py-1.5 text-body-sm outline-none focus:border-pine-500"
             />
           </Field>
-          <Field label="姓名">
+          <Field label={t('settings.team.name')}>
             <input
               type="text"
               value={displayName}
               onChange={(event) => setDisplayName(event.target.value)}
-              placeholder="张三"
+              placeholder={t('settings.team.namePlaceholder')}
               className="w-full rounded-md border border-sand-200 px-2.5 py-1.5 text-body-sm outline-none focus:border-pine-500"
             />
           </Field>
 
           <label className="flex items-center gap-2 text-body-sm text-sand-800">
             <input type="checkbox" checked={isAdmin} onChange={(event) => setIsAdmin(event.target.checked)} />
-            设为管理员（拥有全部功能与团队管理权限）
+            {t('settings.team.makeAdmin')}
           </label>
 
           <div>
-            <p className="mb-1.5 text-caption font-medium text-sand-600">功能权限</p>
+            <p className="mb-1.5 text-caption font-medium text-sand-600">{t('settings.team.functionPermissions')}</p>
             <div className="grid grid-cols-2 gap-1.5">
               {WORKSPACE_FUNCTIONS.map((fn) => {
                 const checked = isAdmin || functions.includes(fn.id)
                 const disabled = isAdmin || fn.adminOnly
+                const copy = Object.hasOwn(FUNCTION_COPY, fn.id) ? FUNCTION_COPY[fn.id] : null
                 return (
                   <label
                     key={fn.id}
                     className={`flex items-center gap-1.5 rounded-md border px-2 py-1.5 text-caption ${
                       disabled ? 'border-sand-100 bg-sand-50 text-sand-400' : 'border-sand-200 text-sand-800'
                     }`}
-                    title={fn.adminOnly ? '仅管理员可拥有' : fn.description}
+                    title={fn.adminOnly ? t('settings.team.adminOnly') : copy ? t(copy.descriptionKey) : fn.description}
                   >
                     <input
                       type="checkbox"
@@ -711,15 +758,19 @@ function InviteDialog({
                       disabled={disabled}
                       onChange={(event) => toggle(fn.id, event.target.checked)}
                     />
-                    {fn.label}
+                    {copy ? t(copy.labelKey) : fn.label}
                   </label>
                 )
               })}
             </div>
-            {isAdmin && <p className="mt-1.5 text-caption text-sand-400">管理员默认拥有全部功能，无需单独勾选。</p>}
+            {isAdmin && <p className="mt-1.5 text-caption text-sand-400">{t('settings.team.adminHasAll')}</p>}
           </div>
 
-          {error && <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-caption text-red-700">{error}</p>}
+          {error && (
+            <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-caption text-red-700">
+              {error.kind === 'source' ? error.message : error.kind === 'local' ? t(error.key, error.vars) : null}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap justify-end gap-2 border-t border-sand-100 px-4 py-3">
@@ -728,7 +779,7 @@ function InviteDialog({
             onClick={onClose}
             className="rounded-md border border-sand-200 px-3 py-1.5 text-body-sm text-sand-700 transition hover:bg-sand-50"
           >
-            取消
+            {t('settings.team.cancel')}
           </button>
           <button
             type="button"
@@ -737,7 +788,7 @@ function InviteDialog({
             className="inline-flex items-center gap-1.5 rounded-md bg-pine-800 px-3 py-1.5 text-body-sm font-medium text-white transition hover:bg-pine-900 disabled:opacity-50"
           >
             {saving && <Loader2 size={14} className="animate-spin" />}
-            生成邀请链接
+            {t('settings.team.generateInvite')}
           </button>
         </div>
       </div>
@@ -750,16 +801,19 @@ function InviteDialog({
  * reset=true 时用于「重置密码」——文案改为让成员打开链接后设置新密码。
  */
 function InviteLinkDialog({ invite, onClose, reset = false }: { invite: InviteView; onClose: () => void; reset?: boolean }) {
-  const heading = reset ? '重置密码链接已生成' : '邀请链接已生成'
-  const hint = reset
-    ? '把链接发给该成员，他们打开后设置新密码即可重新登录（旧密码已失效）。此链接只显示这一次，请及时复制。'
-    : '把链接发给同事，他们打开后自行设置密码即可登录。此链接只显示这一次，请及时复制。'
+  const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
+  const heading = t(reset ? 'settings.team.resetGenerated' : 'settings.team.inviteGenerated')
+  const hintKey = reset ? 'settings.team.resetLinkInstructions' : 'settings.team.inviteLinkInstructions'
+  const hint = t(hintKey)
   async function copy() {
     try {
       await navigator.clipboard.writeText(invite.acceptUrl)
-      toast.success(reset ? '重置链接已复制' : '邀请链接已复制', { description: hint })
+      const currentT = tRef.current
+      toast.success(currentT(reset ? 'settings.team.resetCopied' : 'settings.team.inviteCopied'), { description: currentT(hintKey) })
     } catch {
-      toast.error('复制失败，请手动选择链接复制')
+      toast.error(tRef.current('settings.team.copyFailed'))
     }
   }
 
@@ -795,7 +849,7 @@ function InviteLinkDialog({ invite, onClose, reset = false }: { invite: InviteVi
               className="ml-auto inline-flex flex-none items-center gap-1.5 rounded-md bg-pine-800 px-3 py-1.5 text-body-sm font-medium text-white transition hover:bg-pine-900"
             >
               <Copy size={14} />
-              复制链接
+              {t('settings.team.copyLink')}
             </button>
           </div>
         </div>
@@ -806,7 +860,7 @@ function InviteLinkDialog({ invite, onClose, reset = false }: { invite: InviteVi
             onClick={onClose}
             className="rounded-md border border-sand-200 px-3 py-1.5 text-body-sm text-sand-700 transition hover:bg-sand-50"
           >
-            完成
+            {t('settings.team.done')}
           </button>
         </div>
       </div>
@@ -816,21 +870,22 @@ function InviteLinkDialog({ invite, onClose, reset = false }: { invite: InviteVi
 
 /** Read-only fallback: shown while loading and for non-admin accounts (API returns 403). */
 function ReadOnlyCard({ session, pending }: { session: WorkspaceSession | null; pending: boolean }) {
+  const { t } = useLanguage()
   if (!session) {
     return (
-      <SettingsSection id="team" title="团队与权限" description="当前账户与功能权限">
+      <SettingsSection id="team" title={t('settings.team.title')} description={t('settings.team.currentAccountDescription')}>
         <p className="rounded-md border border-dashed border-sand-200 px-3 py-6 text-center text-caption text-sand-500">
-          {pending ? '正在读取当前账户…' : '未读取到已登录账户。'}
+          {t(pending ? 'settings.team.loadingAccount' : 'settings.team.noAccount')}
         </p>
       </SettingsSection>
     )
   }
   const isAdmin = session.role === 'admin'
-  const roleLabel = isAdmin ? '管理员' : '成员'
-  const accessLabel = isAdmin ? '全部功能' : `已分配 ${session.functions.length} 项功能`
+  const roleLabel = t(isAdmin ? 'settings.team.admin' : 'settings.team.member')
+  const accessLabel = isAdmin ? t('settings.team.allFunctions') : t('settings.team.assignedFunctions', { count: session.functions.length })
 
   return (
-    <SettingsSection id="team" title="团队与权限" description="当前账户与功能权限">
+    <SettingsSection id="team" title={t('settings.team.title')} description={t('settings.team.currentAccountDescription')}>
       <div className="flex flex-wrap items-center justify-between rounded-md border border-pine-200 bg-pine-50/50 p-3">
         <div className="flex items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-full bg-pine-800 text-body-sm font-semibold text-white">
@@ -847,7 +902,7 @@ function ReadOnlyCard({ session, pending }: { session: WorkspaceSession | null; 
             <p className="font-mono text-caption text-sand-500">{session.email}</p>
           </div>
         </div>
-        <span className="ml-auto text-caption text-sand-600">{pending ? '加载中…' : accessLabel}</span>
+        <span className="ml-auto text-caption text-sand-600">{pending ? t('settings.team.loading') : accessLabel}</span>
       </div>
     </SettingsSection>
   )

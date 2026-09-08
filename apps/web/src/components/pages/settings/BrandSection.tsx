@@ -7,6 +7,8 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { SettingsSection } from './Section'
 import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText, type TranslationKey } from '@/i18n/types'
 
 interface BrandForm {
   companyName: string
@@ -17,15 +19,18 @@ interface BrandForm {
   signature: string
 }
 
-interface CompanyField { key: keyof BrandForm; label: string; mono?: boolean }
+interface CompanyField { key: keyof BrandForm; labelKey: TranslationKey; mono?: boolean }
 
 const COMPANY_FIELDS: readonly CompanyField[] = [
-  { key: 'companyName', label: '公司名称' },
-  { key: 'nameEn', label: '英文名' },
-  { key: 'site', label: '官网', mono: true },
-  { key: 'business', label: '主营' },
-  { key: 'address', label: '地址' },
+  { key: 'companyName', labelKey: 'settings.brand.companyName' },
+  { key: 'nameEn', labelKey: 'settings.brand.englishName' },
+  { key: 'site', labelKey: 'settings.brand.website', mono: true },
+  { key: 'business', labelKey: 'settings.brand.business' },
+  { key: 'address', labelKey: 'settings.brand.address' },
 ] as const
+
+const NAME_PLACEHOLDER = originalText('{姓名}')
+const ROLE_PLACEHOLDER = originalText('{职位}')
 
 const EMPTY_FORM: BrandForm = {
   companyName: '',
@@ -42,6 +47,7 @@ class BrandProfileRejected extends Error {}
 /** Section 4 — 品牌与签名 */
 export function BrandSection() {
   const session = useWorkspaceSession()
+  const { t } = useLanguage()
   const [form, setForm] = useState<BrandForm>(EMPTY_FORM)
   const [profileVersion, setProfileVersion] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -112,18 +118,18 @@ export function BrandSection() {
         address: saved.address,
         signature: saved.signature,
       })
-      toast.success('设置已保存', {
-        description: kind === 'sign' ? 'AI 生成内容将自动附加此签名与退订链接' : '公司信息已同步至全部外发模板',
+      toast.success(t('settings.brand.saved'), {
+        description: kind === 'sign' ? t('settings.brand.savedSignatureDescription') : t('settings.brand.savedCompanyDescription'),
       })
     } catch (error) {
       if (error instanceof BrandProfileRejected) {
-        toast.error('未保存', {
+        toast.error(t('settings.brand.notSaved'), {
           description: form.signature.trim()
-            ? '公司名称与签名不能为空，请检查后重试'
-            : '签名不能为空——它会附在全部外发内容末尾。请先填写下方「邮件签名」再保存',
+            ? t('settings.brand.invalidFields')
+            : t('settings.brand.signatureRequired'),
         })
       } else {
-        toast.error('暂不可保存', { description: '品牌资料接口暂不可用，请稍后重试' })
+        toast.error(t('settings.brand.saveUnavailable'), { description: t('settings.brand.saveUnavailableDescription') })
       }
     } finally {
       setLoading(false)
@@ -132,7 +138,7 @@ export function BrandSection() {
 
   /* 签名预览：占位符替换为当前用户 */
   const preview = session?.displayName
-    ? form.signature.replaceAll('{姓名}', session.displayName)
+    ? form.signature.replaceAll(NAME_PLACEHOLDER, session.displayName)
     : form.signature
 
   return (
@@ -140,8 +146,8 @@ export function BrandSection() {
       {/* 公司信息 */}
       <SettingsSection
         id="brand"
-        title="品牌与签名 · 公司信息"
-        description="用于外发内容落款、Landing Page 页脚与海关备案信息"
+        title={t('settings.brand.title')}
+        description={t('settings.brand.description')}
         actions={
           <Button
             size="sm"
@@ -150,14 +156,14 @@ export function BrandSection() {
             onClick={() => void save('info')}
           >
             {savingInfo && <Loader2 size={14} className="animate-spin" />}
-            保存
+            {t('settings.brand.save')}
           </Button>
         }
       >
         <div className="grid gap-4 sm:grid-cols-2">
           {COMPANY_FIELDS.map((f) => (
             <div key={f.key} className={f.key === 'address' ? 'sm:col-span-2' : ''}>
-              <label htmlFor={`brand-${f.key}`} className="mb-1.5 block text-caption font-medium text-sand-700">{f.label}</label>
+              <label htmlFor={`brand-${f.key}`} className="mb-1.5 block text-caption font-medium text-sand-700">{t(f.labelKey)}</label>
               <Input
                 id={`brand-${f.key}`}
                 value={form[f.key]}
@@ -167,7 +173,7 @@ export function BrandSection() {
             </div>
           ))}
         </div>
-        {loadError && <p className="mt-3 text-caption text-amber-700">品牌资料暂不可读取，当前为空表单。</p>}
+        {loadError && <p className="mt-3 text-caption text-amber-700">{t('settings.brand.loadUnavailable')}</p>}
 
         {/* 品牌资产行 */}
         <div className="mt-4 flex min-w-0 flex-wrap items-center gap-3 rounded-md border border-sand-200 bg-sand-50 p-3">
@@ -175,17 +181,17 @@ export function BrandSection() {
             <img src="./logo.svg" alt="Aivoya" className="h-7 w-7" />
           </span>
           <div className="min-w-0 flex-1">
-            <p className="text-body-sm font-medium text-sand-900">品牌 Logo</p>
-            <p className="text-caption text-sand-500">SVG · 用于 Landing Page 与邮件页眉</p>
+            <p className="text-body-sm font-medium text-sand-900">{t('settings.brand.logo')}</p>
+            <p className="text-caption text-sand-500">{t('settings.brand.logoDescription')}</p>
           </div>
           <Button
             className="ml-auto"
             variant="ghost"
             size="sm"
-            onClick={() => toast.info('上传功能暂未接入', { description: 'Logo 上传接口接入后开放' })}
+            onClick={() => toast.info(t('settings.brand.uploadUnavailable'), { description: t('settings.brand.uploadUnavailableDescription') })}
           >
             <Upload size={14} />
-            上传替换
+            {t('settings.brand.uploadReplace')}
           </Button>
         </div>
       </SettingsSection>
@@ -193,8 +199,8 @@ export function BrandSection() {
       {/* Email 签名模板 */}
       <SettingsSection
         id="brand-sign"
-        title="Email 签名模板"
-        description="AI 生成内容将自动附加此签名与退订链接"
+        title={t('settings.brand.signatureTitle')}
+        description={t('settings.brand.signatureDescription')}
         actions={
           <Button
             size="sm"
@@ -203,7 +209,7 @@ export function BrandSection() {
             onClick={() => void save('sign')}
           >
             {savingSign && <Loader2 size={14} className="animate-spin" />}
-            保存签名
+            {t('settings.brand.saveSignature')}
           </Button>
         }
       >
@@ -211,7 +217,7 @@ export function BrandSection() {
           {/* 源码编辑 */}
           <div>
             <label htmlFor="brand-signature" className="mb-1.5 block text-caption font-medium text-sand-700">
-              模板源码（支持 {'{姓名}'} / {'{职位}'} 占位符）
+              {t('settings.brand.templateSource', { namePlaceholder: NAME_PLACEHOLDER, rolePlaceholder: ROLE_PLACEHOLDER })}
             </label>
             <Textarea
               id="brand-signature"
@@ -222,7 +228,7 @@ export function BrandSection() {
           </div>
           {/* 实时预览 */}
           <div>
-            <label className="mb-1.5 block text-caption font-medium text-sand-700">实时预览</label>
+            <label className="mb-1.5 block text-caption font-medium text-sand-700">{t('settings.brand.livePreview')}</label>
             <div className="min-h-[168px] rounded-md border border-sand-200 bg-sand-50 p-4">
               <div className="rounded-md border border-sand-200 bg-white p-4 shadow-card">
                 {preview.split('\n').map((line, i) => (

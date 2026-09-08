@@ -1,18 +1,22 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   CREDIT_DISPLAY_ORDER,
   CREDITS,
+  PACKS,
   PLAN_KEYS,
   PLANS,
-  creditLabel,
   type CreditKey,
   type PlanKey,
 } from '@aivoya/contracts/pricing/catalog'
+import type { BillingIntentView } from '@aivoya/contracts/billing/intents'
 import { PageHeader } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText } from '@/i18n/types'
+import { pricingCreditLabel, pricingPackLabel, pricingPlanName } from '@/lib/pricing/presentation'
 import {
   Dialog,
   DialogContent,
@@ -41,6 +45,24 @@ interface TenantRow {
 }
 
 const CURRENT_PERIOD = new Date().toISOString().slice(0, 7)
+const TENANT_STATUS_KEYS: Readonly<Record<string, string>> = {
+  ACTIVE: 'admin.statusActive',
+  SUSPENDED: 'admin.statusSuspended',
+  CLOSED: 'admin.statusClosed',
+}
+
+/** Resolve local catalog labels for stable intent IDs while preserving source notes and names. */
+function intentLabel(intent: BillingIntentView, t: ReturnType<typeof useLanguage>['t']): string {
+  if (intent.kind === 'topup') {
+    const pack = PACKS.find((p) => p.id === intent.packId)
+    const name = pack ? pricingPackLabel(pack.id, t, pack.label) : t('admin.intentUnknownPack')
+    return `${name} × ${intent.quantity}`
+  }
+  const planName = intent.targetPlanKey && Object.hasOwn(PLANS, intent.targetPlanKey)
+    ? pricingPlanName(intent.targetPlanKey, t, PLANS[intent.targetPlanKey as PlanKey].name)
+    : t('admin.intentUnknownPlan')
+  return t('admin.intentUpgrade', { plan: planName })
+}
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/v1${path}`, {
@@ -54,63 +76,136 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 
 /** 运营控制台 — 跨租户管理套餐与额度（system.admin 专属）。 */
 export default function AdminBilling() {
+  const { t, date } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [tenants, setTenants] = useState<TenantRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [adjustFor, setAdjustFor] = useState<TenantRow | null>(null)
   const [planFor, setPlanFor] = useState<TenantRow | null>(null)
   const [creating, setCreating] = useState(false)
+  const [intents, setIntents] = useState<BillingIntentView[] | null>(null)
+  const [busyIntent, setBusyIntent] = useState<string | null>(null)
 
   const reload = useCallback(() => {
     setError(null)
     api<{ tenants: TenantRow[] }>('/admin/tenants')
       .then((data) => setTenants(data.tenants))
-      .catch(() => setError('无法读取租户列表（需要 system.admin 权限，且 admin API 正在运行）'))
+      .catch(() => setError('admin.loadError'))
+  }, [])
+
+  const reloadIntents = useCallback(() => {
+    api<{ intents: BillingIntentView[] }>('/admin/billing-intents')
+      .then((data) => setIntents(data.intents))
+      .catch(() => setIntents([]))
   }, [])
 
   useEffect(reload, [reload])
+  useEffect(reloadIntents, [reloadIntents])
+
+  const approveIntent = async (id: string) => {
+    setBusyIntent(id)
+    try {
+      await api(`/admin/billing-intents/${id}/approve`, { method: 'POST' })
+      toast.success(tRef.current('admin.intentApproved'))
+      reloadIntents()
+      reload()
+    } catch {
+      toast.error(tRef.current('admin.intentApprovalFailed'))
+    } finally {
+      setBusyIntent(null)
+    }
+  }
+
+  const rejectIntent = async (id: string) => {
+    setBusyIntent(id)
+    try {
+      await api(`/admin/billing-intents/${id}/reject`, { method: 'POST' })
+      toast(tRef.current('admin.intentRejected'))
+      reloadIntents()
+    } catch {
+      toast.error(tRef.current('admin.intentRejectionFailed'))
+    } finally {
+      setBusyIntent(null)
+    }
+  }
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
-        title="运营控制台"
-        description="跨租户管理套餐与额度 · 仅限内部"
-        actions={<Button size="sm" onClick={() => setCreating(true)}>新建客户公司</Button>}
+        title={t('admin.consoleTitle')}
+        description={t('admin.consoleDescription')}
+        actions={<Button size="sm" onClick={() => setCreating(true)}>{t('admin.createCompany')}</Button>}
       />
 
-      {error && <p className="rounded-md border border-danger/30 bg-danger/5 p-4 text-body-sm text-danger">{error}</p>}
-      {!tenants && !error && <p className="text-body-sm text-sand-500">正在读取租户…</p>}
+      {error && <p className="rounded-md border border-danger/30 bg-danger/5 p-4 text-body-sm text-danger">{t(error)}</p>}
 
-      {tenants?.map((t) => (
-        <div key={t.tenantId} className="rounded-xl border border-sand-200 bg-white p-5 shadow-card">
+      <div className="rounded-xl border border-sand-200 bg-white p-5 shadow-card">
+        <h2 className="text-body font-semibold text-sand-900">
+          {t('admin.intentInbox')} <span className="text-caption font-normal text-sand-500">{t('admin.intentsPending', { count: intents?.length ?? 0 })}</span>
+        </h2>
+        {intents === null ? (
+          <p className="mt-3 text-body-sm text-sand-500">{t('admin.loadingIntents')}</p>
+        ) : intents.length === 0 ? (
+          <p className="mt-3 text-body-sm text-sand-500">{t('admin.noPendingIntents')}</p>
+        ) : (
+          <ul className="mt-3 flex flex-col divide-y divide-sand-100">
+            {intents.map((intent) => (
+              <li key={intent.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-body-sm font-semibold text-sand-900">{intent.tenantName}</span>
+                    <Badge variant="secondary">{intent.tenantSlug}</Badge>
+                    <Badge>{intentLabel(intent, t)}</Badge>
+                  </div>
+                  {intent.note && <p className="mt-0.5 text-caption text-sand-600">{t('admin.intentNote', { note: intent.note })}</p>}
+                  <p className="mt-0.5 text-caption text-sand-400">
+                    {date(new Date(intent.createdAt), { dateStyle: 'medium', timeStyle: 'short' })}
+                  </p>
+                </div>
+                <div className="flex shrink-0 gap-2">
+                  <Button size="sm" onClick={() => { void approveIntent(intent.id) }} disabled={busyIntent === intent.id}>{t('admin.approveIntent')}</Button>
+                  <Button size="sm" variant="outline" onClick={() => { void rejectIntent(intent.id) }} disabled={busyIntent === intent.id}>{t('admin.rejectIntent')}</Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {!tenants && !error && <p className="text-body-sm text-sand-500">{t('admin.loadingTenants')}</p>}
+
+      {tenants?.map((tenant) => (
+        <div key={tenant.tenantId} className="rounded-xl border border-sand-200 bg-white p-5 shadow-card">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
-                <span className="text-body font-semibold text-sand-900">{t.name}</span>
-                <Badge variant="secondary">{t.slug}</Badge>
-                <Badge>{t.planName ?? '无套餐'}</Badge>
-                {t.status !== 'ACTIVE' && <Badge variant="destructive">{t.status}</Badge>}
+                <span className="text-body font-semibold text-sand-900">{tenant.name}</span>
+                <Badge variant="secondary">{tenant.slug}</Badge>
+                <Badge>{tenant.planName ?? t('admin.noPlan')}</Badge>
+                {tenant.status !== 'ACTIVE' && <Badge variant="destructive">{t(Object.hasOwn(TENANT_STATUS_KEYS, tenant.status) ? TENANT_STATUS_KEYS[tenant.status] : 'admin.statusUnknown')}</Badge>}
               </div>
               <p className="mt-0.5 text-caption text-sand-500">
-                到期：{t.subscriptionEndsAt ? new Intl.DateTimeFormat('zh-CN').format(new Date(t.subscriptionEndsAt)) : '长期有效'}
+                {t('admin.expires', { date: tenant.subscriptionEndsAt ? date(new Date(tenant.subscriptionEndsAt)) : t('admin.noExpiry') })}
               </p>
             </div>
             <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={() => setPlanFor(t)}>改套餐</Button>
-              <Button size="sm" onClick={() => setAdjustFor(t)}>调额度</Button>
+              <Button variant="outline" size="sm" onClick={() => setPlanFor(tenant)}>{t('admin.changePlan')}</Button>
+              <Button size="sm" onClick={() => setAdjustFor(tenant)}>{t('admin.adjustCredits')}</Button>
             </div>
           </div>
 
           <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {CREDIT_DISPLAY_ORDER.map((key) => {
-              const bucket = t.buckets.find((b) => b.entitlementKey === key && b.periodKey === CURRENT_PERIOD)
+              const bucket = tenant.buckets.find((b) => b.entitlementKey === key && b.periodKey === CURRENT_PERIOD)
               const used = bucket ? Number(bucket.used) : null
               const limit = bucket ? Number(bucket.limit) : null
               const remaining = used !== null && limit !== null ? Math.max(0, limit - used) : null
               return (
                 <div key={key} className="flex items-center justify-between rounded-md bg-sand-50 px-3 py-2">
-                  <span className="text-caption text-sand-700">{creditLabel(key)}</span>
+                  <span className="text-caption text-sand-700">{pricingCreditLabel(key, t, CREDITS[key].label)}</span>
                   <span className="font-mono text-caption text-sand-800">
-                    {remaining === null ? '—' : `还剩 ${remaining}`}
+                    {remaining === null ? '—' : t('admin.remaining', { count: remaining })}
                     {limit !== null && <span className="ml-1 text-sand-400">/ {limit}</span>}
                   </span>
                 </div>
@@ -141,6 +236,9 @@ interface CreatedTenant {
 
 /** 新建客户公司：创建租户 + 套餐 + 管理员邀请，成功后展示可复制的管理员邀请链接。 */
 function CreateTenantDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [tenantName, setTenantName] = useState('')
   const [tenantSlug, setTenantSlug] = useState('')
   const [planKey, setPlanKey] = useState<PlanKey>('pro')
@@ -150,10 +248,10 @@ function CreateTenantDialog({ onClose, onDone }: { onClose: () => void; onDone: 
   const [result, setResult] = useState<CreatedTenant | null>(null)
 
   const submit = async () => {
-    if (!tenantName.trim()) { toast.error('请填写公司名称'); return }
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(tenantSlug.trim())) { toast.error('标识只能包含小写字母、数字与连字符'); return }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail.trim())) { toast.error('请填写有效的管理员邮箱'); return }
-    if (!adminDisplayName.trim()) { toast.error('请填写管理员姓名'); return }
+    if (!tenantName.trim()) { toast.error(t('admin.companyRequired')); return }
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(tenantSlug.trim())) { toast.error(t('admin.slugInvalid')); return }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail.trim())) { toast.error(t('admin.emailInvalid')); return }
+    if (!adminDisplayName.trim()) { toast.error(t('admin.adminNameRequired')); return }
     setBusy(true)
     try {
       const created = await api<CreatedTenant>('/admin/tenants', {
@@ -166,11 +264,11 @@ function CreateTenantDialog({ onClose, onDone }: { onClose: () => void; onDone: 
           adminDisplayName: adminDisplayName.trim(),
         }),
       })
-      toast.success(`已创建客户公司「${created.tenant.name}」`)
+      toast.success(tRef.current('admin.companyCreatedToast', { company: created.tenant.name }))
       setResult(created)
     } catch (err) {
       // api() throws Error(`${status}`)。409 → 标识已被占用。
-      toast.error(err instanceof Error && err.message === '409' ? '标识已被占用' : '创建失败')
+      toast.error(tRef.current(err instanceof Error && err.message === '409' ? 'admin.slugTaken' : 'admin.creationFailed'))
     } finally {
       setBusy(false)
     }
@@ -180,9 +278,9 @@ function CreateTenantDialog({ onClose, onDone }: { onClose: () => void; onDone: 
     if (!result) return
     try {
       await navigator.clipboard.writeText(result.adminInvite.acceptUrl)
-      toast.success('管理员邀请链接已复制')
+      toast.success(tRef.current('admin.inviteCopied'))
     } catch {
-      toast.error('复制失败，请手动选择链接复制')
+      toast.error(tRef.current('admin.copyFailed'))
     }
   }
 
@@ -192,45 +290,45 @@ function CreateTenantDialog({ onClose, onDone }: { onClose: () => void; onDone: 
         {result ? (
           <>
             <DialogHeader>
-              <DialogTitle>客户公司已创建 · {result.tenant.name}</DialogTitle>
-              <DialogDescription>把此链接发给该公司管理员，他们打开后自行设置密码即可登录。链接只显示这一次。</DialogDescription>
+              <DialogTitle>{t('admin.companyCreatedTitle', { company: result.tenant.name })}</DialogTitle>
+              <DialogDescription>{t('admin.inviteDescription')}</DialogDescription>
             </DialogHeader>
             <div className="flex items-center gap-2">
               <Input readOnly value={result.adminInvite.acceptUrl} onFocus={(e) => e.currentTarget.select()} className="font-mono text-caption" />
-              <Button onClick={copy}>复制链接</Button>
+              <Button onClick={copy}>{t('admin.copyLink')}</Button>
             </div>
             <DialogFooter>
-              <Button onClick={onDone}>完成</Button>
+              <Button onClick={onDone}>{t('admin.done')}</Button>
             </DialogFooter>
           </>
         ) : (
           <>
             <DialogHeader>
-              <DialogTitle>新建客户公司</DialogTitle>
-              <DialogDescription>创建租户、分配套餐并生成管理员邀请链接。</DialogDescription>
+              <DialogTitle>{t('admin.createCompany')}</DialogTitle>
+              <DialogDescription>{t('admin.createDescription')}</DialogDescription>
             </DialogHeader>
             <div className="flex flex-col gap-3">
-              <label className="text-caption text-sand-600">公司名称</label>
-              <Input value={tenantName} onChange={(e) => setTenantName(e.target.value)} placeholder="宁波示例贸易有限公司" />
-              <label className="text-caption text-sand-600">标识 slug</label>
+              <label className="text-caption text-sand-600">{t('admin.companyName')}</label>
+              <Input value={tenantName} onChange={(e) => setTenantName(e.target.value)} placeholder={t('admin.companyPlaceholder')} />
+              <label className="text-caption text-sand-600">{t('admin.slug')}</label>
               <Input value={tenantSlug} onChange={(e) => setTenantSlug(e.target.value.toLowerCase())} placeholder="ningbo-example" />
-              <p className="-mt-1 text-caption text-sand-400">仅小写字母、数字与连字符，例如 ningbo-example</p>
-              <label className="text-caption text-sand-600">套餐</label>
+              <p className="-mt-1 text-caption text-sand-400">{t('admin.slugHint')}</p>
+              <label className="text-caption text-sand-600">{t('admin.plan')}</label>
               <select
                 className="h-9 rounded-md border border-sand-200 bg-white px-3 text-body-sm"
                 value={planKey}
                 onChange={(e) => setPlanKey(e.target.value as PlanKey)}
               >
-                {PLAN_KEYS.map((k) => <option key={k} value={k}>{PLANS[k].name}</option>)}
+                {PLAN_KEYS.map((k) => <option key={k} value={k}>{pricingPlanName(k, t, PLANS[k].name)}</option>)}
               </select>
-              <label className="text-caption text-sand-600">管理员邮箱</label>
+              <label className="text-caption text-sand-600">{t('admin.adminEmail')}</label>
               <Input type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} placeholder="admin@example.com" />
-              <label className="text-caption text-sand-600">管理员姓名</label>
-              <Input value={adminDisplayName} onChange={(e) => setAdminDisplayName(e.target.value)} placeholder="张三" />
+              <label className="text-caption text-sand-600">{t('admin.adminName')}</label>
+              <Input value={adminDisplayName} onChange={(e) => setAdminDisplayName(e.target.value)} placeholder={t('admin.namePlaceholder')} />
             </div>
             <DialogFooter>
-              <Button variant="outline" onClick={onClose} disabled={busy}>取消</Button>
-              <Button onClick={submit} disabled={busy}>创建</Button>
+              <Button variant="outline" onClick={onClose} disabled={busy}>{t('admin.cancel')}</Button>
+              <Button onClick={submit} disabled={busy}>{t('admin.create')}</Button>
             </DialogFooter>
           </>
         )}
@@ -240,24 +338,28 @@ function CreateTenantDialog({ onClose, onDone }: { onClose: () => void; onDone: 
 }
 
 function AdjustDialog({ tenant, onClose, onDone }: { tenant: TenantRow; onClose: () => void; onDone: () => void }) {
+  const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [creditKey, setCreditKey] = useState<CreditKey>('lead.enrich')
   const [delta, setDelta] = useState('100')
-  const [reason, setReason] = useState('运营调整')
+  const [reason, setReason] = useState<string>(originalText('运营调整'))
+  const [usesDefaultReason, setUsesDefaultReason] = useState(true)
   const [busy, setBusy] = useState(false)
 
   const submit = async () => {
     const deltaNum = Number(delta)
-    if (!Number.isInteger(deltaNum) || deltaNum === 0) { toast.error('增减数量必须是非零整数'); return }
+    if (!Number.isInteger(deltaNum) || deltaNum === 0) { toast.error(t('admin.deltaInvalid')); return }
     setBusy(true)
     try {
       await api(`/admin/tenants/${tenant.tenantId}/credits/adjust`, {
         method: 'POST',
         body: JSON.stringify({ entitlementKey: creditKey, periodKey: CURRENT_PERIOD, delta: deltaNum, reason }),
       })
-      toast.success(`已为 ${tenant.name} 调整「${creditLabel(creditKey)}」${deltaNum > 0 ? '+' : ''}${deltaNum}`)
+      toast.success(tRef.current('admin.creditsAdjusted', { company: tenant.name, credit: pricingCreditLabel(creditKey, tRef.current, CREDITS[creditKey].label), delta: `${deltaNum > 0 ? '+' : ''}${deltaNum}` }))
       onDone()
     } catch {
-      toast.error('调整失败')
+      toast.error(tRef.current('admin.adjustmentFailed'))
     } finally {
       setBusy(false)
     }
@@ -267,26 +369,26 @@ function AdjustDialog({ tenant, onClose, onDone }: { tenant: TenantRow; onClose:
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-[440px]">
         <DialogHeader>
-          <DialogTitle>调额度 · {tenant.name}</DialogTitle>
-          <DialogDescription>为该租户增减本月额度（{CURRENT_PERIOD}），正数发放、负数扣减。</DialogDescription>
+          <DialogTitle>{t('admin.adjustTitle', { company: tenant.name })}</DialogTitle>
+          <DialogDescription>{t('admin.adjustDescription', { period: CURRENT_PERIOD })}</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
-          <label className="text-caption text-sand-600">额度类型</label>
+          <label className="text-caption text-sand-600">{t('admin.creditType')}</label>
           <select
             className="h-9 rounded-md border border-sand-200 bg-white px-3 text-body-sm"
             value={creditKey}
             onChange={(e) => setCreditKey(e.target.value as CreditKey)}
           >
-            {CREDIT_DISPLAY_ORDER.map((k) => <option key={k} value={k}>{CREDITS[k].label}</option>)}
+            {CREDIT_DISPLAY_ORDER.map((k) => <option key={k} value={k}>{pricingCreditLabel(k, t, CREDITS[k].label)}</option>)}
           </select>
-          <label className="text-caption text-sand-600">增减数量（±）</label>
+          <label className="text-caption text-sand-600">{t('admin.delta')}</label>
           <Input type="number" value={delta} onChange={(e) => setDelta(e.target.value)} />
-          <label className="text-caption text-sand-600">原因</label>
-          <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={240} />
+          <label className="text-caption text-sand-600">{t('admin.reason')}</label>
+          <Input value={usesDefaultReason ? t('admin.defaultAdjustmentReason') : reason} onChange={(e) => { setReason(e.target.value); setUsesDefaultReason(false) }} maxLength={240} />
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={busy}>取消</Button>
-          <Button onClick={submit} disabled={busy}>确认调整</Button>
+          <Button variant="outline" onClick={onClose} disabled={busy}>{t('admin.cancel')}</Button>
+          <Button onClick={submit} disabled={busy}>{t('admin.confirmAdjustment')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -294,6 +396,9 @@ function AdjustDialog({ tenant, onClose, onDone }: { tenant: TenantRow; onClose:
 }
 
 function ChangePlanDialog({ tenant, onClose, onDone }: { tenant: TenantRow; onClose: () => void; onDone: () => void }) {
+  const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [planKey, setPlanKey] = useState<PlanKey>((tenant.planKey as PlanKey) ?? 'pro')
   const [busy, setBusy] = useState(false)
 
@@ -301,10 +406,10 @@ function ChangePlanDialog({ tenant, onClose, onDone }: { tenant: TenantRow; onCl
     setBusy(true)
     try {
       await api(`/admin/tenants/${tenant.tenantId}/plan`, { method: 'POST', body: JSON.stringify({ planKey }) })
-      toast.success(`已将 ${tenant.name} 切换到「${PLANS[planKey].name}」`)
+      toast.success(tRef.current('admin.planChanged', { company: tenant.name, plan: pricingPlanName(planKey, tRef.current, PLANS[planKey].name) }))
       onDone()
     } catch {
-      toast.error('变更套餐失败')
+      toast.error(tRef.current('admin.planChangeFailed'))
     } finally {
       setBusy(false)
     }
@@ -314,8 +419,8 @@ function ChangePlanDialog({ tenant, onClose, onDone }: { tenant: TenantRow; onCl
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-[440px]">
         <DialogHeader>
-          <DialogTitle>改套餐 · {tenant.name}</DialogTitle>
-          <DialogDescription>切换套餐会按新套餐额度重建本月额度桶（保留已用量）。</DialogDescription>
+          <DialogTitle>{t('admin.changePlanTitle', { company: tenant.name })}</DialogTitle>
+          <DialogDescription>{t('admin.changePlanDescription')}</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-2">
           {PLAN_KEYS.map((k) => (
@@ -326,16 +431,16 @@ function ChangePlanDialog({ tenant, onClose, onDone }: { tenant: TenantRow; onCl
                 planKey === k ? 'border-pine-500 bg-pine-50' : 'border-sand-200 bg-white'
               }`}
             >
-              <span className="font-medium text-sand-900">{PLANS[k].name}</span>
+              <span className="font-medium text-sand-900">{pricingPlanName(k, t, PLANS[k].name)}</span>
               <span className="text-caption text-sand-500">
-                {PLANS[k].annualRmb === null ? '定制' : PLANS[k].annualRmb === 0 ? '免费' : `¥${PLANS[k].annualRmb}/年`}
+                {PLANS[k].annualRmb === null ? t('pricing.custom') : PLANS[k].annualRmb === 0 ? t('admin.free') : t('pricing.annualPrice', { price: PLANS[k].annualRmb })}
               </span>
             </button>
           ))}
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={busy}>取消</Button>
-          <Button onClick={submit} disabled={busy}>确认变更</Button>
+          <Button variant="outline" onClick={onClose} disabled={busy}>{t('admin.cancel')}</Button>
+          <Button onClick={submit} disabled={busy}>{t('admin.confirmPlanChange')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

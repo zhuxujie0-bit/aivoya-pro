@@ -2,17 +2,17 @@
 import { Archive, File, FileText, Clapperboard, Image as ImageIcon } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { ProductFileView } from '@/lib/products/client'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText } from '@/i18n/types'
 import { cn } from '@/lib/utils'
 
-/**
- * 产品资料的 kind 是后端枚举，界面一律显示中文标签（AGENTS.md：内部标识符不进界面）。
- */
+/** Legacy Chinese labels remain exported for existing data consumers; rendered UI resolves localized keys below. */
 export const PRODUCT_FILE_KIND_LABEL: Record<ProductFileView['kind'], string> = {
-  DOCUMENT: '文档',
-  IMAGE: '图片',
-  VIDEO: '视频',
-  ARCHIVE: '压缩包',
-  OTHER: '其他',
+  DOCUMENT: originalText('文档'),
+  IMAGE: originalText('图片'),
+  VIDEO: originalText('视频'),
+  ARCHIVE: originalText('压缩包'),
+  OTHER: originalText('其他'),
 }
 
 export const PRODUCT_FILE_KIND_ICON: Record<ProductFileView['kind'], LucideIcon> = {
@@ -47,6 +47,7 @@ interface ProductFilesPreviewProps {
  * 所以按资料类型分组成图块（如「文档 ×3」「图片 ×2」），真实反映有什么、有多少。
  */
 export function ProductFilesPreview({ files, maxTiles = 4, className }: ProductFilesPreviewProps) {
+  const { t } = useLanguage()
   const visible = files.filter((file) => file.status !== 'DELETED')
   if (visible.length === 0) return null
 
@@ -59,20 +60,23 @@ export function ProductFilesPreview({ files, maxTiles = 4, className }: ProductF
     : 0
 
   return (
-    <div className={cn('flex flex-wrap items-center gap-1.5', className)} aria-label={`共 ${visible.length} 份资料`}>
+    <div
+      className={cn('flex flex-wrap items-center gap-1.5', className)}
+      aria-label={t(visible.length === 1 ? 'products.materialTotalOne' : 'products.materialTotalMany', { count: visible.length })}
+    >
       {tiles.map((group) => {
         const Icon = PRODUCT_FILE_KIND_ICON[group.kind]
         return (
           <span
             key={group.kind}
-            title={`${PRODUCT_FILE_KIND_LABEL[group.kind]} × ${group.count}`}
+            title={t('products.fileKindCount', { kind: t(`products.fileKind.${group.kind}`), count: group.count })}
             className={cn(
               'inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium',
               PRODUCT_FILE_KIND_TINT[group.kind],
             )}
           >
             <Icon size={11} aria-hidden />
-            {PRODUCT_FILE_KIND_LABEL[group.kind]}
+            {t(`products.fileKind.${group.kind}`)}
             {group.count > 1 && <span className="font-mono">×{group.count}</span>}
           </span>
         )

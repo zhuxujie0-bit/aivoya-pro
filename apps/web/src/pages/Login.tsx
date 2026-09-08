@@ -11,8 +11,11 @@ import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
 import { setSession, type WorkspaceSession } from '@/lib/team/session'
 import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
-import { loginFailureMessage, loginResponseError } from '@/lib/team/login-errors'
+import { loginFailureKey, loginResponseError } from '@/lib/team/login-errors'
 import { HelpDialog } from '@/components/shared/HelpDialog'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { LanguageToggle } from '@/i18n/LanguageToggle'
+import { originalText, type TranslationKey } from '@/i18n/types'
 
 const EASE_EXPO = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -24,14 +27,26 @@ const CAPTCHA_ASSET_BASE = `${import.meta.env.BASE_URL}toys/`
 
 /* ============================== 增长闭环（7 节点 snake 4+3） ============================== */
 
-const LOOP_NODES = ['理解产品', '提炼价值', '发现客户', '生成内容', '发起触达', '统一回复', '数据优化'] as const
+const LOOP_NODE_KEYS: readonly TranslationKey[] = [
+  'auth.login.loop.understandProduct',
+  'auth.login.loop.distillValue',
+  'auth.login.loop.findCustomers',
+  'auth.login.loop.generateContent',
+  'auth.login.loop.startOutreach',
+  'auth.login.loop.unifiedReplies',
+  'auth.login.loop.optimizeData',
+]
+
+const COPYRIGHT_NOTICE = originalText('© 2026 宁波引擎数智人工智能有限公司. All rights reserved.')
+const ICP_FILING = originalText('浙ICP备2026039734号-2')
 
 const GrowthLoop = memo(function GrowthLoop() {
+  const { t } = useLanguage()
   const [active, setActive] = useState(0)
   useEffect(() => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
     // 全周期 5.6s：7 节点 × 800ms，单节点激活过渡 400ms（login.md §Animation）
-    const id = window.setInterval(() => setActive((v) => (v + 1) % LOOP_NODES.length), 800)
+    const id = window.setInterval(() => setActive((v) => (v + 1) % LOOP_NODE_KEYS.length), 800)
     return () => window.clearInterval(id)
   }, [])
 
@@ -50,7 +65,7 @@ const GrowthLoop = memo(function GrowthLoop() {
           className="whitespace-nowrap text-caption transition-colors duration-500"
           style={{ color: on ? '#F4D5A0' : '#9DB3A6' }}
         >
-          {LOOP_NODES[i]}
+          {t(LOOP_NODE_KEYS[i])}
         </span>
       </span>
     )
@@ -101,12 +116,13 @@ const GrowthLoop = memo(function GrowthLoop() {
 
 export default function Login() {
   const navigate = useNavigate()
+  const { t } = useLanguage()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [showPwd, setShowPwd] = useState(false)
   const [remember, setRemember] = useState(true)
   const [error, setError] = useState(false)
-  const [errorMessage, setErrorMessage] = useState('')
+  const [errorMessageKey, setErrorMessageKey] = useState<TranslationKey | null>(null)
   const [loading, setLoading] = useState(false)
   const [captchaOpen, setCaptchaOpen] = useState(false)
   const [challengeId, setChallengeId] = useState<string | null>(null)
@@ -122,7 +138,7 @@ export default function Login() {
   const authenticate = async (humanVerificationProof?: string) => {
     setLoading(true)
     setError(false)
-    setErrorMessage('')
+    setErrorMessageKey(null)
     try {
       const loginResponse = await fetch('/api/v1/auth/login', {
         method: 'POST',
@@ -150,7 +166,7 @@ export default function Login() {
       enterWith(sessionFromMe(current), destination)
     } catch (failure) {
       setError(true)
-      setErrorMessage(loginFailureMessage(failure))
+      setErrorMessageKey(loginFailureKey(failure))
       setLoading(false)
     }
   }
@@ -160,12 +176,12 @@ export default function Login() {
     if (loading || captchaOpen) return
     if (!email.trim() || !password.trim()) {
       setError(true)
-      setErrorMessage('请输入邮箱与密码')
+      setErrorMessageKey('auth.login.credentialsRequired')
       window.setTimeout(() => setError(false), 1800)
       return
     }
     setError(false)
-    setErrorMessage('')
+    setErrorMessageKey(null)
     setLoading(true)
     try {
       const intentResponse = await fetch('/api/v1/auth/login-intent', {
@@ -192,9 +208,9 @@ export default function Login() {
       await authenticate()
     } catch (error) {
       setError(true)
-      setErrorMessage(error instanceof Error && error.message === 'AUTH_LOGIN_INTENT_REJECTED'
-        ? '登录请求未通过，请刷新后重试'
-        : '登录服务暂时不可用，请确认认证服务已启动')
+      setErrorMessageKey(error instanceof Error && error.message === 'AUTH_LOGIN_INTENT_REJECTED'
+        ? 'auth.login.requestRejected'
+        : 'auth.login.serviceUnavailable')
       setLoading(false)
     }
   }
@@ -218,7 +234,7 @@ export default function Login() {
       setCaptchaOpen(false)
       setChallengeId(null)
       setError(true)
-      setErrorMessage('验证已失效，请重新登录')
+      setErrorMessageKey('auth.login.verificationExpired')
       setLoading(false)
     }
   }
@@ -277,12 +293,12 @@ export default function Login() {
           >
             <p className="text-micro uppercase text-amber-400">AI-Driven Global Growth OS</p>
             <h1 className="mt-3 font-display text-display-xl text-[#F2F7F4]">
-              让中国制造，
+              {t('auth.login.heroLineOne')}
               <br />
-              被全球客户看见
+              {t('auth.login.heroLineTwo')}
             </h1>
             <p className="mt-4 max-w-[420px] text-body text-[#9DB3A6]">
-              以产品理解为原点，以 AI Agent 为执行单元，把理解产品、发现客户、生成内容、发起触达、统一回复、数据优化连成智能增长闭环。
+              {t('auth.login.heroDescription')}
             </p>
             {/* 增长闭环动画 */}
             <motion.div
@@ -311,9 +327,12 @@ export default function Login() {
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.5, delay: 0.2, ease: EASE_EXPO }}
           >
-            <img src="./logo.svg" alt="Aivoya" className="h-10 w-10" />
-            <h1 className="mt-4 text-h1 text-sand-900">欢迎回来</h1>
-            <p className="mt-1 text-body-sm text-sand-600">登录 Aivoya 增长工作台</p>
+            <div className="flex items-center justify-between gap-4">
+              <img src="./logo.svg" alt="Aivoya" className="h-10 w-10" />
+              <LanguageToggle compact />
+            </div>
+            <h1 className="mt-4 text-h1 text-sand-900">{t('auth.login.welcome')}</h1>
+            <p className="mt-1 text-body-sm text-sand-600">{t('auth.login.subtitle')}</p>
           </motion.div>
 
           {/* 表单 */}
@@ -333,7 +352,7 @@ export default function Login() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="name@company.com"
-                aria-label="邮箱"
+                aria-label={t('auth.login.email')}
                 autoComplete="username"
                 className={cn(
                   'h-11 w-full rounded-md border bg-white px-3.5 text-body text-sand-800 placeholder:text-sand-400 transition-all duration-fast',
@@ -353,8 +372,8 @@ export default function Login() {
                 type={showPwd ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="请输入密码"
-                aria-label="密码"
+                placeholder={t('auth.login.passwordPlaceholder')}
+                aria-label={t('auth.login.password')}
                 autoComplete="current-password"
                 className={cn(
                   'h-11 w-full rounded-md border bg-white px-3.5 pr-10 text-body text-sand-800 placeholder:text-sand-400 transition-all duration-fast',
@@ -366,18 +385,18 @@ export default function Login() {
                 type="button"
                 onClick={() => setShowPwd((v) => !v)}
                 className="absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer text-sand-400 hover:text-sand-600"
-                aria-label={showPwd ? '隐藏密码' : '显示密码'}
+                aria-label={t(showPwd ? 'auth.login.hidePassword' : 'auth.login.showPassword')}
                 tabIndex={-1}
               >
                 {showPwd ? <EyeOff size={16} /> : <Eye size={16} />}
               </button>
             </motion.div>
-            {error && <p role="alert" className="text-caption text-danger">{errorMessage}</p>}
+            {error && errorMessageKey && <p role="alert" className="text-caption text-danger">{t(errorMessageKey)}</p>}
 
             <div className="flex items-center justify-between">
               <label className="flex cursor-pointer items-center gap-2 text-body-sm text-sand-600">
                 <Checkbox checked={remember} onCheckedChange={(v) => setRemember(v === true)} />
-                保持登录 30 天（仅限私人设备）
+                {t('auth.login.remember')}
               </label>
               <HelpDialog recovery />
             </div>
@@ -390,10 +409,10 @@ export default function Login() {
               {loading ? (
                 <>
                   <Loader2 size={15} className="animate-spin" />
-                  正在进入工作台…
+                  {t('auth.login.entering')}
                 </>
               ) : (
-                '登 录'
+                t('auth.login.submit')
               )}
             </button>
           </motion.form>
@@ -404,8 +423,8 @@ export default function Login() {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.5, delay: 0.48 }}
           >
-            <span>© 2026 宁波引擎数智人工智能有限公司. All rights reserved.</span>
-            <span>浙ICP备2026039734号-2</span>
+            <span>{COPYRIGHT_NOTICE}</span>
+            <span>{ICP_FILING}</span>
           </motion.p>
         </motion.div>
       </div>
@@ -422,7 +441,7 @@ export default function Login() {
             <motion.div
               role="dialog"
               aria-modal="true"
-              aria-label="请完成人机验证"
+              aria-label={t('auth.login.verificationTitle')}
               className="relative my-auto w-full max-w-[500px] rounded-xl border border-sand-200 bg-white p-4 shadow-2xl sm:p-6"
               initial={{ y: 18, scale: 0.98 }}
               animate={{ y: 0, scale: 1 }}
@@ -436,12 +455,12 @@ export default function Login() {
                   setChallengeId(null)
                 }}
                 className="absolute right-3 top-3 z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-sand-100 text-sand-600 transition-colors hover:bg-sand-200 hover:text-sand-900"
-                aria-label="取消验证"
+                aria-label={t('auth.login.cancelVerification')}
               >
                 <X size={18} />
               </button>
               <ClawCaptcha
-                title="请完成人机验证"
+                title={t('auth.login.verificationTitle')}
                 assetBase={CAPTCHA_ASSET_BASE}
                 onVerify={completeHumanVerification}
               />

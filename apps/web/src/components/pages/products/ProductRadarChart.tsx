@@ -1,5 +1,7 @@
 import { useMemo } from 'react'
 import { motion } from 'framer-motion'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText } from '@/i18n/types'
 import { cn } from '@/lib/utils'
 import { computeRadarAxes, selectKnownPoints } from './productRadarGeometry'
 
@@ -11,12 +13,13 @@ import { computeRadarAxes, selectKnownPoints } from './productRadarGeometry'
  * 而那层映射迟早会漏掉某个维度。标签只在这里定义，接口返回的 label 不直接渲染。
  */
 export const PRODUCT_RADAR_DIMENSIONS = [
-  { key: 'advantages', label: '能力优势' },
-  { key: 'benefits', label: '客户收益' },
-  { key: 'roles', label: '适用角色' },
-  { key: 'scenarios', label: '应用场景' },
-  { key: 'limits', label: '限制条件' },
-  { key: 'credibility', label: '可信度依据' },
+  // These legacy labels are part of the exported dimension metadata; rendered labels resolve localized keys below.
+  { key: 'advantages', label: originalText('能力优势') },
+  { key: 'benefits', label: originalText('客户收益') },
+  { key: 'roles', label: originalText('适用角色') },
+  { key: 'scenarios', label: originalText('应用场景') },
+  { key: 'limits', label: originalText('限制条件') },
+  { key: 'credibility', label: originalText('可信度依据') },
 ] as const
 
 export type ProductRadarDimensionKey = typeof PRODUCT_RADAR_DIMENSIONS[number]['key']
@@ -53,16 +56,20 @@ const LABEL_FONT_PX = 11
  * 标签向外撑开的留白：SVG 里量不到文本宽度，只能按"最长标签 × 中文字宽（≈ 字号）"保守估。
  * 左右两侧的标签是 start/end 对齐的，整段文字都朝外伸，所以横向要留满一整个标签宽。
  */
-const LABEL_MARGIN_X = Math.max(...PRODUCT_RADAR_DIMENSIONS.map((d) => d.label.length)) * LABEL_FONT_PX
 /** 上下两个标签只有一行字，纵向留一行行高即可。 */
 const LABEL_MARGIN_Y = LABEL_FONT_PX + 7
 
 /** 六维评分雷达图：已知维度实线连接、pine-600 填充；缺失维度画灰色虚线引导轴 + 灰色标签，不臆造分数。 */
 export function ProductRadarChart({ scores, size = 96, showLabels = false, className }: ProductRadarChartProps) {
+  const { t } = useLanguage()
+  const dimensions = PRODUCT_RADAR_DIMENSIONS.map((dimension) => ({
+    ...dimension,
+    label: t(`products.dimension.${dimension.key}`),
+  }))
   const axes = useMemo(() => computeRadarAxes(KEYS, scores ?? {}), [scores])
   const hasAnyValue = axes.some((axis) => axis.value !== null)
   const center = size / 2
-  const marginX = showLabels ? LABEL_MARGIN_X : 0
+  const marginX = showLabels ? Math.max(...dimensions.map((dimension) => dimension.label.length)) * LABEL_FONT_PX : 0
   const marginY = showLabels ? LABEL_MARGIN_Y : 0
   const svgWidth = size + marginX * 2
   const svgHeight = size + marginY * 2
@@ -80,7 +87,7 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
   if (!scores || !hasAnyValue) {
     return (
       <div className={cn('inline-flex flex-col items-center gap-1', className)} style={{ width: svgWidth }}>
-        <svg width={svgWidth} height={svgHeight} viewBox={viewBox} role="img" aria-label="六维评分暂无数据">
+        <svg width={svgWidth} height={svgHeight} viewBox={viewBox} role="img" aria-label={t('products.radarNoDataAria')}>
           {RING_FRACTIONS.map((fraction) => (
             <polygon key={fraction} points={ringPoints(fraction)} className="fill-none stroke-sand-200" strokeDasharray="2 3" />
           ))}
@@ -95,12 +102,12 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
                 dominantBaseline={labelBaseline(axis.outerY)}
                 className="fill-sand-400 text-[11px]"
               >
-                {PRODUCT_RADAR_DIMENSIONS[index].label}
+                {dimensions[index].label}
               </text>
             )
           })}
         </svg>
-        <span className="text-caption text-sand-400">暂无评分数据</span>
+        <span className="text-caption text-sand-400">{t('products.noScoreData')}</span>
       </div>
     )
   }
@@ -116,7 +123,7 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
 
   return (
     <div className={cn('inline-flex flex-col items-center gap-1', className)} style={{ width: svgWidth }}>
-      <svg width={svgWidth} height={svgHeight} viewBox={viewBox} role="img" aria-label="六维评分雷达图">
+      <svg width={svgWidth} height={svgHeight} viewBox={viewBox} role="img" aria-label={t('products.radarChartAria')}>
         {RING_FRACTIONS.map((fraction) => (
           <polygon key={fraction} points={ringPoints(fraction)} className="fill-none stroke-chart-grid" />
         ))}
@@ -183,7 +190,7 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
                 缺失维度只靠灰色标签 + 灰色虚线引导轴表达，不再缀"（待补充）"：
                 大部分产品六维里只有一两维有数据，四个"待补充"排在图周围只是把残缺喊得更响。
               */}
-              {PRODUCT_RADAR_DIMENSIONS[index].label}
+              {dimensions[index].label}
             </text>
           )
         })}

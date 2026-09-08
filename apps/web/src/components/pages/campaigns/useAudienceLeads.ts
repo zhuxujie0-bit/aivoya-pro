@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { listTask3Leads } from '@/lib/search-leads/client'
+import { originalText } from '@/i18n/types'
 
 /**
  * 「多渠道触达」向导受众步骤用的线索池加载器。
@@ -26,6 +27,12 @@ export interface AudienceLeadsState {
   leads: AudienceLead[]
 }
 
+const MISSING_COMPANY_LEADS = new WeakSet<AudienceLead>()
+
+export function hasMissingAudienceCompany(lead: AudienceLead): boolean {
+  return MISSING_COMPANY_LEADS.has(lead)
+}
+
 function recordValue(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -47,9 +54,10 @@ export function toAudienceLead(value: unknown): AudienceLead {
   const contact = recordValue(row.contact)
   const scores = recordValue(row.scores)
   const verificationStatus = stringValue(row.verificationStatus) || stringValue(contact.verificationStatus)
-  return {
+  const missingCompany = !stringValue(company.name)
+  const lead: AudienceLead = {
     id: stringValue(row.id) || `lead-${stringValue(company.name)}`,
-    company: stringValue(company.name) || '未命名公司',
+    company: stringValue(company.name) || originalText('未命名公司'),
     contactName: stringValue(contact.fullName),
     contactTitle: stringValue(contact.title),
     country: stringValue(company.country),
@@ -57,6 +65,8 @@ export function toAudienceLead(value: unknown): AudienceLead {
     priority: numberValue(scores.priority),
     verified: verificationStatus === 'verified',
   }
+  if (missingCompany) MISSING_COMPANY_LEADS.add(lead)
+  return lead
 }
 
 /** 拉取真实线索池并映射为受众行；带加载态与错误降级。 */

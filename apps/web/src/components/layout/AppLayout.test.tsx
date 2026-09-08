@@ -63,6 +63,7 @@ function renderLayout() {
           <Route path="settings" element={<div>Settings body</div>} />
           <Route path="campaigns" element={<div>Campaigns body</div>} />
           <Route path="agents" element={<div>Agents body</div>} />
+          <Route path="pricing" element={<div>Pricing body</div>} />
         </Route>
         <Route path="login" element={<div>Login destination</div>} />
       </Routes>
@@ -100,6 +101,26 @@ describe('authenticated application shell', () => {
 
     expect(screen.getByRole('menuitem', { name: '账号与团队设置' })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: '退出登录' })).toBeTruthy()
+  })
+
+  it('restores operator admin access and makes Pricing visible from a cached member session', async () => {
+    setSession({ ...WORKSPACE_ADMIN, role: 'member', functions: [] })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input) !== '/api/v1/me') return new Response('{}', { status: 404 })
+      return new Response(JSON.stringify({
+        user: { id: WORKSPACE_ADMIN.userId, email: WORKSPACE_ADMIN.email, displayName: WORKSPACE_ADMIN.displayName },
+        membership: { roles: ['operator'] },
+        permissions: ['system.admin'],
+      }), { headers: { 'Content-Type': 'application/json' } })
+    })
+    const user = userEvent.setup()
+    renderLayout()
+
+    const pricing = await screen.findByRole('button', { name: '价格与套餐' })
+    expect(getSession()?.role).toBe('admin')
+    expect(screen.getByText('管理员')).toBeTruthy()
+    await user.click(pricing)
+    expect(screen.getByText('Pricing body')).toBeTruthy()
   })
 
   it('names the review badge after what it actually counts and lands where those live', async () => {
