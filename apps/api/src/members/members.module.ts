@@ -4,6 +4,10 @@ import { AuthModule } from '../auth/auth.module.js'
 import { MembersController } from './members.controller.js'
 import { MEMBER_PROVISIONER, MembersService } from './members.service.js'
 import { MemberProvisioner } from './member-provisioner.js'
+import { InvitesController } from './invites.controller.js'
+import { InvitesService } from './invites.service.js'
+import { InviteAcceptService } from './invite-accept.service.js'
+import { InviteAcceptController } from './invite-accept.controller.js'
 
 @Module({})
 export class MembersModule {
@@ -17,14 +21,17 @@ export class MembersModule {
     return {
       module: MembersModule,
       imports: [AuthModule],
-      controllers: [MembersController],
+      controllers: [MembersController, InvitesController, InviteAcceptController],
       providers: [
         MembersService,
+        InvitesService,
+        InviteAcceptService,
         {
           provide: MEMBER_PROVISIONER,
           useValue: provisioningUrl ? new MemberProvisioner(provisioningUrl) : null,
         },
       ],
+      exports: [InvitesService, InviteAcceptService],
     }
   }
 }

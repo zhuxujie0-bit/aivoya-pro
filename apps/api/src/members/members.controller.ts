@@ -8,6 +8,7 @@ import { requirePermission } from '../auth/require-permission.js'
 import { SessionAuthGuard } from '../auth/session-auth.guard.js'
 import { TenantGuard } from '../auth/tenant.guard.js'
 import { MembersService } from './members.service.js'
+import { InvitesService } from './invites.service.js'
 
 type AuthRequest = Request & { auth: AuthContext; requestId: string }
 
@@ -15,7 +16,10 @@ type AuthRequest = Request & { auth: AuthContext; requestId: string }
 @UseGuards(SessionAuthGuard, AuthenticatedRequestContextGuard, TenantGuard, PermissionGuard)
 @requirePermission('member.read')
 export class MembersController {
-  constructor(@Inject(MembersService) private readonly service: MembersService) {}
+  constructor(
+    @Inject(MembersService) private readonly service: MembersService,
+    @Inject(InvitesService) private readonly invites: InvitesService,
+  ) {}
 
   @Get() list(@Req() req: AuthRequest) {
     return this.service.list(req.auth, req.requestId)
@@ -29,6 +33,20 @@ export class MembersController {
   @Patch(':id') @requirePermission('member.manage')
   update(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
     return this.service.update(req.auth, req.requestId, parseUuid(id), parse(updateMemberRequestSchema, body))
+  }
+
+  // Admin-initiated password reset: preserve the member's role, revoke their old sessions,
+  // and hand the admin a fresh accept-invite link the member uses to set a new password.
+  @Post(':id/reset-password') @requirePermission('member.manage')
+  async resetPassword(@Req() req: AuthRequest, @Param('id') id: string) {
+    const membershipId = parseUuid(id)
+    const ctx = await this.service.prepareReset(req.auth, req.requestId, membershipId)
+    return this.invites.createInvite({
+      tenantId: req.auth.tenantId,
+      actorId: req.auth.actorId,
+      requestId: req.requestId,
+      input: { email: ctx.email, displayName: ctx.displayName, isAdmin: ctx.isAdmin, functions: ctx.functions },
+    })
   }
 }
 

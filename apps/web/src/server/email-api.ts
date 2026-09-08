@@ -40,6 +40,7 @@ import {
   type EmailRecipient,
 } from "./email-service"
 import type { RequestActor } from "./request-actor"
+import { reserveCredit, QuotaExceededError, type QuotaReservation } from "./quota-gate"
 import { stagedConversationReply } from "./conversation-reply-multipart"
 import { WhatsAppSendConflictError } from "./whatsapp-prisma-repository"
 
@@ -260,6 +261,7 @@ export function createEmailServerContext(input: {
       new EmailConversationTransport(async ({ actor, conversation, request }) => {
         const result = await executeSend({
           tenantId: actor.tenantId,
+          actorId: actor.userId,
           campaignId: `conversation-${conversation.id}`,
           conversationId: conversation.id,
           subject: request.subject || "Re:",
@@ -323,7 +325,7 @@ export async function handleEmailApiRequest(
 
   const sendMatch = pathname.match(/^\/api\/v1\/campaigns\/([^/]+)\/send-now$/)
   if (sendMatch && request.method === "POST") {
-    return handleCampaignSend(decodeURIComponent(sendMatch[1]!), request, context, tenantId)
+    return handleCampaignSend(decodeURIComponent(sendMatch[1]!), request, context, tenantId, actor.userId)
   }
 
   const replyMatch = pathname.match(/^\/api\/v1\/conversations\/([^/]+)\/reply$/)
@@ -574,12 +576,13 @@ async function handleSaveConnection(request: Request, context: EmailServerContex
   }
 }
 
-async function handleCampaignSend(campaignId: string, request: Request, context: EmailServerContext, tenantId: string): Promise<Response> {
+async function handleCampaignSend(campaignId: string, request: Request, context: EmailServerContext, tenantId: string, actorId: string): Promise<Response> {
   const parsed = await parseJsonBody(request)
   if (!parsed.ok) return parsed.response
   const body = normalizeSendRequest(parsed.body)
   return sendResponse(await executeSend({
     tenantId,
+    actorId,
     campaignId,
     subject: body.subject,
     body: body.body,
@@ -593,12 +596,27 @@ async function handleCampaignSend(campaignId: string, request: Request, context:
 
 export interface CampaignReviewSendInput {
   tenantId: string
+  /**
+   * Actor charged for the send in the quota gate (used for canonical RLS
+   * audit stamping, not authorization). Optional because the campaign approve
+   * flow and the background follow-up worker reach this path without an
+   * interactive request actor; when omitted, a synthetic system actor id is
+   * used (never the tenant id — that would misattribute usage).
+   */
+  actorId?: string
   campaignId: string
   recipient: EmailRecipient
   subject: string
   body: string
   origin?: string
   channelAccountId?: string
+  /**
+   * Overrides the send idempotency key. The review approve path omits it and
+   * gets the default one-per-lead key; the follow-up worker passes a per-step
+   * key so each sequence step sends once without colliding with sibling steps
+   * to the same lead.
+   */
+  idempotencyKey?: string
 }
 
 export type CampaignReviewSendResult =
@@ -624,12 +642,16 @@ export async function sendCampaignEmail(
 ): Promise<CampaignReviewSendResult> {
   const result = await executeSend({
     tenantId: input.tenantId,
+    // The approve/worker paths have no interactive actor. Attribute the charge
+    // to the supplied actor when present, else a stable system actor id — never
+    // the tenant id, which would conflate tenant and actor in the audit trail.
+    actorId: input.actorId ?? "system:campaign-send",
     campaignId: input.campaignId,
     subject: input.subject,
     body: input.body,
     recipients: [input.recipient],
     channelAccountId: input.channelAccountId,
-    idempotencyKey: `campaign-review:${input.campaignId}:${input.recipient.email}`,
+    idempotencyKey: input.idempotencyKey ?? `campaign-review:${input.campaignId}:${input.recipient.email}`,
     origin: input.origin,
     context,
   })
@@ -752,11 +774,13 @@ type SendExecutionResult =
       summary: { sent: number; skipped: number; failed: number; duplicate: boolean }
     }
   | { ok: false; kind: "invalid" | "manual-review" | "processing" | "failed"; message: string; code?: EmailErrorCode }
+  | { ok: false; kind: "quota-exceeded"; message: string; entitlementKey: string }
 
 const EMAIL_PENDING_RECONCILE_AFTER_MS = 5 * 60_000
 
 async function executeSend(input: {
   tenantId: string
+  actorId: string
   campaignId: string
   conversationId?: string
   subject: string
@@ -826,10 +850,34 @@ async function executeSend(input: {
   let skipped = input.recipients.length - emailRecipients.length
   let failed = 0
   let failureCode: EmailErrorCode | undefined
+  // Set when the quota gate blocks mid-loop. When nothing has sent yet we surface
+  // this as a 402; once at least one message has sent we finish gracefully and
+  // return the partial summary (already-sent credits stay committed).
+  let quotaBlocked: { entitlementKey: string } | undefined
   for (const recipient of emailRecipients) {
     if (await input.context.repository.isSuppressed(tenantId, recipient.email)) {
       skipped += 1
       continue
+    }
+
+    // Charge 1 lead.outreach credit per message actually sent. Reserve right
+    // before the transport call; commit after a successful send, release on
+    // failure. Suppressed recipients (above) and the replay/idempotency
+    // short-circuits (earlier returns) are never charged.
+    let reservation: QuotaReservation
+    try {
+      reservation = await reserveCredit({
+        tenantId,
+        actorId: input.actorId,
+        entitlementKey: "lead.outreach",
+        amount: 1,
+      })
+    } catch (error) {
+      if (error instanceof QuotaExceededError) {
+        quotaBlocked = { entitlementKey: error.entitlementKey }
+        break
+      }
+      throw error
     }
 
     const preview = buildEmailPreview({
@@ -866,6 +914,8 @@ async function executeSend(input: {
       providerMessageId = result.messageId ?? messageId
     } catch (error) {
       failed += 1
+      // The send failed, so return the reserved credit.
+      await reservation.release().catch(() => undefined)
       failureCode = classifyEmailError(error) ?? "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE"
       if (failureCode === "EMAIL_AUTHENTICATION_FAILED") {
         await input.context.repository.markChannelAccountError(tenantId, connection.id, failureCode).catch(() => undefined)
@@ -885,6 +935,8 @@ async function executeSend(input: {
     }
 
     sent += 1
+    // The message sent, so turn the reservation into committed usage.
+    await reservation.commit().catch(() => undefined)
     try {
       await input.context.repository.saveSendIdempotency(
         tenantId,
@@ -943,6 +995,20 @@ async function executeSend(input: {
         now,
       ).catch(() => undefined)
       return emailManualReviewResult()
+    }
+  }
+
+  // Quota gate blocked mid-loop with nothing sent yet → surface a 402 and free
+  // the idempotency reservation so a retry after the tenant tops up isn't treated
+  // as a duplicate. If some messages already sent, fall through to the normal
+  // partial summary below (already-committed credits stay charged).
+  if (quotaBlocked && sent === 0) {
+    await input.context.repository.saveSendIdempotency(tenantId, input.idempotencyKey, "failed", now).catch(() => undefined)
+    return {
+      ok: false,
+      kind: "quota-exceeded",
+      entitlementKey: quotaBlocked.entitlementKey,
+      message: "额度不足，请购买额度或升级套餐",
     }
   }
 
@@ -1045,6 +1111,11 @@ function replaySendResult(state: EmailSendIdempotencyState): SendExecutionResult
 
 function sendResponse(result: SendExecutionResult): Response {
   if (result.ok) return json({ ok: true, summary: result.summary })
+  // Quota gate blocked before any message sent → HTTP 402 the client renders as
+  // an "insufficient credits" prompt.
+  if (result.kind === "quota-exceeded") {
+    return json({ ok: false, error: { code: "QUOTA_EXCEEDED", message: result.message } }, 402)
+  }
   return json({
     ok: false,
     ...(result.kind === "failed" ? { sent: false } : {}),

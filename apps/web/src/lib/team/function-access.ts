@@ -27,6 +27,9 @@ const PATH_FUNCTIONS: readonly { prefix: string; fn: WorkspaceFunctionId }[] = [
   { prefix: "/analytics", fn: "analytics" },
   // AI Agent 中心管理触达授权队列，跟触达活动同一职能。
   { prefix: "/agents", fn: "campaigns" },
+  // 价格与套餐是购买/升级（花钱）决策，归入 admin-only 的 billing 职能：
+  // 管理员可见并可升级/购买，普通成员看不到价目表（他们只需在设置里看只读额度）。
+  { prefix: "/pricing", fn: "billing" },
 ]
 
 /** The function a path requires, or null when the path is always accessible. */
@@ -61,6 +64,7 @@ export interface MeSnapshot {
   tenant?: { name: string }
   membership: { roles: string[] }
   permissions?: string[]
+  subscription?: { planName: string; endsAt: string | null } | null
 }
 
 /**
@@ -84,5 +88,6 @@ export function sessionFromMe(me: MeSnapshot): WorkspaceSession {
       : sanitizeGrantedFunctions(functionsForPermissions(me.permissions ?? [])),
     authMethod: "password",
     ...(me.tenant?.name ? { tenantName: me.tenant.name } : {}),
+    ...(me.subscription?.planName ? { planName: me.subscription.planName } : {}),
   }
 }
