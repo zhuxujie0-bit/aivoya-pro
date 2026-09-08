@@ -58,6 +58,7 @@ describe('content asset upload facade', () => {
     app = module.createNestApplication({ logger: false })
     app.setGlobalPrefix('api/v1')
     await app.init()
+    await app.listen(0, '127.0.0.1')
   })
 
   afterAll(async () => app?.close())
