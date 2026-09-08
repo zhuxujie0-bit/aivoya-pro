@@ -167,7 +167,15 @@ function evidenceTypeSummary(blocks: readonly ProductEvidenceBlock[], t: Transla
     .join(' · ')
 }
 
-function EvidenceItem({ block, onZoom }: { block: ProductEvidenceBlock; onZoom?: (src: string) => void }) {
+function EvidenceItem({
+  block,
+  sourceFileIsFallback,
+  onZoom,
+}: {
+  block: ProductEvidenceBlock
+  sourceFileIsFallback: boolean
+  onZoom?: (src: string) => void
+}) {
   const { t } = useLanguage()
   const Icon = Object.prototype.hasOwnProperty.call(evidenceIcons, block.evidenceType)
     ? evidenceIcons[block.evidenceType]
@@ -194,20 +202,28 @@ function EvidenceItem({ block, onZoom }: { block: ProductEvidenceBlock; onZoom?:
       {block.previewUrl && (
         <EvidenceAssetPreview
           src={block.previewUrl}
-          alt={t('products.materialImageAlt', { source: formatEvidenceSource(block.source, t) })}
+          alt={t('products.materialImageAlt', { source: formatEvidenceSource(block.source, sourceFileIsFallback, t) })}
           onZoom={onZoom}
         />
       )}
 
       <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-sand-500">
         <MapPin size={13} className="text-sand-400" />
-        <span>{formatEvidenceSource(block.source, t)}</span>
+        <span>{formatEvidenceSource(block.source, sourceFileIsFallback, t)}</span>
       </div>
     </li>
   )
 }
 
-function EvidenceOverviewItem({ block, onZoom }: { block: ProductEvidenceBlock; onZoom?: (src: string) => void }) {
+function EvidenceOverviewItem({
+  block,
+  sourceFileIsFallback,
+  onZoom,
+}: {
+  block: ProductEvidenceBlock
+  sourceFileIsFallback: boolean
+  onZoom?: (src: string) => void
+}) {
   const { t } = useLanguage()
   const Icon = Object.prototype.hasOwnProperty.call(evidenceIcons, block.evidenceType)
     ? evidenceIcons[block.evidenceType]
@@ -236,7 +252,7 @@ function EvidenceOverviewItem({ block, onZoom }: { block: ProductEvidenceBlock; 
         {block.previewUrl ? (
           <EvidenceAssetPreview
             src={block.previewUrl}
-            alt={t('products.materialImageAlt', { source: formatEvidenceSource(block.source, t) })}
+            alt={t('products.materialImageAlt', { source: formatEvidenceSource(block.source, sourceFileIsFallback, t) })}
             className="mt-0 h-full w-full rounded-md border border-sand-200 bg-sand-50 object-cover"
             onZoom={onZoom}
           />
@@ -249,7 +265,15 @@ function EvidenceOverviewItem({ block, onZoom }: { block: ProductEvidenceBlock; 
 }
 
 /** 图片组合卡：上半是图片本体，下半是它的图中文字与视觉解读——信息与载体不再分离。 */
-function EvidenceAssetGroupCard({ blocks, onZoom }: { blocks: readonly ProductEvidenceBlock[]; onZoom?: (src: string) => void }) {
+function EvidenceAssetGroupCard({
+  blocks,
+  sourceFileIsFallback,
+  onZoom,
+}: {
+  blocks: readonly ProductEvidenceBlock[]
+  sourceFileIsFallback: boolean
+  onZoom?: (src: string) => void
+}) {
   const { t } = useLanguage()
   const previewUrl = blocks.find((block) => block.previewUrl)?.previewUrl
   const source = blocks.find((block) => block.source.pageNumber !== undefined)?.source ?? blocks[0]!.source
@@ -271,7 +295,7 @@ function EvidenceAssetGroupCard({ blocks, onZoom }: { blocks: readonly ProductEv
         <div className="mt-2 min-h-0 flex-[3] overflow-hidden">
           <EvidenceAssetPreview
             src={previewUrl}
-            alt={t('products.materialImageAlt', { source: formatEvidenceSource(source, t) })}
+            alt={t('products.materialImageAlt', { source: formatEvidenceSource(source, sourceFileIsFallback, t) })}
             className="mt-0 h-full w-full rounded-md border border-sand-200 bg-sand-50 object-cover"
             onZoom={onZoom}
           />
@@ -287,8 +311,8 @@ function EvidenceAssetGroupCard({ blocks, onZoom }: { blocks: readonly ProductEv
 
 const OFFICE_MEDIA_PATH = /^(?:word|xl|ppt)\/media\//u
 
-function formatEvidenceSource(source: ProductEvidenceSource, t: Translator): string {
-  const fileName = source.fileName === '来源文件' ? t('products.sourceFile') : source.fileName
+function formatEvidenceSource(source: ProductEvidenceSource, sourceFileIsFallback: boolean, t: Translator): string {
+  const fileName = sourceFileIsFallback ? t('products.sourceFile') : source.fileName
   const lineEnd = source.lineEnd === undefined || source.lineEnd === source.lineStart ? '' : `–${source.lineEnd}`
   const details = [
     source.archiveEntry
@@ -341,6 +365,7 @@ export function ProductEvidencePanel({ evidence, className }: ProductEvidencePan
     : undefined
   const blocks = orderedBlocks(evidence.blocks)
   const overview = overviewEntries(blocks)
+  const sourceFileIsFallback = evidence.fileName === undefined
   const typeSummary = evidenceTypeSummary(blocks, t)
   const outcomeLabel = Object.prototype.hasOwnProperty.call(OUTCOME_LABEL_KEY, evidence.outcome)
     ? t(OUTCOME_LABEL_KEY[evidence.outcome])
@@ -360,7 +385,7 @@ export function ProductEvidencePanel({ evidence, className }: ProductEvidencePan
         <div>
           <h2 id="product-evidence-title" className="text-h3 text-sand-900">{t('products.materialReadResults')}</h2>
           <p className="mt-1 text-caption text-sand-500">
-            {evidence.fileName ? t('products.sourceFileNamed', { file: evidence.fileName }) : t('products.sourceFilePending')}
+            {sourceFileIsFallback ? t('products.sourceFilePending') : t('products.sourceFileNamed', { file: evidence.fileName ?? '' })}
             {blocks.length > 0 ? t(blocks.length === 1 ? 'products.contentSummaryOne' : 'products.contentSummaryMany', { count: blocks.length, summary: typeSummary }) : ''}
           </p>
         </div>
@@ -388,10 +413,10 @@ export function ProductEvidencePanel({ evidence, className }: ProductEvidencePan
         <div className="mt-4">
           <ul aria-label={t('products.materialContentsAria')} className={cn(expanded ? 'flex flex-col gap-3' : 'grid grid-cols-2 xl:grid-cols-3 gap-3')}>
             {expanded
-              ? blocks.map((block) => <EvidenceItem key={block.id} block={block} onZoom={setLightboxSrc} />)
+              ? blocks.map((block) => <EvidenceItem key={block.id} block={block} sourceFileIsFallback={sourceFileIsFallback} onZoom={setLightboxSrc} />)
               : overview.map((entry) => entry.kind === 'assetGroup'
-                ? <EvidenceAssetGroupCard key={entry.key} blocks={entry.blocks} onZoom={setLightboxSrc} />
-                : <EvidenceOverviewItem key={entry.block.id} block={entry.block} onZoom={setLightboxSrc} />)}
+                ? <EvidenceAssetGroupCard key={entry.key} blocks={entry.blocks} sourceFileIsFallback={sourceFileIsFallback} onZoom={setLightboxSrc} />
+                : <EvidenceOverviewItem key={entry.block.id} block={entry.block} sourceFileIsFallback={sourceFileIsFallback} onZoom={setLightboxSrc} />)}
           </ul>
           {(overview.length < blocks.length || expanded) && (
             <button

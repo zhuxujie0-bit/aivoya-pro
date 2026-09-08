@@ -7,6 +7,7 @@ import type { KnowledgeEntryView } from '@aivoya/contracts/products'
 
 import { AgentAvatar, SectionCard } from '@/components/shared'
 import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText } from '@/i18n/types'
 import { cn } from '@/lib/utils'
 import {
   archiveProduct,
@@ -48,6 +49,11 @@ const EVIDENCE_JOB_TYPE = 'product.prepare-evidence.v2'
 const PRODUCT_CREATED_EVENT = 'aivoya:product-created'
 /** 后端错误码只用于排查，不直接展示给用户。 */
 const UPLOAD_FAILURE_MESSAGE_KEY = 'products.uploadFailure'
+// These strings are persisted data, a proper name, or internal invariants rather than translatable UI copy.
+const UNNAMED_PRODUCT = originalText('未命名产品')
+const XIWEI_NAME = originalText('析微')
+const PARSE_JOB_INTEGRITY_ERROR = originalText('解析任务返回了不匹配的产品资料')
+const MISSING_TARGET_PRODUCT_ERROR = originalText('未选择目标产品')
 
 type Translator = ReturnType<typeof useLanguage>['t']
 type UiMessage = { readonly key: string } | { readonly text: string }
@@ -59,7 +65,7 @@ function uiMessageText(message: UiMessage | undefined, t: Translator): string {
 
 class ParseJobIntegrityError extends Error {
   constructor() {
-    super('解析任务返回了不匹配的产品资料')
+    super(PARSE_JOB_INTEGRITY_ERROR)
     this.name = 'ParseJobIntegrityError'
   }
 }
@@ -299,7 +305,7 @@ export function UploadPanel({
     try {
       if (assignment.mode === 'new') {
         const product = await retryTransientCommand(
-          () => createProduct({ name: assignment.productName || '未命名产品' }, clientOptions, `new:${items[0]?.operationKey}:product`),
+          () => createProduct({ name: assignment.productName || UNNAMED_PRODUCT }, clientOptions, `new:${items[0]?.operationKey}:product`),
         )
         sharedProductId = product.id
         for (const { id } of items) patchItem(id, { productId: product.id, stage: 'uploading' })
@@ -316,7 +322,7 @@ export function UploadPanel({
             }, `${operationKey}:upload`),
           )
           patchItem(id, { uploadId, stage: 'attaching', progress: 48 })
-          if (!productId) throw new Error('未选择目标产品')
+          if (!productId) throw new Error(MISSING_TARGET_PRODUCT_ERROR)
           phase = 'attach'
           const productFile = await retryTransientCommand(
             () => attachProductFile(productId!, uploadId, clientOptions, `${operationKey}:attach`),
@@ -670,7 +676,7 @@ function QueueRow({ item, onLaunchGrowthRun }: { item: QueueItem; onLaunchGrowth
       <div className="flex items-center gap-2">
         <span className={cn('flex h-7 w-7 items-center justify-center rounded-md', item.stage === 'done' ? 'bg-success/10 text-success' : item.stage === 'failed' ? 'bg-danger/10 text-danger' : 'bg-info-bg text-info')}><Icon size={14} /></span>
         <span className="min-w-0 flex-1 truncate text-body-sm font-medium text-sand-800">{item.fileName}</span>
-        <span className="flex items-center gap-1 text-caption text-sand-500"><AgentAvatar agent="xiwei" size={20} /> 析微</span>
+        <span className="flex items-center gap-1 text-caption text-sand-500"><AgentAvatar agent="xiwei" size={20} /> {XIWEI_NAME}</span>
       </div>
       <div className="mt-2 flex items-center gap-2">
         <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-sand-200"><div className={cn('h-full', item.stage === 'failed' ? 'bg-danger' : item.stage === 'done' ? 'bg-success' : 'bg-pine-600')} style={{ width: `${item.progress}%` }} /></div>
@@ -785,12 +791,12 @@ function GrowthRunStatus({ item, onLaunch }: { item: QueueItem; onLaunch: () => 
 }
 
 function productName(fileName: string): string {
-  return fileName.replace(/\.[^.]+$/u, '').trim().slice(0, 160) || '未命名产品'
+  return fileName.replace(/\.[^.]+$/u, '').trim().slice(0, 160) || UNNAMED_PRODUCT
 }
 
 function suggestProductName(files: readonly File[]): string {
   const names = files.map(({ name }) => productName(name))
-  if (names.length === 0) return '未命名产品'
+  if (names.length === 0) return UNNAMED_PRODUCT
   if (names.length === 1) return names[0]!
   let prefix = names[0]!
   for (const name of names.slice(1)) {

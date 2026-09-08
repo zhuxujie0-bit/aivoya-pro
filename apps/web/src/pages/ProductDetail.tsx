@@ -651,7 +651,7 @@ function CanonicalProductDetail({
       </section>
       <section className="mt-4 rounded-lg border border-sand-200 bg-white p-5 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-h3 text-sand-900">{t('products.productMaterials')}</h2>
+          <h2 className="text-h3 text-sand-900">{t(files.length === 1 ? 'products.productMaterialOne' : 'products.productMaterialsMany')}</h2>
           <Button variant="outline" size="sm" onClick={() => addMaterialPicker.current()}>
             {t('products.addMaterials')}
           </Button>

@@ -3,17 +3,16 @@ import { Archive, File, FileText, Clapperboard, Image as ImageIcon } from 'lucid
 import type { LucideIcon } from 'lucide-react'
 import type { ProductFileView } from '@/lib/products/client'
 import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText } from '@/i18n/types'
 import { cn } from '@/lib/utils'
 
-/**
- * 产品资料的 kind 是后端枚举，界面一律显示中文标签（AGENTS.md：内部标识符不进界面）。
- */
+/** Legacy Chinese labels remain exported for existing data consumers; rendered UI resolves localized keys below. */
 export const PRODUCT_FILE_KIND_LABEL: Record<ProductFileView['kind'], string> = {
-  DOCUMENT: '文档',
-  IMAGE: '图片',
-  VIDEO: '视频',
-  ARCHIVE: '压缩包',
-  OTHER: '其他',
+  DOCUMENT: originalText('文档'),
+  IMAGE: originalText('图片'),
+  VIDEO: originalText('视频'),
+  ARCHIVE: originalText('压缩包'),
+  OTHER: originalText('其他'),
 }
 
 export const PRODUCT_FILE_KIND_ICON: Record<ProductFileView['kind'], LucideIcon> = {

@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { motion } from 'framer-motion'
 import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText } from '@/i18n/types'
 import { cn } from '@/lib/utils'
 import { computeRadarAxes, selectKnownPoints } from './productRadarGeometry'
 
@@ -12,12 +13,13 @@ import { computeRadarAxes, selectKnownPoints } from './productRadarGeometry'
  * 而那层映射迟早会漏掉某个维度。标签只在这里定义，接口返回的 label 不直接渲染。
  */
 export const PRODUCT_RADAR_DIMENSIONS = [
-  { key: 'advantages', label: '能力优势' },
-  { key: 'benefits', label: '客户收益' },
-  { key: 'roles', label: '适用角色' },
-  { key: 'scenarios', label: '应用场景' },
-  { key: 'limits', label: '限制条件' },
-  { key: 'credibility', label: '可信度依据' },
+  // These legacy labels are part of the exported dimension metadata; rendered labels resolve localized keys below.
+  { key: 'advantages', label: originalText('能力优势') },
+  { key: 'benefits', label: originalText('客户收益') },
+  { key: 'roles', label: originalText('适用角色') },
+  { key: 'scenarios', label: originalText('应用场景') },
+  { key: 'limits', label: originalText('限制条件') },
+  { key: 'credibility', label: originalText('可信度依据') },
 ] as const
 
 export type ProductRadarDimensionKey = typeof PRODUCT_RADAR_DIMENSIONS[number]['key']
