@@ -3,6 +3,7 @@ import { Outlet, useNavigate } from 'react-router'
 import { Loader2, LogOut, ShieldCheck } from 'lucide-react'
 import { clearSession, setSession } from '@/lib/team/session'
 import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
+import { Toaster } from '@/components/ui/sonner'
 
 /**
  * 运营后台外壳（内部专用）。
@@ -90,6 +91,9 @@ export default function AdminConsoleLayout() {
       <main className="mx-auto max-w-[1200px] px-6 py-8">
         <Outlet />
       </main>
+      {/* Operator console runs in its own shell (no customer AppLayout), so it needs its own
+          toast renderer — without it every 创建/调额度/改套餐 success + validation message is silent. */}
+      <Toaster position="top-right" duration={4000} />
     </div>
   )
 }
