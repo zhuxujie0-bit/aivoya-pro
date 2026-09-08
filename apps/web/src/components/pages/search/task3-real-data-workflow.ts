@@ -1,3 +1,4 @@
+import { setTask3ProfileCopy } from './task3-profile-presentation'
 import type { Task3LeadInput } from "@/lib/search-leads/client"
 import type { Customer } from "@/data/mock"
 import { publicProviderLabels, redactProviderNameList, redactProviderNames } from "@/lib/user-facing-provider-labels"
@@ -55,6 +56,9 @@ export interface Task3DisplayResult {
   dataSources: string[]
 }
 
+// Records the actual location-fallback branch before it becomes a display string.
+const LOCAL_LOCATION = new WeakSet<Task3DisplayResult>()
+
 /** Derive an ImportYeti-shaped slug (e.g. "exxpress-tire-delivery") from a domain or company
  * name when the API doesn't supply one, so the trade-detail drawer still has something to fetch. */
 function deriveImportYetiSlug(value: string): string {
@@ -81,7 +85,7 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
   const city = stringValue(company.city)
   const state = stringValue(company.state)
 
-  return {
+  const result: Task3DisplayResult = {
     id: stringValue(row.id) || `task3-${companyName}`,
     leadId: stringValue(lead.id) || stringValue(row.id),
     company: companyName,
@@ -136,6 +140,8 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
     },
     dataSources: arrayOfStrings(intelligence.dataSources),
   }
+  if (![city, state, country].some(Boolean)) LOCAL_LOCATION.add(result)
+  return result
 }
 
 export function task3DisplayResultToLeadInput(row: Task3DisplayResult): Task3LeadInput {
@@ -185,65 +191,109 @@ export function task3DisplayResultsToCustomers(
   })
 }
 
+const PROFILE_SOURCE_KEYS = new Map<string, string>([
+  ['importyeti', 'search.sourceBuyerSignals'],
+  ['outscraper', 'search.providerCompanyVerification'],
+  ['apollo', 'search.sourceContactEnrichment'],
+  ['zerobounce', 'search.providerEmailVerification'],
+  ['openai', 'search.providerAiAnalysis'],
+  ['google', 'search.sourcePublicVerification'],
+  ['linkedin', 'search.providerLinkedInSearch'],
+  ['mock', 'search.providerDemoData'],
+  ['manual', 'search.providerManualMode'],
+])
+
+function employeeSizeKey(count: number): string {
+  if (count === 1) return 'search.profileOneEmployee'
+  if (count < 10) return 'search.profileEmployeesMicro'
+  if (count < 50) return 'search.profileEmployeesSmall'
+  if (count < 200) return 'search.profileEmployeesMedium'
+  if (count < 1000) return 'search.profileEmployeesLarge'
+  return 'search.profileEmployeesGroup'
+}
+
 export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[]): Record<string, ResultProfile> {
   return Object.fromEntries(rows.map((row) => {
     const reasons = toReasonTuple(buildCardReasons(row))
     const website = row.domain || row.website || "官网待确认"
     const publicSources = publicProviderLabels(row.dataSources)
     const pending = "待企业资料 / 官网确认"
-    return [
-      row.id,
-      {
-        employees: formatEmployeesZh(row.employees) || pending,
-        reasons,
-        entryPoint: row.outreachAngle || row.fitSummary || reasons[0],
-        europeGrid: null,
-        website,
-        socials: Object.keys(row.socialLinks).length > 0 ? row.socialLinks : undefined,
-        importYetiSlug: row.importYetiSlug || undefined,
-        tradeSnapshot: hasTradeStats(row.tradeStats)
-          ? { ...row.tradeStats, capturedAt: row.tradeCapturedAt || undefined }
-          : undefined,
-        city: row.location,
-        revenue: row.revenue || pending,
-        intro: joinBlurb(
-          row.companyOverview || companyProfileBlurbZh(row),
-          row.fitSummary || `${row.company} 已通过真实数据闭环发现，等待进一步人工核对。`,
-        ),
-        tags: [
-          ...publicSources,
-          row.tradeStats.shipments ? `进口 ${row.tradeStats.shipments.toLocaleString('en-US')} 票` : "",
-          ...(row.tradeStats.products?.slice(0, 2) ?? []),
-          row.buyingLikelihood ? `采购可能性${row.buyingLikelihood}` : "",
-        ].filter(Boolean),
-        leadId: row.leadId || undefined,
-        contacts: hasKnownContact(row) ? [{
-          name: row.contact,
-          title: row.whoToContact || row.title,
-          channel: row.email ? "email" : "linkedin",
-          value: row.email || row.linkedinUrl,
-          verified: row.emailVerificationStatus === "verified" || Boolean(row.linkedinUrl),
-        }] : [],
-        signals: [
-          ...row.evidenceSummary.map((text, index) => ({
-            date: index === 0 ? "证据" : "补充",
-            text,
-          })),
-          {
-            date: "触达",
-            text: row.drafts.email || row.outreachAngle || "等待生成触达文案",
-          },
-          {
-            date: "渠道",
-            text: row.drafts.whatsapp || "WhatsApp 文案待生成",
-          },
-        ].slice(0, 5),
-        valuePoint: row.outreachAngle || reasons[0],
-        channelAdvice: [row.email ? "Email" : "", row.drafts.linkedin ? "LinkedIn" : "", row.drafts.whatsapp ? "WhatsApp" : ""]
-          .filter(Boolean)
-          .join(" + ") || "先补全联系人再触达",
-      } satisfies ResultProfile,
-    ]
+    const profile: ResultProfile = {
+      employees: formatEmployeesZh(row.employees) || pending,
+      reasons,
+      entryPoint: row.outreachAngle || row.fitSummary || reasons[0],
+      europeGrid: null,
+      website,
+      socials: Object.keys(row.socialLinks).length > 0 ? row.socialLinks : undefined,
+      importYetiSlug: row.importYetiSlug || undefined,
+      tradeSnapshot: hasTradeStats(row.tradeStats)
+        ? { ...row.tradeStats, capturedAt: row.tradeCapturedAt || undefined }
+        : undefined,
+      city: row.location,
+      revenue: row.revenue || pending,
+      intro: joinBlurb(
+        row.companyOverview || companyProfileBlurbZh(row),
+        row.fitSummary || `${row.company} 已通过真实数据闭环发现，等待进一步人工核对。`,
+      ),
+      tags: [
+        ...publicSources,
+        row.tradeStats.shipments ? `进口 ${row.tradeStats.shipments.toLocaleString('en-US')} 票` : "",
+        ...(row.tradeStats.products?.slice(0, 2) ?? []),
+        row.buyingLikelihood ? `采购可能性${row.buyingLikelihood}` : "",
+      ].filter(Boolean),
+      leadId: row.leadId || undefined,
+      contacts: hasKnownContact(row) ? [{
+        name: row.contact,
+        title: row.whoToContact || row.title,
+        channel: row.email ? "email" : "linkedin",
+        value: row.email || row.linkedinUrl,
+        verified: row.emailVerificationStatus === "verified" || Boolean(row.linkedinUrl),
+      }] : [],
+      signals: [
+        ...row.evidenceSummary.map((text, index) => ({
+          date: index === 0 ? "证据" : "补充",
+          text,
+        })),
+        {
+          date: "触达",
+          text: row.drafts.email || row.outreachAngle || "等待生成触达文案",
+        },
+        {
+          date: "渠道",
+          text: row.drafts.whatsapp || "WhatsApp 文案待生成",
+        },
+      ].slice(0, 5),
+      valuePoint: row.outreachAngle || reasons[0],
+      channelAdvice: [row.email ? "Email" : "", row.drafts.linkedin ? "LinkedIn" : "", row.drafts.whatsapp ? "WhatsApp" : ""]
+        .filter(Boolean)
+        .join(" + ") || "先补全联系人再触达",
+    }
+    const sourceKeys = Array.from(new Set(row.dataSources.map((source) =>
+      PROFILE_SOURCE_KEYS.get(source.trim().toLowerCase()) ?? 'search.dossierDataCapability',
+    )))
+    setTask3ProfileCopy(profile, {
+      employees: row.employees > 0
+        ? { key: employeeSizeKey(row.employees), vars: { count: row.employees } }
+        : { key: 'search.profilePending' },
+      ...(!row.domain && !row.website ? { website: { key: 'search.profileWebsitePending' } } : {}),
+      ...(LOCAL_LOCATION.has(row) ? { city: { key: 'search.profileLocationPending' } } : {}),
+      ...(!row.revenue ? { revenue: { key: 'search.profilePending' } } : {}),
+      tags: [
+        ...sourceKeys.map((key) => ({ key })),
+        ...(row.tradeStats.shipments ? [{
+          key: row.tradeStats.shipments === 1 ? 'search.profileOneImport' : 'search.profileImports',
+          vars: { count: row.tradeStats.shipments.toLocaleString('en-US') },
+        }] : []),
+        ...(row.tradeStats.products?.slice(0, 2).map(() => undefined) ?? []),
+        ...(row.buyingLikelihood ? [undefined] : []),
+      ],
+      signalDates: [
+        ...row.evidenceSummary.map((_, index) => ({ key: index === 0 ? 'search.profileEvidenceDate' : 'search.profileExtraDate' })),
+        { key: 'search.profileOutreachDate' },
+        { key: 'search.profileChannelDate' },
+      ].slice(0, 5),
+    })
+    return [row.id, profile]
   }))
 }
 

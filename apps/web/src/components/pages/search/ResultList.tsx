@@ -1,3 +1,4 @@
+import { task3ProfilePresentation } from './task3-profile-presentation'
 import { useEffect, useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Check, CheckCircle2, ChevronLeft, ChevronRight, Lightbulb, Loader2, Megaphone, Plus } from 'lucide-react'
@@ -51,6 +52,7 @@ function ResultRow({
 }: ResultRowProps) {
   const { t } = useLanguage()
   if (!profile) return null
+  const profilePresentation = task3ProfilePresentation(profile, t)
   const match = customer.scores.credibility
   const likelihood = customer.scores.maturity
   const nextAction = resolveResultListNextAction({
@@ -102,7 +104,7 @@ function ResultRow({
             {contactLine} · {emailLine}
           </p>
           <p className="mt-0.5 text-caption text-sand-400">
-            {t('search.cityAndEmployees', { city: profile.city, employees: profile.employees })}
+            {t('search.cityAndEmployees', { city: profilePresentation?.city ?? profile.city, employees: profilePresentation?.employees ?? profile.employees })}
           </p>
         </div>
         <div className="flex shrink-0 flex-col items-center">

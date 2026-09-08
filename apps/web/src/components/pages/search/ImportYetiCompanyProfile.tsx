@@ -31,7 +31,7 @@ export function ImportYetiCompanyProfile({
   fetchedAt,
   requestCost,
 }: ImportYetiCompanyProfileProps) {
-  const { t, number } = useLanguage()
+  const { t, number, locale } = useLanguage()
   const { profile } = detail
   const summary = profile.shipmentSummary
   const activeYears = detail.activeYears ?? summary.activeYears
@@ -66,7 +66,7 @@ export function ImportYetiCompanyProfile({
           <h2 className="text-sm font-semibold text-pine-900">{t('search.companyIdentity')}</h2>
           <KeyValueList entries={[
             [t('search.name'), profile.identity.title],
-            [t('search.aliases'), profile.identity.aliases.join("、")],
+            [t('search.aliases'), profile.identity.aliases.join(locale === 'zh' ? "、" : ", ")],
             [t('search.country'), profile.identity.country],
             [t('search.countryCode'), profile.identity.countryCode],
           ]} />

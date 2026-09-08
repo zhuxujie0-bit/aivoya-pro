@@ -1,3 +1,4 @@
+import { task3ProfilePresentation } from './task3-profile-presentation'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
@@ -182,6 +183,7 @@ export function CompanyDrawer({
   const [refreshingContacts, setRefreshingContacts] = useState(false)
   const [contactsReadState, setContactsReadState] = useState<'idle' | 'loading' | 'error'>('idle')
   const profile = customer ? profiles[customer.id] : null
+  const profilePresentation = task3ProfilePresentation(profile, t)
   const dossier = customer ? dossiers?.[customer.id] : undefined
   const presentation = customer ? presentations?.get(customer.id) : undefined
   const dossierPresentation = customer ? dossierPresentations?.get(customer.id) : undefined
@@ -739,12 +741,12 @@ export function CompanyDrawer({
                         <ExternalLink size={10} />
                       </a>
                     ) : (
-                      <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{displayWebsite ?? profile.website}</span>
+                      <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-[11px] text-pine-700">{displayWebsite ?? profilePresentation?.website ?? profile.website}</span>
                     )}
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <Building2 size={13} className="text-sand-400" />
-                    {displayAddress ?? profile.city}
+                    {displayAddress ?? profilePresentation?.city ?? profile.city}
                   </span>
                   {displayPhone && (
                     <span className="inline-flex items-center gap-1.5">
@@ -754,10 +756,10 @@ export function CompanyDrawer({
                   )}
                   <span className="inline-flex items-center gap-1.5">
                     <Users size={13} className="text-sand-400" />
-                    {t('search.employees')} <span className="font-mono text-sand-800">{profile.employees}</span>
+                    {t('search.employees')} <span className="font-mono text-sand-800">{profilePresentation?.employees ?? profile.employees}</span>
                   </span>
                   <span>
-                    {t('search.annualRevenue')} <span className="font-mono text-sand-800">{profile.revenue}</span>
+                    {t('search.annualRevenue')} <span className="font-mono text-sand-800">{profilePresentation?.revenue ?? profile.revenue}</span>
                   </span>
                 </div>
                 {/* 第二行：社媒图标 — 数据库有则高亮可点，无则暗置不可点 */}
@@ -813,8 +815,8 @@ export function CompanyDrawer({
                 </div>
                 <p className="mt-2.5 text-body text-sand-700">{profile.intro}</p>
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {profile.tags.map((tag) => (
-                    <span key={tag} className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{tag}</span>
+                  {profile.tags.map((tag, index) => (
+                    <span key={tag} className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{profilePresentation?.tags[index] ?? tag}</span>
                   ))}
                 </div>
               </SectionCard>
@@ -1214,7 +1216,7 @@ export function CompanyDrawer({
                       </span>
                       <div className="min-w-0 flex-1">
                         <p className="text-body-sm text-sand-800">{s.text}</p>
-                        <p className="mt-0.5 font-mono text-[11px] text-sand-500">{s.date}</p>
+                        <p className="mt-0.5 font-mono text-[11px] text-sand-500">{profilePresentation?.signalDates[i] ?? s.date}</p>
                       </div>
                     </motion.li>
                   ))}
