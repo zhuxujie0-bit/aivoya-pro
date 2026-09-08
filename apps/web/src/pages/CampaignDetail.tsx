@@ -22,6 +22,8 @@ import { CHANNEL_MAP } from '@/data/mock'
 import { CampaignStatusBadge } from '@/components/pages/campaigns/bits'
 import { RhythmTimeline } from '@/components/pages/campaigns/RhythmTimeline'
 import type { CampaignCardStatus, RhythmStep } from '@/components/pages/campaigns/data'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText, type TranslationKey } from '@/i18n/types'
 import {
   getCampaign,
   normalizeCampaignsApiBaseUrl,
@@ -41,6 +43,10 @@ const STATUS_BADGE: Record<CampaignStatus, CampaignCardStatus> = {
   draft: 'review',
   paused: 'paused',
   done: 'done',
+}
+
+function toStatusBadge(status: CampaignStatus): CampaignCardStatus {
+  return Object.hasOwn(STATUS_BADGE, status) ? STATUS_BADGE[status] : 'review'
 }
 
 /* 有效渠道映射到图标枚举（后端 channel 默认 email） */
@@ -64,6 +70,11 @@ type UpdateStepsResponse = CampaignsApiResponse<{
   trend: CampaignTrendPointDto[]
 }>
 
+interface UpdateStepsResult {
+  response: UpdateStepsResponse
+  localErrorKey?: TranslationKey
+}
+
 /**
  * 保存发送节奏（subject/body/dayOffset）。直接 fetch PATCH /steps，沿用
  * campaigns/client 的 base-url 约定与错误信封（client.ts 尚无对应导出）。
@@ -71,7 +82,7 @@ type UpdateStepsResponse = CampaignsApiResponse<{
 async function updateCampaignSteps(
   id: string,
   steps: readonly CampaignStepDto[],
-): Promise<UpdateStepsResponse> {
+): Promise<UpdateStepsResult> {
   const base = normalizeCampaignsApiBaseUrl(import.meta.env.VITE_API_BASE_URL)
   try {
     const response = await fetch(`${base}/api/v1/campaigns/${encodeURIComponent(id)}/steps`, {
@@ -81,26 +92,35 @@ async function updateCampaignSteps(
         steps: steps.map((s) => ({ id: s.id, dayOffset: s.dayOffset, subject: s.subject, body: s.body })),
       }),
     })
-    const body = await response.json().catch(() => ({
-      ok: false,
-      error: { category: 'malformed_provider_response', message: '活动接口返回了无法识别的响应。', retryable: false },
-    }))
-    return body as UpdateStepsResponse
+    try {
+      return { response: await response.json() as UpdateStepsResponse }
+    } catch {
+      return {
+        response: {
+          ok: false,
+          error: { category: 'malformed_provider_response', message: originalText('活动接口返回了无法识别的响应。'), retryable: false },
+        } as UpdateStepsResponse,
+        localErrorKey: 'campaigns.malformedResponse',
+      }
+    }
   } catch {
     return {
-      ok: false,
-      error: { category: 'network_error', message: '无法连接活动服务，请确认服务正在运行后重试。', retryable: true },
-    } as UpdateStepsResponse
+      response: {
+        ok: false,
+        error: { category: 'network_error', message: originalText('无法连接活动服务，请确认服务正在运行后重试。'), retryable: true },
+      } as UpdateStepsResponse,
+      localErrorKey: 'campaigns.serviceUnavailableDetailed',
+    }
   }
 }
 
 /** CampaignStepDto[] → RhythmTimeline 用的 RhythmStep[]（waitDays = 与上一节点的 dayOffset 差）。 */
-function toRhythmSteps(steps: readonly CampaignStepDto[], channel: ChannelKey): RhythmStep[] {
+function toRhythmSteps(steps: readonly CampaignStepDto[], channel: ChannelKey, t: (key: TranslationKey, vars?: Record<string, string | number>) => string): RhythmStep[] {
   return steps.map((step, i) => ({
     day: `D${step.dayOffset}`,
     waitDays: i === 0 ? 0 : Math.max(1, step.dayOffset - (steps[i - 1]?.dayOffset ?? 0)),
     channel,
-    label: step.subject || `节点 ${step.position + 1}`,
+    label: step.subject || t('campaigns.nodeNumber', { number: step.position + 1 }),
     done: false,
   }))
 }
@@ -114,6 +134,7 @@ function parseRate(rate: string | null): number | null {
 
 /* 30 天趋势 tooltip（design.md §8：深底 pine-950 + 白字 + 色点图例） */
 function TrendTooltip({ active, payload, label }: { active?: boolean; payload?: readonly { name: string; value: number; color: string }[]; label?: string }) {
+  const { t } = useLanguage()
   if (!active || !payload?.length) return null
   return (
     <div className="rounded-md bg-pine-950 px-3 py-2 text-caption text-white shadow-overlay">
@@ -121,7 +142,7 @@ function TrendTooltip({ active, payload, label }: { active?: boolean; payload?: 
       {payload.map((p) => (
         <p key={p.name} className="flex items-center gap-1.5">
           <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: p.color }} />
-          {p.name}：<span className="font-mono">{p.value}</span>
+          {t('campaigns.tooltipValue', { name: p.name, value: p.value })}
         </p>
       ))}
     </div>
@@ -131,6 +152,7 @@ function TrendTooltip({ active, payload, label }: { active?: boolean; payload?: 
 export default function CampaignDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
+  const { t } = useLanguage()
 
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
@@ -185,11 +207,11 @@ export default function CampaignDetail() {
     const res = await updateCampaignStatus(id, next)
     setStatusPending(false)
     if (!res.ok || !res.campaign) {
-      toast.error(res.error?.message ?? '状态更新失败，请稍后重试。')
+      toast.error(res.error?.message ?? t('campaigns.statusUpdateFailed'))
       return
     }
     setCampaign(res.campaign)
-    notify(next === 'paused' ? '活动已暂停 · 恢复前不会继续外发' : '活动已恢复 · Agent 将继续按节奏外发')
+    notify(t(next === 'paused' ? 'campaigns.pausedNotification' : 'campaigns.resumedNotification'))
   }
 
   function startEditRhythm() {
@@ -211,14 +233,14 @@ export default function CampaignDetail() {
     if (!id || rhythmSaving) return
     // 正文不可为空（与后端校验一致）。
     if (rhythmDraft.some((s) => !s.body.trim())) {
-      toast.error('每个节点的正文不能为空。')
+      toast.error(t('campaigns.bodyRequired'))
       return
     }
     setRhythmSaving(true)
-    const res = await updateCampaignSteps(id, rhythmDraft)
+    const { response: res, localErrorKey } = await updateCampaignSteps(id, rhythmDraft)
     setRhythmSaving(false)
     if (!res.ok) {
-      toast.error(res.error?.message ?? '发送节奏保存失败，请稍后重试。')
+      toast.error(localErrorKey ? t(localErrorKey) : (res.error?.message ?? t('campaigns.rhythmSaveFailed')))
       return
     }
     // 用后端回传的最新序列刷新展示。
@@ -228,14 +250,14 @@ export default function CampaignDetail() {
     if (res.trend) setTrend(res.trend)
     setEditingRhythm(false)
     setRhythmDraft([])
-    notify('发送节奏已更新 · 后续外发将按新内容与节奏执行')
+    notify(t('campaigns.rhythmUpdated'))
   }
 
   if (loading) {
     return (
       <div className="flex h-[60vh] flex-col items-center justify-center gap-3 text-sand-500">
         <Loader2 size={28} className="animate-spin text-pine-600" />
-        <p className="text-caption">正在载入活动详情…</p>
+        <p className="text-caption">{t('campaigns.loadingDetail')}</p>
       </div>
     )
   }
@@ -243,10 +265,10 @@ export default function CampaignDetail() {
   if (notFound || !campaign) {
     return (
       <div className="flex h-[60vh] flex-col items-center justify-center gap-3 text-center">
-        <p className="text-h2 text-sand-800">未找到该活动</p>
-        <p className="text-caption text-sand-500">活动可能已被删除，或链接有误。</p>
+        <p className="text-h2 text-sand-800">{t('campaigns.notFound')}</p>
+        <p className="text-caption text-sand-500">{t('campaigns.notFoundDescription')}</p>
         <Button variant="outline" className="cursor-pointer" onClick={() => navigate('/campaigns')}>
-          返回活动列表
+          {t('campaigns.backToList')}
         </Button>
       </div>
     )
@@ -275,7 +297,7 @@ export default function CampaignDetail() {
       <div>
         <nav className="mb-2 flex items-center gap-1 text-caption text-sand-500">
           <button type="button" onClick={() => navigate('/campaigns')} className="cursor-pointer hover:text-pine-700 hover:underline">
-            多渠道触达
+            {t('campaigns.title')}
           </button>
           <ChevronRight size={12} />
           <span className="text-sand-700">{campaign.name}</span>
@@ -284,19 +306,19 @@ export default function CampaignDetail() {
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-3">
               <h1 className="text-h1 text-sand-900">{campaign.name}</h1>
-              <CampaignStatusBadge status={STATUS_BADGE[campaign.status]} label={campaign.statusLabel} />
+              <CampaignStatusBadge status={toStatusBadge(campaign.status)} label={campaign.statusLabel} />
             </div>
             <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-sand-600">
-              <span>创建于 {formatCreatedAt(campaign.createdAt)}</span>
+              <span>{t('campaigns.createdAt', { date: formatCreatedAt(campaign.createdAt) })}</span>
               <span className="text-sand-300">·</span>
               <span className="inline-flex items-center gap-1.5">
                 <ChannelIcon channel={channelKey} size={14} />
-                {CHANNEL_MAP[channelKey].label} 渠道
+                {t('campaigns.channelLabel', { channel: CHANNEL_MAP[channelKey].label })}
               </span>
               <span className="text-sand-300">·</span>
               <span className="inline-flex items-center gap-1">
                 <CalendarClock size={12} className="text-sand-400" />
-                受众 {audienceCount} 家
+                {t('campaigns.audienceCompanies', { count: audienceCount })}
               </span>
             </p>
           </div>
@@ -312,7 +334,7 @@ export default function CampaignDetail() {
                 : paused
                   ? <Play size={14} className="mr-1.5" />
                   : <Pause size={14} className="mr-1.5" />}
-              {paused ? '恢复活动' : '暂停活动'}
+              {t(paused ? 'campaigns.resumeCampaign' : 'campaigns.pauseCampaign')}
             </Button>
           </div>
         </div>
@@ -320,40 +342,40 @@ export default function CampaignDetail() {
 
       {/* B1 — 效果指标行 */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4">
-        <StatCard label="已触达" value={reached} icon={MailOpen} deltaLabel={`共 ${audienceCount} 家受众`} />
+        <StatCard label={t('campaigns.reached')} value={reached} icon={MailOpen} deltaLabel={t('campaigns.totalAudienceCompanies', { count: audienceCount })} />
 
         {/* 打开率：开信追踪未接入 → 无数据时显示「—」 */}
         {openRate != null && parseRate(openRate) != null ? (
-          <StatCard label="打开率" value={parseRate(openRate) as number} decimals={1} suffix="%" deltaLabel="累计" />
+          <StatCard label={t('campaigns.openRate')} value={parseRate(openRate) as number} decimals={1} suffix="%" deltaLabel={t('campaigns.cumulative')} />
         ) : (
           <div className="rounded-lg border border-sand-200 bg-white p-5 shadow-card transition-all duration-fast hover:-translate-y-0.5 hover:shadow-raised">
             <div className="flex items-center justify-between">
-              <span className="text-caption text-sand-600">打开率</span>
+              <span className="text-caption text-sand-600">{t('campaigns.openRate')}</span>
               <MailOpen size={16} className="text-sand-400" />
             </div>
             <div className="mt-2 font-display text-data-lg text-sand-400">—</div>
-            <div className="mt-2 text-caption text-sand-500">开信追踪未接入</div>
+            <div className="mt-2 text-caption text-sand-500">{t('campaigns.openTrackingUnavailable')}</div>
           </div>
         )}
 
         {/* 回复率 */}
         {replyRateNum != null ? (
-          <StatCard label="回复率" value={replyRateNum} decimals={1} suffix="%" icon={Reply} deltaLabel={`回复 ${campaign.metrics.replied} 家`} />
+          <StatCard label={t('campaigns.replyRate')} value={replyRateNum} decimals={1} suffix="%" icon={Reply} deltaLabel={t('campaigns.repliedCompanies', { count: campaign.metrics.replied })} />
         ) : (
           <div className="rounded-lg border border-sand-200 bg-white p-5 shadow-card transition-all duration-fast hover:-translate-y-0.5 hover:shadow-raised">
             <div className="flex items-center justify-between">
-              <span className="text-caption text-sand-600">回复率</span>
+              <span className="text-caption text-sand-600">{t('campaigns.replyRate')}</span>
               <Reply size={16} className="text-sand-400" />
             </div>
             <div className="mt-2 font-display text-data-lg text-sand-400">—</div>
-            <div className="mt-2 text-caption text-sand-500">尚无发送数据</div>
+            <div className="mt-2 text-caption text-sand-500">{t('campaigns.noSendData')}</div>
           </div>
         )}
 
         {/* 退信率 */}
         <div className="rounded-lg border border-sand-200 bg-white p-5 shadow-card transition-all duration-fast hover:-translate-y-0.5 hover:shadow-raised">
           <div className="flex items-center justify-between">
-            <span className="text-caption text-sand-600">退信率</span>
+            <span className="text-caption text-sand-600">{t('campaigns.bounceRate')}</span>
             <ShieldCheck size={16} className="text-sand-400" />
           </div>
           <div className="mt-2 font-display text-data-lg text-sand-900">
@@ -368,19 +390,19 @@ export default function CampaignDetail() {
                     bounceRateNum <= 3 ? 'bg-success-bg text-success' : 'bg-danger-bg text-danger',
                   )}
                 >
-                  {bounceRateNum <= 3 ? '健康' : '偏高'}
+                  {t(bounceRateNum <= 3 ? 'campaigns.healthy' : 'campaigns.high')}
                 </span>
-                <span className="text-caption text-sand-500">警戒线 3%</span>
+                <span className="text-caption text-sand-500">{t('campaigns.warningThreshold')}</span>
               </>
             ) : (
-              <span className="text-caption text-sand-500">退信 {campaign.metrics.bounced} · 退订 {campaign.metrics.unsubscribed}</span>
+              <span className="text-caption text-sand-500">{t('campaigns.bounceUnsubscribeCounts', { bounced: campaign.metrics.bounced, unsubscribed: campaign.metrics.unsubscribed })}</span>
             )}
           </div>
         </div>
       </div>
 
       {/* 30 天趋势 — 触达/回复真实每日累计；打开待开信追踪接入 */}
-      <SectionCard title="近 30 天效果趋势" description="触达 / 回复累计曲线（打开率待开信追踪接入）">
+      <SectionCard title={t('campaigns.trendTitle')} description={t('campaigns.trendDescription')}>
         <div className="relative h-[220px] w-full">
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={trend} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
@@ -388,14 +410,14 @@ export default function CampaignDetail() {
               <XAxis dataKey="date" tickLine={false} axisLine={false} tick={{ fontSize: 12, fill: '#948B77' }} minTickGap={24} />
               <YAxis tickLine={false} axisLine={false} tick={{ fontSize: 12, fill: '#948B77' }} allowDecimals={false} />
               <Tooltip content={<TrendTooltip />} />
-              <Area type="monotone" dataKey="reached" name="触达" stroke="#265947" strokeWidth={2} fill="#265947" fillOpacity={0.08} />
-              <Area type="monotone" dataKey="replied" name="回复" stroke="#C77D3A" strokeWidth={2} fill="#C77D3A" fillOpacity={0.08} />
+              <Area type="monotone" dataKey="reached" name={t('campaigns.reached')} stroke="#265947" strokeWidth={2} fill="#265947" fillOpacity={0.08} />
+              <Area type="monotone" dataKey="replied" name={t('campaigns.replied')} stroke="#C77D3A" strokeWidth={2} fill="#C77D3A" fillOpacity={0.08} />
             </AreaChart>
           </ResponsiveContainer>
           {trendHasActivity ? null : (
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-center">
-              <span className="rounded-full bg-sand-100 px-3 py-1 text-caption font-medium text-sand-600">暂无外发数据</span>
-              <p className="text-caption text-sand-500">该活动还没有真实触达/回复，发出后曲线会自动出现。</p>
+              <span className="rounded-full bg-sand-100 px-3 py-1 text-caption font-medium text-sand-600">{t('campaigns.noOutboundData')}</span>
+              <p className="text-caption text-sand-500">{t('campaigns.noOutboundDataDescription')}</p>
             </div>
           )}
         </div>
@@ -403,11 +425,11 @@ export default function CampaignDetail() {
 
       {/* B3 — 发送节奏（CampaignStep 真实序列，进行中亦可编辑） */}
       <SectionCard
-        title="发送节奏"
+        title={t('campaigns.sendRhythm')}
         description={
           editingRhythm
-            ? '调整每个节点的主题 / 正文与间隔天数 · 保存后立即生效'
-            : `共 ${steps.length} 个节点 · 按 dayOffset 依次外发`
+            ? t('campaigns.editRhythmDescription')
+            : t('campaigns.rhythmDescription', { count: steps.length })
         }
         actions={
           editingRhythm ? (
@@ -420,7 +442,7 @@ export default function CampaignDetail() {
                 onClick={cancelEditRhythm}
               >
                 <X size={13} className="mr-1" />
-                取消
+                {t('campaigns.cancel')}
               </Button>
               <Button
                 size="sm"
@@ -429,25 +451,25 @@ export default function CampaignDetail() {
                 onClick={saveRhythm}
               >
                 {rhythmSaving ? <Loader2 size={13} className="mr-1 animate-spin" /> : null}
-                保存
+                {t('campaigns.save')}
               </Button>
             </>
           ) : steps.length > 0 ? (
             <Button variant="outline" size="sm" className="cursor-pointer" onClick={startEditRhythm}>
               <Pencil size={13} className="mr-1" />
-              编辑
+              {t('campaigns.edit')}
             </Button>
           ) : null
         }
       >
         {steps.length === 0 ? (
-          <p className="px-2 py-6 text-center text-caption text-sand-500">该活动尚未配置发送节奏。</p>
+          <p className="px-2 py-6 text-center text-caption text-sand-500">{t('campaigns.noRhythm')}</p>
         ) : editingRhythm ? (
           <div className="space-y-5">
             {/* 时间线：编辑间隔天数（waitDays → 级联换算 dayOffset） */}
             <div className="px-2 pt-2">
               <RhythmTimeline
-                steps={toRhythmSteps(rhythmDraft, channelKey)}
+                steps={toRhythmSteps(rhythmDraft, channelKey, t)}
                 editable
                 onWaitChange={(index, days) => {
                   // 该节点与上一节点的间隔变为 days，之后所有节点级联位移。
@@ -470,22 +492,22 @@ export default function CampaignDetail() {
                     <span className="rounded-full bg-sand-100 px-2 py-0.5 font-mono text-caption font-semibold text-sand-700">
                       D{step.dayOffset}
                     </span>
-                    <span className="text-caption text-sand-500">节点 {i + 1}</span>
+                    <span className="text-caption text-sand-500">{t('campaigns.nodeNumber', { number: i + 1 })}</span>
                   </div>
-                  <label className="mb-1 block text-caption text-sand-600">主题</label>
+                  <label className="mb-1 block text-caption text-sand-600">{t('campaigns.subject')}</label>
                   <input
                     type="text"
                     value={step.subject}
                     onChange={(e) => patchDraft(i, { subject: e.target.value })}
-                    placeholder="邮件主题（可留空）"
+                    placeholder={t('campaigns.subjectPlaceholder')}
                     className="mb-3 w-full cursor-text rounded-md border border-sand-200 bg-white px-3 py-2 text-body-sm text-sand-900 outline-none focus:border-pine-400"
                   />
-                  <label className="mb-1 block text-caption text-sand-600">正文</label>
+                  <label className="mb-1 block text-caption text-sand-600">{t('campaigns.body')}</label>
                   <textarea
                     value={step.body}
                     onChange={(e) => patchDraft(i, { body: e.target.value })}
                     rows={4}
-                    placeholder="正文内容"
+                    placeholder={t('campaigns.bodyPlaceholder')}
                     className="w-full cursor-text resize-y rounded-md border border-sand-200 bg-white px-3 py-2 text-body-sm text-sand-900 outline-none focus:border-pine-400"
                   />
                 </div>
@@ -507,8 +529,8 @@ export default function CampaignDetail() {
                         <ChannelIcon channel={channelKey} size={16} />
                       </span>
                       <p className="mt-2 font-mono text-caption font-semibold text-sand-900">D{step.dayOffset}</p>
-                      <p className="max-w-[150px] truncate text-body-sm font-medium text-sand-800" title={step.subject || `节点 ${step.position + 1}`}>
-                        {step.subject || `节点 ${step.position + 1}`}
+                      <p className="max-w-[150px] truncate text-body-sm font-medium text-sand-800" title={step.subject || t('campaigns.nodeNumber', { number: step.position + 1 })}>
+                        {step.subject || t('campaigns.nodeNumber', { number: step.position + 1 })}
                       </p>
                       {step.body && (
                         <p className="mt-0.5 line-clamp-2 max-w-[150px] text-caption leading-4 text-sand-500">{step.body}</p>
@@ -519,7 +541,7 @@ export default function CampaignDetail() {
                         <div className="h-px bg-sand-300" />
                         <div className="absolute inset-x-0 -top-2.5 flex justify-center">
                           <span className="rounded-full bg-sand-50 px-2 py-px text-[10px] font-medium text-sand-500">
-                            +{Math.max(0, (steps[i + 1]?.dayOffset ?? step.dayOffset) - step.dayOffset)} 天
+                            {t(Math.max(0, (steps[i + 1]?.dayOffset ?? step.dayOffset) - step.dayOffset) === 1 ? 'campaigns.plusOneDay' : 'campaigns.plusDays', { count: Math.max(0, (steps[i + 1]?.dayOffset ?? step.dayOffset) - step.dayOffset) })}
                           </span>
                         </div>
                       </div>
@@ -534,27 +556,27 @@ export default function CampaignDetail() {
 
       {/* B4 — 受众与发送日志 */}
       <SectionCard
-        title={`受众 ${audienceCount} 家`}
-        description="活动受众名单 · 来源于 CampaignAudience"
+        title={t('campaigns.audienceCompanies', { count: audienceCount })}
+        description={t('campaigns.audienceDescription')}
         actions={
           <Button variant="ghost" size="sm" className="cursor-pointer text-pine-700" onClick={() => navigate('/leads')}>
-            查看线索
+            {t('campaigns.viewLeads')}
             <ArrowRight size={13} className="ml-1" />
           </Button>
         }
         contentClassName="p-0"
       >
         {audience.length === 0 ? (
-          <p className="px-6 py-8 text-center text-caption text-sand-500">该活动尚未添加受众。</p>
+          <p className="px-6 py-8 text-center text-caption text-sand-500">{t('campaigns.noAudience')}</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-body-sm">
               <thead>
                 <tr className="border-b border-sand-200 text-caption text-sand-500">
-                  <th className="px-6 py-2.5 font-medium">公司</th>
-                  <th className="px-6 py-2.5 font-medium">联系人</th>
-                  <th className="px-6 py-2.5 font-medium">邮箱</th>
-                  <th className="px-6 py-2.5 font-medium">阶段</th>
+                  <th className="px-6 py-2.5 font-medium">{t('campaigns.company')}</th>
+                  <th className="px-6 py-2.5 font-medium">{t('campaigns.contact')}</th>
+                  <th className="px-6 py-2.5 font-medium">{t('campaigns.email')}</th>
+                  <th className="px-6 py-2.5 font-medium">{t('campaigns.stage')}</th>
                 </tr>
               </thead>
               <tbody>

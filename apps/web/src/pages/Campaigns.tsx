@@ -20,6 +20,31 @@ import { sendCampaignEmailNow, type EmailRecipientInput } from '@/lib/email/clie
 import { listCampaigns, type CampaignDto } from '@/lib/campaigns/client'
 import { getOutreachTemplates, removeOutreachTemplate, type OutreachTemplate } from '@/lib/campaigns/templates'
 import { CHANNEL_MAP, type ChannelKey } from '@/data/mock'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText, type TranslationKey } from '@/i18n/types'
+
+const BUILTIN_TEMPLATE_IDS = new Set([
+  'builtin:auto-parts-triple-email', 'builtin:linkedin-connect', 'builtin:whatsapp-sample',
+  'builtin:tier1-committee', 'builtin:expo-activation', 'builtin:distributor-network',
+  'builtin:cert-driven', 'builtin:supply-replacement', 'builtin:cost-optimization',
+  'builtin:new-market-icebreaker', 'builtin:repurchase-activation', 'builtin:inquiry-fast-response',
+])
+
+function builtinTemplateText(
+  template: OutreachTemplate,
+  field: 'name' | 'description',
+  t: (key: TranslationKey) => string,
+): string {
+  if (!template.builtin || !BUILTIN_TEMPLATE_IDS.has(template.id)) return template[field] ?? ''
+  return t(`campaigns.template.${template.id}.${field}`)
+}
+
+function builtinRoleText(template: OutreachTemplate, t: (key: TranslationKey) => string): string {
+  if (!template.builtin) return template.role
+  if (template.role === originalText('采购负责人')) return t('campaigns.roleBuyer')
+  if (template.role === originalText('企业高管')) return t('campaigns.roleExecutive')
+  return template.role
+}
 
 /** 后端活动状态 → 卡片视图状态。draft 视为待审核（review），running 视为进行中（active）。 */
 function mapStatus(status: CampaignDto['status']): CampaignCardStatus {
@@ -51,7 +76,7 @@ function mapChannel(channel: string): ChannelKey {
 }
 
 /** 将后端 CampaignDto 适配为现有 CampaignCard 所需的 CampaignItem 形状（真实数据驱动）。 */
-function toCampaignItem(dto: CampaignDto): CampaignItem {
+function toCampaignItem(dto: CampaignDto, t: (key: TranslationKey, vars?: Record<string, string | number>) => string): CampaignItem {
   const created = new Date(dto.createdAt)
   const createdLabel = Number.isNaN(created.getTime())
     ? ''
@@ -62,7 +87,9 @@ function toCampaignItem(dto: CampaignDto): CampaignItem {
     name: dto.name,
     status: cardStatus,
     statusLabel: dto.statusLabel,
-    meta: `受众 ${dto.audienceCount} 家${createdLabel ? ` · 创建于 ${createdLabel}` : ''}`,
+    meta: createdLabel
+      ? t('campaigns.cardMetaWithDate', { count: dto.audienceCount, date: createdLabel })
+      : t('campaigns.cardMeta', { count: dto.audienceCount }),
     channels: [mapChannel(dto.channel)],
     reached: dto.reached,
     total: dto.audienceCount,
@@ -80,6 +107,7 @@ function toCampaignItem(dto: CampaignDto): CampaignItem {
 export default function Campaigns() {
   const navigate = useNavigate()
   const location = useLocation()
+  const { t } = useLanguage()
   const [wizardOpen, setWizardOpen] = useState(false)
   const [templatesOpen, setTemplatesOpen] = useState(false)
   const [templates, setTemplates] = useState<OutreachTemplate[]>([])
@@ -107,8 +135,8 @@ export default function Campaigns() {
       setCampaigns(result.campaigns)
     } else {
       setCampaigns([])
-      toast.error('活动列表加载失败', {
-        description: result.error?.message ?? '无法连接活动服务，请稍后重试。',
+      toast.error(t('campaigns.listLoadFailed'), {
+        description: result.error?.message ?? t('campaigns.serviceUnavailable'),
       })
     }
     setLoading(false)
@@ -120,7 +148,7 @@ export default function Campaigns() {
     return () => controller.abort()
   }, [])
 
-  const items = campaigns.map(toCampaignItem)
+  const items = campaigns.map((campaign) => toCampaignItem(campaign, t))
   const activeCount = campaigns.filter((c) => c.status === 'running').length
   const reviewCount = campaigns.filter((c) => c.status === 'draft').length
   // Real aggregates from each campaign's server-computed metrics. Open-rate is intentionally NOT a
@@ -134,8 +162,8 @@ export default function Campaigns() {
   const launchHandoff = async (handoff: BuyerCampaignHandoff) => {
     const recipient = recipientFromHandoff(handoff)
     if (!recipient) {
-      toast.error('首封邮件未发送', {
-        description: '该活动草稿缺少可发送邮箱，请先在线索池补全联系人邮箱。',
+      toast.error(t('campaigns.firstEmailNotSent'), {
+        description: t('campaigns.missingRecipientEmail'),
       })
       return
     }
@@ -152,18 +180,18 @@ export default function Campaigns() {
       idempotencyKey: `${handoff.id}-${recipient.email}-first-email`,
     })
     if (result.ok && result.summary?.sent) {
-      toast.success('首封真实邮件已发送', {
+      toast.success(t('campaigns.firstEmailSent'), {
         description: `${recipient.company} · ${recipient.email}`,
       })
     } else {
-      toast.error('首封邮件未发送', {
-        description: result.error?.message ?? '请先在系统设置中连接可用的企业邮箱。',
+      toast.error(t('campaigns.firstEmailNotSent'), {
+        description: result.error?.message ?? t('campaigns.connectMailbox'),
       })
     }
   }
   const dismissHandoff = (id: string) => {
     setHandoffs(removeBuyerCampaignHandoff({ handoffId: id }))
-    toast.success('已从待启动列表移除')
+    toast.success(t('campaigns.removedFromLaunchList'))
   }
 
   // 模板库：内置 12 套 + 用户「另存为授权模板」保存的（localStorage）。打开时刷新，
@@ -172,7 +200,7 @@ export default function Campaigns() {
     setTemplates(getOutreachTemplates())
     setTemplatesOpen(true)
   }
-  const useTemplate = (template: OutreachTemplate) => {
+  const applyTemplate = (template: OutreachTemplate) => {
     setPreset(template)
     setTemplatesOpen(false)
     setWizardOpen(true)
@@ -180,7 +208,7 @@ export default function Campaigns() {
   const deleteTemplate = (id: string) => {
     removeOutreachTemplate(id)
     setTemplates(getOutreachTemplates())
-    toast.success('已删除该模板')
+    toast.success(t('campaigns.templateDeleted'))
   }
 
   return (
@@ -193,17 +221,17 @@ export default function Campaigns() {
 
       {/* A0 — PageHeader */}
       <PageHeader
-        title="多渠道触达"
-        description={`${activeCount} 个进行中活动 · 累计触达 ${totalSent} · 回复率 ${totalSent > 0 ? replyRate.toFixed(1) + '%' : '—'}`}
+        title={t('campaigns.title')}
+        description={t('campaigns.headerDescription', { active: activeCount, sent: totalSent, rate: totalSent > 0 ? replyRate.toFixed(1) + '%' : '—' })}
         actions={
           <>
             <Button variant="outline" className="cursor-pointer" onClick={openTemplates}>
               <LayoutTemplate size={15} className="mr-1.5" />
-              模板库
+              {t('campaigns.templateLibrary')}
             </Button>
             <Button className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700" onClick={() => setWizardOpen(true)}>
               <Plus size={15} className="mr-1.5" />
-              新建活动
+              {t('campaigns.newCampaign')}
             </Button>
           </>
         }
@@ -216,22 +244,22 @@ export default function Campaigns() {
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: 0.08, duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
       >
-        <StatCard label="进行中活动" value={activeCount} icon={Send} deltaLabel={`共 ${campaigns.length} 个活动`} />
-        <StatCard label="累计已发送" value={totalSent} icon={Gauge} deltaLabel="真实发送计数" />
-        <StatCard label="回复率" value={totalSent > 0 ? replyRate : 0} icon={MailOpen} decimals={1} suffix="%" deltaLabel={totalSent > 0 ? `${totalReplied}/${totalSent} 已回复` : '开信/退信追踪未接入'} />
+        <StatCard label={t('campaigns.activeCampaigns')} value={activeCount} icon={Send} deltaLabel={t(campaigns.length === 1 ? 'campaigns.totalOneCampaign' : 'campaigns.totalCampaigns', { count: campaigns.length })} />
+        <StatCard label={t('campaigns.totalSent')} value={totalSent} icon={Gauge} deltaLabel={t('campaigns.realSendCount')} />
+        <StatCard label={t('campaigns.replyRate')} value={totalSent > 0 ? replyRate : 0} icon={MailOpen} decimals={1} suffix="%" deltaLabel={totalSent > 0 ? t('campaigns.repliedFraction', { replied: totalReplied, sent: totalSent }) : t('campaigns.trackingUnavailable')} />
         <div
           role="button"
           tabIndex={0}
           onClick={() => navigate('/agents')}
           onKeyDown={(e) => e.key === 'Enter' && navigate('/agents')}
           className="cursor-pointer rounded-lg transition-shadow duration-fast focus:outline-none focus:ring-2 focus:ring-amber-500/40"
-          title="前往 AI Agent 中心审核队列"
+          title={t('campaigns.goToAgentReviewQueue')}
         >
           <StatCard
-            label="待审核内容"
+            label={t('campaigns.contentAwaitingReview')}
             value={reviewCount}
             icon={ShieldCheck}
-            deltaLabel="点击前往审核队列 →"
+            deltaLabel={t('campaigns.clickToReviewQueue')}
             className="border-amber-500/50 bg-amber-50/40"
           />
         </div>
@@ -248,14 +276,14 @@ export default function Campaigns() {
             <div>
               <p className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-pine-800">
                 <Sparkles size={15} />
-                买家情报待启动活动
+                {t('campaigns.buyerIntelDrafts')}
               </p>
               <p className="mt-0.5 text-caption text-sand-600">
-                来自客户搜索的买家情报，已带入推荐文案、联系人筛选和证据。
+                {t('campaigns.buyerIntelDraftsDescription')}
               </p>
             </div>
             <span className="rounded-full bg-white px-2.5 py-1 font-mono text-caption text-pine-700">
-              {handoffs.length} 个草稿
+              {t(handoffs.length === 1 ? 'campaigns.oneDraft' : 'campaigns.drafts', { count: handoffs.length })}
             </span>
           </div>
           <div className="grid gap-3 xl:grid-cols-2">
@@ -274,7 +302,7 @@ export default function Campaigns() {
                   <div className="rounded-md bg-sand-50 p-3">
                     <p className="mb-1 inline-flex items-center gap-1.5 text-caption font-semibold text-sand-700">
                       <FileText size={12} />
-                      首封邮件
+                      {t('campaigns.firstEmail')}
                     </p>
                     <p className="truncate text-caption text-sand-900">{handoff.campaignDraft.firstEmail.subject}</p>
                     <p className="mt-1 line-clamp-2 text-caption text-sand-500">{handoff.campaignDraft.firstEmail.body}</p>
@@ -282,7 +310,7 @@ export default function Campaigns() {
                   <div className="rounded-md bg-sand-50 p-3">
                     <p className="mb-1 inline-flex items-center gap-1.5 text-caption font-semibold text-sand-700">
                       <Linkedin size={12} />
-                      LinkedIn 邀请
+                      {t('campaigns.linkedinInvite')}
                     </p>
                     <p className="line-clamp-3 text-caption text-sand-500">{handoff.campaignDraft.linkedinInvite}</p>
                   </div>
@@ -295,7 +323,7 @@ export default function Campaigns() {
                 <div className="mt-3 grid gap-2 border-t border-sand-200 pt-3 text-caption text-sand-600 sm:grid-cols-3">
                   <span className="inline-flex items-center gap-1.5 rounded-md bg-white">
                     <ListChecks size={12} className="text-pine-700" />
-                    证据 {handoff.evidence.length} 条
+                    {t('campaigns.evidenceCount', { count: handoff.evidence.length })}
                   </span>
                   <span className="inline-flex items-center gap-1.5 rounded-md bg-white">
                     <Send size={12} className="text-pine-700" />
@@ -303,17 +331,17 @@ export default function Campaigns() {
                   </span>
                   <span className="inline-flex items-center gap-1.5 rounded-md bg-white">
                     <Clock3 size={12} className="text-pine-700" />
-                    {handoff.campaignDraft.followUps.length} 次跟进
+                    {t('campaigns.followUpCount', { count: handoff.campaignDraft.followUps.length })}
                   </span>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-sand-200 pt-3">
                   <Button size="sm" className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700" onClick={() => void launchHandoff(handoff)}>
                     <Send size={14} />
-                    发送首封邮件
+                    {t('campaigns.sendFirstEmail')}
                   </Button>
                   <Button size="sm" variant="outline" className="cursor-pointer border-sand-300 text-sand-700" onClick={() => setWizardOpen(true)}>
                     <Plus size={14} />
-                    打开创建向导
+                    {t('campaigns.openWizard')}
                   </Button>
                   <button
                     type="button"
@@ -321,7 +349,7 @@ export default function Campaigns() {
                     className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-caption text-sand-500 transition-colors duration-fast hover:bg-sand-100 hover:text-sand-800"
                   >
                     <X size={12} />
-                    移除
+                    {t('campaigns.remove')}
                   </button>
                 </div>
               </article>
@@ -334,18 +362,18 @@ export default function Campaigns() {
       {loading ? (
         <div className="flex items-center justify-center gap-2 rounded-lg border border-sand-200 bg-white p-12 text-body-sm text-sand-500 shadow-card">
           <Loader2 size={16} className="animate-spin" />
-          正在加载活动…
+          {t('campaigns.loadingCampaigns')}
         </div>
       ) : items.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-sand-300 bg-white p-12 text-center shadow-card">
           <Send size={22} className="text-sand-400" />
           <div>
-            <p className="text-body-sm font-medium text-sand-800">还没有活动</p>
-            <p className="mt-1 text-caption text-sand-500">创建第一个多渠道触达活动，开始向目标买家发信。</p>
+            <p className="text-body-sm font-medium text-sand-800">{t('campaigns.noCampaigns')}</p>
+            <p className="mt-1 text-caption text-sand-500">{t('campaigns.noCampaignsDescription')}</p>
           </div>
           <Button className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700" onClick={() => setWizardOpen(true)}>
             <Plus size={15} className="mr-1.5" />
-            新建活动
+            {t('campaigns.newCampaign')}
           </Button>
         </div>
       ) : (
@@ -369,7 +397,7 @@ export default function Campaigns() {
           }
         }}
         onCreated={() => {
-          toast.success('活动已创建 · 等待 守衡 Agent 预检（约 2 分钟）', { description: '预检通过后将逐批提交人工授权，未授权内容不会外发。' })
+          toast.success(t('campaigns.createdToast'), { description: t('campaigns.createdToastDescription') })
           void loadCampaigns()
         }}
       />
@@ -385,42 +413,42 @@ export default function Campaigns() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-1 flex items-center justify-between">
-              <h3 className="text-body font-semibold text-sand-900">节奏模板库</h3>
+              <h3 className="text-body font-semibold text-sand-900">{t('campaigns.rhythmTemplateLibrary')}</h3>
               <button type="button" className="cursor-pointer rounded-md p-1 text-sand-400 hover:bg-sand-100" onClick={() => setTemplatesOpen(false)}>✕</button>
             </div>
-            <p className="mb-4 text-caption text-sand-500">内置 12 套行业验证节奏 + 你保存的授权模板，点「使用模板」即以其渠道 / 节奏 / 角色 / 语气新建活动。</p>
+            <p className="mb-4 text-caption text-sand-500">{t('campaigns.templateLibraryDescription')}</p>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {templates.map((t) => (
-                <div key={t.id} className="rounded-lg border border-sand-200 p-3 transition-colors hover:border-pine-400">
+              {templates.map((template) => (
+                <div key={template.id} className="rounded-lg border border-sand-200 p-3 transition-colors hover:border-pine-400">
                   <div className="mb-1 flex items-center justify-between gap-2">
-                    <span className="min-w-0 truncate text-body-sm font-semibold text-sand-900">{t.name}</span>
-                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${t.builtin ? 'bg-pine-50 text-pine-700' : 'bg-amber-50 text-amber-700'}`}>
-                      {t.builtin ? '内置' : '我的模板'}
+                    <span className="min-w-0 truncate text-body-sm font-semibold text-sand-900">{builtinTemplateText(template, 'name', t)}</span>
+                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${template.builtin ? 'bg-pine-50 text-pine-700' : 'bg-amber-50 text-amber-700'}`}>
+                      {template.builtin ? t('campaigns.builtin') : t('campaigns.myTemplate')}
                     </span>
                   </div>
-                  {t.description && <p className="mb-2 line-clamp-2 text-caption leading-5 text-sand-600">{t.description}</p>}
+                  {template.description && <p className="mb-2 line-clamp-2 text-caption leading-5 text-sand-600">{builtinTemplateText(template, 'description', t)}</p>}
                   <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-sand-500">
-                    <span>{t.rhythm.length} 步节奏</span>
+                    <span>{t(template.rhythm.length === 1 ? 'campaigns.oneStepRhythm' : 'campaigns.stepRhythmCount', { count: template.rhythm.length })}</span>
                     <span>·</span>
-                    <span>{t.channels.map((c) => CHANNEL_MAP[c].label).join(' / ')}</span>
+                    <span>{template.channels.map((c) => CHANNEL_MAP[c].label).join(' / ')}</span>
                     <span>·</span>
-                    <span>{t.role}</span>
+                    <span>{builtinRoleText(template, t)}</span>
                   </div>
                   <div className="flex items-center gap-2">
                     <Button
                       size="sm"
                       variant="outline"
                       className="flex-1 cursor-pointer"
-                      onClick={() => useTemplate(t)}
+                      onClick={() => applyTemplate(template)}
                     >
-                      使用模板
+                      {t('campaigns.useTemplate')}
                     </Button>
-                    {!t.builtin && (
+                    {!template.builtin && (
                       <button
                         type="button"
-                        onClick={() => deleteTemplate(t.id)}
+                        onClick={() => deleteTemplate(template.id)}
                         className="shrink-0 cursor-pointer rounded-md border border-sand-200 p-1.5 text-sand-400 transition-colors hover:border-danger/40 hover:text-danger"
-                        title="删除模板"
+                        title={t('campaigns.deleteTemplate')}
                       >
                         <X size={14} />
                       </button>
