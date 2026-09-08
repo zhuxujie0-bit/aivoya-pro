@@ -77,6 +77,12 @@ async function performAssign(
   requestId: string,
 ): Promise<AssignPlanResult> {
   const periodKey = new Date(input.now).toISOString().slice(0, 7)
+  // Backdate the subscription start to the first of the billing month. The subscription window
+  // is compared against `now` on read; the pg connection's non-UTC session timezone can shift a
+  // just-created starts_at into the apparent future, which would hide the plan from /me. Anchoring
+  // to the month start (always safely in the past) makes the plan visible immediately and aligns
+  // with the monthly quota periodKey.
+  const subscriptionStartsAt = `${periodKey}-01T00:00:00.000Z`
 
   const tenants = await client.query<{ id: string; status: string }>(
     'SELECT id, status FROM public.tenants WHERE id = $1 FOR UPDATE',
@@ -103,7 +109,7 @@ async function performAssign(
     `INSERT INTO public.tenant_subscriptions (id, tenant_id, plan_id, plan_version, status, starts_at)
      VALUES (gen_random_uuid(), $1, $2, $3, 'ACTIVE', $4::timestamptz)
      RETURNING id`,
-    [input.tenantId, plan.id, plan.version, input.now],
+    [input.tenantId, plan.id, plan.version, subscriptionStartsAt],
   )
   const subscriptionId = subscription.rows[0]!.id
 
