@@ -1,6 +1,6 @@
 # Bilingual (中文 / English) UI handoff
 
-The bilingual UI rollout covers all 13 application areas on `feat/bilingual-complete-20260908`. Chinese remains the default and preserves the original app-authored copy; users can switch to natural English with the in-app language control. Area implementation and focused checks are complete. Whole-branch validation is in progress, and the final independent review remains pending; the completed and outstanding checks are recorded below.
+The bilingual UI rollout covers all 13 application areas on `feat/bilingual-complete-20260908`. Chinese remains the default and preserves the original app-authored copy; users can switch to natural English with the in-app language control. The 13-area implementation and consolidated review corrections are complete. The verification record below distinguishes the full-tree checks taken before the correction wave from checks of the amended files, and records the established failures and browser limitations.
 
 ## Runtime and catalog structure
 
@@ -103,18 +103,37 @@ The pre-rollout baseline was captured with Node 24.20.0 and npm 11.19.0:
 - The root script-test phase passed 323 of 324 tests. Its existing `current repository security smoke and exact package script` test failed at `scripts/verify-phase-one-security.test.mjs:754` with `SECURITY_BINARY_FILE`, caused by the unchanged tracked binary `apps/worker/src/content-assets/fixed/fixtures/factory-tour.mp4`. That failure stopped the root command before workspace suites.
 - Workspace tests were therefore run separately for the baseline. The five recorded frontend failures were two cases in `apps/web/src/components/layout/AppLayout.test.tsx` and three cases in `apps/web/src/components/pages/search/task3-real-data-workflow.test.ts`. All other UI tests passed in that baseline; separately recorded web server/database failures are outside this UI rollout.
 
-Each area ran focused Vitest coverage plus scoped catalog, copy, TypeScript, ESLint, and whitespace checks as applicable. The implementation reports record the exact commands, pass counts, preserved-data decisions, baseline findings, and concurrent-work caveats. The guard's fixture and workflow-contract suite passed 21 of 21 tests during implementation. These scoped results do not substitute for a coherent check of the completed branch.
+The completed rollout was checked coherently after all 13 areas landed, before the consolidated review corrections:
 
-The following coherent checks have completed against all 13 committed areas:
+- Interface-copy guard: passed with 2,961 bilingual keys. Guard, PR-workflow, and shared-workspace contract fixtures passed 21/21; the final Node 24 workflow refinement passed its 2/2 contract checks.
+- Web typecheck: passed with no diagnostics.
+- Combined frontend Vitest (`src/i18n/`, `src/components/`, `src/pages/`): 68 files and 426 tests passed; two files and five tests failed, exactly matching the established frontend baseline above.
+- Production Web build: passed Prisma generation, TypeScript, and Vite; 3,154 modules, 2,800.50 kB output. The only advisory was stale Browserslist data.
+- Root script tests: 339/340 passed. The unchanged `SECURITY_BINARY_FILE` fixture failure stopped the command before workspace tests; the implicated binary blob is identical to baseline.
+- Root lint: Web had 12 errors / 10 warnings; Worker had 4 errors and Desktop had 1 error. All errors matched baseline, but the Campaigns `loadCampaigns` dependency warning was new. That warning was corrected in the consolidated fix wave; earlier attribution of it to baseline was incorrect.
 
-- `scripts/use-node24 npm run check:i18n --workspace @aivoya/web` passed with 2,961 bilingual keys and no untranslated Han interface copy.
-- `scripts/use-node24 npm run typecheck --workspace @aivoya/web` passed with no diagnostics.
-- The combined `src/i18n/`, `src/components/`, and `src/pages/` Vitest run passed 68 files and 426 tests. Two files and five tests failed, exactly matching the frontend baseline: two AppLayout cases and three Search workflow cases. No new frontend failure appeared.
+The consolidated review identified and corrected source-display substitutions, unchecked translation maps, locale-dependent exported data, missing helper presentation, two rendered Chinese whitespace differences, short score-chip wording, empty-message handling, a stale-locale toast, and deferred English wording. The correction wave preserves the original business values and original adapter precedence:
 
-The remaining whole-branch validation is still pending. Before merge, record results for:
+- Dashboard funnel labels/definitions and channel names now render supplied strings directly, even for known keys. Fixed Agent product names use guarded local metadata; API summaries and unknown kinds remain raw.
+- Content canonical badge and English-language conversion descriptors live in a `WeakMap` next to `mapCanonicalAsset`. Only the originating conversion branches are tagged. Cover enrichment, optimistic folder changes, and failed-move rollback explicitly copy the sidecar; successful API results are mapped afresh. Untagged caller text is unchanged, including text identical to a local label. All dynamic Content label maps use own-property checks.
+- Search profile units, missing values, locally generated source/import tags, and signal-date labels have producer-owned descriptors in `task3-profile-presentation.ts`. `ResultList` and the shared `CompanyDrawer` render the projection, so both Search and Leads receive it. The first adapter records whether it inserted the location fallback. Profile objects, products, evidence, mixed descriptions/outreach text, links, effects, and exported helper results remain unchanged; trade-detail fallbacks retain their original precedence.
+- Leads CSV data cells use raw row fields. Selected score chips retain the original short Chinese labels. Existing role-filter groups and raw identifiers are unchanged; a mixed source/fallback group retains its source label.
+- Analytics distinguishes missing API messages from explicitly empty strings. Campaigns uses a stable loading callback and a translator ref synchronized in a layout effect, so a request completing after a locale change uses the current translation without another fetch.
+- Campaign authorization and Settings team copy preserve compiler-collapsed Chinese spaces. Singular dashboard counts retain the same Chinese output. Deferred Product, Content, and Search English wording and the English alias separator were polished without changing source values.
 
-1. the Web production build;
-2. root test and lint runs compared with the recorded pre-existing failures; and
-3. one independent full-branch review of exact Chinese copy, English quality, source provenance, helper-produced presentation, fallback safety, and locale-change behavior.
+Checks of the correction wave (all JavaScript commands used Node 24.20.0 / npm 11.19.0 through `scripts/use-node24`, with the explicit nvm override shown above):
 
-Browser tools were unavailable during the rollout, so no browser or visual verification result is claimed here.
+- `npm run check:i18n --workspace @aivoya/web`: passed, **2,985 bilingual keys** (+24 from the full-tree snapshot), no untranslated Han in the guard's scope.
+- `npm run typecheck --workspace @aivoya/web`: passed.
+- Focused Vitest over i18n, dashboard, Content, Search, Leads, Campaigns, Analytics components and the affected route scopes: 38 files / 242 tests passed; only the three established Search adapter failures remained. The final Campaigns-only rerun passed 2/2 tests.
+- 377 source-level execution assertions checked baseline/current adapter and canonical-asset serialization, Chinese employee-size boundaries and indexed tag/date output, identical untagged caller values, the reused Leads producer, Content clone provenance, inherited map keys, raw dashboard JSX labels, Analytics missing/empty messages, a deferred Campaigns request across an actual translator layout-effect update, and compiler-decoded baseline JSX whitespace. These are functional/source checks, not browser checks.
+- ESLint of every amended Web source/catalog file and the new profile helper: six errors / one warning, all established baseline findings (two Content effect-state errors, two dashboard Fast Refresh errors, two Campaigns effect-state errors, one CompanyDrawer dependency warning). The new Campaigns dependency warning is absent. No lint suppression was added.
+- `git diff --check`: passed. Application tests, backend sources, identifiers, and request payloads were not edited. The accidentally tracked session report was removed from the branch's tracked tree while retaining its ignored local copy.
+
+After all eight source correction groups were committed through `7f4a2b87`, the parent completed these coherent checks against the corrected tree:
+
+- Combined frontend Vitest (`src/i18n/`, `src/components/`, `src/pages/`): 70 files / 431 tests total; 68 files / 426 tests passed, and exactly the same two files / five established baseline tests failed (two AppLayout cases and three Search adapter cases). No new frontend failure.
+- Production Web build: passed Prisma generation, TypeScript, and Vite; 3,155 modules, 2,805.91 kB output (746.65 kB gzip).
+- Full Web lint: 12 errors / 9 warnings, all a subset of the established baseline findings. The newly introduced Campaigns dependency warning is gone.
+
+The root-script result remains the earlier unchanged-script snapshot: 339/340 passed with the established `SECURITY_BINARY_FILE` failure. Root/backend suites were not rerun after the UI corrections. No browser or visual verification was performed; these checks do not establish pixel parity, overflow behavior, or interactive download behavior.
