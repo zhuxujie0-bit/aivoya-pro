@@ -4,17 +4,13 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { COMPLIANCE_SWITCHES, DATA_COMPLIANCE } from './data'
+import { COMPLIANCE_SWITCHES } from './data'
 import { SettingsSection } from './Section'
 import { cn } from '@/lib/utils'
 import { getAutomationSettings, setInboxAutonomousReply } from '@/lib/settings/automation-client'
 
 /** Section 3 — 合规与安全（外发管控 / 数据合规 / 审计日志） */
 export function ComplianceSection() {
-  const [switches, setSwitches] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(COMPLIANCE_SWITCHES.map((s) => [s.id, s.defaultOn])),
-  )
-
   // 主动回复·自动跟进 —— 真实后端开关（tenant_feature_flags / INBOX_AUTONOMOUS_REPLY）。
   const [autoReply, setAutoReply] = useState(false)
   const [autoReplyLoading, setAutoReplyLoading] = useState(true)
@@ -48,11 +44,6 @@ export function ComplianceSection() {
       setAutoReply(prev) // rollback
       toast.error('设置未保存', { description: res.error?.message ?? '请稍后重试。' })
     }
-  }
-
-  const toggle = (id: string, title: string, v: boolean) => {
-    setSwitches((s) => ({ ...s, [id]: v }))
-    toast.success('设置已保存', { description: `「${title}」已${v ? '开启' : '关闭'}` })
   }
 
   return (
@@ -115,17 +106,17 @@ export function ComplianceSection() {
                 <p className="mt-0.5 text-caption text-sand-600">{item.description}</p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
-                <span className={cn('text-caption', switches[item.id] ? 'text-pine-700' : 'text-sand-500')}>
-                  {switches[item.id] ? '已开启' : '已关闭'}
-                </span>
+                <span className="text-caption text-sand-500">暂未接入</span>
                 <Switch
-                  checked={switches[item.id]}
-                  disabled={item.locked}
-                  onCheckedChange={(v) => toggle(item.id, item.title, v)}
+                  checked={false}
+                  disabled
                 />
               </div>
             </div>
           ))}
+          <p className="rounded-md bg-sand-50 px-4 py-3 text-caption text-sand-600">
+            合规开关接口暂未接入，当前不会保存这些变更。下一步：由管理员配置对应租户策略后再启用。
+          </p>
         </div>
       </SettingsSection>
 
@@ -133,26 +124,24 @@ export function ComplianceSection() {
       <SettingsSection
         id="compliance-data"
         title="数据合规"
-        description="认证与备案状态 · 守衡 Agent 每次数据操作前自动校验"
+        description="认证与备案状态 · 当前租户暂无已接入凭证"
         actions={
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => toast.success('证书包已生成', { description: '包含 3 份合规文件，下载链接已发送至邮箱' })}
+            disabled
+            title="证书查询接口暂未接入"
           >
             <FileBadge size={14} />
-            查看证书
+            证书查询暂未接入
           </Button>
         }
       >
         <div className="flex flex-col gap-2.5">
-          {DATA_COMPLIANCE.map((d) => (
-            <div key={d.text} className="flex items-center gap-2.5 rounded-md bg-success-bg/60 px-3 py-2.5">
-              <ShieldCheck size={15} className="shrink-0 text-success" />
-              <p className="flex-1 text-body-sm text-sand-800">{d.text}</p>
-              {d.date && <span className="font-mono text-caption text-sand-500">{d.date}</span>}
-            </div>
-          ))}
+          <div className="flex items-center gap-2.5 rounded-md bg-sand-50 px-3 py-3">
+            <ShieldCheck size={15} className="shrink-0 text-sand-400" />
+            <p className="flex-1 text-body-sm text-sand-600">暂无已接入的合规凭证，无法确认签署、评估或备案状态。</p>
+          </div>
         </div>
       </SettingsSection>
 
@@ -160,16 +149,17 @@ export function ComplianceSection() {
       <SettingsSection
         id="compliance-audit"
         title="审计日志"
-        description="全部授权 / 驳回 / 导出操作留痕 · 保留 24 个月"
+        description="审计日志接口暂未接入，当前租户没有可导出的日志数据"
         actions={
           <Button
             variant="outline"
             size="sm"
             className="border-sand-300"
-            onClick={() => toast.success('完整日志导出任务已创建', { description: '共 1,847 条记录，完成后邮件通知' })}
+            disabled
+            title="审计日志导出接口暂未接入"
           >
             <Download size={14} />
-            导出完整日志
+            日志导出暂未接入
           </Button>
         }
         noPadding
@@ -187,7 +177,7 @@ export function ComplianceSection() {
             </thead>
             <tbody>
               <tr>
-                <td colSpan={5} className="px-3 py-8 text-center text-caption text-sand-500">审计日志尚未接入</td>
+                <td colSpan={5} className="px-3 py-8 text-center text-caption text-sand-500">审计日志接口暂未接入；下一步：由管理员配置审计日志读取与导出能力。</td>
               </tr>
             </tbody>
           </table>

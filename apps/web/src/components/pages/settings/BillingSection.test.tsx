@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { BillingSection } from './BillingSection'
+import { CreditPurchaseDialog } from './CreditPurchaseDialog'
+import { PACKS } from '@aivoya/contracts/pricing/catalog'
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
 vi.mock('framer-motion', async () => {
   const React = await import('react')
@@ -23,14 +27,14 @@ describe('BillingSection', () => {
   it('renders quota values from /api/v1/me and does not use the former static values', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
       entitlements: [
-        { key: 'product.parse', kind: 'QUOTA', enabled: true, limit: '37', used: '11', reserved: '2' },
+        { key: 'lead.search', kind: 'QUOTA', enabled: true, limit: '37', used: '11', reserved: '2' },
       ],
     }), { headers: { 'Content-Type': 'application/json' } })))
 
     render(<BillingSection />)
 
-    expect(await screen.findByText('产品资料解析额度')).toBeTruthy()
-    expect(screen.getByText('11 / 37')).toBeTruthy()
+    expect(await screen.findByText('海外买家搜索')).toBeTruthy()
+    expect(screen.getByText(/11\s*\/\s*37/)).toBeTruthy()
     expect(screen.getByText('已预留 2')).toBeTruthy()
     expect(screen.queryByText('18,420 / 30,000')).toBeNull()
   })
@@ -59,5 +63,17 @@ describe('BillingSection', () => {
     expect(screen.getByText('长期有效')).toBeTruthy()
     expect(screen.getByText('张经理')).toBeTruthy()
     expect(screen.queryByText('联系客户经理')).toBeNull()
+  })
+
+  it('does not claim that a top-up intent was recorded without a purchase API', () => {
+    const onClose = vi.fn()
+    render(<CreditPurchaseDialog pack={PACKS[0]} onClose={onClose} />)
+
+    const purchase = screen.getByRole('button', { name: /购买接口暂未配置/ })
+    expect((purchase as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(purchase)
+
+    expect(screen.getAllByText(/购买接口暂未配置/).length).toBeGreaterThan(0)
+    expect(onClose).not.toHaveBeenCalled()
   })
 })

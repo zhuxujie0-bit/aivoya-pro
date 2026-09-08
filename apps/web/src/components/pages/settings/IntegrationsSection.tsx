@@ -133,7 +133,9 @@ export function IntegrationsSection() {
               ? (whatsAppAccounts.length
                 ? whatsAppAccounts.map((account) => `${account.displayName || account.phoneNumber || 'WhatsApp 账号'} · ${whatsAppAccountStatusLabel(account.status)} · 今日 ${account.sentToday}/${account.dailyLimit}`)
                 : ['尚未连接 WhatsApp 商务账号', '连接后可在统一回复中处理会话'])
-              : item.details
+              : item.id === 'smtp' && smtpConnections
+                ? ['当前租户暂无邮箱连接', '下一步：点击「立即连接」配置 SMTP / IMAP']
+                : item.details
           return (
             <motion.div
               key={item.id}

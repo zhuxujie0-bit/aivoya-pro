@@ -1,5 +1,5 @@
 /**
- * 系统设置 —— 页面级 mock 数据（settings.md，口径遵循 design.md §10）。
+ * 系统设置 —— 页面展示配置（不包含租户业务状态；状态由各自 API 读取）。
  */
 import type { LucideIcon } from 'lucide-react'
 import {
@@ -65,8 +65,8 @@ export const INTEGRATIONS: readonly Integration[] = [
   },
   {
     id: 'smtp', name: '企业邮箱（SMTP / IMAP）', icon: Mail, iconBg: '#F0F6F2', iconFg: '#12332A',
-    connected: true, purpose: 'sales@jingcheng-auto.com',
-    details: ['送达率 99.1%', '域名信誉：优'],
+    connected: false, purpose: '连接后可用于真实邮件发送',
+    details: ['当前租户暂无邮箱连接'],
   },
   {
     id: 'hubspot', name: 'HubSpot CRM', icon: Building2, iconBg: '#F3F0E8', iconFg: '#6E6656',
@@ -95,12 +95,6 @@ export const COMPLIANCE_SWITCHES: readonly ComplianceSwitch[] = [
   { id: 'manual-auth', title: '全部外发内容需人工授权', description: '关闭后 AI 将在授权模板范围内自动发送', defaultOn: true, emphasize: true },
   { id: 'new-market-review', title: '新市场首次触达需合规复核', description: '首次进入新国家 / 渠道时由守衡 Agent 复核', defaultOn: true },
   { id: 'sensitive-confirm', title: '敏感数据操作（导出 / 删除）需二次确认', description: '管理员强制开启，不可关闭', defaultOn: true, locked: true },
-]
-
-export const DATA_COMPLIANCE: readonly { text: string; date?: string }[] = [
-  { text: 'GDPR 欧盟数据处理协议已签署', date: '2024-09-30' },
-  { text: '个保法合规评估已完成', date: '2024-11' },
-  { text: '数据出境授权备案已提交', date: '2025-01-08' },
 ]
 
 export interface AuditRow {

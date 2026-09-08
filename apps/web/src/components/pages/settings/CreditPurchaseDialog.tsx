@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { toast } from 'sonner'
 import { CREDITS, type PackDef } from '@aivoya/contracts/pricing/catalog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -13,20 +12,13 @@ import {
 } from '@/components/ui/dialog'
 
 /**
- * Credit top-up checkout — quantity + live total, records purchase intent (客户经理 follows
- * up; no payment gateway yet). Shared by the pricing page and the billing screen's
- * buy-when-low funnel. Swap the submit action for real WeChat Pay/Alipay checkout later.
+ * Credit top-up preview. The purchase API is not configured in this deployment, so this
+ * dialog must never claim that an order or purchase intent was recorded.
  */
 export function CreditPurchaseDialog({ pack, onClose }: { pack: PackDef; onClose: () => void }) {
   const [count, setCount] = useState(1)
   const unit = pack.creditKey === 'digital_human.avatars' ? '个' : '次'
   const total = pack.priceRmb * count
-  const submit = () => {
-    toast.success('已记录加购意向', {
-      description: `${count} × ${pack.label}（${(pack.quantity * count).toLocaleString('zh-CN')} ${unit} · 合计 ¥${total.toLocaleString('zh-CN')}）— 客户经理将与您联系`,
-    })
-    onClose()
-  }
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-[420px]">
@@ -53,11 +45,11 @@ export function CreditPurchaseDialog({ pack, onClose }: { pack: PackDef; onClose
             <span className="text-body-sm text-sand-600">合计</span>
             <span className="text-h3 font-semibold text-sand-900">¥{total.toLocaleString('zh-CN')}</span>
           </div>
-          <p className="text-caption text-sand-500">支持对公转账 · 可开具增值税发票</p>
+          <p className="text-caption text-amber-700">购买接口暂未配置。请联系管理员完成支付能力配置后再购买额度。</p>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>取消</Button>
-          <Button onClick={submit}>确认购买</Button>
+          <Button disabled>购买接口暂未配置</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

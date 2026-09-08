@@ -36,6 +36,17 @@ describe('IntegrationsSection', () => {
     expect(screen.queryByText('38 国')).toBeNull()
   })
 
+  it('does not show a mailbox identity or delivery metrics when no mailbox is connected', async () => {
+    stubEmailFetch({ connections: [] })
+
+    render(<IntegrationsSection />)
+
+    expect(await screen.findByText('企业邮箱（SMTP / IMAP）')).toBeTruthy()
+    expect(screen.queryByText('sales@jingcheng-auto.com')).toBeNull()
+    expect(screen.queryByText('送达率 99.1%')).toBeNull()
+    expect(screen.queryByText('域名信誉：优')).toBeNull()
+  })
+
   it('loads persisted WhatsApp account state on mount before its dialog is opened', async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input)
