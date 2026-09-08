@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router'
 import {
-  Bell, Bot, Boxes, ChevronsUpDown, CircleHelp, FolderOpen, Inbox, LayoutDashboard,
+  Bell, Bot, Boxes, ChevronsUpDown, FolderOpen, Inbox, LayoutDashboard,
   Menu, PanelLeftClose, PanelLeftOpen, Radar, Receipt, Search, Send, Settings, ShieldCheck,
   Target, TrendingUp, UserPlus,
 } from 'lucide-react'
@@ -22,6 +22,7 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { CommandPalette } from './CommandPalette'
 import { CreditBalanceBox } from './CreditBalanceBox'
+import { HelpDialog } from '@/components/shared/HelpDialog'
 
 /* ============================== 导航结构（design.md §5.1） ============================== */
 
@@ -513,13 +514,7 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
           </DropdownMenuContent>
         </DropdownMenu>
 
-        <button
-          type="button"
-          className="hidden h-9 w-9 cursor-pointer items-center justify-center rounded-md text-sand-600 transition-colors duration-fast hover:bg-sand-100 md:flex"
-          aria-label="帮助"
-        >
-          <CircleHelp size={17} />
-        </button>
+        <HelpDialog />
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

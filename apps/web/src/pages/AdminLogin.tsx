@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { loginFailureMessage, loginResponseError } from '@/lib/team/login-errors'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { Eye, EyeOff, Loader2, ShieldCheck } from 'lucide-react'
@@ -14,6 +15,7 @@ import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
  * 不经过客户仪表盘。
  */
 export default function AdminLogin() {
+  const [needsWebVerification, setNeedsWebVerification] = useState(false)
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -30,6 +32,7 @@ export default function AdminLogin() {
     }
     setLoading(true)
     setError('')
+    setNeedsWebVerification(false)
     try {
       const intent = await fetch('/api/v1/auth/login-intent', {
         method: 'POST',
@@ -47,10 +50,10 @@ export default function AdminLogin() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim(), password, remember: true }),
       })
-      if (!login.ok) throw new Error('INVALID')
+      if (!login.ok) throw await loginResponseError(login, 'login')
 
       const meRes = await fetch('/api/v1/me', { credentials: 'include', headers: { Accept: 'application/json' } })
-      if (!meRes.ok) throw new Error('INVALID')
+      if (!meRes.ok) throw await loginResponseError(meRes, 'workspace')
       const me = (await meRes.json()) as MeSnapshot
 
       if (!me.permissions?.includes('system.admin')) {
@@ -68,14 +71,15 @@ export default function AdminLogin() {
       navigate('/admin/billing', { replace: true })
     } catch (err) {
       const code = err instanceof Error ? err.message : ''
+      setNeedsWebVerification(code === 'CHALLENGE')
       setError(
         code === 'NOT_OPERATOR'
           ? '此账号不是 Aivoya 内部运营账号，无法访问运营后台。'
           : code === 'CHALLENGE'
-            ? '此账号需要额外人机验证，请改用客户端登录或联系管理员。'
+            ? '此账号需要人机验证，请前往网页登录验证，成功后将自动进入运营后台。'
             : code === 'UNAVAILABLE'
               ? '认证服务暂时不可用，请稍后重试。'
-              : '邮箱或密码错误，请重新输入。',
+              : loginFailureMessage(err),
       )
       setLoading(false)
     }
@@ -136,6 +140,7 @@ export default function AdminLogin() {
               {error}
             </p>
           )}
+          {needsWebVerification && <button type="button" className="text-sm text-amber-300 underline" onClick={() => navigate('/login')}>前往网页登录验证</button>}
           <button
             type="submit"
             disabled={loading}

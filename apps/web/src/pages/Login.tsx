@@ -11,6 +11,8 @@ import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
 import { setSession, type WorkspaceSession } from '@/lib/team/session'
 import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
+import { loginFailureMessage, loginResponseError } from '@/lib/team/login-errors'
+import { HelpDialog } from '@/components/shared/HelpDialog'
 
 const EASE_EXPO = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -133,24 +135,23 @@ export default function Login() {
           ...(humanVerificationProof ? { humanVerificationProof } : {}),
         }),
       })
-      if (!loginResponse.ok) throw new Error('AUTH_INVALID_CREDENTIALS')
+      if (!loginResponse.ok) throw await loginResponseError(loginResponse, 'login')
 
       const meResponse = await fetch('/api/v1/me', {
         method: 'GET',
         credentials: 'include',
         headers: { Accept: 'application/json' },
       })
-      if (!meResponse.ok) throw new Error('AUTH_REQUIRED')
+      if (!meResponse.ok) throw await loginResponseError(meResponse, 'workspace')
       const current = await meResponse.json() as MeSnapshot
       // 会话（角色 + 已授权功能）统一由 /me 的真实权限派生 — 见 sessionFromMe。
       // 内部运营账号（system.admin）直达运营后台，绕过客户仪表盘。
       const destination = current.permissions?.includes('system.admin') ? '/admin/billing' : '/'
       enterWith(sessionFromMe(current), destination)
-    } catch {
+    } catch (failure) {
       setError(true)
-      setErrorMessage('邮箱或密码错误，请重新输入')
+      setErrorMessage(loginFailureMessage(failure))
       setLoading(false)
-      window.setTimeout(() => setError(false), 1800)
     }
   }
 
@@ -378,13 +379,7 @@ export default function Login() {
                 <Checkbox checked={remember} onCheckedChange={(v) => setRemember(v === true)} />
                 保持登录 30 天（仅限私人设备）
               </label>
-              <button
-                type="button"
-                className="cursor-pointer text-body-sm text-pine-700 hover:text-pine-600"
-                tabIndex={-1}
-              >
-                忘记密码？
-              </button>
+              <HelpDialog recovery />
             </div>
 
             <button

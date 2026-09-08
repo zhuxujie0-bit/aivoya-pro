@@ -48,6 +48,38 @@ afterEach(() => {
 })
 
 describe("production login", () => {
+  it("does not blame the password when the login service fails", async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ challengeRequired: false })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: 'INTERNAL_ERROR' }), { status: 500 }))
+    render(<MemoryRouter><Login /></MemoryRouter>)
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText('邮箱'), 'owner@example.com')
+    await user.type(screen.getByLabelText('密码'), 'correct-password')
+    await user.click(screen.getByRole('button', { name: '登 录' }))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('登录服务暂时不可用'))
+    expect(screen.getByRole('alert').textContent).not.toContain('密码错误')
+  })
+
+  it("distinguishes a workspace read failure after successful password verification", async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ challengeRequired: false })))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response('{}', { status: 500 }))
+    render(<MemoryRouter><Login /></MemoryRouter>)
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText('邮箱'), 'owner@example.com')
+    await user.type(screen.getByLabelText('密码'), 'correct-password')
+    await user.click(screen.getByRole('button', { name: '登 录' }))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('工作区信息暂时不可用'))
+  })
+
+  it("opens an honest recovery path using the published support address", async () => {
+    render(<MemoryRouter><Login /></MemoryRouter>)
+    await userEvent.setup().click(screen.getByRole('button', { name: '忘记密码？' }))
+    expect(screen.getByRole('dialog', { name: '找回账号访问权限' })).toBeTruthy()
+    expect(screen.getByText('hello@engintel.ai')).toBeTruthy()
+  })
   it("exposes stable browser password-manager semantics", () => {
     render(<MemoryRouter><Login /></MemoryRouter>)
 
