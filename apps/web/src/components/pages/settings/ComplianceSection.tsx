@@ -8,9 +8,33 @@ import { COMPLIANCE_SWITCHES, DATA_COMPLIANCE } from './data'
 import { SettingsSection } from './Section'
 import { cn } from '@/lib/utils'
 import { getAutomationSettings, setInboxAutonomousReply } from '@/lib/settings/automation-client'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
+
+const COMPLIANCE_SWITCH_COPY: Record<string, { titleKey: TranslationKey; descriptionKey: TranslationKey }> = {
+  'manual-auth': {
+    titleKey: 'settings.compliance.switch.manualAuth.title',
+    descriptionKey: 'settings.compliance.switch.manualAuth.description',
+  },
+  'new-market-review': {
+    titleKey: 'settings.compliance.switch.newMarketReview.title',
+    descriptionKey: 'settings.compliance.switch.newMarketReview.description',
+  },
+  'sensitive-confirm': {
+    titleKey: 'settings.compliance.switch.sensitiveConfirm.title',
+    descriptionKey: 'settings.compliance.switch.sensitiveConfirm.description',
+  },
+}
+
+const DATA_COMPLIANCE_KEYS: readonly TranslationKey[] = [
+  'settings.compliance.data.0',
+  'settings.compliance.data.1',
+  'settings.compliance.data.2',
+]
 
 /** Section 3 — 合规与安全（外发管控 / 数据合规 / 审计日志） */
 export function ComplianceSection() {
+  const { t } = useLanguage()
   const [switches, setSwitches] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(COMPLIANCE_SWITCHES.map((s) => [s.id, s.defaultOn])),
   )
@@ -39,38 +63,41 @@ export function ComplianceSection() {
     setAutoReplySaving(false)
     if (res.ok && res.settings) {
       setAutoReply(res.settings.inboxAutonomousReply)
-      toast.success('设置已保存', {
+      toast.success(t('settings.compliance.saved'), {
         description: v
-          ? '主动回复已开启 · 非关键节点客户来信将由 AI 自动回复并真实发出（报价/合同/价格/投诉/法律/付款等自动转人工）'
-          : '主动回复已关闭 · 客户来信不再自动外发，需人工在统一回复处理',
+          ? t('settings.compliance.autoReplyEnabledToast')
+          : t('settings.compliance.autoReplyDisabledToast'),
       })
     } else {
       setAutoReply(prev) // rollback
-      toast.error('设置未保存', { description: res.error?.message ?? '请稍后重试。' })
+      toast.error(t('settings.compliance.notSaved'), { description: res.error?.message ?? t('settings.common.tryAgain') })
     }
   }
 
   const toggle = (id: string, title: string, v: boolean) => {
     setSwitches((s) => ({ ...s, [id]: v }))
-    toast.success('设置已保存', { description: `「${title}」已${v ? '开启' : '关闭'}` })
+    toast.success(t('settings.compliance.saved'), {
+      description: t('settings.compliance.switchToast', {
+        title,
+        state: t(v ? 'settings.compliance.enabled' : 'settings.compliance.disabled'),
+      }),
+    })
   }
 
   return (
     <div className="flex flex-col gap-4">
       {/* 外发管控 */}
-      <SettingsSection id="compliance" title="合规与安全 · 外发管控" description="守住「人始终在环」底线 · 变更实时同步至守衡 Agent">
+      <SettingsSection id="compliance" title={t('settings.compliance.title')} description={t('settings.compliance.description')}>
         <div className="flex flex-col gap-3">
           {/* 主动回复·自动跟进 —— 真实后端开关 */}
           <div className="flex items-center justify-between gap-4 rounded-md border border-pine-300 bg-pine-50/60 p-4">
             <div className="min-w-0">
               <p className="flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
                 <Bot size={14} className="text-pine-700" />
-                主动回复 · 自动跟进（信任模式）
+                {t('settings.compliance.autoReplyTitle')}
               </p>
               <p className="mt-0.5 text-caption text-sand-600">
-                开启后，客户回信会由 AI（执笔起草 → 守衡审核 → 拾节发送）自动回复并真实发出。
-                报价 / 合同 / 价格 / 投诉 / 法律 / 付款等关键节点，以及拿不准的内容，自动转人工，不会自动外发。
-                频率上限：单会话 20 封 / 天，单租户 500 封 / 天。
+                {t('settings.compliance.autoReplyDescription')}
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -78,7 +105,7 @@ export function ComplianceSection() {
                 <Loader2 size={14} className="animate-spin text-sand-400" />
               ) : (
                 <span className={cn('text-caption', autoReply ? 'text-pine-700' : 'text-sand-500')}>
-                  {autoReply ? '已开启' : '已关闭'}
+                  {t(autoReply ? 'settings.compliance.isEnabled' : 'settings.compliance.isDisabled')}
                 </span>
               )}
               <Switch
@@ -88,7 +115,11 @@ export function ComplianceSection() {
               />
             </div>
           </div>
-          {COMPLIANCE_SWITCHES.map((item) => (
+          {COMPLIANCE_SWITCHES.map((item) => {
+            const copy = Object.hasOwn(COMPLIANCE_SWITCH_COPY, item.id) ? COMPLIANCE_SWITCH_COPY[item.id] : null
+            const title = copy ? t(copy.titleKey) : item.title
+            const description = copy ? t(copy.descriptionKey) : item.description
+            return (
             <div
               key={item.id}
               className={cn(
@@ -100,56 +131,56 @@ export function ComplianceSection() {
             >
               <div className="min-w-0">
                 <p className="flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
-                  {item.title}
+                  {title}
                   {item.locked && (
                     <TooltipProvider>
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <Lock size={12} className="text-sand-400" />
                         </TooltipTrigger>
-                        <TooltipContent>管理员强制开启，不可关闭</TooltipContent>
+                        <TooltipContent>{t('settings.compliance.lockedTooltip')}</TooltipContent>
                       </Tooltip>
                     </TooltipProvider>
                   )}
                 </p>
-                <p className="mt-0.5 text-caption text-sand-600">{item.description}</p>
+                <p className="mt-0.5 text-caption text-sand-600">{description}</p>
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 <span className={cn('text-caption', switches[item.id] ? 'text-pine-700' : 'text-sand-500')}>
-                  {switches[item.id] ? '已开启' : '已关闭'}
+                  {t(switches[item.id] ? 'settings.compliance.isEnabled' : 'settings.compliance.isDisabled')}
                 </span>
                 <Switch
                   checked={switches[item.id]}
                   disabled={item.locked}
-                  onCheckedChange={(v) => toggle(item.id, item.title, v)}
+                  onCheckedChange={(v) => toggle(item.id, title, v)}
                 />
               </div>
             </div>
-          ))}
+          )})}
         </div>
       </SettingsSection>
 
       {/* 数据合规 */}
       <SettingsSection
         id="compliance-data"
-        title="数据合规"
-        description="认证与备案状态 · 守衡 Agent 每次数据操作前自动校验"
+        title={t('settings.compliance.dataTitle')}
+        description={t('settings.compliance.dataDescription')}
         actions={
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => toast.success('证书包已生成', { description: '包含 3 份合规文件，下载链接已发送至邮箱' })}
+            onClick={() => toast.success(t('settings.compliance.certGenerated'), { description: t('settings.compliance.certGeneratedDescription') })}
           >
             <FileBadge size={14} />
-            查看证书
+            {t('settings.compliance.viewCertificate')}
           </Button>
         }
       >
         <div className="flex flex-col gap-2.5">
-          {DATA_COMPLIANCE.map((d) => (
+          {DATA_COMPLIANCE.map((d, index) => (
             <div key={d.text} className="flex items-center gap-2.5 rounded-md bg-success-bg/60 px-3 py-2.5">
               <ShieldCheck size={15} className="shrink-0 text-success" />
-              <p className="flex-1 text-body-sm text-sand-800">{d.text}</p>
+              <p className="flex-1 text-body-sm text-sand-800">{DATA_COMPLIANCE_KEYS[index] ? t(DATA_COMPLIANCE_KEYS[index]) : d.text}</p>
               {d.date && <span className="font-mono text-caption text-sand-500">{d.date}</span>}
             </div>
           ))}
@@ -159,17 +190,17 @@ export function ComplianceSection() {
       {/* 审计日志 */}
       <SettingsSection
         id="compliance-audit"
-        title="审计日志"
-        description="全部授权 / 驳回 / 导出操作留痕 · 保留 24 个月"
+        title={t('settings.compliance.auditTitle')}
+        description={t('settings.compliance.auditDescription')}
         actions={
           <Button
             variant="outline"
             size="sm"
             className="border-sand-300"
-            onClick={() => toast.success('完整日志导出任务已创建', { description: '共 1,847 条记录，完成后邮件通知' })}
+            onClick={() => toast.success(t('settings.compliance.exportCreated'), { description: t('settings.compliance.exportCreatedDescription') })}
           >
             <Download size={14} />
-            导出完整日志
+            {t('settings.compliance.export')}
           </Button>
         }
         noPadding
@@ -178,16 +209,16 @@ export function ComplianceSection() {
           <table className="w-full min-w-[640px]">
             <thead>
               <tr className="bg-sand-100 text-left">
-                <th className="rounded-l-md px-3 py-2 text-caption font-medium text-sand-600">时间</th>
-                <th className="px-3 py-2 text-caption font-medium text-sand-600">操作者</th>
-                <th className="px-3 py-2 text-caption font-medium text-sand-600">行为</th>
-                <th className="px-3 py-2 text-caption font-medium text-sand-600">对象</th>
-                <th className="rounded-r-md px-3 py-2 text-right text-caption font-medium text-sand-600">结果</th>
+                <th className="rounded-l-md px-3 py-2 text-caption font-medium text-sand-600">{t('settings.compliance.time')}</th>
+                <th className="px-3 py-2 text-caption font-medium text-sand-600">{t('settings.compliance.operator')}</th>
+                <th className="px-3 py-2 text-caption font-medium text-sand-600">{t('settings.compliance.action')}</th>
+                <th className="px-3 py-2 text-caption font-medium text-sand-600">{t('settings.compliance.object')}</th>
+                <th className="rounded-r-md px-3 py-2 text-right text-caption font-medium text-sand-600">{t('settings.compliance.result')}</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td colSpan={5} className="px-3 py-8 text-center text-caption text-sand-500">审计日志尚未接入</td>
+                <td colSpan={5} className="px-3 py-8 text-center text-caption text-sand-500">{t('settings.compliance.auditUnavailable')}</td>
               </tr>
             </tbody>
           </table>

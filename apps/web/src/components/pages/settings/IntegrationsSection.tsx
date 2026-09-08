@@ -12,13 +12,34 @@ import { listChannelAccounts, type PublicChannelAccount } from '@/lib/email/clie
 import { getLinkedInStatus, type LinkedInStatusDto } from '@/lib/linkedin/client'
 import { WhatsAppConnectionDialog } from './WhatsAppConnectionDialog'
 import { listWhatsAppAccounts, type PublicWhatsAppAccount } from '@/lib/whatsapp/client'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
-function mailboxStatusLabel(status: PublicChannelAccount['status']): string {
-  if (status === 'connected') return '已连接'
-  if (status === 'error') return '认证失败'
-  return '未连接'
+const INTEGRATION_COPY: Record<string, { nameKey: TranslationKey; purposeKey?: TranslationKey; detailKeys: TranslationKey[] }> = {
+  apollo: { nameKey: 'settings.integration.apollo.name', purposeKey: 'settings.integration.apollo.purpose', detailKeys: ['settings.integration.apollo.detail.0'] },
+  google: { nameKey: 'settings.integration.google.name', purposeKey: 'settings.integration.google.purpose', detailKeys: ['settings.integration.google.detail.0'] },
+  linkedin: { nameKey: 'settings.integration.linkedin.name', purposeKey: 'settings.integration.linkedin.purpose', detailKeys: ['settings.integration.linkedin.detail.0'] },
+  whatsapp: { nameKey: 'settings.integration.whatsapp.name', purposeKey: 'settings.integration.whatsapp.purpose', detailKeys: ['settings.integration.whatsapp.detail.0', 'settings.integration.whatsapp.detail.1'] },
+  customs: { nameKey: 'settings.integration.customs.name', purposeKey: 'settings.integration.customs.purpose', detailKeys: ['settings.integration.customs.detail.0'] },
+  smtp: { nameKey: 'settings.integration.smtp.name', detailKeys: ['settings.integration.smtp.detail.0', 'settings.integration.smtp.detail.1'] },
+  hubspot: { nameKey: 'settings.integration.hubspot.name', purposeKey: 'settings.integration.hubspot.purpose', detailKeys: ['settings.integration.hubspot.detail.0'] },
+  wecom: { nameKey: 'settings.integration.wecom.name', purposeKey: 'settings.integration.wecom.purpose', detailKeys: ['settings.integration.wecom.detail.0'] },
+}
+
+const WHATSAPP_STATUS_LABEL_KEYS: Record<string, TranslationKey> = {
+  connected: 'settings.integrations.connected',
+  connecting: 'settings.integrations.connecting',
+  disconnected: 'settings.integrations.disconnected',
+  deleting: 'settings.integrations.deleting',
+  failed: 'settings.integrations.connectionFailed',
+}
+
+function mailboxStatusLabel(status: PublicChannelAccount['status'], t: (key: TranslationKey) => string): string {
+  if (status === 'connected') return t('settings.integrations.connected')
+  if (status === 'error') return t('settings.integrations.authFailed')
+  return t('settings.integrations.notConnected')
 }
 
 /**
@@ -28,19 +49,15 @@ function mailboxStatusLabel(status: PublicChannelAccount['status']): string {
  * 这种枚举原值——而同一个文件里早就有 mailboxStatusLabel 在给邮箱做同样的事。
  * 服务端把该字段声明成裸 string，所以这里对未知值兜底成「未连接」而不是原样透出。
  */
-function whatsAppAccountStatusLabel(status: string): string {
-  const labels: Record<string, string> = {
-    connected: '已连接',
-    connecting: '连接中',
-    disconnected: '已断开',
-    deleting: '删除中',
-    failed: '连接失败',
-  }
-  return labels[status] ?? '未连接'
+function whatsAppAccountStatusLabel(status: string, t: (key: TranslationKey) => string): string {
+  return Object.hasOwn(WHATSAPP_STATUS_LABEL_KEYS, status)
+    ? t(WHATSAPP_STATUS_LABEL_KEYS[status])
+    : t('settings.integrations.notConnected')
 }
 
 /** Section 2 — API 集成（8 个集成卡） */
 export function IntegrationsSection() {
+  const { t } = useLanguage()
   const [emailDialogOpen, setEmailDialogOpen] = useState(false)
   const [smtpConnections, setSmtpConnections] = useState<PublicChannelAccount[] | null>(null)
   const [linkedInDialogOpen, setLinkedInDialogOpen] = useState(false)
@@ -100,15 +117,19 @@ export function IntegrationsSection() {
   return (
     <SettingsSection
       id="api"
-      title="API 集成"
-      description="8 个外部服务 · Agent 数据与触达能力来源"
+      title={t('settings.integrations.title')}
+      description={t('settings.integrations.description')}
     >
       <div className="grid gap-3 md:grid-cols-2">
         {INTEGRATIONS.map((item, i) => {
+          const copy = Object.hasOwn(INTEGRATION_COPY, item.id) ? INTEGRATION_COPY[item.id] : null
+          const name = copy ? t(copy.nameKey) : item.name
+          const purpose = copy?.purposeKey ? t(copy.purposeKey) : item.purpose
+          const configuredDetails = copy ? copy.detailKeys.map((key) => t(key)) : item.details
           // 徽章只有一个位置，而账号可以有多个。有能用的就说「已连接」，
           // 坏掉的那个由下面的明细逐条列出——把它折进徽章会把可用状态盖掉。
           const smtpError = !smtpConnected && smtpConnections?.some((c) => c.status === 'error')
-            ? '认证失败，请重新配置'
+            ? t('settings.integrations.authFailedReconfigure')
             : null
           const isConnected = item.id === 'smtp' ? Boolean(smtpConnected)
             : item.id === 'linkedin' ? linkedInStatus?.health === 'connected'
@@ -117,23 +138,23 @@ export function IntegrationsSection() {
           const hasLiveStatus = item.id === 'smtp' || item.id === 'linkedin' || item.id === 'whatsapp'
           const details = item.id === 'smtp' && smtpConnections?.length
             ? [
-                ...smtpConnections.map((c) => `${c.email} · ${mailboxStatusLabel(c.status)} · 今日 ${c.sentToday}/${c.dailyLimit}`),
+                ...smtpConnections.map((c) => `${c.email} · ${mailboxStatusLabel(c.status, t)} · ${t('settings.integrations.todayUsage', { sent: c.sentToday, limit: c.dailyLimit })}`),
                 `SMTP ${smtpPrimary?.smtpHost}:${smtpPrimary?.smtpPort}`,
               ]
             : item.id === 'linkedin' && linkedInStatus?.configured
               ? [
-                  `${linkedInStatus.email} · 今日 ${linkedInStatus.sentToday ?? 0}/${linkedInStatus.dailyLimit ?? 40}`,
+                  `${linkedInStatus.email} · ${t('settings.integrations.todayUsage', { sent: linkedInStatus.sentToday ?? 0, limit: linkedInStatus.dailyLimit ?? 40 })}`,
                   linkedInStatus.health === 'challenge_required'
-                    ? '需要安全验证：请在浏览器登录 LinkedIn 后重新连接'
+                    ? t('settings.integrations.linkedinChallenge')
                     : linkedInStatus.health === 'offline'
-                      ? 'LinkedIn helper 未运行（请在电脑上启动 linkedin-sidecar）'
-                      : '真实 LinkedIn 触达通道',
+                      ? t('settings.integrations.linkedinOffline')
+                      : t('settings.integrations.linkedinRealChannel'),
                 ]
               : item.id === 'whatsapp' && whatsAppAccounts
               ? (whatsAppAccounts.length
-                ? whatsAppAccounts.map((account) => `${account.displayName || account.phoneNumber || 'WhatsApp 账号'} · ${whatsAppAccountStatusLabel(account.status)} · 今日 ${account.sentToday}/${account.dailyLimit}`)
-                : ['尚未连接 WhatsApp 商务账号', '连接后可在统一回复中处理会话'])
-              : item.details
+                ? whatsAppAccounts.map((account) => `${account.displayName || account.phoneNumber || t('settings.integrations.whatsAppAccountFallback')} · ${whatsAppAccountStatusLabel(account.status, t)} · ${t('settings.integrations.todayUsage', { sent: account.sentToday, limit: account.dailyLimit })}`)
+                : [t('settings.integrations.noWhatsAppAccount'), t('settings.integrations.whatsAppUnifiedInbox')])
+              : configuredDetails
           return (
             <motion.div
               key={item.id}
@@ -151,14 +172,14 @@ export function IntegrationsSection() {
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="truncate text-body-sm font-semibold text-sand-900">{item.name}</p>
+                  <p className="truncate text-body-sm font-semibold text-sand-900">{name}</p>
                   {item.id === 'smtp' && smtpError ? (
                     <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-caption font-medium text-amber-700">
                       {smtpError}
                     </span>
                   ) : item.id === 'linkedin' && linkedInStatus?.health === 'challenge_required' ? (
                     <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-caption font-medium text-amber-700">
-                      需要验证
+                      {t('settings.integrations.needsVerification')}
                     </span>
                   ) : (
                     <span
@@ -167,11 +188,11 @@ export function IntegrationsSection() {
                         isConnected ? 'bg-success-bg text-success' : 'bg-sand-100 text-sand-500',
                       )}
                     >
-                      {isConnected ? '已连接' : '未连接'}
+                      {t(isConnected ? 'settings.integrations.connected' : 'settings.integrations.notConnected')}
                     </span>
                   )}
                 </div>
-                <p className="mt-0.5 text-caption text-sand-600">{item.id === 'smtp' && smtpConnected ? '真实邮件发送通道' : item.id === 'whatsapp' && whatsAppAccounts ? '真实 WhatsApp 商务账号' : item.purpose}</p>
+                <p className="mt-0.5 text-caption text-sand-600">{item.id === 'smtp' && smtpConnected ? t('settings.integrations.realEmailChannel') : item.id === 'whatsapp' && whatsAppAccounts ? t('settings.integrations.realWhatsAppAccount') : purpose}</p>
                 <div className="mt-1.5 space-y-0.5">
                   {details.map((d) => (
                     <p key={d} className="font-mono text-[11px] leading-4 text-sand-500">{d}</p>
@@ -186,7 +207,7 @@ export function IntegrationsSection() {
                         className="flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:bg-sand-100 hover:text-sand-900"
                       >
                         <PlugZap size={12} />
-                        测试连接
+                        {t('settings.integrations.testConnection')}
                       </button>
                       <button
                         type="button"
@@ -196,10 +217,12 @@ export function IntegrationsSection() {
                             ? setLinkedInDialogOpen(true)
                           : item.id === 'whatsapp'
                             ? setWhatsAppDialogOpen(true)
-                          : toast.success('配置面板已打开', { description: `${item.name} · 修改将即时同步至相关 Agent` })}
+                          : toast.success(t('settings.integrations.panelOpened'), {
+                              description: t('settings.integrations.panelOpenedDescription', { name }),
+                            })}
                         className="cursor-pointer rounded-md px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:bg-sand-100 hover:text-sand-900"
                       >
-                        重新配置
+                        {t('settings.integrations.reconfigure')}
                       </button>
                     </>
                   ) : (
@@ -209,7 +232,9 @@ export function IntegrationsSection() {
                       onClick={() => hasLiveStatus && startConnect(item)}
                       disabled={!hasLiveStatus}
                     >
-                      {hasLiveStatus ? (item.id === 'smtp' && smtpError ? '重新配置' : '立即连接') : '暂未接入'}
+                      {hasLiveStatus
+                        ? (item.id === 'smtp' && smtpError ? t('settings.integrations.reconfigure') : t('settings.integrations.connectNow'))
+                        : t('settings.integrations.notAvailable')}
                       {hasLiveStatus && <ArrowRight size={12} />}
                     </Button>
                   )}

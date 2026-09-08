@@ -6,6 +6,8 @@ import { fmtNum } from '@/data/mock'
 import { Button } from '@/components/ui/button'
 import { SettingsSection } from './Section'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -32,19 +34,18 @@ interface MeResponse {
 
 interface QuotaBar {
   key: string
-  label: string
   used: string | null
   limit: string | null
   reserved: string | null
   amber: boolean
 }
 
-const ENTITLEMENT_LABELS: Record<string, string> = {
-  'phase0.test.jobs': 'Agent 任务额度',
-  'product.parse': '产品资料解析额度',
-  'content.generate-text': '内容生成额度',
-  'buyer.discovery.runs': '客户搜索额度',
-  'buyer.discovery.provider_requests': '客户搜索调用额度',
+const ENTITLEMENT_LABEL_KEYS: Record<string, TranslationKey> = {
+  'phase0.test.jobs': 'settings.billing.quota.agentTasks',
+  'product.parse': 'settings.billing.quota.productParsing',
+  'content.generate-text': 'settings.billing.quota.contentGeneration',
+  'buyer.discovery.runs': 'settings.billing.quota.buyerSearch',
+  'buyer.discovery.provider_requests': 'settings.billing.quota.buyerRequests',
 }
 
 function toQuotaBars(entitlements: readonly MeEntitlement[]): QuotaBar[] {
@@ -52,7 +53,6 @@ function toQuotaBars(entitlements: readonly MeEntitlement[]): QuotaBar[] {
     .filter((entitlement) => entitlement.kind === 'QUOTA' && entitlement.enabled)
     .map((entitlement) => ({
       key: entitlement.key,
-      label: ENTITLEMENT_LABELS[entitlement.key] ?? entitlement.key,
       used: entitlement.used,
       limit: entitlement.limit,
       reserved: entitlement.reserved,
@@ -73,6 +73,7 @@ function displayCount(value: string | null): string {
 
 /** Section 5 — 用量与账单 */
 export function BillingSection() {
+  const { t, date } = useLanguage()
   const [quotaBars, setQuotaBars] = useState<QuotaBar[] | null>(null)
   const [billingSummary, setBillingSummary] = useState<MeResponse | null>(null)
   const [billingLoading, setBillingLoading] = useState(true)
@@ -108,9 +109,9 @@ export function BillingSection() {
   const accountManagerName = billingSummary?.tenant?.accountManagerName ?? null
   const accountManagerEmail = billingSummary?.tenant?.accountManagerEmail ?? null
   const endsAt = subscription?.endsAt
-    ? new Intl.DateTimeFormat('zh-CN').format(new Date(subscription.endsAt))
+    ? date(new Date(subscription.endsAt))
     : subscription
-      ? '长期有效'
+      ? t('settings.billing.longTerm')
       : '—'
 
   return (
@@ -127,23 +128,23 @@ export function BillingSection() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <p className="text-micro-upper text-amber-400">Billing</p>
-            <h2 className="mt-1 text-h2 text-[#E9F0EA]">账单与额度</h2>
+            <h2 className="mt-1 text-h2 text-[#E9F0EA]">{t('settings.billing.title')}</h2>
             <p className="mt-1.5 text-caption text-pine-200">
-              {billingLoading ? '正在读取当前租户的账单数据…' : quotaBars?.length ? '额度来自当前租户的实时授权数据' : '暂无账单数据'}
+              {billingLoading ? t('settings.billing.loadingTenant') : quotaBars?.length ? t('settings.billing.liveTenantData') : t('settings.billing.noData')}
             </p>
           </div>
         </div>
         <div className="mt-6 grid gap-3 border-t border-pine-800 pt-5 sm:grid-cols-3">
           <div>
-            <p className="text-caption text-pine-300">当前套餐</p>
+            <p className="text-caption text-pine-300">{t('settings.billing.currentPlan')}</p>
             <p className="mt-1 text-body-sm font-medium text-[#E9F0EA]">{subscription?.planName ?? '—'}</p>
           </div>
           <div>
-            <p className="text-caption text-pine-300">合约到期日</p>
+            <p className="text-caption text-pine-300">{t('settings.billing.contractEnd')}</p>
             <p className="mt-1 text-body-sm font-medium text-[#E9F0EA]">{endsAt}</p>
           </div>
           <div>
-            <p className="text-caption text-pine-300">客户经理</p>
+            <p className="text-caption text-pine-300">{t('settings.billing.accountManager')}</p>
             <p className="mt-1 text-body-sm font-medium text-[#E9F0EA]">{accountManagerName ?? accountManagerEmail ?? '—'}</p>
             {accountManagerEmail && (
               <>
@@ -152,7 +153,7 @@ export function BillingSection() {
                   className="mt-2 inline-flex text-caption font-medium text-amber-400 underline-offset-2 hover:underline"
                   href={`mailto:${accountManagerEmail}`}
                 >
-                  联系客户经理
+                  {t('settings.billing.contactManager')}
                 </a>
               </>
             )}
@@ -161,7 +162,7 @@ export function BillingSection() {
       </motion.div>
 
       {/* 用量 */}
-      <SettingsSection id="billing-usage" title="本月用量" description="来自当前租户 /api/v1/me 的额度数据">
+      <SettingsSection id="billing-usage" title={t('settings.billing.usageTitle')} description={t('settings.billing.usageDescription')}>
         <div className="flex flex-col gap-4">
           {quotaBars?.map((bar, i) => {
             const used = countValue(bar.used)
@@ -172,7 +173,9 @@ export function BillingSection() {
             return (
               <div key={bar.key}>
                 <div className="mb-1.5 flex items-center justify-between">
-                  <span className="text-body-sm font-medium text-sand-800">{bar.label}</span>
+                  <span className="text-body-sm font-medium text-sand-800">
+                    {Object.hasOwn(ENTITLEMENT_LABEL_KEYS, bar.key) ? t(ENTITLEMENT_LABEL_KEYS[bar.key]) : bar.key}
+                  </span>
                   <span className="font-mono text-caption text-sand-600">
                     {displayCount(bar.used)} / {displayCount(bar.limit)}
                   </span>
@@ -187,15 +190,15 @@ export function BillingSection() {
                   />
                 </div>
                 {bar.reserved !== null && (
-                  <p className="mt-1 text-right font-mono text-[11px] text-sand-500">已预留 {displayCount(bar.reserved)}</p>
+                  <p className="mt-1 text-right font-mono text-[11px] text-sand-500">{t('settings.billing.reserved', { count: displayCount(bar.reserved) })}</p>
                 )}
               </div>
             )
           })}
           {!billingLoading && quotaBars?.length === 0 && (
-            <p className="py-4 text-center text-body-sm text-sand-500">暂无账单数据</p>
+            <p className="py-4 text-center text-body-sm text-sand-500">{t('settings.billing.noData')}</p>
           )}
-          {billingLoading && <p className="py-4 text-center text-body-sm text-sand-500">正在读取账单数据…</p>}
+          {billingLoading && <p className="py-4 text-center text-body-sm text-sand-500">{t('settings.billing.loading')}</p>}
         </div>
 
         {/* 附加服务 */}
@@ -205,17 +208,17 @@ export function BillingSection() {
           </span>
           <div className="min-w-0 flex-1">
             <p className="text-body-sm font-medium text-sand-900">
-              数字人训练额度 <span className="ml-1 font-mono text-caption text-sand-600">2 / 2</span>
+              {t('settings.billing.avatarQuota')} <span className="ml-1 font-mono text-caption text-sand-600">2 / 2</span>
             </p>
-            <p className="text-caption text-sand-500">已用满 · 增购后可训练新的多语言数字人形象</p>
+            <p className="text-caption text-sand-500">{t('settings.billing.avatarQuotaFull')}</p>
           </div>
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => toast.success('增购意向已记录', { description: '客户经理 Luna 将携报价与您联系' })}
+            onClick={() => toast.success(t('settings.billing.purchaseRecorded'), { description: t('settings.billing.purchaseRecordedDescription') })}
           >
             <Plus size={14} />
-            增购
+            {t('settings.billing.purchase')}
           </Button>
         </div>
       </SettingsSection>

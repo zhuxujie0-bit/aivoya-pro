@@ -9,12 +9,14 @@ import { BuyerIntelligenceProviderSection } from '@/components/pages/settings/Bu
 import { ComplianceSection } from '@/components/pages/settings/ComplianceSection'
 import { BrandSection } from '@/components/pages/settings/BrandSection'
 import { BillingSection } from '@/components/pages/settings/BillingSection'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
 /** 系统设置（settings.md：左 200px 子导航 scrollspy + 右侧 max-w 880 内容区） */
 export default function Settings() {
   const session = useWorkspaceSession()
+  const { t } = useLanguage()
   // 成员只见团队区块（查看自己的账号与授权）；API 集成/合规/品牌/账单等均为管理员专属，
   // 对应接口在服务端同样有 admin 守卫，这里是同一规则的渲染层表达。
   const isAdmin = session?.role === 'admin'
@@ -26,7 +28,7 @@ export default function Settings() {
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4, ease: EASE }}
     >
-      <PageHeader title="系统设置" description="管理工作区、品牌资料、集成与账单" />
+      <PageHeader title={t('settings.page.title')} description={t('settings.page.description')} />
 
       <SettingsNavMobile sections={sections} />
 
