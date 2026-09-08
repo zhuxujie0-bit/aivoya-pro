@@ -20,10 +20,11 @@ import {
   type ContentAssetGenerationType,
   type ContentAssetJob,
   type ContentAssetWorkflowPort,
-  userFacingError,
 } from '@/lib/content-assets/client'
 import { listProductFiles, listProducts, type ProductFileView, type ProductView } from '@/lib/products/client'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText, type TranslationKey, type TranslationVars } from '@/i18n/types'
 
 const legacyActiveJobStorageKey = 'aivoya.content-asset.active-job'
 const legacyActiveOperationStorageKey = 'aivoya.content-asset.active-operation'
@@ -41,11 +42,58 @@ interface GenerationTypeOption {
 
 /** One switchboard for every generation entry rendered by this dialog. */
 export const CONTENT_ASSET_GENERATION_TYPES = [
-  { value: 'PRODUCT_MANUAL', title: '产品手册', description: '英文网页与 PDF', enabled: true },
-  { value: 'POSTER', title: '英文海报', description: '英文宣传海报图', enabled: true },
-  { value: 'FACTORY_TOUR', title: '工厂巡礼', description: '工厂参观视频', enabled: false },
-  { value: 'DIGITAL_HUMAN', title: '数字人讲解', description: '数字人产品讲解视频', enabled: false },
+  { value: 'PRODUCT_MANUAL', title: originalText('产品手册'), description: originalText('英文网页与 PDF'), enabled: true },
+  { value: 'POSTER', title: originalText('英文海报'), description: originalText('英文宣传海报图'), enabled: true },
+  { value: 'FACTORY_TOUR', title: originalText('工厂巡礼'), description: originalText('工厂参观视频'), enabled: false },
+  { value: 'DIGITAL_HUMAN', title: originalText('数字人讲解'), description: originalText('数字人产品讲解视频'), enabled: false },
 ] as const satisfies readonly GenerationTypeOption[]
+
+const GENERATION_TYPE_TITLE_KEYS: Record<ContentAssetGenerationType, TranslationKey> = {
+  PRODUCT_MANUAL: 'content.workflowProductManual',
+  POSTER: 'content.workflowEnglishPoster',
+  FACTORY_TOUR: 'content.workflowFactoryTour',
+  DIGITAL_HUMAN: 'content.workflowDigitalHuman',
+}
+
+const GENERATION_TYPE_DESCRIPTION_KEYS: Record<ContentAssetGenerationType, TranslationKey> = {
+  PRODUCT_MANUAL: 'content.workflowProductManualDescription',
+  POSTER: 'content.workflowEnglishPosterDescription',
+  FACTORY_TOUR: 'content.workflowFactoryTourDescription',
+  DIGITAL_HUMAN: 'content.workflowDigitalHumanDescription',
+}
+
+const CONTENT_ASSET_ERROR_KEYS: Readonly<Record<string, TranslationKey>> = {
+  CONTENT_ASSET_API_NOT_CONFIGURED: 'content.errorApiNotConfigured',
+  CONTENT_ASSET_PRODUCT_REQUIRED: 'content.errorProductRequired',
+  CONTENT_ASSET_SOURCE_FILES_INVALID: 'content.errorSourceFilesInvalid',
+  CONTENT_ASSET_GENERATION_TYPE_INVALID: 'content.errorGenerationTypeInvalid',
+  CONTENT_ASSET_PRODUCT_NOT_AVAILABLE: 'content.errorProductUnavailable',
+  CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE: 'content.errorSourceFileUnavailable',
+  CONTENT_ASSET_REFERENCE_IMAGE_REQUIRED: 'content.errorReferenceImageRequired',
+  CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED: 'content.errorGroundedKnowledgeRequired',
+  CONTENT_ASSET_GENERATION_TYPE_NOT_CONNECTED: 'content.errorGenerationTypeNotConnected',
+  CONTENT_ASSET_WORKFLOW_UNAVAILABLE: 'content.errorWorkflowUnavailable',
+  CONTENT_ASSET_PENDING_SUBMISSION_EXISTS: 'content.errorPendingSubmissionExists',
+  CONTENT_ASSET_RENDER_FAILED: 'content.errorRenderFailed',
+  CONTENT_ASSET_POSTER_NOT_FOUND: 'content.errorPosterNotFound',
+  VALIDATION_FAILED: 'content.errorValidationFailed',
+  IDEMPOTENCY_KEY_REQUIRED: 'content.errorIdempotencyKeyRequired',
+  API_RESPONSE_INVALID: 'content.errorApiResponseInvalid',
+  DIGITAL_HUMAN_CONFIG_MISSING: 'content.errorDigitalHumanConfig',
+  DIGITAL_HUMAN_CONFIG_INVALID: 'content.errorDigitalHumanConfig',
+  DIGITAL_HUMAN_AVATAR_NOT_ALLOWED: 'content.errorDigitalHumanAvatar',
+  DIGITAL_HUMAN_LUNA_NOT_ALLOWED: 'content.errorDigitalHumanModel',
+  HEYGEN_AUTHENTICATION_FAILED: 'content.errorDigitalHumanVideoService',
+  AIVO_FACTORY_TOUR_NOT_CONFIGURED: 'content.errorFactoryTourVideoService',
+  AIVO_FACTORY_TOUR_AUTH_INVALID: 'content.errorFactoryTourVideoService',
+  AIVO_FACTORY_TOUR_PUBLIC_STORAGE_NOT_CONFIGURED: 'content.errorFactoryTourStorage',
+  AIVO_FACTORY_TOUR_INPUT_HOST_NOT_ALLOWED: 'content.errorFactoryTourMaterialAddress',
+  AIVO_FACTORY_TOUR_OUTPUT_HOST_NOT_ALLOWED: 'content.errorFactoryTourOutputAddress',
+  AIVO_FACTORY_TOUR_SOURCE_IMAGES_REQUIRED: 'content.errorFactoryTourSourceImages',
+  LOCAL_PRODUCT_LIST_LOAD_FAILED: 'content.productListLoadFailed',
+  LOCAL_PRODUCT_FILE_LIST_LOAD_FAILED: 'content.productFileListLoadFailed',
+  LOCAL_COPY_FAILED: 'content.copyFailedRecordCode',
+}
 
 const enabledGenerationTypes = CONTENT_ASSET_GENERATION_TYPES.filter(({ enabled }) => enabled)
 const defaultGenerationType: ContentAssetGenerationType = enabledGenerationTypes[0]?.value ?? 'PRODUCT_MANUAL'
@@ -71,13 +119,14 @@ export function ContentAssetWorkflowDialog({
   initialGenerationType,
   initialProductId,
 }: ContentAssetWorkflowDialogProps) {
+  const { t } = useLanguage()
   const [products, setProducts] = useState<readonly ProductView[]>([])
   const [productId, setProductId] = useState('')
   const [productFiles, setProductFiles] = useState<readonly ProductFileView[]>([])
   const [filesLoading, setFilesLoading] = useState(false)
   const [generationType, setGenerationType] = useState<ContentAssetGenerationType>(defaultGenerationType)
   const [job, setJob] = useState<ContentAssetJob | null>(null)
-  const [errorMessage, setErrorMessage] = useState('')
+  const [workflowError, setWorkflowError] = useState<unknown | null>(null)
   const [restored, setRestored] = useState(false)
   const [loading, setLoading] = useState(false)
   const [pendingRecoveryFailed, setPendingRecoveryFailed] = useState(false)
@@ -92,9 +141,10 @@ export function ContentAssetWorkflowDialog({
   const activeJobId = job?.jobId
   const failureMessage = presentation === 'FAILED'
     ? job?.errorCode
-      ? userFacingError(new ContentAssetClientError(job.errorCode))
-      : '生成失败，请重试'
+      ? contentAssetErrorMessage(new ContentAssetClientError(job.errorCode), t)
+      : t('content.generationFailedRetryNoPunctuation')
     : ''
+  const errorMessage = workflowError === null ? '' : contentAssetErrorMessage(workflowError, t)
   const parsedFiles = useMemo(
     () => productFiles.filter(({ status }) => status === 'PARSED'),
     [productFiles],
@@ -128,7 +178,7 @@ export function ContentAssetWorkflowDialog({
         if (productId && productId !== initialProductId) {
           restoringRef.current = false
           setJob(null)
-          setErrorMessage('')
+          setWorkflowError(null)
           setRestored(false)
           setPendingRecoveryFailed(false)
         }
@@ -150,7 +200,7 @@ export function ContentAssetWorkflowDialog({
       .catch((error: unknown) => {
         if (cancelled || !mountedRef.current) return
         console.error('[content-assets] product list loading failed', error)
-        setErrorMessage('产品列表加载失败，请稍后重试')
+        setWorkflowError(new ContentAssetClientError('LOCAL_PRODUCT_LIST_LOAD_FAILED'))
       })
     return () => {
       cancelled = true
@@ -172,7 +222,7 @@ export function ContentAssetWorkflowDialog({
       .catch((error: unknown) => {
         if (cancelled || !mountedRef.current) return
         console.error('[content-assets] product file list loading failed', error)
-        setErrorMessage('资料文件列表加载失败，请稍后重试')
+        setWorkflowError(new ContentAssetClientError('LOCAL_PRODUCT_FILE_LIST_LOAD_FAILED'))
       })
       .finally(() => {
         if (!cancelled && mountedRef.current) setFilesLoading(false)
@@ -191,10 +241,10 @@ export function ContentAssetWorkflowDialog({
       const refreshed = await port.getJob(jobId, signal)
       if (signal?.aborted || !mountedRef.current) return
       setJob(refreshed)
-      setErrorMessage('')
+      setWorkflowError(null)
       if (isRestore) setRestored(true)
     } catch (error) {
-      if (!signal?.aborted && mountedRef.current) setErrorMessage(userFacingError(error))
+      if (!signal?.aborted && mountedRef.current) setWorkflowError(error)
     } finally {
       if (isRestore && !signal?.aborted) restoringRef.current = false
     }
@@ -228,11 +278,11 @@ export function ContentAssetWorkflowDialog({
       }
       setJob(recovered)
       setRestored(true)
-      setErrorMessage('')
+      setWorkflowError(null)
       setPendingRecoveryFailed(false)
     }).catch((error: unknown) => {
       if (!controller.signal.aborted && mountedRef.current) {
-        setErrorMessage(userFacingError(error))
+        setWorkflowError(error)
         setPendingRecoveryFailed(port.hasPendingIntent(productId))
       }
     }).finally(() => {
@@ -256,12 +306,12 @@ export function ContentAssetWorkflowDialog({
         const refreshed = await port.getJob(activeJobId, controller.signal)
         if (controller.signal.aborted || !mountedRef.current) return
         setJob(refreshed)
-        setErrorMessage('')
+        setWorkflowError(null)
         const next = mapContentAssetJobPresentation(refreshed.status)
         if (next === 'QUEUED' || next === 'RUNNING') schedule()
       } catch (error) {
         if (controller.signal.aborted || !mountedRef.current) return
-        setErrorMessage(userFacingError(error))
+        setWorkflowError(error)
         schedule()
       }
     }
@@ -275,7 +325,7 @@ export function ContentAssetWorkflowDialog({
   const start = async () => {
     if (!productId || parsedFiles.length < 1) return
     setLoading(true)
-    setErrorMessage('')
+    setWorkflowError(null)
     setRestored(false)
     setPendingRecoveryFailed(false)
     try {
@@ -289,7 +339,7 @@ export function ContentAssetWorkflowDialog({
       window.localStorage.setItem(activeGenerationTypeStorageKey(productId), generationType)
       setJob(created)
     } catch (error) {
-      setErrorMessage(userFacingError(error))
+      setWorkflowError(error)
       setPendingRecoveryFailed(port.hasPendingIntent(productId))
     } finally {
       setLoading(false)
@@ -308,7 +358,7 @@ export function ContentAssetWorkflowDialog({
     setProductFiles([])
     setGenerationType(defaultGenerationType)
     setJob(null)
-    setErrorMessage('')
+    setWorkflowError(null)
     setRestored(false)
     setLoading(false)
     setPendingRecoveryFailed(false)
@@ -324,11 +374,11 @@ export function ContentAssetWorkflowDialog({
   const isFixedGeneration = generationType === 'FACTORY_TOUR' || generationType === 'DIGITAL_HUMAN'
   const fixedContentAssetId = job?.contentAssetId ?? null
   const missingPdf = presentation === 'COMPLETED' && generationType === 'PRODUCT_MANUAL' && isBrochureJob
-    ? missingPdfLabel(outputs.pdf)
-    : ''
+    ? isEnglishPdfMissing(outputs.pdf)
+    : false
   const missingPoster = presentation === 'COMPLETED' && generationType === 'POSTER'
-    ? missingPosterLabel(job?.posterArtifacts ?? [])
-    : ''
+    ? isEnglishPosterMissing(job?.posterArtifacts ?? [])
+    : false
   const englishPoster = job?.posterArtifacts.find(({ locale }) => locale === englishLocale)
   const englishHtml = outputs.html.find(({ locale }) => locale === englishLocale)
   const englishPdf = outputs.pdf.find(({ locale }) => locale === englishLocale)
@@ -351,7 +401,7 @@ export function ContentAssetWorkflowDialog({
           setFixedVideoDownload({
             status: 'error',
             assetId: fixedContentAssetId,
-            message: fixedVideoDownloadError(error),
+            error,
           })
         }
       })
@@ -373,7 +423,7 @@ export function ContentAssetWorkflowDialog({
         if (mountedRef.current) setCopiedFailureJobId(null)
       }, 2_000)
     } catch {
-      if (mountedRef.current) setErrorMessage('复制失败，请手动记录错误码')
+      if (mountedRef.current) setWorkflowError(new ContentAssetClientError('LOCAL_COPY_FAILED'))
     }
   }
 
@@ -386,9 +436,9 @@ export function ContentAssetWorkflowDialog({
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent data-lenis-prevent className="max-h-[90vh] overflow-y-auto overscroll-contain sm:max-w-4xl">
         <DialogHeader>
-          <DialogTitle>生成内容资产</DialogTitle>
+          <DialogTitle>{t('content.generateContentAsset')}</DialogTitle>
           <DialogDescription>
-            选择产品与生成类型，系统将自动绑定该产品全部已解析资料。
+            {t('content.workflowDialogDescription')}
           </DialogDescription>
         </DialogHeader>
 
@@ -396,7 +446,7 @@ export function ContentAssetWorkflowDialog({
           <section className="space-y-4">
             <div>
               <label htmlFor="content-asset-product" className="mb-1.5 block text-body-sm font-medium text-sand-900">
-                产品
+                {t('content.product')}
               </label>
               <select
                 id="content-asset-product"
@@ -405,39 +455,39 @@ export function ContentAssetWorkflowDialog({
                 disabled={loading}
                 onChange={(event) => {
                   setProductId(event.currentTarget.value)
-                  setErrorMessage('')
+                  setWorkflowError(null)
                   setPendingRecoveryFailed(false)
                 }}
               >
-                <option value="">选择产品…</option>
+                <option value="">{t('content.selectProductEllipsis')}</option>
                 {products.map((product) => (
                   <option key={product.id} value={product.id}>{product.name}</option>
                 ))}
               </select>
               {products.length === 0 && (
-                <p className="mt-1.5 text-caption text-sand-500">暂无产品，请先在产品资料库创建产品并上传资料</p>
+                <p className="mt-1.5 text-caption text-sand-500">{t('content.noProductsUploadFirst')}</p>
               )}
             </div>
 
             {productId && (
               <div className="rounded-lg border border-sand-200 bg-white p-3">
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="text-body-sm font-medium text-sand-900">产品资料</span>
+                  <span className="text-body-sm font-medium text-sand-900">{t('content.productMaterials')}</span>
                   {filesLoading && <Loader2 size={14} className="animate-spin text-sand-400" />}
                 </div>
                 {!filesLoading && parsedFiles.length === 0 && (
-                  <p className="text-body-sm text-sand-500">该产品还没有解析完成的资料文件，请先在产品资料库上传并解析</p>
+                  <p className="text-body-sm text-sand-500">{t('content.noParsedProductFiles')}</p>
                 )}
                 {!filesLoading && parsedFiles.length > 0 && (
                   <p className="text-body-sm text-sand-600">
-                    将自动使用该产品已解析的 {parsedFiles.length} 份资料
+                    {t(parsedFiles.length === 1 ? 'content.autoUseParsedFileOne' : 'content.autoUseParsedFileMany', { count: parsedFiles.length })}
                   </p>
                 )}
               </div>
             )}
 
             <fieldset>
-              <legend className="mb-1.5 text-body-sm font-medium text-sand-900">生成类型</legend>
+              <legend className="mb-1.5 text-body-sm font-medium text-sand-900">{t('content.generationType')}</legend>
               <div className="grid gap-2 sm:grid-cols-2">
                 {enabledGenerationTypes.map((option) => (
                   <label
@@ -459,11 +509,11 @@ export function ContentAssetWorkflowDialog({
                       onChange={() => {
                         if (productId) window.localStorage.removeItem(activeOperationStorageKey(productId))
                         setGenerationType(option.value)
-                        setErrorMessage('')
+                        setWorkflowError(null)
                       }}
                     />
-                    <span className="text-body-sm font-medium text-sand-900">{option.title}</span>
-                    <span className="text-caption text-sand-500">{option.description}</span>
+                    <span className="text-body-sm font-medium text-sand-900">{t(GENERATION_TYPE_TITLE_KEYS[option.value])}</span>
+                    <span className="text-caption text-sand-500">{t(GENERATION_TYPE_DESCRIPTION_KEYS[option.value])}</span>
                   </label>
                 ))}
               </div>
@@ -475,14 +525,14 @@ export function ContentAssetWorkflowDialog({
               onClick={() => void start()}
             >
               {loading ? <Loader2 size={15} className="mr-2 animate-spin" /> : null}
-              开始生成
+              {t('content.startGenerating')}
             </Button>
           </section>
         ) : (
           <section className="space-y-5">
             {restored && (
               <p className="rounded-md border border-pine-200 bg-pine-50 px-3 py-2 text-body-sm text-pine-800">
-                已恢复上次任务
+                {t('content.restoredPreviousTask')}
               </p>
             )}
 
@@ -497,7 +547,7 @@ export function ContentAssetWorkflowDialog({
                     ? <FileText size={17} className="text-pine-700" />
                     : <Loader2 size={17} className="animate-spin text-pine-700" />}
                 <span className="font-medium text-sand-900">
-                  {presentation === 'FAILED' ? '生成失败' : job.statusMessage}
+                  {presentation === 'FAILED' ? t('content.generationFailed') : job.statusMessage}
                 </span>
               </div>
               {presentation !== 'FAILED' && (
@@ -513,7 +563,7 @@ export function ContentAssetWorkflowDialog({
                   onClick={() => void loadJob(job.jobId)}
                 >
                   <RotateCcw size={14} className="mr-1.5" />
-                  刷新状态
+                  {t('content.refreshStatus')}
                 </Button>
               )}
               {presentation === 'FAILED' && (
@@ -527,7 +577,7 @@ export function ContentAssetWorkflowDialog({
                     onClick={() => void copyFailureDetails()}
                   >
                     <Copy size={13} className="mr-1.5" />
-                    {copiedFailureJobId === job.jobId ? '已复制' : '复制错误码'}
+                    {copiedFailureJobId === job.jobId ? t('content.copied') : t('content.copyErrorCode')}
                   </Button>
                 </div>
               )}
@@ -538,7 +588,7 @@ export function ContentAssetWorkflowDialog({
               /* FACTORY_TOUR / DIGITAL_HUMAN: the produced video is materialized as a
                  ContentAsset (no downloadable artifacts on the job), so point at the library. */
               <p className="rounded-md border border-pine-200 bg-pine-50 px-3 py-2 text-body-sm text-pine-800">
-                已生成并存入内容资产库，关闭本窗口后在内容页查看
+                {t('content.generatedAndSavedToLibrary')}
               </p>
             )}
 
@@ -546,32 +596,32 @@ export function ContentAssetWorkflowDialog({
               <div className="space-y-5">
                 {fixedVideoDownload.status === 'loading' && (
                   <p className="rounded-md border border-sand-200 bg-sand-50 px-3 py-2 text-body-sm text-sand-600">
-                    正在获取视频预览地址…
+                    {t('content.loadingVideoPreviewUrl')}
                   </p>
                 )}
                 {fixedVideoDownload.status === 'error' && fixedVideoDownload.assetId === fixedContentAssetId && (
                   <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-body-sm text-red-700">
-                    {fixedVideoDownload.message}
+                    {fixedVideoDownloadError(fixedVideoDownload.error, t)}
                   </p>
                 )}
                 {fixedVideoDownload.status === 'ready' && fixedVideoDownload.assetId === fixedContentAssetId && (
                   <>
-                    <OutputSection title="视频预览">
+                    <OutputSection title={t('content.videoPreview')}>
                       <video
                         controls
                         src={fixedVideoDownload.signed.url}
-                        aria-label={generationType === 'DIGITAL_HUMAN' ? '数字人讲解视频' : '工厂巡礼视频'}
+                        aria-label={generationType === 'DIGITAL_HUMAN' ? t('content.digitalHumanExplainerVideo') : t('content.factoryTourVideo')}
                         className="max-h-[60vh] w-full rounded-lg border border-sand-200 bg-black"
                       />
                     </OutputSection>
-                    <OutputSection title="MP4 下载">
+                    <OutputSection title={t('content.mp4Download')}>
                       <a
                         href={fixedVideoDownload.signed.url}
                         download="content-asset.mp4"
                         className="inline-flex w-full items-center justify-center rounded-md border border-pine-700 bg-white px-4 py-3 text-body-sm font-medium text-pine-800 transition-colors hover:bg-pine-50"
                       >
                         <FileDown size={16} className="mr-2" />
-                        下载 MP4
+                        {t('content.downloadMp4')}
                       </a>
                     </OutputSection>
                   </>
@@ -583,19 +633,19 @@ export function ContentAssetWorkflowDialog({
               <div className="space-y-5">
                 {missingPoster && (
                   <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-body-sm text-amber-800">
-                    {missingPoster}
+                    {t('content.missingEnglishPoster')}
                   </p>
                 )}
                 {englishPoster && (
-                  <OutputSection title="海报预览">
+                  <OutputSection title={t('content.posterPreview')}>
                     <img
                       src={port.posterContentUrl(job.jobId, englishPoster.locale)}
-                      alt="英文海报"
+                      alt={t('content.englishPoster')}
                       className="max-h-[60vh] w-full rounded-lg border border-sand-200 bg-white object-contain"
                     />
                   </OutputSection>
                 )}
-                <OutputSection title="PNG 下载">
+                <OutputSection title={t('content.pngDownload')}>
                   {englishPoster && (
                     <a
                       href={port.posterContentUrl(job.jobId, englishLocale)}
@@ -603,7 +653,7 @@ export function ContentAssetWorkflowDialog({
                       className="inline-flex w-full items-center justify-center rounded-md border border-pine-700 bg-white px-4 py-3 text-body-sm font-medium text-pine-800 transition-colors hover:bg-pine-50"
                     >
                       <FileDown size={16} className="mr-2" />
-                      下载英文 PNG
+                      {t('content.downloadEnglishPng')}
                     </a>
                   )}
                 </OutputSection>
@@ -614,12 +664,12 @@ export function ContentAssetWorkflowDialog({
               <div className="space-y-5">
                 {missingPdf && (
                   <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-body-sm text-amber-800">
-                    {missingPdf}
+                    {t('content.missingEnglishPdf')}
                   </p>
                 )}
 
                 {outputs.png.length > 0 && (
-                  <OutputSection title="生成产品图">
+                  <OutputSection title={t('content.generatedProductImages')}>
                     <div className="grid gap-3 sm:grid-cols-2">
                       {outputs.png.map((artifact) => (
                         <img
@@ -634,13 +684,13 @@ export function ContentAssetWorkflowDialog({
                 )}
 
                 {englishHtml && (
-                  <OutputSection title="HTML 预览">
+                  <OutputSection title={t('content.htmlPreview')}>
                     <div className="overflow-hidden rounded-lg border border-sand-200 bg-white">
                       <div className="border-b border-sand-200 px-3 py-2 text-body-sm font-medium text-sand-700">
-                        英文
+                        {t('content.english')}
                       </div>
                       <iframe
-                        title="英文 HTML 预览"
+                        title={t('content.englishHtmlPreview')}
                         src={port.artifactContentUrl(englishHtml.artifactId)}
                         sandbox=""
                         className="h-80 w-full bg-white"
@@ -649,7 +699,7 @@ export function ContentAssetWorkflowDialog({
                   </OutputSection>
                 )}
 
-                <OutputSection title="PDF 下载">
+                <OutputSection title={t('content.pdfDownload')}>
                   {englishPdf && (
                     <a
                       href={port.artifactContentUrl(englishPdf.artifactId)}
@@ -657,7 +707,7 @@ export function ContentAssetWorkflowDialog({
                       className="inline-flex w-full items-center justify-center rounded-md border border-pine-700 bg-white px-4 py-3 text-body-sm font-medium text-pine-800 transition-colors hover:bg-pine-50"
                     >
                       <FileDown size={16} className="mr-2" />
-                      下载英文 PDF
+                      {t('content.downloadEnglishPdf')}
                     </a>
                   )}
                 </OutputSection>
@@ -667,7 +717,7 @@ export function ContentAssetWorkflowDialog({
             {(presentation === 'COMPLETED' || presentation === 'FAILED') && (
               <Button variant="outline" className="w-full" onClick={reset}>
                 <RotateCcw size={15} className="mr-2" />
-                新建任务
+                {t('content.newTask')}
               </Button>
             )}
           </section>
@@ -680,7 +730,7 @@ export function ContentAssetWorkflowDialog({
         )}
         {!job && pendingRecoveryFailed && (
           <Button variant="outline" onClick={reset}>
-            放弃旧尝试
+            {t('content.abandonPreviousAttempt')}
           </Button>
         )}
       </DialogContent>
@@ -701,11 +751,21 @@ type FixedVideoDownloadState =
   | { readonly status: 'idle' }
   | { readonly status: 'loading'; readonly assetId: string }
   | { readonly status: 'ready'; readonly assetId: string; readonly signed: SignedAssetDownload }
-  | { readonly status: 'error'; readonly assetId: string; readonly message: string }
+  | { readonly status: 'error'; readonly assetId: string; readonly error: unknown }
 
-function fixedVideoDownloadError(error: unknown): string {
+type Translate = (key: TranslationKey, vars?: TranslationVars) => string
+
+function fixedVideoDownloadError(error: unknown, t: Translate): string {
   if (error instanceof Error) return error.message
-  return '视频预览地址获取失败'
+  return t('content.videoPreviewUrlFailed')
+}
+
+function contentAssetErrorMessage(error: unknown, t: Translate): string {
+  if (error instanceof ContentAssetClientError) {
+    const key = CONTENT_ASSET_ERROR_KEYS[error.code]
+    return key ? t(key) : t('content.generationFailedWithCode', { code: error.code })
+  }
+  return error instanceof Error ? error.message : t('content.operationFailedRetry')
 }
 
 function groupOutputs(artifacts: readonly ContentAssetArtifact[]): {
@@ -720,14 +780,14 @@ function groupOutputs(artifacts: readonly ContentAssetArtifact[]): {
   }
 }
 
-function missingPdfLabel(pdf: readonly ContentAssetArtifact[]): string {
-  return pdf.some(({ locale }) => locale === englishLocale) ? '' : '输出不完整：缺少英文 PDF'
+function isEnglishPdfMissing(pdf: readonly ContentAssetArtifact[]): boolean {
+  return !pdf.some(({ locale }) => locale === englishLocale)
 }
 
-function missingPosterLabel(
+function isEnglishPosterMissing(
   posters: ContentAssetJob['posterArtifacts'],
-): string {
-  return posters.some(({ locale }) => locale === englishLocale) ? '' : '输出不完整：缺少英文海报'
+): boolean {
+  return !posters.some(({ locale }) => locale === englishLocale)
 }
 
 function activeJobStorageKey(productId: string): string {

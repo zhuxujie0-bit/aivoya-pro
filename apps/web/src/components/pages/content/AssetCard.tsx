@@ -13,6 +13,8 @@ import { ChannelIcon } from '@/components/shared'
 import { Checkbox } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
 import { createAssetClient } from '@/lib/assets/client'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText, type TranslationKey } from '@/i18n/types'
 import { AiTraceBadge } from './EvidenceBits'
 import { ContentImageLightbox } from './ContentImageLightbox'
 import { TYPE_LABEL, type AssetType, type ContentAsset } from './data'
@@ -47,6 +49,27 @@ const TYPE_TINT: Record<AssetType, string> = {
   document: 'bg-pine-100 text-pine-700',
 }
 
+const TYPE_LABEL_KEYS: Record<AssetType, TranslationKey> = {
+  copy: 'content.assetTypeCopy',
+  image: 'content.assetTypeImage',
+  poster: 'content.assetTypePoster',
+  video: 'content.assetTypeVideo',
+  dh: 'content.assetTypeDigitalHuman',
+  document: 'content.assetTypeDocument',
+}
+
+const STATUS_LABEL_KEYS: Readonly<Record<string, TranslationKey>> = {
+  DRAFT: 'content.statusDraft',
+  PENDING_REVIEW: 'content.statusPendingReview',
+  APPROVED: 'content.statusApproved',
+  ARCHIVED: 'content.statusArchived',
+}
+
+const TOP_BADGE_KEYS: Readonly<Record<string, TranslationKey>> = {
+  [originalText('本地占位')]: 'content.localPlaceholder',
+  [originalText('演示')]: 'content.demo',
+}
+
 interface AssetCardProps {
   asset: ContentAsset
   index: number
@@ -64,6 +87,7 @@ export function AssetCard({
   asset, index, selected, onToggleSelect, onPreview, onArchive, onRestore, onImageError,
   assetClient: injectedClient,
 }: AssetCardProps) {
+  const { t } = useLanguage()
   const TypeIcon = TYPE_ICON[asset.type]
   const [failedCover, setFailedCover] = useState<string | undefined>()
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
@@ -185,7 +209,7 @@ export function AssetCard({
           canLightbox ? (
             <button
               type="button"
-              aria-label={`放大预览 ${asset.title}`}
+              aria-label={t('content.zoomPreview', { title: asset.title })}
               className="relative h-full w-full cursor-zoom-in"
               onClick={(event) => { event.stopPropagation(); setLightboxSrc(asset.cover!) }}
             >
@@ -199,16 +223,16 @@ export function AssetCard({
         ) : asset.cover ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-sand-100 text-sand-500">
             <ImageIcon size={24} aria-hidden="true" />
-            <span className="text-caption">图片暂时无法加载</span>
+            <span className="text-caption">{t('content.imageTemporarilyUnavailable')}</span>
           </div>
         ) : videoCoverUrl ? (
           // 没有生成封面时，用 mp4 首帧兜底当封面：preload=metadata 只拉元数据 + 首帧，不整段下载，
           // 不加 autoPlay/hover 播放——纯当静态封面用。
-          renderCoverMedia('video', videoCoverUrl, `${asset.title} 封面`)
+          renderCoverMedia('video', videoCoverUrl, t('content.assetCover', { title: asset.title }))
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-sand-100 text-sand-500">
             <ImageIcon size={24} aria-hidden="true" />
-            <span className="text-caption">暂无预览图</span>
+            <span className="text-caption">{t('content.noPreviewImage')}</span>
           </div>
         )}
 
@@ -237,13 +261,13 @@ export function AssetCard({
             <Checkbox
               checked={selected}
               onCheckedChange={() => onToggleSelect(asset.id)}
-              aria-label={`选择 ${asset.title}`}
+              aria-label={t('content.selectAsset', { title: asset.title })}
               className="h-4 w-4 cursor-pointer border-sand-300 data-[state=checked]:border-pine-600 data-[state=checked]:bg-pine-600"
             />
           </span>
           <span className={cn('flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium', TYPE_TINT[asset.type])}>
             <TypeIcon size={10} />
-            {TYPE_LABEL[asset.type]}
+            {assetTypeLabel(asset.type, t)}
           </span>
         </div>
 
@@ -253,7 +277,7 @@ export function AssetCard({
           {asset.topBadge && (
             <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-semibold text-pine-950">
               <BadgeCheck size={10} />
-              {asset.topBadge}
+              {knownDisplayLabel(asset.topBadge, TOP_BADGE_KEYS, t)}
             </span>
           )}
         </div>
@@ -264,19 +288,19 @@ export function AssetCard({
           onClick={(e) => e.stopPropagation()}
         >
           {[
-            { icon: Eye, label: '预览', act: () => onPreview(asset), danger: false, disabled: false },
+            { icon: Eye, labelKey: 'content.preview', act: () => onPreview(asset), danger: false, disabled: false },
             asset.assetStatus === 'ARCHIVED'
               ? asset.archiveRestoreKnown
-                ? { icon: RotateCcw, label: '恢复', act: () => onRestore?.(asset), danger: false, disabled: false }
-                : { icon: RotateCcw, label: '无法恢复', act: () => {}, danger: false, disabled: true }
-              : { icon: Archive, label: '归档', act: () => onArchive(asset), danger: false, disabled: false },
+                ? { icon: RotateCcw, labelKey: 'content.restore', act: () => onRestore?.(asset), danger: false, disabled: false }
+                : { icon: RotateCcw, labelKey: 'content.cannotRestore', act: () => {}, danger: false, disabled: true }
+              : { icon: Archive, labelKey: 'content.archive', act: () => onArchive(asset), danger: false, disabled: false },
           ].map((a) => (
             <button
-              key={a.label}
+              key={a.labelKey}
               type="button"
               onClick={a.act}
               disabled={a.disabled}
-              title={a.label}
+              title={t(a.labelKey)}
               className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-md backdrop-blur-sm transition-colors duration-fast ${
                 a.danger
                   ? 'bg-red-500/25 text-red-100 hover:bg-red-500/50'
@@ -300,15 +324,32 @@ export function AssetCard({
             「通用 未设置 · en-US」——两个占位词加一个语言代码，三样都不是给用户看的。
             现在空的就整段省略，分隔点也只在两边都有内容时才出现。
           */}
-          {asset.channel === 'general' ? <span>通用</span> : <ChannelIcon channel={asset.channel} size={12} />}
+          {asset.channel === 'general' ? <span>{t('content.general')}</span> : <ChannelIcon channel={asset.channel} size={12} />}
           {asset.market && <span>{asset.market}</span>}
           {asset.market && asset.language && <span className="text-sand-300">·</span>}
           {asset.language && <span>{asset.language}</span>}
         </div>
-        <p className="mt-auto border-t border-sand-200 pt-2 font-mono text-[11px] text-sand-600">{asset.perf}</p>
+        <p className="mt-auto border-t border-sand-200 pt-2 font-mono text-[11px] text-sand-600">{assetPerformanceLabel(asset, t)}</p>
       </div>
     </motion.article>
     {lightboxSrc && <ContentImageLightbox src={lightboxSrc} alt={asset.title} onClose={() => setLightboxSrc(null)} />}
     </div>
   )
+}
+
+function assetTypeLabel(type: AssetType, t: (key: TranslationKey) => string): string {
+  const key = TYPE_LABEL_KEYS[type]
+  return key ? t(key) : TYPE_LABEL[type] ?? String(type)
+}
+
+function assetPerformanceLabel(asset: ContentAsset, t: (key: TranslationKey) => string): string {
+  if (!asset.assetKind || !asset.assetStatus) return asset.perf
+  const statusKey = STATUS_LABEL_KEYS[asset.assetStatus]
+  const status = statusKey ? t(statusKey) : asset.assetStatus
+  return `${assetTypeLabel(asset.type, t)} · ${status}`
+}
+
+function knownDisplayLabel(value: string, keys: Readonly<Record<string, TranslationKey>>, t: (key: TranslationKey) => string): string {
+  const key = keys[value]
+  return key ? t(key) : value
 }

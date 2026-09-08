@@ -6,6 +6,7 @@ import type { LucideIcon } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import type { EvidenceItem } from '@/components/shared'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 const TYPE_ICONS: Record<NonNullable<EvidenceItem['type']>, LucideIcon> = {
   pdf: FileText,
@@ -15,6 +16,7 @@ const TYPE_ICONS: Record<NonNullable<EvidenceItem['type']>, LucideIcon> = {
 
 /** 证据链纵向列表（design.md §7.4：来源图标 + 文件名 + 定位 + 摘要 + 置信度 + 时间，虚线串联） */
 export function EvidenceChainList({ items, className }: { items: readonly EvidenceItem[]; className?: string }) {
+  const { t } = useLanguage()
   return (
     <div className={cn(className)}>
       {items.map((item, i) => {
@@ -36,7 +38,7 @@ export function EvidenceChainList({ items, className }: { items: readonly Eviden
                 <span className="shrink-0 font-mono text-[11px] text-pine-600">{item.confidence}%</span>
               </div>
               <p className="mt-0.5 line-clamp-2 text-caption leading-4 text-sand-600">{item.summary}</p>
-              <p className="mt-0.5 font-mono text-[10px] text-sand-400">提取于 {item.time}</p>
+              <p className="mt-0.5 font-mono text-[10px] text-sand-400">{t('content.extractedAt', { time: item.time })}</p>
             </div>
           </div>
         )
@@ -53,14 +55,16 @@ export function EvidenceChainList({ items, className }: { items: readonly Eviden
  * 溯源链，所以卡面只留图标，文字挪进悬浮提示与弹层标题。
  */
 export function AiTraceBadge({ items, className }: { items: readonly EvidenceItem[]; className?: string }) {
+  const { t } = useLanguage()
+  const sourceCountLabel = t(items.length === 1 ? 'content.viewSourceCountOne' : 'content.viewSourceCountMany', { count: items.length })
   return (
     <Popover>
       <PopoverTrigger asChild>
         <button
           type="button"
           onClick={(e) => e.stopPropagation()}
-          title={`查看 ${items.length} 条内容来源`}
-          aria-label={`查看 ${items.length} 条内容来源`}
+          title={sourceCountLabel}
+          aria-label={sourceCountLabel}
           className={cn(
             'inline-flex cursor-pointer items-center rounded-full bg-pine-100/95 p-1.5 text-pine-700 shadow-card transition-colors duration-fast hover:bg-pine-200',
             className,
@@ -71,8 +75,8 @@ export function AiTraceBadge({ items, className }: { items: readonly EvidenceIte
       </PopoverTrigger>
       <PopoverContent align="end" className="w-[340px] rounded-lg border-sand-200 p-0 shadow-overlay" onClick={(e) => e.stopPropagation()}>
         <div className="border-b border-sand-200 px-4 py-2.5">
-          <p className="text-body-sm font-semibold text-sand-900">内容来源</p>
-          <p className="text-caption text-sand-500">共 {items.length} 条</p>
+          <p className="text-body-sm font-semibold text-sand-900">{t('content.sources')}</p>
+          <p className="text-caption text-sand-500">{t(items.length === 1 ? 'content.sourceCountOne' : 'content.sourceCountMany', { count: items.length })}</p>
         </div>
         <div data-lenis-prevent className="max-h-[320px] overflow-y-auto px-4 py-3">
           <EvidenceChainList items={items} />
