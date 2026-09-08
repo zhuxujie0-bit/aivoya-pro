@@ -19,7 +19,7 @@ export async function getAnalytics(
     })
     const body = await response.json() as Partial<AnalyticsDto> & { error?: { message?: string } }
     if (!response.ok || body.ok !== true) {
-      return body.error?.message
+      return body.error?.message != null
         ? { ok: false, message: body.error.message }
         : { ok: false, message: ANALYTICS_UNAVAILABLE_FALLBACK, localFallback: true }
     }
