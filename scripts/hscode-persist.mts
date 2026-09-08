@@ -2,7 +2,7 @@
 /**
  * 把 HS 编码判定结果真正写入数据库。
  *
- *   ./scripts/use-node24 npx tsx scripts/hscode-persist.mts <resolve-*.json> [--read-back]
+ *   ./scripts/use-node26 npx tsx scripts/hscode-persist.mts <resolve-*.json> [--read-back]
  *
  * 写入的是析微产品画像的断言表，不是新建的表：
  *   product_qualification_profile_assertions            判据、状态、值、置信度

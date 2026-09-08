@@ -34,9 +34,9 @@ test('pull request smoke checks the exact base before focused verification', () 
       with: { 'fetch-depth': 0, 'persist-credentials': false },
     },
     {
-      name: 'Set up Node.js 24',
+      name: 'Set up Node.js 26',
       uses: 'actions/setup-node@v4',
-      with: { 'node-version': '24', cache: 'npm' },
+      with: { 'node-version-file': '.nvmrc', cache: 'npm' },
     },
   ])
 

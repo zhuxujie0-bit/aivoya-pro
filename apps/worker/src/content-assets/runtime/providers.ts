@@ -228,7 +228,7 @@ async function requestOpenAiImageEditPng(
     // field is a single-image request and would drop every reference after the first.
     form.append(
       'image[]',
-      new Blob([reference.bytes], { type: reference.mimeType }),
+      new Blob([new Uint8Array(reference.bytes)], { type: reference.mimeType }),
       `reference-${index}.${extension}`,
     )
   }

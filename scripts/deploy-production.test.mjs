@@ -53,6 +53,7 @@ function createFixture({
   healthExit = 0,
   stopExit = 0,
   switchFailAt = 0,
+  nodeVersion = 'v26.8.1',
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'aivoya-deploy-'))
   const backendRoot = join(directory, 'opt', 'aivoya')
@@ -195,6 +196,7 @@ printf 'curl %s\\n' "$*" >>"$AIVOYA_CALL_LOG"
 exit "$AIVOYA_HEALTH_EXIT"
 `)
 executable(join(bin, 'node'), `
+if [[ "\${1:-}" == --version ]]; then printf '%s\\n' "$AIVOYA_NODE_VERSION"; exit 0; fi
 if [[ "$*" == *"require('node:fs').renameSync"* ]]; then
   counter_file="$AIVOYA_SWITCH_COUNTER"
   counter=0
@@ -228,6 +230,7 @@ exec "${process.execPath}" "$@"
     AIVOYA_HEALTH_EXIT: String(healthExit),
     AIVOYA_SWITCH_COUNTER: join(directory, 'switch-counter'),
     AIVOYA_SWITCH_FAIL_AT: String(switchFailAt),
+    AIVOYA_NODE_VERSION: nodeVersion,
   }
 
   return {
@@ -429,6 +432,27 @@ test('database backups never authenticate as the migrator role', () => {
     assert.doesNotMatch(dump, /DATABASE_DIRECT_URL/u)
     assert.match(dump, /--dbname="\$(?:[A-Z_]*DATABASE_NAME|WEB_BACKUP_URL)"/u)
   }
+})
+
+test('source deployment fails before extraction when the standard runtime is not Node 26', () => {
+  const fixture = createFixture({ nodeVersion: 'v24.11.1' })
+  const result = fixture.run()
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Node runtime version is unsupported/u)
+  assert.doesNotMatch(fixture.calls(), /npm |systemctl stop/u)
+})
+
+test('source deployment exports one production PATH before command discovery and runtime use', () => {
+  const productionStart = scriptSource.indexOf('else\n  [[ $EUID == 0 ]]')
+  const commandDiscovery = scriptSource.indexOf('for command in tar realpath node npm')
+  const productionSetup = scriptSource.slice(productionStart, commandDiscovery)
+
+  assert.ok(productionStart >= 0)
+  assert.match(productionSetup, /PATH=\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin/u)
+  assert.match(productionSetup, /export PATH/u)
+  assert.match(scriptSource, /PATH="\$\{AIVOYA_DEPLOY_TEST_BIN[^\n]+:\$PATH"/u)
+  assert.ok(scriptSource.indexOf('export PATH', productionStart) < commandDiscovery)
 })
 
 test('runtime grants run even when no migrations are pending', () => {

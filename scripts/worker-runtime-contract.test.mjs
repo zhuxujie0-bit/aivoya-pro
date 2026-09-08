@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -205,6 +205,32 @@ test('worker drop-in pins identity, restart policy, and bounded restart delay', 
 
 test('launcher uses an absolute bash interpreter before fixed PATH setup', () => {
   assert.match(readFileSync(launcher, 'utf8'), /^#!\/bin\/bash$/mu)
+})
+
+test('launcher fails closed before booting the worker when PATH resolves Node 24', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'aivoya-launcher-node-'))
+  const bin = join(directory, 'bin')
+  const shared = join(directory, 'shared.env')
+  const release = join(directory, 'release')
+  mkdirSync(bin, { recursive: true })
+  mkdirSync(join(release, 'apps', 'worker', 'dist'), { recursive: true })
+  const fakeNode = join(bin, 'node')
+  writeFileSync(fakeNode, '#!/bin/bash\nprintf "v24.11.1\\n"\n')
+  chmodSync(fakeNode, 0o755)
+  writeFileSync(shared, [
+    'DATABASE_URL=postgresql://aivoya_worker:worker-secret@db.example.invalid/aivoya',
+    'REDIS_URL=redis://redis.example.invalid/0',
+    'BULLMQ_PREFIX=aivoya:production',
+  ].join('\n') + '\n')
+  writeFileSync(join(release, 'apps', 'worker', 'dist', 'main.js'), '')
+
+  const result = spawnSync('bash', [launcher, '--test', shared, release], {
+    encoding: 'utf8',
+    env: { PATH: `${bin}:/usr/bin:/bin` },
+  })
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /Node runtime version is unsupported/u)
 })
 
 test('production launcher does not source the root-owned shared dotenv file', () => {

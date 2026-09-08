@@ -29,7 +29,7 @@
 
 ## 4. 自动验证
 
-使用 Node 24、npm 11：
+使用 Node 26、npm 11：
 
 ```bash
 npm ci

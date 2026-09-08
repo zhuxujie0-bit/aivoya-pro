@@ -7,6 +7,7 @@ import { z } from 'zod'
 const source = readFileSync(new URL('../.github/workflows/deploy-production.yml', import.meta.url), 'utf8')
 const workflow = parse(source)
 const deploy = workflow.jobs.deploy
+const desktopRelease = parse(readFileSync(new URL('../.github/workflows/desktop-release.yml', import.meta.url), 'utf8'))
 const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
 test('deployment contract tests run through the deploy gate', () => {
@@ -82,6 +83,17 @@ test('production workflow deploys main through the protected VPS environment', (
   assert.equal(deploy.env.PUPPETEER_SKIP_DOWNLOAD, '1')
   assert.equal(deploy.env.ELECTRON_SKIP_BINARY_DOWNLOAD, '1')
   assert.equal(deploy.env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD, '1')
+})
+
+test('production build and desktop packaging select the latest Node 26 major', () => {
+  const deployNode = deploy.steps.find((step) => step.uses === 'actions/setup-node@v4')
+  assert.equal(deployNode.name, 'Set up Node.js 26')
+  assert.equal(deployNode.with['node-version-file'], '.nvmrc')
+
+  for (const jobName of ['verify', 'package']) {
+    const setup = desktopRelease.jobs[jobName].steps.find((step) => step.uses === 'actions/setup-node@v4')
+    assert.equal(setup.with['node-version-file'], '.nvmrc', `${jobName} must use .nvmrc`)
+  }
 })
 
 test('validation completes before the exact commit is uploaded and deployed', () => {

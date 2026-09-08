@@ -1,7 +1,7 @@
 // 批量开设客户体验租户：与 szyq 主环境完全隔离的独立租户，每个租户一个 tenant_admin，
 // 由客户的 admin 自行在成员管理里创建本公司子账号。复用 provision-demo-tenant.mts 的
 // 事务与角色写法；密码按「简单默认」要求取固定模式（≥12 位，满足 AuthLoginRequestSchema）。
-// 用法：DATABASE_URL=<direct/owner DSN> scripts/use-node24 npx tsx scripts/provision-trial-tenants.mts
+// 用法：DATABASE_URL=<direct/owner DSN> scripts/use-node26 npx tsx scripts/provision-trial-tenants.mts
 //   可选 --count 10（默认 10）、--prefix trial（默认 trial）
 // 输出：仓库根 .trial-tenant-credentials.json（0600，已 gitignore）+ stdout 摘要 JSON。
 import { randomUUID } from 'node:crypto'

@@ -1,0 +1,45 @@
+#!/bin/sh
+set -eu
+if [ "$#" -eq 0 ]; then
+  printf '%s\n' 'Usage: scripts/use-node26 <command> [args...]' >&2
+  exit 2
+fi
+node26_bin="${AIVOYA_NODE26_BIN:-}"
+if [ -z "$node26_bin" ]; then
+  # Prefer the developer/CI version manager PATH (nvm, fnm, Volta).
+  if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
+    case "$(node --version)" in
+      v26.*) node26_bin="$(dirname "$(command -v node)")" ;;
+    esac
+  fi
+fi
+if [ -z "$node26_bin" ]; then
+  for candidate in /opt/homebrew/opt/node/bin /usr/local/opt/node/bin /opt/homebrew/opt/node@26/bin /usr/local/opt/node@26/bin; do
+    if [ -x "$candidate/node" ] && [ -x "$candidate/npm" ]; then
+      case "$("$candidate/node" --version)" in
+        v26.*) node26_bin="$candidate"; break ;;
+      esac
+    fi
+  done
+fi
+if [ -z "$node26_bin" ] || [ ! -x "$node26_bin/node" ]; then
+  printf '%s\n' 'Aivoya requires Node 26. Install the version in .nvmrc, or set AIVOYA_NODE26_BIN.' >&2
+  exit 2
+fi
+PATH="$node26_bin:$PATH"
+export PATH
+node_version="$(node --version)"
+case "$node_version" in
+  v26.*) ;;
+  *) printf 'Aivoya requires Node 26; selected toolchain reports %s.\n' "$node_version" >&2; exit 2 ;;
+esac
+if ! command -v npm >/dev/null 2>&1; then
+  printf '%s\n' 'Aivoya requires npm 11; npm was not found.' >&2
+  exit 2
+fi
+npm_version="$(npm --version)"
+case "$npm_version" in
+  11.*) ;;
+  *) printf 'Aivoya requires npm 11; selected toolchain reports %s.\n' "$npm_version" >&2; exit 2 ;;
+esac
+exec "$@"

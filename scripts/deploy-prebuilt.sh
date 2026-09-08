@@ -20,6 +20,7 @@ if [[ "$TEST_MODE" == 1 ]]; then
   WEBSITE_ROOT="${AIVOYA_WEBSITE_ROOT:?AIVOYA_WEBSITE_ROOT is required in test mode}"
   SYSTEMD_DIR="${AIVOYA_SYSTEMD_DIR:?AIVOYA_SYSTEMD_DIR is required in test mode}"
   PATH="${AIVOYA_DEPLOY_TEST_BIN:?AIVOYA_DEPLOY_TEST_BIN is required in test mode}:$PATH"
+  export PATH
   HEALTH_ATTEMPTS="${AIVOYA_HEALTH_ATTEMPTS:-1}"
   HEALTH_INTERVAL="${AIVOYA_HEALTH_INTERVAL:-0}"
   TEST_WORKER_HEALTH="${AIVOYA_DEPLOY_TEST_WORKER_HEALTH:-0}"
@@ -30,6 +31,8 @@ else
   DEPLOY_ROOT=/opt/aivoya
   WEBSITE_ROOT=/opt/aivoya-website
   SYSTEMD_DIR=/etc/systemd/system
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  export PATH
   HEALTH_ATTEMPTS=12
   HEALTH_INTERVAL=5
   TEST_WORKER_HEALTH=0
@@ -39,7 +42,6 @@ WEBSITE_CURRENT="$WEBSITE_ROOT/current"
 ENV_FILE="$DEPLOY_ROOT/shared/.env"
 WORKER_DROPIN_RELATIVE="aivoya-worker.service.d/10-runtime-contract.conf"
 WORKER_DROPIN="$SYSTEMD_DIR/$WORKER_DROPIN_RELATIVE"
-WORKER_STANDARD_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 STAGE=preflight
 SWITCHED=0
 OLD_BACKEND=
@@ -132,12 +134,10 @@ ARCHIVE_INPUT="$2"
 for command in tar realpath node diff systemctl nginx curl sudo pg_dump pg_restore psql install; do
   command -v "$command" >/dev/null || fail "required command unavailable: $command"
 done
-if [[ "$TEST_MODE" != 1 ]]; then
-  WORKER_NODE_VERSION="$(PATH="$WORKER_STANDARD_PATH" node --version 2>/dev/null)" \
-    || fail 'worker Node runtime unavailable on standard PATH'
-  [[ "$WORKER_NODE_VERSION" =~ ^v24\.[0-9]+\.[0-9]+$ ]] \
-    || fail 'worker Node runtime version is unsupported'
-fi
+WORKER_NODE_VERSION="$(node --version 2>/dev/null)" \
+  || fail 'worker Node runtime unavailable on standard PATH'
+[[ "$WORKER_NODE_VERSION" =~ ^v26\.[0-9]+\.[0-9]+$ ]] \
+  || fail 'worker Node runtime version is unsupported; install Node 26 on the standard PATH before deploying'
 
 [[ "$HEALTH_ATTEMPTS" =~ ^[1-9][0-9]*$ ]] || fail 'invalid health attempt count'
 [[ "$HEALTH_INTERVAL" =~ ^[0-9]+$ ]] || fail 'invalid health interval'
