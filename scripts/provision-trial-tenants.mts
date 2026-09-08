@@ -12,6 +12,7 @@ import { PERMISSION_KEYS } from '../packages/contracts/src/auth/permissions.ts'
 import { createDatabaseClient } from '../packages/database/src/client.ts'
 
 const CREDENTIALS_FILE = '.trial-tenant-credentials.json'
+const CUSTOMER_ADMIN_PERMISSIONS = PERMISSION_KEYS.filter((key) => key !== 'system.admin')
 const CREDENTIALS_PATH = fileURLToPath(new URL(`../${CREDENTIALS_FILE}`, import.meta.url))
 const GITIGNORE_PATH = fileURLToPath(new URL('../.gitignore', import.meta.url))
 
@@ -136,7 +137,7 @@ try {
       })
       await tx.rolePermission.deleteMany({ where: { tenantId: effectiveTenantId, roleId: adminRole.id } })
       await tx.rolePermission.createMany({
-        data: PERMISSION_KEYS.map((permissionKey) => ({ tenantId: effectiveTenantId, roleId: adminRole.id, permissionKey })),
+        data: CUSTOMER_ADMIN_PERMISSIONS.map((permissionKey) => ({ tenantId: effectiveTenantId, roleId: adminRole.id, permissionKey })),
       })
 
       await tx.passwordCredential.upsert({
