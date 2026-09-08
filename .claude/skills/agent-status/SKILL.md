@@ -16,8 +16,8 @@ open -a Terminal scripts/agent-status.command
 或直接在终端里：
 
 ```bash
-export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
-node scripts/agent-status.mjs
+scripts/use-node26 node --version
+scripts/use-node26 node scripts/agent-status.mjs
 ```
 
 ## 它测什么，不测什么

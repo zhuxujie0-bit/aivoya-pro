@@ -80,10 +80,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js 26
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version-file: '.nvmrc'
           cache: npm
 
       - name: Set up npm 11
@@ -369,4 +369,3 @@ jobs:
             ssh "${SSH_OPTIONS[@]}" "$TARGET" \
               "set -euo pipefail; trap \"rm -f '$REMOTE_RUNTIME_PATH' '$REMOTE_JOB_PATH'\" EXIT; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin sudo -n node '$REMOTE_RUNTIME_PATH'; env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin node '$REMOTE_RUNTIME_PATH' --shared-provider-config"
           fi
-

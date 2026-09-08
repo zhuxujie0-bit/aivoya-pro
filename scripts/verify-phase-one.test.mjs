@@ -6,7 +6,7 @@ import test from 'node:test'
 import {
   CLOSURE_DEADLINE_MS,
   TERMINATION_GRACE_MS,
-  assertNode24,
+  assertNode26,
   createPhaseOneSteps,
   createSafeVerificationEnv,
   runPhaseOneCli,
@@ -249,10 +249,10 @@ test('the clean-diff inventory is read-only and never cleans repository or Docke
   )
 })
 
-test('requires exactly Node 24 before invoking any step runner', async () => {
-  for (const version of ['v23.11.0', 'v25.0.0', 'v26.4.0', 'invalid']) {
+test('requires exactly Node 26 before invoking any step runner', async () => {
+  for (const version of ['v23.11.0', 'v25.0.0', 'v27.0.0', 'invalid']) {
     let calls = 0
-    assert.throws(() => assertNode24(version), /Node 24 required/u)
+    assert.throws(() => assertNode26(version), /Node 26 required/u)
     await assert.rejects(
       verifyPhaseOne({
         nodeVersion: version,
@@ -262,11 +262,11 @@ test('requires exactly Node 24 before invoking any step runner', async () => {
         },
         stdout: { write() {} },
       }),
-      /Node 24 required/u,
+      /Node 26 required/u,
     )
     assert.equal(calls, 0)
   }
-  assert.doesNotThrow(() => assertNode24('v24.9.1'))
+  assert.doesNotThrow(() => assertNode26('v26.8.1'))
 })
 
 test('awaits every step serially, including all Docker-heavy boundaries', async () => {
@@ -275,7 +275,7 @@ test('awaits every step serially, including all Docker-heavy boundaries', async 
   let active = 0
   let maxActive = 0
   await verifyPhaseOne({
-    nodeVersion: 'v24.9.1',
+    nodeVersion: 'v26.8.1',
     steps,
     stdout: { write() {} },
     runStepImpl: async (step) => {
@@ -308,7 +308,7 @@ test('stops at the first failure and the CLI reports only the failing step', asy
   const output = []
   const steps = createPhaseOneSteps().slice(0, 5)
   const verifyImpl = () => verifyPhaseOne({
-    nodeVersion: 'v24.1.0',
+    nodeVersion: 'v26.0.0',
     steps,
     stdout: { write(value) { output.push(value) } },
     runStepImpl: async (step) => {
@@ -330,7 +330,7 @@ test('stops at the first failure and the CLI reports only the failing step', asy
 
 test('constructs a fresh positive-allowlist environment and strips credentials and redirections', () => {
   const source = {
-    PATH: '/safe/node24/bin',
+    PATH: '/safe/node26/bin',
     HOME: '/safe/home',
     HTTPS_PROXY: 'http://safe-proxy.invalid',
     DOCKER_HOST: 'unix:///safe/docker.sock',
@@ -539,7 +539,7 @@ test('forwards parent interruption, removes listeners, and starts no later step'
   const second = Object.freeze({ ...makeStep(1_000), name: 'later' })
   const spawned = []
   const verification = verifyPhaseOne({
-    nodeVersion: 'v24.1.0',
+    nodeVersion: 'v26.0.0',
     steps: [first, second],
     stdout: { write() {} },
     runStepImpl: (step) => {
@@ -651,7 +651,7 @@ test('prints stable start/pass output and one final success line', async () => {
   let now = 1_000
   const exitCode = await runPhaseOneCli({
     verifyImpl: () => verifyPhaseOne({
-      nodeVersion: 'v24.1.0',
+      nodeVersion: 'v26.0.0',
       steps: createPhaseOneSteps().slice(0, 2),
       stdout: { write(value) { output.push(value) } },
       now: () => {
@@ -684,10 +684,10 @@ test('root package exposes the one-command gate and includes every script test i
 test('root README documents backend-only prerequisites, serial acceptance, and focused debugging', async () => {
   const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8')
   assert.match(readme, /^## Phase 1 backend verification$/mu)
-  assert.match(readme, /export PATH=\/opt\/homebrew\/opt\/node@24\/bin:\$PATH/u)
+  assert.match(readme, /scripts\/use-node26/u)
   assert.match(readme, /npm run verify:runtime/u)
   assert.match(readme, /npm run verify:phase-one/u)
-  assert.match(readme, /Node 24 and npm 11/u)
+  assert.match(readme, /Node 26 and npm 11/u)
   assert.match(readme, /running Docker daemon/u)
   assert.match(readme, /serially/u)
   assert.match(readme, /first failure/u)

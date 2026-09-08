@@ -1,5 +1,7 @@
 # 阶段一执行日志（2026-09-04）
 
+> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已转发到26，不要按旧 PATH 强制切回24。
+
 计划见 `project_context/14-demo-release-plan-20260904.md`。本文件只记执行事实与实测数据，不重复计划内容。
 
 ## T0 冻结基线 — 已完成 2026-09-04T10:23:36+0800

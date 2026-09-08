@@ -25,7 +25,7 @@ run() {
   echo "────────────────────────────────────────────"
   echo "案例：$2"
   echo "────────────────────────────────────────────"
-  "$ROOT/scripts/use-node24" npx tsx "$ROOT/scripts/hscode-resolve.mts" \
+  "$ROOT/scripts/use-node26" npx tsx "$ROOT/scripts/hscode-resolve.mts" \
     --text "$3" --out "$OUT_DIR/$1.json" || true
 }
 
@@ -45,13 +45,13 @@ echo
 echo "────────────────────────────────────────────"
 echo "接入析微画像 —— 编织套管（有依据，产出观察）"
 echo "────────────────────────────────────────────"
-"$ROOT/scripts/use-node24" npx tsx "$ROOT/scripts/hscode-to-xiwei.mts" "$OUT_DIR/sleeving.json" || true
+"$ROOT/scripts/use-node26" npx tsx "$ROOT/scripts/hscode-to-xiwei.mts" "$OUT_DIR/sleeving.json" || true
 
 echo
 echo "────────────────────────────────────────────"
 echo "接入析微画像 —— 精冲齿板（无依据，拒绝产出）"
 echo "────────────────────────────────────────────"
-"$ROOT/scripts/use-node24" npx tsx "$ROOT/scripts/hscode-to-xiwei.mts" "$OUT_DIR/toothplate.json" || true
+"$ROOT/scripts/use-node26" npx tsx "$ROOT/scripts/hscode-to-xiwei.mts" "$OUT_DIR/toothplate.json" || true
 
 echo
 echo "演示结束。说明见 examples/hscode/README.md"

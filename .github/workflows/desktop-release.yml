@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: '24', cache: npm }
+        with: { node-version-file: '.nvmrc', cache: npm }
       - run: npm ci
       - run: npm run lint --workspace @aivoya/desktop
       - run: npm run typecheck --workspace @aivoya/desktop
@@ -43,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: '24', cache: npm }
+        with: { node-version-file: '.nvmrc', cache: npm }
       - run: npm ci
       - name: Configure release label
         shell: bash

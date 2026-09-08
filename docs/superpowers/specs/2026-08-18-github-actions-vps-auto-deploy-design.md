@@ -1,5 +1,7 @@
 # GitHub Actions VPS 自动部署设计
 
+> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已转发到26，不要按旧 PATH 强制切回24。
+
 ## 目标
 
 当 `hackcrr/aivoya-pro` 的 `main` 分支收到新提交时，GitHub Actions 自动验证该提交，并将官网、`/system` Web 应用、API 与 Worker 发布到现有 VPS `217.15.164.253`。发布必须沿用当前 release 目录与 `current` 软链接结构，不直接覆盖现网文件，并在构建、迁移或健康检查失败时保持或恢复上一版本。

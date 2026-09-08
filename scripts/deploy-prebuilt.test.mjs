@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 const script = fileURLToPath(new URL('./deploy-prebuilt.sh', import.meta.url))
+const scriptSource = readFileSync(script, 'utf8')
 const workerDropInName = 'aivoya-worker.service.d/10-runtime-contract.conf'
 const databaseEnvironmentKeys = ['DATABASE_DIRECT_URL', 'WEB_DATABASE_DIRECT_URL', 'WEB_DATABASE_URL', 'WORKER_DATABASE_URL', 'DATABASE_URL']
 
@@ -55,6 +56,7 @@ function createFixture({
   testWorkerHealth = false,
   workerRuntimeHealthPayload,
   workerRuntimeHealthStderr = '',
+  nodeVersion = 'v26.8.1',
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'aivoya-prebuilt-'))
   const backendRoot = join(directory, 'opt', 'aivoya')
@@ -196,6 +198,7 @@ module.exports = { Client }
 
   executable(join(bin, 'node'), `
 printf 'node %s\\n' "$*" >>"$AIVOYA_CALL_LOG"
+if [[ "\${1:-}" == --version ]]; then printf '%s\\n' "$AIVOYA_NODE_VERSION"; exit 0; fi
 exec "${process.execPath}" "$@"
 `)
   executable(join(bin, 'systemctl'), [
@@ -267,6 +270,7 @@ if [[ "$sql" == *"ALTER DEFAULT PRIVILEGES"* && "$sql" == *"GRANT USAGE, SELECT 
     AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS: bypass,
     AIVOYA_CURL_FAILURE_URL: curlFailureUrl,
     AIVOYA_DEPLOY_TEST_WORKER_HEALTH: testWorkerHealth ? '1' : '0',
+    AIVOYA_NODE_VERSION: nodeVersion,
   }
 
   const oldDropInContents = readFileSync(oldDropInTarget, 'utf8')
@@ -594,6 +598,27 @@ test('database backups never authenticate as the migrator role', () => {
     assert.doesNotMatch(dump, /DATABASE_DIRECT_URL/u)
     assert.match(dump, /--dbname="\$(?:[A-Z_]*DATABASE_NAME|WEB_BACKUP_URL)"/u)
   }
+})
+
+test('prebuilt deployment fails before extraction when the standard runtime is not Node 26', () => {
+  const fixture = createFixture({ nodeVersion: 'v24.11.1' })
+  const result = fixture.run()
+
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /worker Node runtime version is unsupported/u)
+  assert.doesNotMatch(fixture.calls(), /systemctl stop/u)
+})
+
+test('prebuilt deployment exports one production PATH before command discovery and runtime use', () => {
+  const productionStart = scriptSource.indexOf('else\n  [[ $EUID == 0 ]]')
+  const commandDiscovery = scriptSource.indexOf('for command in tar realpath node diff')
+  const productionSetup = scriptSource.slice(productionStart, commandDiscovery)
+
+  assert.ok(productionStart >= 0)
+  assert.match(productionSetup, /PATH=\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin/u)
+  assert.match(productionSetup, /export PATH/u)
+  assert.match(scriptSource, /PATH="\$\{AIVOYA_DEPLOY_TEST_BIN[^\n]+:\$PATH"/u)
+  assert.ok(scriptSource.indexOf('export PATH', productionStart) < commandDiscovery)
 })
 
 test('runtime grants run even when no migrations are pending', () => {

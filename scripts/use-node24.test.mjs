@@ -6,10 +6,10 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
 
-const scriptPath = fileURLToPath(new URL('./use-node24', import.meta.url))
+const scriptPath = fileURLToPath(new URL('./use-node26', import.meta.url))
 
-test('uses the explicitly selected Node 24 and npm 11 toolchain', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'aivoya-node24-'))
+test('uses the explicitly selected Node 26 and npm 11 toolchain', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'aivoya-node26-'))
   const binDirectory = join(directory, 'bin')
 
   try {
@@ -20,7 +20,7 @@ set -eu
 mkdir -p "$1"
 cat > "$1/node" <<'EOF'
 #!/bin/sh
-printf 'v24.16.0\\n'
+printf 'v26.8.1\\n'
 EOF
 cat > "$1/npm" <<'EOF'
 #!/bin/sh
@@ -35,17 +35,17 @@ chmod 700 "$1/node" "$1/npm"
 
     const result = spawnSync(scriptPath, ['node', '--version'], {
       encoding: 'utf8',
-      env: { ...process.env, AIVOYA_NODE24_BIN: binDirectory },
+      env: { ...process.env, AIVOYA_NODE26_BIN: binDirectory },
     })
 
     assert.equal(result.status, 0, result.stderr)
-    assert.equal(result.stdout, 'v24.16.0\n')
+    assert.equal(result.stdout, 'v26.8.1\n')
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
 })
 
-test('rejects an explicitly selected toolchain that is not Node 24', () => {
+test('rejects an explicitly selected toolchain that is not Node 26', () => {
   const directory = mkdtempSync(join(tmpdir(), 'aivoya-node26-'))
   const binDirectory = join(directory, 'bin')
 
@@ -57,7 +57,7 @@ set -eu
 mkdir -p "$1"
 cat > "$1/node" <<'EOF'
 #!/bin/sh
-printf 'v26.7.0\\n'
+printf 'v24.16.0\\n'
 EOF
 cat > "$1/npm" <<'EOF'
 #!/bin/sh
@@ -72,11 +72,11 @@ chmod 700 "$1/node" "$1/npm"
 
     const result = spawnSync(scriptPath, ['node', '--version'], {
       encoding: 'utf8',
-      env: { ...process.env, AIVOYA_NODE24_BIN: binDirectory },
+      env: { ...process.env, AIVOYA_NODE26_BIN: binDirectory },
     })
 
     assert.equal(result.status, 2)
-    assert.match(result.stderr, /requires Node 24/)
+    assert.match(result.stderr, /requires Node 26/)
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
@@ -94,7 +94,7 @@ set -eu
 mkdir -p "$1"
 cat > "$1/node" <<'EOF'
 #!/bin/sh
-printf 'v24.16.0\\n'
+printf 'v26.8.1\\n'
 EOF
 cat > "$1/npm" <<'EOF'
 #!/bin/sh
@@ -109,7 +109,7 @@ chmod 700 "$1/node" "$1/npm"
 
     const result = spawnSync(scriptPath, ['npm', '--version'], {
       encoding: 'utf8',
-      env: { ...process.env, AIVOYA_NODE24_BIN: binDirectory },
+      env: { ...process.env, AIVOYA_NODE26_BIN: binDirectory },
     })
 
     assert.equal(result.status, 2)

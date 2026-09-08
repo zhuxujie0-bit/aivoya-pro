@@ -16,12 +16,12 @@ and error codes must go through a copy mapping before a user sees them.
 - **Backend**: canonical API and worker applications live under `apps/api/` and `apps/worker/`; `apps/web/src/server/` remains the legacy in-app service layer.
 - **Database**: canonical business/runtime persistence is Prisma 7 + PostgreSQL in `packages/database/prisma/schema.prisma`. `apps/web/prisma/schema.prisma` is a separate PostgreSQL Web database for the legacy in-app service layer and is not the Agent runtime source of truth.
 - **Sidecar**: `linkedin-sidecar/` — separate Python/FastAPI service (uvicorn, port 8100) wrapping an unofficial LinkedIn API. Has its own venv, deps (`requirements.txt`), and tests. Do not refactor it as part of TS work.
-- Node.js 24 and npm 11 (`package-lock.json` — do not switch to pnpm/yarn).
-- The host default may point at an unsupported newer Node. Run repository Node/npm commands through `scripts/use-node24`, which selects and verifies Node 24 + npm 11 without changing the system default. Examples: `scripts/use-node24 npm test`, `scripts/use-node24 npm run build`, `scripts/use-node24 node scripts/verify-runtime.mjs`. Set `AIVOYA_NODE24_BIN` only when Node 24 is installed outside the standard Homebrew paths.
+- Node.js 26 and npm 11 (`package-lock.json` — do not switch to pnpm/yarn).
+- Node 26 is the project runtime; .nvmrc selects the verified patch release. Historical reports describing Node 24 are not current setup instructions. Run repository Node/npm commands through `scripts/use-node26`, which prefers Node 26 from PATH and verifies npm 11 without changing the system default. Examples: `scripts/use-node26 npm test`, `scripts/use-node26 npm run build`, `scripts/use-node26 node scripts/verify-runtime.mjs`. Set `AIVOYA_NODE26_BIN` to select an explicit toolchain directory.
 
 ## Commands
 
-The commands below assume the verified wrapper prefix `scripts/use-node24`, for example `scripts/use-node24 npm run dev`. Do not invoke bare `node` or `npm` in automation for this repository.
+The commands below assume the verified wrapper prefix `scripts/use-node26`, for example `scripts/use-node26 npm run dev`. Do not invoke bare `node` or `npm` in automation for this repository.
 
 - `npm run dev` — Vite dev server
 - `npm run build` — `prisma generate` + `tsc -b` + `vite build`

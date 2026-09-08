@@ -70,6 +70,7 @@ if [[ "$TEST_MODE" == 1 ]]; then
   SYSTEMD_DIR="${AIVOYA_SYSTEMD_DIR:?AIVOYA_SYSTEMD_DIR is required in test mode}"
   NGINX_CONFIG="${AIVOYA_NGINX_CONFIG:?AIVOYA_NGINX_CONFIG is required in test mode}"
   PATH="${AIVOYA_DEPLOY_TEST_BIN:?AIVOYA_DEPLOY_TEST_BIN is required in test mode}:$PATH"
+  export PATH
   HEALTH_ATTEMPTS="${AIVOYA_HEALTH_ATTEMPTS:-1}"
   HEALTH_INTERVAL="${AIVOYA_HEALTH_INTERVAL:-0}"
 else
@@ -80,6 +81,8 @@ else
   WEBSITE_ROOT=/opt/aivoya-website
   SYSTEMD_DIR=/etc/systemd/system
   NGINX_CONFIG=/etc/nginx
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  export PATH
   HEALTH_ATTEMPTS=12
   HEALTH_INTERVAL=5
 fi
@@ -96,6 +99,10 @@ INCOMING_DIR="$DEPLOY_ROOT/incoming"
 for command in tar realpath node npm diff pg_dump pg_dumpall pg_restore psql sudo systemctl nginx curl install; do
   command -v "$command" >/dev/null || fail "required command unavailable: $command"
 done
+NODE_RUNTIME_VERSION="$(node --version 2>/dev/null)" \
+  || fail 'Node runtime unavailable on standard PATH'
+[[ "$NODE_RUNTIME_VERSION" =~ ^v26\.[0-9]+\.[0-9]+$ ]] \
+  || fail 'Node runtime version is unsupported; install Node 26 on the standard PATH before deploying'
 
 [[ "$HEALTH_ATTEMPTS" =~ ^[1-9][0-9]*$ ]] || fail 'invalid health attempt count'
 [[ "$HEALTH_INTERVAL" =~ ^[0-9]+$ ]] || fail 'invalid health interval'

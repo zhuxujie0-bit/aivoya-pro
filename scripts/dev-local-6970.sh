@@ -25,9 +25,9 @@ tmux new-window -t "$SESSION" -n worker
 tmux new-window -t "$SESSION" -n web
 
 common="set -a; source '$ROOT/.env'; set +a; export DATABASE_URL='$APP_DB_URL'"
-tmux send-keys -t "$SESSION:api"    "$common; cd '$ROOT/apps/api' && ../../scripts/use-node24 npm run dev" Enter
-tmux send-keys -t "$SESSION:worker" "set -a; source '$ROOT/.env'; set +a; export DATABASE_URL='$WORKER_DB_URL'; cd '$ROOT/apps/worker' && ../../scripts/use-node24 npm run dev" Enter
-tmux send-keys -t "$SESSION:web"    "set -a; source '$ROOT/.env'; set +a; export DATABASE_URL='$WEB_DB_URL'; cd '$ROOT/apps/web' && ../../scripts/use-node24 npm run dev -- --port 6970" Enter
+tmux send-keys -t "$SESSION:api"    "$common; cd '$ROOT/apps/api' && ../../scripts/use-node26 npm run dev" Enter
+tmux send-keys -t "$SESSION:worker" "set -a; source '$ROOT/.env'; set +a; export DATABASE_URL='$WORKER_DB_URL'; cd '$ROOT/apps/worker' && ../../scripts/use-node26 npm run dev" Enter
+tmux send-keys -t "$SESSION:web"    "set -a; source '$ROOT/.env'; set +a; export DATABASE_URL='$WEB_DB_URL'; cd '$ROOT/apps/web' && ../../scripts/use-node26 npm run dev -- --port 6970" Enter
 
 echo "已拉起 tmux 会话 ${SESSION}（api/worker/web 三窗口）"
 echo "  Web:  http://127.0.0.1:6970"

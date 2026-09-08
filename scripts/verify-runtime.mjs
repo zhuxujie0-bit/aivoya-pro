@@ -7,8 +7,8 @@ export function parseMajor(version) {
 }
 
 export function assertSupportedRuntime({ nodeVersion, npmUserAgent }) {
-  if (parseMajor(nodeVersion) !== 24) {
-    throw new Error(`Aivoya requires Node.js 24 LTS; received ${nodeVersion}`)
+  if (parseMajor(nodeVersion) !== 26) {
+    throw new Error(`Aivoya requires Node.js 26; received ${nodeVersion}`)
   }
   const npmVersion = /(?:^|\s)npm\/(\d+(?:\.\d+)*)/.exec(npmUserAgent)?.[1]
   if (!npmVersion || parseMajor(npmVersion) !== 11) {
@@ -21,5 +21,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     nodeVersion: process.versions.node,
     npmUserAgent: process.env.npm_config_user_agent ?? '',
   })
-  process.stdout.write('Runtime OK: Node 24 / npm 11\n')
+  process.stdout.write('Runtime OK: Node 26 / npm 11\n')
 }

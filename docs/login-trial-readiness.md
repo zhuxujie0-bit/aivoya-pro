@@ -77,7 +77,7 @@ Task 2 review 结论为 `CHANGES_REQUESTED`。已有 unit 及可用 Redis 集成
 
 ## 重新进入开发与验证
 
-使用本机 `.env`（已忽略，凭证不入 Git）并在 Node 24 / npm 11 下：
+使用本机 `.env`（已忽略，凭证不入 Git）并在 Node 26 / npm 11 下：
 
 ```bash
 # 基础设施与数据库（需要本地 Docker/Compose）

@@ -1,5 +1,7 @@
 # Qualification Agent Autonomous Roadmap Implementation Plan
 
+> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已转发到26，不要按旧 PATH 强制切回24。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Advance the backend buyer-intelligence and qualification agent from its existing V2–V2.2 shadow implementation to the explicit production-activation boundary without changing customer-facing or production decision behavior.

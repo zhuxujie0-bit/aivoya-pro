@@ -1,5 +1,7 @@
 # 长期收敛：canonical Lead、完整 CRM、邮箱自动化与技术债 Implementation Plan
 
+> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已转发到26，不要按旧 PATH 强制切回24。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在不做一次性大迁移的前提下，把 Aivoya 从「Web legacy 为事实数据面」收敛到「canonical 为真源」，并在其上建立完整 CRM、受控邮箱自动化与可持续的工程债治理。
