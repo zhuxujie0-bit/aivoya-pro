@@ -2,6 +2,7 @@ import { Database, FileText, Link2, Video } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 export interface EvidenceItem {
   /** 来源文件名 */
@@ -35,6 +36,7 @@ interface EvidenceChipProps {
  * 全站凡 AI 输出（价值主张、邮件正文、匹配理由、回复建议）必须带此组件。
  */
 export function EvidenceChip({ count, items = [], className }: EvidenceChipProps) {
+  const { t } = useLanguage()
   const n = count ?? items.length
   return (
     <Popover>
@@ -47,20 +49,21 @@ export function EvidenceChip({ count, items = [], className }: EvidenceChipProps
           )}
         >
           <Link2 size={11} />
-          证据 {n}
+          {t(n === 1 ? 'shared.oneEvidence' : 'shared.evidenceCount', { count: n })}
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-[340px] rounded-lg border-sand-200 p-0 shadow-overlay">
         <div className="border-b border-sand-200 px-4 py-2.5">
-          <p className="text-body-sm font-semibold text-sand-900">内容来源</p>
-          <p className="text-caption text-sand-500">共 {n} 条</p>
+          <p className="text-body-sm font-semibold text-sand-900">{t('shared.contentSources')}</p>
+          <p className="text-caption text-sand-500">{t(n === 1 ? 'shared.oneItemTotal' : 'shared.itemTotal', { count: n })}</p>
         </div>
         <div data-lenis-prevent className="max-h-[320px] overflow-y-auto px-4 py-3">
           {items.length === 0 && (
-            <p className="py-3 text-center text-caption text-sand-500">证据数量已返回，详情尚未接入。</p>
+            <p className="py-3 text-center text-caption text-sand-500">{t('shared.evidenceDetailsUnavailable')}</p>
           )}
           {items.slice(0, n).map((item, i) => {
-            const Icon = TYPE_ICONS[item.type ?? 'pdf']
+            const type = item.type ?? 'pdf'
+            const Icon = Object.hasOwn(TYPE_ICONS, type) ? TYPE_ICONS[type] : FileText
             return (
               <div key={`${item.file}-${i}`} className="relative flex gap-3 pb-4 last:pb-1">
                 {i < Math.min(n, items.length) - 1 && (
@@ -80,7 +83,7 @@ export function EvidenceChip({ count, items = [], className }: EvidenceChipProps
                   </div>
                   <p className="mt-1 line-clamp-2 text-caption text-sand-600">{item.summary}</p>
                   <div className="mt-1 flex items-center justify-between">
-                    <span className="text-caption text-success">置信度 {item.confidence}%</span>
+                    <span className="text-caption text-success">{t('shared.confidencePercent', { confidence: item.confidence })}</span>
                     <span className="font-mono text-[10px] text-sand-500">{item.time}</span>
                   </div>
                 </div>

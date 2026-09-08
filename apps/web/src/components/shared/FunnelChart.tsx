@@ -3,6 +3,7 @@ import { MoveDown } from 'lucide-react'
 import { fmtNum, type FunnelStage } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 /** 阶段色：pine-600 → amber-500 线性插值（阶段越深越金，design.md §7.6） */
 function stageColor(t: number): string {
@@ -19,8 +20,9 @@ interface FunnelChartProps {
 
 /** 增长漏斗（design.md §7.6：7 阶段横条，对数宽度 + min 64px，转化率 caption，stagger 90ms） */
 export function FunnelChart({ stages = [], className }: FunnelChartProps) {
+  const { t } = useLanguage()
   if (stages.length === 0) {
-    return <p className={cn('text-body-sm text-sand-500', className)}>暂无漏斗数据</p>
+    return <p className={cn('text-body-sm text-sand-500', className)}>{t('shared.noFunnelData')}</p>
   }
   const max = Math.max(1, ...stages.map((s) => s.value))
   const logMax = Math.log(max + 1)
@@ -28,9 +30,9 @@ export function FunnelChart({ stages = [], className }: FunnelChartProps) {
     <TooltipProvider delayDuration={150}>
       <div className={cn('flex flex-col', className)}>
         {stages.map((stage, i) => {
-          const t = stages.length > 1 ? i / (stages.length - 1) : 0
+          const progress = stages.length > 1 ? i / (stages.length - 1) : 0
           const widthPct = Math.max((Math.log(Math.max(0, stage.value) + 1) / logMax) * 100, 10)
-          const dark = t < 0.55
+          const dark = progress < 0.55
           return (
             <div key={stage.key}>
               {i > 0 && (
@@ -43,7 +45,7 @@ export function FunnelChart({ stages = [], className }: FunnelChartProps) {
                 <TooltipTrigger asChild>
                   <motion.div
                     className="flex h-9 cursor-default items-center justify-between gap-2 rounded-md px-3"
-                    style={{ backgroundColor: stageColor(t), minWidth: 64 }}
+                    style={{ backgroundColor: stageColor(progress), minWidth: 64 }}
                     initial={{ width: 0 }}
                     whileInView={{ width: `${widthPct}%` }}
                     viewport={{ once: true, amount: 0.3 }}
@@ -59,7 +61,7 @@ export function FunnelChart({ stages = [], className }: FunnelChartProps) {
                 </TooltipTrigger>
                 <TooltipContent side="right" className="bg-pine-950 text-caption text-white">
                   <p className="font-medium">{stage.label} · {fmtNum(stage.value)}</p>
-                  {stage.rateFromPrev !== null && <p>环比上一级 {stage.rateFromPrev.toFixed(1)}%</p>}
+                  {stage.rateFromPrev !== null && <p>{t('shared.rateFromPreviousStage', { rate: stage.rateFromPrev.toFixed(1) })}</p>}
                   <p className="text-pine-300">{stage.definition}</p>
                 </TooltipContent>
               </Tooltip>

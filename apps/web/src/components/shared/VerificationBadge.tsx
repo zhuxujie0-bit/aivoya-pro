@@ -3,11 +3,13 @@ import { Check, MailCheck, Phone, Ship } from 'lucide-react'
 import type { VerificationStatus } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
 
-const ITEMS: readonly { key: string; label: string; icon: LucideIcon; passText: string }[] = [
-  { key: 'phone', label: '电话核验', icon: Phone, passText: '电话：可接通 ✓ 归属地匹配 ✓' },
-  { key: 'email', label: '邮箱核验', icon: MailCheck, passText: '邮箱：格式✓ 域名✓ 可达性✓ 风险低' },
-  { key: 'customs', label: '反向海关核验', icon: Ship, passText: '海关：出口记录匹配 ✓ 品类一致 ✓' },
+const ITEMS: readonly { key: string; labelKey: TranslationKey; icon: LucideIcon; passTextKey: TranslationKey }[] = [
+  { key: 'phone', labelKey: 'shared.phoneVerification', icon: Phone, passTextKey: 'shared.phoneVerificationPassed' },
+  { key: 'email', labelKey: 'shared.emailVerification', icon: MailCheck, passTextKey: 'shared.emailVerificationPassed' },
+  { key: 'customs', labelKey: 'shared.reverseCustomsVerification', icon: Ship, passTextKey: 'shared.customsVerificationPassed' },
 ] as const
 
 interface VerificationBadgeProps {
@@ -23,6 +25,7 @@ interface VerificationBadgeProps {
  * 通过 = success 底 + 白勾；待验证 = sand-200 底 + sand-500 图标；失败 = danger 底 + 白图标 + 红点角标。
  */
 export function VerificationBadge({ verification, showLabel = true, className }: VerificationBadgeProps) {
+  const { t } = useLanguage()
   const passCount = verification.filter((s) => s === 'pass').length
   return (
     <TooltipProvider delayDuration={150}>
@@ -31,12 +34,13 @@ export function VerificationBadge({ verification, showLabel = true, className }:
           {ITEMS.map((item, i) => {
             const status = verification[i] ?? 'pending'
             const Icon = item.icon
+            const label = t(item.labelKey)
             const tip =
               status === 'pass'
-                ? `${item.label} · ${item.passText}`
+                ? t('shared.verificationPassedDetail', { label, detail: t(item.passTextKey) })
                 : status === 'fail'
-                  ? `${item.label} · 验证失败，存在风险`
-                  : `${item.label} · 待验证`
+                  ? t('shared.verificationFailedRisk', { label })
+                  : t('shared.verificationPending', { label })
             return (
               <Tooltip key={item.key}>
                 <TooltipTrigger asChild>
@@ -72,7 +76,7 @@ export function VerificationBadge({ verification, showLabel = true, className }:
               passCount === 3 ? 'text-success' : passCount >= 2 ? 'text-sand-600' : 'text-warning',
             )}
           >
-            已验证 {passCount}/3
+            {t('shared.verifiedCount', { count: passCount })}
           </span>
         )}
       </span>
