@@ -13,6 +13,7 @@ import { SectionCard, VerificationBadge } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
+import { evaluateCampaignEmailEligibility } from '@/lib/campaign-eligibility'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import type { TranslationKey } from '@/i18n/types'
 import { RESULT_PROFILES, type ContactInfo, type ResultProfile } from './data'
@@ -204,6 +205,11 @@ export function CompanyDrawer({
   const tradeSlug = profile?.importYetiSlug
   const tradeSnapshot = profile?.tradeSnapshot
   const visibleContacts = (refreshedContacts ?? profile?.contacts ?? []).slice(0, 3)
+  const primaryEmail = visibleContacts.find((contact) => contact.channel === 'email')
+  const emailEligibility = evaluateCampaignEmailEligibility({
+    email: primaryEmail?.value,
+    verified: primaryEmail?.verified,
+  })
   const hiddenContactCount = Math.max(0, (refreshedContacts ? totalContacts : profile?.contacts.length ?? 0) - visibleContacts.length)
   const resolvedTradeSlug = tradeDetail?.detail?.slug || tradeSlug
   const tradeTrendMeta = tradeDetail?.trend ? TREND_META.get(tradeDetail.trend) : undefined
@@ -1253,6 +1259,12 @@ export function CompanyDrawer({
                 {footer(customer.id)}
               </motion.div>
             ) : (
+            <>
+            {!emailEligibility.eligible && (
+              <p className="mt-4 text-caption text-amber-700" role="status">
+                {t('cx-discovery.emailBlockedReason')}
+              </p>
+            )}
             <motion.div custom={dossier ? 5 : 4} variants={sectionVariants} initial="hidden" animate="show" className="mt-4 flex gap-2">
               <Button
                 className="flex-1 cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
@@ -1282,6 +1294,12 @@ export function CompanyDrawer({
                 className="cursor-pointer border-sand-300 text-sand-700 hover:bg-sand-100"
                 disabled={busyAction !== null}
                 onClick={async () => {
+                  if (!onCreateCampaignDraft || !emailEligibility.eligible) {
+                    toast.info(t('cx-discovery.emailRequiredForCampaign'), {
+                      description: t('cx-discovery.emailRequiredNextStep'),
+                    })
+                    return
+                  }
                   setBusyAction('campaign')
                   try {
                     await onCreateCampaignDraft?.(customer.id)
@@ -1298,9 +1316,10 @@ export function CompanyDrawer({
                 }}
               >
                 <Send size={15} />
-                {busyAction === 'campaign' ? t('search.generating') : t('search.generateFirstOutreach')}
+                {busyAction === 'campaign' ? t('search.generating') : emailEligibility.eligible ? t('search.generateFirstOutreach') : t('cx-discovery.completeEmail')}
               </Button>
             </motion.div>
+            </>
             )}
           </div>
         )}

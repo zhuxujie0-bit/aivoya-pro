@@ -68,6 +68,7 @@ import {
 } from '@/components/pages/leads/pagination'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText, type TranslationKey } from '@/i18n/types'
+import { evaluateCampaignEmailEligibility } from '@/lib/campaign-eligibility'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -491,6 +492,22 @@ export default function Leads() {
   const openDrawer = (lead: Lead) => {
     setDrawerLead(lead)
     setDrawerOpen(true)
+  }
+
+  const startEmailCampaign = (lead: Lead) => {
+    const eligibility = evaluateCampaignEmailEligibility({
+      email: lead.email?.address,
+      verified: lead.email?.smtp === true,
+      knownInvalid: lead.email?.format === false,
+    })
+    if (!eligibility.eligible) {
+      openDrawer(lead)
+      toast.info(t('cx-discovery.emailRequiredForCampaign'), {
+        description: t('cx-discovery.emailRequiredNextStep'),
+      })
+      return
+    }
+    navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })
   }
 
   const exportLeads = (list: readonly Lead[], name: string) => {
@@ -1001,7 +1018,7 @@ export default function Leads() {
                 verifying={verifying}
                 sort={sort}
                 onSort={onSort}
-                onSendContent={(lead) => navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })}
+                onSendContent={startEmailCampaign}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
                 onManualReview={(lead) =>
                   toast.info(t('leads.manualReviewSubmitted'), { description: t('leads.manualReviewByShouheng', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t) }) })
@@ -1020,7 +1037,7 @@ export default function Leads() {
                 verifying={verifying}
                 sort={sort}
                 onSort={onSort}
-                onSendContent={(lead) => navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })}
+                onSendContent={startEmailCampaign}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
                 onManualReview={(lead) =>
                   toast.info(t('leads.manualReviewSubmitted'), { description: t('leads.manualReviewByShouheng', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t) }) })
@@ -1152,7 +1169,24 @@ export default function Leads() {
         showAssign={canAssign}
         onVerify={() => runVerification(selected)}
         onAddToCampaign={() => {
-          toast.success(t('leads.addedToCampaign'), { description: t(selected.size === 1 ? 'leads.oneLeadAddedToCampaign' : 'leads.leadsAddedToCampaign', { count: selected.size, campaign: originalText('德国座椅系统 Q1') }) })
+          const missingEmailLead = selectedLeads.find((lead) => !evaluateCampaignEmailEligibility({
+            email: lead.email?.address,
+            verified: lead.email?.smtp === true,
+            knownInvalid: lead.email?.format === false,
+          }).eligible)
+          if (missingEmailLead) {
+            openDrawer(missingEmailLead)
+            toast.info(t('cx-discovery.emailRequiredForCampaign'), {
+              description: t('cx-discovery.emailRequiredNextStep'),
+            })
+            return
+          }
+          navigate('/campaigns', {
+            state: {
+              openWizard: true,
+              preselectLeads: selectedLeads.map(toPreselectLead),
+            },
+          })
           setSelected(new Set())
         }}
         onAssign={() => setAssignTarget(selectedLeads)}

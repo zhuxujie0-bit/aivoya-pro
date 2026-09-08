@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { MemoryRouter } from "react-router"
+import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router"
 import { toast } from "sonner"
 
 import Leads from "./Leads"
@@ -123,6 +123,47 @@ describe("Leads", () => {
 
     expect(await screen.findByText("Email Pending Co")).toBeTruthy()
     expect(screen.getByText(/暂无邮箱/)).toBeTruthy()
+  })
+
+  it("explains the email requirement and opens customer details before campaign entry", async () => {
+    vi.stubGlobal("fetch", async () => json(pageResponse([
+      persistedManualLead({
+        id: "lead-campaign-email-pending",
+        company: { name: "Campaign Email Pending Co", country: "Germany" },
+      }),
+    ])))
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    await screen.findByText("Campaign Email Pending Co")
+    fireEvent.click(screen.getByRole("button", { name: "发内容" }))
+
+    expect(toast.info).toHaveBeenCalledWith("暂不能进入活动", {
+      description: "请先在客户详情补全并验证可用邮箱。",
+    })
+    expect(screen.getByRole("dialog")).toBeTruthy()
+  })
+
+  it("navigates selected leads to the campaign wizard instead of reporting a fixed campaign success", async () => {
+    const target = persistedManualLead({
+      id: "lead-batch-campaign",
+      company: { name: "Batch Campaign Buyer", country: "Germany" },
+      contact: { fullName: "Jan Becker", title: "采购经理", email: "buyer@example.com" },
+    })
+    vi.stubGlobal("fetch", async () => json(pageResponse([target])))
+    const router = createMemoryRouter([
+      { path: "/leads", element: <Leads /> },
+      { path: "/campaigns", element: <div data-testid="campaigns-route">Campaign wizard</div> },
+    ], { initialEntries: ["/leads"] })
+
+    render(<RouterProvider router={router} />)
+
+    await screen.findByText("Batch Campaign Buyer")
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 Batch Campaign Buyer", hidden: true }))
+    fireEvent.click(screen.getByRole("button", { name: "加入活动" }))
+
+    expect(await screen.findByTestId("campaigns-route")).toBeTruthy()
+    expect(toast.success).not.toHaveBeenCalledWith("已加入活动", expect.anything())
   })
 
   it("keeps square source metadata and the AI insight in the expandable row", async () => {
