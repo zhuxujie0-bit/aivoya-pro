@@ -487,6 +487,7 @@ model CampaignStep {
   campaignId String
   position   Int
   dayOffset  Int      @default(0)
+  channel    String   @default("email")
   subject    String   @default("")
   body       String
   createdAt  DateTime @default(now())

@@ -456,6 +456,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       const steps = rhythm.map((rhythmStep, position) => ({
         position,
         dayOffset: Number(String(rhythmStep.day).replace(/^D/, '')),
+        channel: rhythmStep.channel as Outbound,
         subject: rhythmStep.channel === 'email' ? generated[position]!.subject ?? '' : '',
         body: generated[position]!.body,
       }))
@@ -760,6 +761,9 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                         )
                       })}
                     </div>
+                    <p className="mt-2 text-caption text-sand-500">
+                      {t('cx-campaigns.channelExecutionNotice')}
+                    </p>
                   </div>
 
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-3">

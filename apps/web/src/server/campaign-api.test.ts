@@ -9,6 +9,7 @@ import {
   statusLabel,
   toCampaignDto,
   toCampaignMetricsDto,
+  campaignExecutionReadiness,
 } from "./campaign-api"
 import type { CampaignMetricsCounts, CampaignRepository, CampaignRow, ReviewSendContext } from "./campaign-prisma-repository"
 import { CampaignAudienceValidationError } from "./campaign-prisma-repository"
@@ -128,6 +129,30 @@ describe("isCampaignApiPath", () => {
   })
 })
 
+describe("campaignExecutionReadiness", () => {
+  it("is executable only when every persisted step uses the available email transport", () => {
+    expect(campaignExecutionReadiness([
+      { id: "step-1", position: 0, dayOffset: 0, channel: "email", subject: "Hello", body: "Body" },
+    ])).toEqual({ executable: true, blockers: [] })
+
+    expect(campaignExecutionReadiness([
+      { id: "step-1", position: 0, dayOffset: 0, channel: "email", subject: "Hello", body: "Body" },
+      { id: "step-2", position: 1, dayOffset: 3, channel: "linkedin", subject: "", body: "Connect" },
+      { id: "step-3", position: 2, dayOffset: 7, channel: "whatsapp", subject: "", body: "Follow up" },
+    ])).toEqual({
+      executable: false,
+      blockers: [
+        {
+          code: "unsupported_step_channel",
+          channels: ["linkedin", "whatsapp"],
+          stepIds: ["step-2", "step-3"],
+          message: "当前 Campaign 执行器仅支持 Email；LinkedIn、WhatsApp 节点不会执行。",
+        },
+      ],
+    })
+  })
+})
+
 describe("handleApproveReview → promote campaign draft→running", () => {
   const actor: RequestActor = { tenantId: "default" } as RequestActor
   const sendContext: ReviewSendContext = {
@@ -135,6 +160,7 @@ describe("handleApproveReview → promote campaign draft→running", () => {
     conversationId: "conv-1",
     campaignId: "campaign-1",
     leadId: "lead-1",
+    channel: "email",
     email: "", // no email → approve without send
     fullName: "Stefan Wagner",
     company: "Bayern GmbH",
@@ -200,6 +226,31 @@ describe("handleApproveReview → promote campaign draft→running", () => {
     expect(response.status).toBe(200)
     expect(sentTenants).toEqual(["tenant-a"])
   })
+
+  it.each(["linkedin", "whatsapp"])(
+    "refuses a %s review before mutation and never calls the SMTP sender",
+    async (channel) => {
+      const approveReview = vi.fn(async () => true)
+      const emailSender = vi.fn()
+      const { repository } = fakeRepository({
+        getReviewSendContext: async () => ({ ...sendContext, channel }),
+        approveReview,
+      })
+
+      const response = await handleCampaignApiRequest(
+        new Request("http://localhost/api/v1/campaigns/reviews/msg-1/approve", { method: "POST" }),
+        { actor, repository, emailSender },
+      )
+
+      expect(response.status).toBe(409)
+      expect(await response.json()).toMatchObject({
+        ok: false,
+        error: { category: "campaign_channel_not_executable" },
+      })
+      expect(approveReview).not.toHaveBeenCalled()
+      expect(emailSender).not.toHaveBeenCalled()
+    },
+  )
 })
 
 describe("member scoping (创建人隔离) and function gates", () => {
@@ -424,7 +475,7 @@ describe("POST /api/v1/campaigns creation guard", () => {
           name: "新活动",
           channel: "email",
           leadIds: ["lead-1"],
-          steps: [{ position: 0, dayOffset: 0, subject: "主题", body: "正文" }],
+          steps: [{ position: 0, dayOffset: 0, channel: "linkedin", subject: "主题", body: "正文" }],
         }),
       }),
       { actor, repository, emailSender },
@@ -434,7 +485,7 @@ describe("POST /api/v1/campaigns creation guard", () => {
     expect(await response.json()).toMatchObject({ ok: true, campaign: { status: "draft" } })
     expect(createdInput).toMatchObject({
       leadIds: ["lead-1"],
-      steps: [{ position: 0, dayOffset: 0, subject: "主题", body: "正文" }],
+      steps: [{ position: 0, dayOffset: 0, channel: "linkedin", subject: "主题", body: "正文" }],
     })
     expect(emailSender).not.toHaveBeenCalled()
   })
@@ -480,5 +531,96 @@ describe("POST /api/v1/campaigns creation guard", () => {
     })
 
     await expect(handleCampaignApiRequest(request, { actor, repository })).rejects.toThrow("database unavailable")
+  })
+
+  it("未知节点渠道在落库前被拒绝", async () => {
+    const { response, createCalls } = await postCampaign({
+      name: "新活动",
+      channel: "email",
+      leadIds: ["lead-1"],
+      steps: [{ position: 0, dayOffset: 0, channel: "sms", body: "正文" }],
+    })
+
+    expect(response.status).toBe(400)
+    expect(createCalls).toBe(0)
+  })
+})
+
+describe("Campaign step channel API contract", () => {
+  const actor: RequestActor = { tenantId: "default", userId: "user-li", role: "sales" }
+  const campaign: CampaignRow = {
+    id: "campaign-1", tenantId: "default", name: "多渠道活动", channel: "email", status: "paused",
+    pauseReason: null, createdByUserId: "user-li", createdAt: new Date("2026-09-08T00:00:00.000Z"),
+    updatedAt: new Date("2026-09-08T00:00:00.000Z"),
+  }
+  const counts: CampaignMetricsCounts = { sent: 0, replied: 0, bounced: 0, unsubscribed: 0, opened: 0, audienceCount: 1 }
+  const steps = [
+    { id: "step-1", position: 0, dayOffset: 0, channel: "email" as const, subject: "Hello", body: "Body" },
+    { id: "step-2", position: 1, dayOffset: 3, channel: "linkedin" as const, subject: "", body: "Connect" },
+  ]
+
+  it("GET returns every step channel and an explicit non-executable state", async () => {
+    const repository = {
+      getCampaign: async () => ({ campaign, steps, audience: [] }),
+      computeMetrics: async () => counts,
+      computeDailyTrend: async () => [],
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/campaign-1"),
+      { actor, repository },
+    )
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      steps: [{ channel: "email" }, { channel: "linkedin" }],
+      execution: { executable: false, blockers: [{ code: "unsupported_step_channel" }] },
+    })
+  })
+
+  it("PATCH steps passes channel to the repository and returns it", async () => {
+    let edits: unknown
+    const repository = {
+      updateCampaignSteps: async (_tenant: string, _id: string, input: unknown) => {
+        edits = input
+        return { campaign, steps: [{ ...steps[1]!, channel: "whatsapp" as const }] }
+      },
+      computeMetrics: async () => counts,
+      computeDailyTrend: async () => [],
+      getCampaign: async () => ({ campaign, steps, audience: [] }),
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/campaign-1/steps", {
+        method: "PATCH",
+        body: JSON.stringify({ steps: [{ id: "step-2", dayOffset: 4, channel: "whatsapp", subject: "", body: "Ping" }] }),
+      }),
+      { actor, repository },
+    )
+
+    expect(response.status).toBe(200)
+    expect(edits).toEqual([{ id: "step-2", dayOffset: 4, channel: "whatsapp", subject: "", body: "Ping" }])
+    expect(await response.json()).toMatchObject({ steps: [{ channel: "whatsapp" }] })
+  })
+
+  it("refuses to resume when any step has no executable transport", async () => {
+    const updateStatus = vi.fn()
+    const repository = {
+      getCampaign: async () => ({ campaign, steps, audience: [] }),
+      updateStatus,
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/campaign-1/status", {
+        method: "PATCH",
+        body: JSON.stringify({ status: "running" }),
+      }),
+      { actor, repository },
+    )
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({
+      ok: false,
+      error: { category: "campaign_not_executable" },
+      execution: { executable: false },
+    })
+    expect(updateStatus).not.toHaveBeenCalled()
   })
 })

@@ -65,6 +65,7 @@ export interface CampaignStepDto {
   id: string
   position: number
   dayOffset: number
+  channel: string
   subject: string
   body: string
 }
@@ -162,8 +163,46 @@ function toCampaignStepDto(step: CampaignStepRecord): CampaignStepDto {
     id: step.id,
     position: step.position,
     dayOffset: step.dayOffset,
+    channel: step.channel,
     subject: step.subject,
     body: step.body,
+  }
+}
+
+export interface CampaignExecutionReadiness {
+  executable: boolean
+  blockers: Array<{
+    code: "unsupported_step_channel"
+    channels: string[]
+    stepIds: string[]
+    message: string
+  }>
+}
+
+const EXECUTABLE_CAMPAIGN_CHANNELS = new Set(["email"])
+const ACCEPTED_CAMPAIGN_CHANNELS = new Set(["email", "linkedin", "whatsapp"])
+
+function channelLabel(channel: string): string {
+  if (channel === "linkedin") return "LinkedIn"
+  if (channel === "whatsapp") return "WhatsApp"
+  if (channel === "email") return "Email"
+  return channel || "未知渠道"
+}
+
+export function campaignExecutionReadiness(
+  steps: readonly CampaignStepRecord[],
+): CampaignExecutionReadiness {
+  const unsupported = steps.filter((step) => !EXECUTABLE_CAMPAIGN_CHANNELS.has(step.channel))
+  if (unsupported.length === 0) return { executable: true, blockers: [] }
+  const channels = Array.from(new Set(unsupported.map((step) => step.channel)))
+  return {
+    executable: false,
+    blockers: [{
+      code: "unsupported_step_channel",
+      channels,
+      stepIds: unsupported.map((step) => step.id),
+      message: `当前 Campaign 执行器仅支持 Email；${channels.map(channelLabel).join("、")} 节点不会执行。`,
+    }],
   }
 }
 
@@ -323,8 +362,9 @@ async function handleCreateCampaign(
   const name = cleanString(body.name)
   if (!name) return validationFailed("name is required.")
 
-  const channel = cleanString(body.channel) || undefined
-  const steps = parseSteps(body.steps)
+  const channel = cleanString(body.channel) || "email"
+  if (!ACCEPTED_CAMPAIGN_CHANNELS.has(channel)) return validationFailed("channel must be one of email, linkedin, whatsapp.")
+  const steps = parseSteps(body.steps, channel)
   if (!steps?.length) return validationFailed("活动至少需要 1 个排期有效且正文非空的触达节点。")
   const leadIds = arrayValue(body.leadIds).map(cleanString).filter(Boolean)
   if (leadIds.length === 0) return validationFailed("活动至少需要选择 1 家目标客户。")
@@ -359,6 +399,7 @@ async function handleGetCampaign(
     audience: result.audience.map(toAudienceMemberDto),
     metrics: toCampaignMetricsDto(counts),
     trend,
+    execution: campaignExecutionReadiness(result.steps),
   })
 }
 
@@ -374,6 +415,22 @@ async function handleUpdateStatus(
     return validationFailed("status must be one of draft, running, paused, done.")
   }
   const pauseReason = cleanString(body.pauseReason) || undefined
+  if (status === "running") {
+    const detail = await repository.getCampaign(actor.tenantId, id, campaignScope(actor))
+    if (!detail) return notFound(`Campaign ${id} was not found.`)
+    const execution = campaignExecutionReadiness(detail.steps)
+    if (!execution.executable) {
+      return jsonResponse({
+        ok: false,
+        error: {
+          category: "campaign_not_executable",
+          message: execution.blockers[0]?.message ?? "当前活动没有可执行的渠道 transport。",
+          retryable: false,
+        },
+        execution,
+      }, 409)
+    }
+  }
   const campaign = await repository.updateStatus(actor.tenantId, id, status, pauseReason, campaignScope(actor))
   if (!campaign) return notFound(`Campaign ${id} was not found.`)
   const counts = await repository.computeMetrics(actor.tenantId, id)
@@ -409,6 +466,7 @@ async function handleUpdateSteps(
     audience: (audience?.audience ?? []).map(toAudienceMemberDto),
     metrics: toCampaignMetricsDto(counts),
     trend,
+    execution: campaignExecutionReadiness(result.steps),
   })
 }
 
@@ -473,13 +531,23 @@ async function handleApproveReview(
     return notFound("待审批消息不存在或状态已变更。")
   }
 
+  const send = await repository.getReviewSendContext(tenantId, messageId)
+  if (send && send.channel !== "email") {
+    const label = channelLabel(send.channel)
+    return errorResponse(
+      "campaign_channel_not_executable",
+      `当前 Campaign 执行器不支持 ${label}，该内容未批准也未发送。`,
+      false,
+      409,
+    )
+  }
+
   const ok = await repository.approveReview(tenantId, messageId)
   if (!ok) return notFound("待审批消息不存在或状态已变更。")
 
   // Resolve the owning campaign + recipient once. The send context carries the
   // campaignId, which we also use to flip the campaign draft→running on the
   // first authorization so it leaves the 待审核 state.
-  const send = await repository.getReviewSendContext(tenantId, messageId)
   if (send?.campaignId) {
     await repository.promoteToRunningIfDraft(tenantId, send.campaignId)
   }
@@ -534,7 +602,7 @@ async function reviewVisibleToScope(
   return Boolean(await repository.findCampaign(tenantId, send.campaignId, scope))
 }
 
-function parseSteps(value: unknown): CreateCampaignInput["steps"] | null {
+function parseSteps(value: unknown, fallbackChannel: string): CreateCampaignInput["steps"] | null {
   if (value === undefined || value === null) return null
   if (!Array.isArray(value)) return null
   const steps: NonNullable<CreateCampaignInput["steps"]> = []
@@ -545,6 +613,7 @@ function parseSteps(value: unknown): CreateCampaignInput["steps"] | null {
     const parsedDayOffset = numberValue(row.dayOffset)
     const dayOffset = parsedDayOffset ?? 0
     const body = typeof row.body === "string" ? row.body : ""
+    const channel = cleanString(row.channel) || fallbackChannel
     if (
       position === undefined
       || !Number.isInteger(position)
@@ -554,11 +623,13 @@ function parseSteps(value: unknown): CreateCampaignInput["steps"] | null {
       || !Number.isInteger(dayOffset)
       || dayOffset < 0
       || !body.trim()
+      || !ACCEPTED_CAMPAIGN_CHANNELS.has(channel)
     ) return null
     positions.add(position)
     steps.push({
       position,
       dayOffset,
+      channel,
       subject: typeof row.subject === "string" ? row.subject : "",
       body,
     })
@@ -579,10 +650,12 @@ function parseStepEdits(value: unknown): UpdateCampaignStepInput[] | null {
     const row = recordValue(entry)
     const id = cleanString(row.id)
     const body = typeof row.body === "string" ? row.body : ""
-    if (!id || !body.trim()) return null
+    const channel = row.channel === undefined ? undefined : cleanString(row.channel)
+    if (!id || !body.trim() || (channel !== undefined && !ACCEPTED_CAMPAIGN_CHANNELS.has(channel))) return null
     steps.push({
       id,
       dayOffset: numberValue(row.dayOffset) ?? 0,
+      ...(channel ? { channel } : {}),
       subject: typeof row.subject === "string" ? row.subject : "",
       body,
     })

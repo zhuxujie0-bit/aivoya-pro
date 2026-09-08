@@ -37,6 +37,7 @@ export interface CampaignStepRecord {
   id: string
   position: number
   dayOffset: number
+  channel: string
   subject: string
   body: string
 }
@@ -119,6 +120,7 @@ export function buildCumulativeTrend(input: {
 export interface CampaignStepInput {
   position: number
   dayOffset?: number
+  channel: string
   subject?: string
   body: string
 }
@@ -134,12 +136,14 @@ export interface CreateCampaignInput {
 
 /**
  * One step edit: identifies the existing CampaignStep by id and carries the
- * new send content + timing. `subject` may be empty; `body` must be non-empty
- * (validated at the route). `dayOffset` is clamped to >= 0 on write.
+ * new send content, timing, and optional channel. `subject` may be empty;
+ * `body` must be non-empty (validated at the route). `dayOffset` is clamped
+ * to >= 0 on write. Omitting channel preserves the stored value for old clients.
  */
 export interface UpdateCampaignStepInput {
   id: string
   dayOffset: number
+  channel?: string
   subject: string
   body: string
 }
@@ -166,6 +170,7 @@ export interface ReviewSendContext {
   conversationId: string
   campaignId: string
   leadId: string | null
+  channel: string
   email: string
   fullName: string
   company: string
@@ -193,15 +198,16 @@ export interface MaterializeResult {
 
 /**
  * A pending SendJob that is due to send, hydrated with the step content and the
- * lead's contact so the follow-up worker can hand it straight to the SMTP path
- * without any further lookups. `email` is empty when the lead has no contact
- * email — the worker fails such a job permanently rather than sending nowhere.
+ * lead's contact and persisted channel. The follow-up worker sends only `email`
+ * jobs through SMTP; every other channel is failed explicitly before transport.
+ * `email` is empty when the lead has no contact email.
  */
 export interface DueSendJob {
   id: string
   campaignId: string
   leadId: string
   stepId: string
+  channel: string
   subject: string
   body: string
   email: string
@@ -247,7 +253,7 @@ export interface CampaignRepository {
     scope?: CampaignScope | null,
   ): Promise<CampaignRow | null>
   /**
-   * Updates the send content (subject/body) and timing (dayOffset) of a
+   * Updates the send content (subject/body), timing (dayOffset), and channel of a
    * campaign's steps in place. NOT status-gated: a running/paused/draft
    * campaign is all editable, so content can be corrected mid-flight. Only
    * steps matching a supplied id (and this tenant + campaign) are touched;
@@ -420,6 +426,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
               campaignId: campaign.id,
               position: step.position,
               dayOffset: step.dayOffset ?? 0,
+              channel: step.channel,
               subject: step.subject ?? "",
               body: step.body,
             })),
@@ -458,6 +465,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         id: step.id,
         position: step.position,
         dayOffset: step.dayOffset,
+        channel: step.channel,
         subject: step.subject,
         body: step.body,
       }))
@@ -532,6 +540,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
           where: { tenantId, campaignId: id, id: step.id },
           data: {
             dayOffset: Math.max(0, step.dayOffset),
+            ...(step.channel ? { channel: step.channel } : {}),
             subject: step.subject,
             body: step.body,
           },
@@ -546,6 +555,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         id: row.id,
         position: row.position,
         dayOffset: row.dayOffset,
+        channel: row.channel,
         subject: row.subject,
         body: row.body,
       }))
@@ -713,7 +723,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
     async getReviewSendContext(tenantId, messageId) {
       const message = await client.message.findFirst({
         where: { tenantId, id: messageId },
-        select: { id: true, conversationId: true, toHandle: true, originalText: true },
+        select: { id: true, conversationId: true, channel: true, toHandle: true, originalText: true },
       })
       if (!message) return null
       const conversation = await client.conversation.findFirst({
@@ -721,11 +731,21 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         select: {
           leadId: true,
           campaignId: true,
+          channel: true,
           customerName: true,
           customerCompany: true,
           subject: true,
         },
       })
+      let stepChannel = ""
+      if (conversation?.campaignId) {
+        const campaignSteps = await client.campaignStep.findMany({
+          where: { tenantId, campaignId: conversation.campaignId },
+          orderBy: { position: "asc" },
+          select: { channel: true, body: true },
+        })
+        stepChannel = campaignSteps.find((step) => step.body.trim().length > 0)?.channel ?? ""
+      }
 
       // Prefer the live Contact email (kept in sync with the CRM); fall back to
       // the Message toHandle when it already looks like an email address.
@@ -753,6 +773,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         conversationId: message.conversationId,
         campaignId: conversation?.campaignId ?? "",
         leadId: conversation?.leadId ?? null,
+        channel: stepChannel || message.channel || conversation?.channel || "email",
         email,
         fullName,
         company,
@@ -910,14 +931,14 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       if (jobs.length === 0) return []
 
       // Step content is shared across leads, so cache each step lookup per tick.
-      const stepCache = new Map<string, { subject: string; body: string } | null>()
+      const stepCache = new Map<string, { channel: string; subject: string; body: string } | null>()
       const loadStep = async (stepId: string) => {
         if (stepCache.has(stepId)) return stepCache.get(stepId)!
         const step = await client.campaignStep.findFirst({
           where: { tenantId, id: stepId },
-          select: { subject: true, body: true },
+          select: { channel: true, subject: true, body: true },
         })
-        const value = step ? { subject: step.subject, body: step.body } : null
+        const value = step ? { channel: step.channel, subject: step.subject, body: step.body } : null
         stepCache.set(stepId, value)
         return value
       }
@@ -954,6 +975,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
           campaignId: job.campaignId,
           leadId: job.leadId,
           stepId: job.stepId,
+          channel: step.channel,
           subject: step.subject,
           body: step.body,
           email,
@@ -988,7 +1010,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
     async materializeReviews(tenantId, campaignId) {
       const campaign = await client.campaign.findFirst({
         where: { tenantId, id: campaignId },
-        select: { id: true, channel: true },
+        select: { id: true },
       })
       if (!campaign) return { created: 0, alreadyDone: 0, skipped: 0 }
 
@@ -997,7 +1019,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       const steps = await client.campaignStep.findMany({
         where: { tenantId, campaignId },
         orderBy: { position: "asc" },
-        select: { subject: true, body: true },
+        select: { channel: true, subject: true, body: true },
       })
       const firstStep = steps.find((step) => step.body.trim().length > 0)
       if (!firstStep) return { created: 0, alreadyDone: 0, skipped: 0 }
@@ -1009,7 +1031,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       })
       if (audience.length === 0) return { created: 0, alreadyDone: 0, skipped: 0 }
 
-      const channel = campaign.channel && campaign.channel.trim() ? campaign.channel.trim() : "email"
+      const channel = firstStep.channel
       let created = 0
       let alreadyDone = 0
       let skipped = 0

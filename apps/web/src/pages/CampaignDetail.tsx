@@ -23,15 +23,15 @@ import { CampaignStatusBadge } from '@/components/pages/campaigns/bits'
 import { RhythmTimeline } from '@/components/pages/campaigns/RhythmTimeline'
 import type { CampaignCardStatus, RhythmStep } from '@/components/pages/campaigns/data'
 import { useLanguage } from '@/i18n/LanguageProvider'
-import { originalText, type TranslationKey } from '@/i18n/types'
+import type { TranslationKey } from '@/i18n/types'
 import {
   getCampaign,
-  normalizeCampaignsApiBaseUrl,
+  updateCampaignSteps,
   updateCampaignStatus,
   type AudienceMemberDto,
   type CampaignDto,
   type CampaignMetricsDto,
-  type CampaignsApiResponse,
+  type CampaignExecutionDto,
   type CampaignTrendPointDto,
   type CampaignStatus,
   type CampaignStepDto,
@@ -62,64 +62,12 @@ function formatCreatedAt(iso: string): string {
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-/** PATCH :id/steps 的返回体（与 GET :id 同形，见 campaign-api handleUpdateSteps）。 */
-type UpdateStepsResponse = CampaignsApiResponse<{
-  campaign: CampaignDto
-  steps: CampaignStepDto[]
-  metrics: CampaignMetricsDto
-  trend: CampaignTrendPointDto[]
-}>
-
-interface UpdateStepsResult {
-  response: UpdateStepsResponse
-  localErrorKey?: TranslationKey
-}
-
-/**
- * 保存发送节奏（subject/body/dayOffset）。直接 fetch PATCH /steps，沿用
- * campaigns/client 的 base-url 约定与错误信封（client.ts 尚无对应导出）。
- */
-async function updateCampaignSteps(
-  id: string,
-  steps: readonly CampaignStepDto[],
-): Promise<UpdateStepsResult> {
-  const base = normalizeCampaignsApiBaseUrl(import.meta.env.VITE_API_BASE_URL)
-  try {
-    const response = await fetch(`${base}/api/v1/campaigns/${encodeURIComponent(id)}/steps`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        steps: steps.map((s) => ({ id: s.id, dayOffset: s.dayOffset, subject: s.subject, body: s.body })),
-      }),
-    })
-    try {
-      return { response: await response.json() as UpdateStepsResponse }
-    } catch {
-      return {
-        response: {
-          ok: false,
-          error: { category: 'malformed_provider_response', message: originalText('活动接口返回了无法识别的响应。'), retryable: false },
-        } as UpdateStepsResponse,
-        localErrorKey: 'campaigns.malformedResponse',
-      }
-    }
-  } catch {
-    return {
-      response: {
-        ok: false,
-        error: { category: 'network_error', message: originalText('无法连接活动服务，请确认服务正在运行后重试。'), retryable: true },
-      } as UpdateStepsResponse,
-      localErrorKey: 'campaigns.serviceUnavailableDetailed',
-    }
-  }
-}
-
 /** CampaignStepDto[] → RhythmTimeline 用的 RhythmStep[]（waitDays = 与上一节点的 dayOffset 差）。 */
-function toRhythmSteps(steps: readonly CampaignStepDto[], channel: ChannelKey, t: (key: TranslationKey, vars?: Record<string, string | number>) => string): RhythmStep[] {
+function toRhythmSteps(steps: readonly CampaignStepDto[], t: (key: TranslationKey, vars?: Record<string, string | number>) => string): RhythmStep[] {
   return steps.map((step, i) => ({
     day: `D${step.dayOffset}`,
     waitDays: i === 0 ? 0 : Math.max(1, step.dayOffset - (steps[i - 1]?.dayOffset ?? 0)),
-    channel,
+    channel: toChannelKey(step.channel),
     label: step.subject || t('campaigns.nodeNumber', { number: step.position + 1 }),
     done: false,
   }))
@@ -154,13 +102,14 @@ export default function CampaignDetail() {
   const navigate = useNavigate()
   const { t } = useLanguage()
 
-  const [loading, setLoading] = useState(true)
-  const [notFound, setNotFound] = useState(false)
+  const [loading, setLoading] = useState(Boolean(id))
+  const [notFound, setNotFound] = useState(!id)
   const [campaign, setCampaign] = useState<CampaignDto | null>(null)
   const [steps, setSteps] = useState<CampaignStepDto[]>([])
   const [audience, setAudience] = useState<AudienceMemberDto[]>([])
   const [metrics, setMetrics] = useState<CampaignMetricsDto | null>(null)
   const [trend, setTrend] = useState<CampaignTrendPointDto[]>([])
+  const [execution, setExecution] = useState<CampaignExecutionDto | null>(null)
   const [statusPending, setStatusPending] = useState(false)
   // 发送节奏编辑态：editingSteps 为草稿副本，保存/取消前不写回 steps。
   const [editingRhythm, setEditingRhythm] = useState(false)
@@ -171,14 +120,10 @@ export default function CampaignDetail() {
 
   useEffect(() => {
     if (!id) {
-      setNotFound(true)
-      setLoading(false)
       return
     }
     let alive = true
     const controller = new AbortController()
-    setLoading(true)
-    setNotFound(false)
     getCampaign(id, { signal: controller.signal })
       .then((res) => {
         if (!alive) return
@@ -191,6 +136,7 @@ export default function CampaignDetail() {
         setAudience(res.audience ?? [])
         setMetrics(res.metrics ?? null)
         setTrend(res.trend ?? [])
+        setExecution(res.execution ?? null)
       })
       .finally(() => {
         if (alive) setLoading(false)
@@ -225,7 +171,7 @@ export default function CampaignDetail() {
     setRhythmDraft([])
   }
 
-  function patchDraft(index: number, patch: Partial<Pick<CampaignStepDto, 'subject' | 'body' | 'dayOffset'>>) {
+  function patchDraft(index: number, patch: Partial<Pick<CampaignStepDto, 'subject' | 'body' | 'dayOffset' | 'channel'>>) {
     setRhythmDraft((prev) => prev.map((s, i) => (i === index ? { ...s, ...patch } : s)))
   }
 
@@ -237,10 +183,10 @@ export default function CampaignDetail() {
       return
     }
     setRhythmSaving(true)
-    const { response: res, localErrorKey } = await updateCampaignSteps(id, rhythmDraft)
+    const res = await updateCampaignSteps(id, rhythmDraft)
     setRhythmSaving(false)
     if (!res.ok) {
-      toast.error(localErrorKey ? t(localErrorKey) : (res.error?.message ?? t('campaigns.rhythmSaveFailed')))
+      toast.error(res.error?.message ?? t('campaigns.rhythmSaveFailed'))
       return
     }
     // 用后端回传的最新序列刷新展示。
@@ -248,9 +194,16 @@ export default function CampaignDetail() {
     if (res.campaign) setCampaign(res.campaign)
     if (res.metrics) setMetrics(res.metrics)
     if (res.trend) setTrend(res.trend)
+    if (res.execution) setExecution(res.execution)
     setEditingRhythm(false)
     setRhythmDraft([])
-    notify(t('campaigns.rhythmUpdated'))
+    if (res.execution?.executable === false) {
+      toast.warning(t('cx-campaigns.rhythmSavedCannotStart'), {
+        description: res.execution.blockers[0]?.message,
+      })
+    } else {
+      notify(t('campaigns.rhythmUpdated'))
+    }
   }
 
   if (loading) {
@@ -275,6 +228,7 @@ export default function CampaignDetail() {
   }
 
   const paused = campaign.status === 'paused'
+  const draft = campaign.status === 'draft'
   const channelKey = toChannelKey(campaign.channel)
   const openRate = metrics?.openRate ?? campaign.metrics.openRate
   const replyRateNum = parseRate(campaign.metrics.replyRate)
@@ -326,7 +280,7 @@ export default function CampaignDetail() {
             <Button
               variant="outline"
               className="cursor-pointer"
-              disabled={statusPending}
+              disabled={statusPending || draft || (paused && execution?.executable === false)}
               onClick={() => changeStatus(paused ? 'running' : 'paused')}
             >
               {statusPending
@@ -334,11 +288,18 @@ export default function CampaignDetail() {
                 : paused
                   ? <Play size={14} className="mr-1.5" />
                   : <Pause size={14} className="mr-1.5" />}
-              {t(paused ? 'campaigns.resumeCampaign' : 'campaigns.pauseCampaign')}
+              {draft ? t('cx-campaigns.waitingAuthorization') : t(paused ? 'campaigns.resumeCampaign' : 'campaigns.pauseCampaign')}
             </Button>
           </div>
         </div>
       </div>
+
+      {execution?.executable === false ? (
+        <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-body-sm text-amber-900">
+          <p className="font-medium">{t('cx-campaigns.currentRhythmNotExecutable')}</p>
+          {execution.blockers.map((blocker) => <p key={blocker.code} className="mt-1 text-caption">{blocker.message}</p>)}
+        </div>
+      ) : null}
 
       {/* B1 — 效果指标行 */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4">
@@ -429,7 +390,9 @@ export default function CampaignDetail() {
         description={
           editingRhythm
             ? t('campaigns.editRhythmDescription')
-            : t('campaigns.rhythmDescription', { count: steps.length })
+            : execution?.executable === false
+              ? t('cx-campaigns.nonExecutableRhythmDescription', { count: steps.length })
+              : t('campaigns.rhythmDescription', { count: steps.length })
         }
         actions={
           editingRhythm ? (
@@ -469,8 +432,9 @@ export default function CampaignDetail() {
             {/* 时间线：编辑间隔天数（waitDays → 级联换算 dayOffset） */}
             <div className="px-2 pt-2">
               <RhythmTimeline
-                steps={toRhythmSteps(rhythmDraft, channelKey, t)}
+                steps={toRhythmSteps(rhythmDraft, t)}
                 editable
+                onChannelChange={(index, channel) => patchDraft(index, { channel })}
                 onWaitChange={(index, days) => {
                   // 该节点与上一节点的间隔变为 days，之后所有节点级联位移。
                   setRhythmDraft((prev) => {
@@ -518,7 +482,8 @@ export default function CampaignDetail() {
           <div className="overflow-x-auto pb-1 px-2 pt-2">
             <div className="flex min-w-[640px] items-start">
               {steps.map((step, i) => {
-                const color = CHANNEL_MAP[channelKey].color
+                const stepChannel = toChannelKey(step.channel)
+                const color = CHANNEL_MAP[stepChannel].color
                 return (
                   <div key={step.id} className="flex flex-1 items-start last:flex-none">
                     <div className="relative flex w-[150px] shrink-0 flex-col items-center text-center">
@@ -526,9 +491,10 @@ export default function CampaignDetail() {
                         className="flex h-10 w-10 items-center justify-center rounded-full border-2 bg-white"
                         style={{ borderColor: color }}
                       >
-                        <ChannelIcon channel={channelKey} size={16} />
+                        <ChannelIcon channel={stepChannel} size={16} />
                       </span>
                       <p className="mt-2 font-mono text-caption font-semibold text-sand-900">D{step.dayOffset}</p>
+                      <p className="mt-0.5 text-caption font-medium" style={{ color }}>{CHANNEL_MAP[stepChannel].label}</p>
                       <p className="max-w-[150px] truncate text-body-sm font-medium text-sand-800" title={step.subject || t('campaigns.nodeNumber', { number: step.position + 1 })}>
                         {step.subject || t('campaigns.nodeNumber', { number: step.position + 1 })}
                       </p>

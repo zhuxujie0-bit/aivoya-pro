@@ -12,7 +12,10 @@ suite('campaign creation persistence (isolated PostgreSQL schema)', () => {
   const input = {
     name: 'CX creation fixture',
     leadIds: ['lead-a'],
-    steps: [{ position: 0, dayOffset: 0, body: 'Fixture body' }],
+    steps: [
+      { position: 0, dayOffset: 0, channel: 'email' as const, body: 'Fixture body' },
+      { position: 1, dayOffset: 3, channel: 'linkedin' as const, body: 'Connect note' },
+    ],
   }
 
   beforeAll(() => {
@@ -26,6 +29,9 @@ suite('campaign creation persistence (isolated PostgreSQL schema)', () => {
   })
 
   beforeEach(async () => {
+    await client.message.deleteMany()
+    await client.conversation.deleteMany()
+    await client.sendJob.deleteMany()
     await client.campaignAudience.deleteMany()
     await client.campaignStep.deleteMany()
     await client.campaign.deleteMany()
@@ -59,9 +65,54 @@ suite('campaign creation persistence (isolated PostgreSQL schema)', () => {
     const campaign = await repository.createCampaign('tenant-a', { ...input, leadIds: ['lead-a', 'lead-a'] })
     const detail = await repository.getCampaign('tenant-a', campaign.id)
     expect(campaign.status).toBe('draft')
-    expect(detail?.steps.map(step => step.body)).toEqual(['Fixture body'])
+    expect(detail?.steps.map(step => ({ channel: step.channel, body: step.body }))).toEqual([
+      { channel: 'email', body: 'Fixture body' },
+      { channel: 'linkedin', body: 'Connect note' },
+    ])
     expect(await client.campaignAudience.count({ where: { campaignId: campaign.id } })).toBe(1)
     expect(await client.sendJob.count()).toBe(0)
     expect(await client.message.count()).toBe(0)
+  })
+
+  it('materializes the first review with the first step channel instead of Campaign.channel', async () => {
+    const campaign = await repository.createCampaign('tenant-a', {
+      ...input,
+      channel: 'email',
+      steps: [
+        { position: 0, dayOffset: 0, channel: 'linkedin', body: 'Connect note' },
+        { position: 1, dayOffset: 3, channel: 'email', subject: 'Follow up', body: 'Email follow-up' },
+      ],
+    })
+
+    await expect(repository.materializeReviews('tenant-a', campaign.id)).resolves.toMatchObject({ created: 1 })
+    const conversation = await client.conversation.findFirst({ where: { campaignId: campaign.id } })
+    expect(conversation).toMatchObject({ channel: 'linkedin' })
+    const message = await client.message.findFirst({ where: { conversationId: conversation!.id } })
+    expect(message).toMatchObject({ channel: 'linkedin' })
+
+    const detail = await repository.getCampaign('tenant-a', campaign.id)
+    await repository.updateCampaignSteps('tenant-a', campaign.id, [{
+      id: detail!.steps[0]!.id,
+      dayOffset: 0,
+      channel: 'whatsapp',
+      subject: '',
+      body: 'WhatsApp note',
+    }])
+    await expect(repository.getReviewSendContext('tenant-a', message!.id)).resolves.toMatchObject({ channel: 'whatsapp' })
+  })
+
+  it('hydrates a due job with its persisted step channel', async () => {
+    const campaign = await repository.createCampaign('tenant-a', input)
+    const detail = await repository.getCampaign('tenant-a', campaign.id)
+    const followup = detail!.steps[1]!
+    await client.sendJob.create({
+      data: {
+        id: 'job-linkedin', tenantId: 'tenant-a', campaignId: campaign.id,
+        leadId: 'lead-a', stepId: followup.id, scheduledAt: new Date('2026-09-08T00:00:00.000Z'),
+      },
+    })
+
+    await expect(repository.listDueSendJobs('tenant-a', new Date('2026-09-09T00:00:00.000Z'), 10))
+      .resolves.toMatchObject([{ id: 'job-linkedin', channel: 'linkedin' }])
   })
 })

@@ -84,6 +84,15 @@ export async function runCampaignFollowups(
   let skipped = 0
 
   for (const job of jobs) {
+    if (job.channel !== "email") {
+      await repository.markSendJobFailed(tenantId, job.id, {
+        error: `unsupported_campaign_channel:${job.channel || "unknown"}`,
+        now,
+        permanent: true,
+      })
+      skipped += 1
+      continue
+    }
     if (!isEmailAddress(job.email)) {
       await repository.markSendJobFailed(tenantId, job.id, {
         error: "no_recipient_email",

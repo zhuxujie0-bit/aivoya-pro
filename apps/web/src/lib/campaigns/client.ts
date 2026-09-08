@@ -30,6 +30,7 @@ export interface CampaignStepDto {
   id: string
   position: number
   dayOffset: number
+  channel: string
   subject: string
   body: string
 }
@@ -69,11 +70,23 @@ export interface ReviewItemDto {
 export interface CreateCampaignInput {
   name: string
   channel?: string
-  steps?: Array<{ position: number; dayOffset: number; subject: string; body: string }>
+  steps?: Array<{ position: number; dayOffset: number; channel: string; subject: string; body: string }>
   leadIds?: string[]
 }
 
 export type CampaignStatus = "draft" | "running" | "paused" | "done"
+
+export interface CampaignExecutionBlockerDto {
+  code: "unsupported_step_channel"
+  channels: string[]
+  stepIds: string[]
+  message: string
+}
+
+export interface CampaignExecutionDto {
+  executable: boolean
+  blockers: CampaignExecutionBlockerDto[]
+}
 
 export type CampaignsApiResponse<T extends Record<string, unknown>> = T & {
   ok: boolean
@@ -114,8 +127,36 @@ export async function getCampaign(
   audience: AudienceMemberDto[]
   metrics: CampaignMetricsDto
   trend: CampaignTrendPointDto[]
+  execution: CampaignExecutionDto
 }>> {
   return requestCampaignsApi(`/api/v1/campaigns/${encodeURIComponent(id)}`, { method: "GET" }, config)
+}
+
+export async function updateCampaignSteps(
+  id: string,
+  steps: readonly CampaignStepDto[],
+  config: CampaignsClientConfig = {},
+): Promise<CampaignsApiResponse<{
+  campaign: CampaignDto
+  steps: CampaignStepDto[]
+  audience: AudienceMemberDto[]
+  metrics: CampaignMetricsDto
+  trend: CampaignTrendPointDto[]
+  execution: CampaignExecutionDto
+}>> {
+  return requestCampaignsApi(`/api/v1/campaigns/${encodeURIComponent(id)}/steps`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      steps: steps.map(({ id: stepId, dayOffset, channel, subject, body }) => ({
+        id: stepId,
+        dayOffset,
+        channel,
+        subject,
+        body,
+      })),
+    }),
+  }, config)
 }
 
 export async function updateCampaignStatus(

@@ -251,10 +251,11 @@ describe('CreateCampaignWizard 内容与提交准入', () => {
     await waitFor(() => expect(campaignClientMocks.createCampaign).toHaveBeenCalledTimes(1))
     const input = campaignClientMocks.createCampaign.mock.calls[0]![0] as {
       leadIds: string[]
-      steps: Array<{ body: string }>
+      steps: Array<{ channel: string; body: string }>
     }
     expect(input.leadIds).toEqual(['lead-verified-1'])
     expect(input.steps).toHaveLength(3)
+    expect(input.steps.map((step) => step.channel)).toEqual(['email', 'linkedin', 'whatsapp'])
     expect(input.steps.every((step) => step.body.trim().length > 0)).toBe(true)
     resolveCreate({ ok: true, campaign: { id: 'campaign-1' } })
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
