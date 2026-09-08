@@ -218,3 +218,18 @@ The local browser preview verified the English CSV headers/example, all three
 Dashboard unavailable messages in English, their exact Chinese form after toggling,
 and translated pricing cards. Automated tests additionally cover the CSV download
 and import round trip. This is targeted browser verification, not a full visual audit.
+
+### Internal operator role correction
+
+The internal `operator` role carries `system.admin`, but the workspace session mapper
+only recognized tenant-admin role names. Restoring an operator session therefore
+showed Member and hid Pricing. `sessionFromMe` now recognizes the verified `/me`
+permission `system.admin` as full workspace UI access. Email addresses and the
+`operator` role name alone grant no additional access. Server permissions, account
+records, and the existing operator-login destination remain unchanged.
+
+Two positive regression cases failed before the fix: operator pricing access and
+cached-member recovery through the real AppLayout. They now pass, alongside a
+negative case without the required permission. The Node 24 focused auth/team/layout
+run passed 75 tests with only the two established AppLayout Agent-stat failures;
+Web typecheck and scoped lint passed. The scoped final review found no issues.

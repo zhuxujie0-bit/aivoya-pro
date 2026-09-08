@@ -68,12 +68,12 @@ export interface MeSnapshot {
 }
 
 /**
- * Build the SPA session from a /me response. Admin role names grant everything;
- * everyone else gets the functions their real permission keys reverse-map to
- * (accurate for custom per-function grants).
+ * Build the SPA session from a /me response. Verified system administrators and
+ * tenant admin roles have full workspace UI access; everyone else gets the
+ * functions their real permission keys reverse-map to.
  */
 export function sessionFromMe(me: MeSnapshot): WorkspaceSession {
-  const isAdmin = me.membership.roles.some(
+  const isAdmin = me.permissions?.includes("system.admin") || me.membership.roles.some(
     (role) => role === "admin" || role === "tenant_admin" || role.endsWith("_admin"),
   )
   return {
