@@ -18,6 +18,8 @@ import {
   EventStore,
   OutboxStore,
   QuotaService,
+  TEST_JOB_ENTITLEMENT_KEY,
+  contentGenerationPeriodKey,
   jobQuotaOperationKeys,
   withTenantTransaction,
   type Prisma,
@@ -42,10 +44,10 @@ import type {
 } from '@aivoya/contracts'
 
 const MAX_ATTEMPTS = 3
-// Dev entitlement seeded by db:seed (quotaBucket phase0.test.jobs / development). The worker's
-// JobRunner.succeed() commits this reservation on success; without a reservation the commit throws
-// QUOTA_RESERVATION_NOT_FOUND and the SUCCEEDED transition rolls back (job loops in RUNNING).
-const CONTENT_ASSET_ENTITLEMENT_KEY = 'phase0.test.jobs'
+// Published plans grant the AI-task entitlement in monthly buckets. Older development tenants may
+// still have only the legacy development-period bucket; reservation routing below keeps that
+// compatibility without letting an exhausted monthly bucket fall through.
+const CONTENT_ASSET_ENTITLEMENT_KEY = TEST_JOB_ENTITLEMENT_KEY
 const CONTENT_ASSET_PERIOD_KEY = 'development'
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 const assetSha256Pattern = /^[a-f0-9]{64}$/u
@@ -570,9 +572,11 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
     context: ContentAssetWorkflowContext,
     backgroundJobId: string,
   ) {
-    return this.quota.reserve(tx, this.txContext(context), {
-      entitlementKey: CONTENT_ASSET_ENTITLEMENT_KEY,
-      periodKey: CONTENT_ASSET_PERIOD_KEY,
+    return this.quota.reserveFromCandidates(tx, this.txContext(context), {
+      candidates: [
+        { entitlementKey: CONTENT_ASSET_ENTITLEMENT_KEY, periodKey: contentGenerationPeriodKey() },
+        { entitlementKey: CONTENT_ASSET_ENTITLEMENT_KEY, periodKey: CONTENT_ASSET_PERIOD_KEY },
+      ],
       amount: 1n,
       operationKey: jobQuotaOperationKeys(backgroundJobId, 0).reserve,
     })

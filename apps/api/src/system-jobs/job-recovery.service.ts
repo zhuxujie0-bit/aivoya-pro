@@ -103,13 +103,7 @@ export class JobRecoveryService {
             })
           }
         }
-        const quotaSpec = previousReservation
-          ? {
-              entitlementKey: previousReservation.bucket.entitlementKey,
-              periodKey: previousReservation.bucket.periodKey,
-              amount: previousReservation.amount,
-            }
-          : echoQuotaSpec(current.type)
+        const quotaSpec = jobRetryQuotaSpec(current.type, previousReservation)
         await this.quota.reserve(tx, context, {
           ...quotaSpec,
           operationKey: jobQuotaOperationKeys(jobId, generation).reserve,
@@ -188,7 +182,21 @@ export class JobRecoveryService {
   }
 }
 
-function echoQuotaSpec(type: string) {
+export function jobRetryQuotaSpec(
+  type: string,
+  previousReservation: Readonly<{
+    action: string
+    amount: bigint
+    bucket: Readonly<{ entitlementKey: string; periodKey: string }>
+  }> | null | undefined,
+) {
+  if (previousReservation?.action === 'RESERVE') {
+    return {
+      entitlementKey: previousReservation.bucket.entitlementKey,
+      periodKey: previousReservation.bucket.periodKey,
+      amount: previousReservation.amount,
+    }
+  }
   if (type !== 'system.test.echo.v1') {
     throw new ConflictException({ code: 'JOB_QUOTA_RESERVATION_NOT_FOUND' })
   }

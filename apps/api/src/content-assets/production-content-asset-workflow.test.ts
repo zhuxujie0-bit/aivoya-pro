@@ -5,7 +5,12 @@ import {
   CONTENT_ASSET_WORKFLOW_CHECKPOINT_STEPS,
   contentAssetWorkflowRequestSchema,
 } from '@aivoya/contracts'
-import { canonicalValueHash } from '@aivoya/database'
+import {
+  canonicalValueHash,
+  contentGenerationPeriodKey,
+  TEST_JOB_ENTITLEMENT_KEY,
+  TEST_JOB_PERIOD_KEY,
+} from '@aivoya/database'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ContentAssetWorkflowError } from './content-asset-workflow.port.js'
@@ -213,16 +218,17 @@ function subject(
     updatedAt: '2026-08-28T00:00:00.000Z',
   }))
   const reserve = vi.fn(async () => ({}))
+  const reserveFromCandidates = vi.fn(async () => ({}))
   const enqueue = vi.fn(async () => undefined)
   const append = vi.fn(async () => undefined)
   Object.assign(workflow as object, {
     store: { createOrReplay, getView },
-    quota: { reserve },
+    quota: { reserve, reserveFromCandidates },
     outbox: { enqueue },
     events: { append },
     s3: { send: headObject },
   })
-  return { workflow, createOrReplay, reserve, enqueue, append, headObject }
+  return { workflow, createOrReplay, reserve, reserveFromCandidates, enqueue, append, headObject }
 }
 
 describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER) is unaffected', () => {
@@ -446,7 +452,7 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
 
   it('accepts a PRODUCT_MANUAL with frozen grounded Knowledge and no reference image', async () => {
     state.tx = tx({ files: [productFileRows[0]!], parseJobs: [] })
-    const { workflow, createOrReplay } = subject()
+    const { workflow, createOrReplay, reserveFromCandidates } = subject()
 
     const result = await workflow.createJob({ tenantId, actorId, requestId: jobId }, {
       productId,
@@ -472,6 +478,14 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
           evidenceIds: [evidenceId],
         }),
       }),
+    })
+    expect(reserveFromCandidates).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
+      candidates: [
+        { entitlementKey: TEST_JOB_ENTITLEMENT_KEY, periodKey: contentGenerationPeriodKey() },
+        { entitlementKey: TEST_JOB_ENTITLEMENT_KEY, periodKey: TEST_JOB_PERIOD_KEY },
+      ],
+      amount: 1n,
+      operationKey: `job:${jobId}:g0:reserve`,
     })
   })
 
@@ -692,7 +706,7 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
   })
 
   it('FACTORY_TOUR freezes selected ProductFiles and current grounded knowledge, and never calls createOrReplay', async () => {
-    const { workflow, createOrReplay, enqueue, append, reserve } = subject()
+    const { workflow, createOrReplay, enqueue, append, reserveFromCandidates } = subject()
     const currentTx = state.tx as Tx
     const request = {
       productId,
@@ -757,7 +771,7 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
       name: 'job.accepted',
       aggregateId: createdJobId,
     }))
-    expect(reserve).toHaveBeenCalled()
+    expect(reserveFromCandidates).toHaveBeenCalled()
     expect(result.replayed).toBe(false)
   })
 
