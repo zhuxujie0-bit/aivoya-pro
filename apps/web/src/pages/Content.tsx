@@ -23,7 +23,7 @@ import {
   type AssetType, type ContentAsset, type SortKey,
 } from '@/components/pages/content/data'
 import { AssetClientError, createAssetClient, type AssetFolderView } from '@/lib/assets/client'
-import { mapCanonicalAsset } from '@/components/pages/content/mapCanonicalAsset'
+import { copyCanonicalAssetPresentation, mapCanonicalAsset } from '@/components/pages/content/mapCanonicalAsset'
 import { AssetCard } from '@/components/pages/content/AssetCard'
 import { ProductFolders, UNCLASSIFIED_PRODUCT } from '@/components/pages/content/ProductFolders'
 import { AssetPreviewDrawer } from '@/components/pages/content/AssetPreviewDrawer'
@@ -131,7 +131,7 @@ export default function Content() {
             if (asset.kind !== 'POSTER') return mapped
             try {
               const poster = await assetClient.getAssetDownload(asset.id)
-              return { ...mapped, cover: poster.url }
+              return copyCanonicalAssetPresentation(mapped, { ...mapped, cover: poster.url })
             } catch {
               return mapped
             }
@@ -256,7 +256,7 @@ export default function Content() {
     const ids = [...selectedIds]
     const previousActiveFolder = activeFolder
     const prevFolderIds = new Map(ids.map((id) => [id, assets.find((a) => a.id === id)?.folderId]))
-    setAssets((prev) => prev.map((a) => (ids.includes(a.id) ? { ...a, folderId: folder.id } : a)))
+    setAssets((prev) => prev.map((a) => (ids.includes(a.id) ? copyCanonicalAssetPresentation(a, { ...a, folderId: folder.id }) : a)))
     setSelectedIds([])
     void Promise.allSettled(ids.map((id) => {
       const version = assets.find((asset) => asset.id === id)?.assetVersion
@@ -270,7 +270,7 @@ export default function Content() {
       setAssets((previous) => previous.map((asset) => {
         const saved = savedAssets.get(asset.id)
         if (saved) return saved
-        return failedIds.includes(asset.id) ? { ...asset, folderId: prevFolderIds.get(asset.id) } : asset
+        return failedIds.includes(asset.id) ? copyCanonicalAssetPresentation(asset, { ...asset, folderId: prevFolderIds.get(asset.id) }) : asset
       }))
       if (failedIds.length > 0) {
         toast.error(t(failedIds.length === 1 ? 'content.assetMoveFailedOne' : 'content.assetMoveFailedMany', { count: failedIds.length }), { description: t('content.pleaseRetry') })
@@ -871,7 +871,7 @@ export default function Content() {
 }
 
 function knownDisplayLabel(value: string, keys: Readonly<Record<string, TranslationKey>>, t: Translate): string {
-  const key = keys[value]
+  const key = Object.hasOwn(keys, value) ? keys[value] : undefined
   return key ? t(key) : value
 }
 
@@ -881,7 +881,7 @@ function sortLabel(sort: SortKey, fallback: string, t: Translate): string {
     adoption: 'content.sortByAdoptionRate',
     updated: 'content.sortRecentlyUpdated',
   }
-  const key = keys[sort]
+  const key = Object.hasOwn(keys, sort) ? keys[sort] : undefined
   return key ? t(key) : fallback
 }
 
@@ -891,7 +891,7 @@ function sortSummaryLabel(sort: SortKey, t: Translate): string {
     adoption: 'content.adoptionRate',
     updated: 'content.recentlyUpdated',
   }
-  const key = keys[sort]
+  const key = Object.hasOwn(keys, sort) ? keys[sort] : undefined
   return key ? t(key) : sort
 }
 

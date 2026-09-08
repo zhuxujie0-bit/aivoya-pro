@@ -1,3 +1,4 @@
+import { getCanonicalAssetPresentation } from './mapCanonicalAsset'
 /**
  * 资产卡片（content.md §2）：封面按类型区分比例，hover 遮罩操作，多选 checkbox，性能行 + AI 溯源徽章。
  */
@@ -14,7 +15,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
 import { createAssetClient } from '@/lib/assets/client'
 import { useLanguage } from '@/i18n/LanguageProvider'
-import { originalText, type TranslationKey } from '@/i18n/types'
+import type { TranslationKey } from '@/i18n/types'
 import { AiTraceBadge } from './EvidenceBits'
 import { ContentImageLightbox } from './ContentImageLightbox'
 import { TYPE_LABEL, type AssetType, type ContentAsset } from './data'
@@ -65,11 +66,6 @@ const STATUS_LABEL_KEYS: Readonly<Record<string, TranslationKey>> = {
   ARCHIVED: 'content.statusArchived',
 }
 
-const TOP_BADGE_KEYS: Readonly<Record<string, TranslationKey>> = {
-  [originalText('本地占位')]: 'content.localPlaceholder',
-  [originalText('演示')]: 'content.demo',
-}
-
 interface AssetCardProps {
   asset: ContentAsset
   index: number
@@ -88,6 +84,7 @@ export function AssetCard({
   assetClient: injectedClient,
 }: AssetCardProps) {
   const { t } = useLanguage()
+  const presentation = getCanonicalAssetPresentation(asset)
   const TypeIcon = TYPE_ICON[asset.type]
   const [failedCover, setFailedCover] = useState<string | undefined>()
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
@@ -277,7 +274,7 @@ export function AssetCard({
           {asset.topBadge && (
             <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-semibold text-pine-950">
               <BadgeCheck size={10} />
-              {knownDisplayLabel(asset.topBadge, TOP_BADGE_KEYS, t)}
+              {presentation?.topBadge ? t(presentation.topBadge) : asset.topBadge}
             </span>
           )}
         </div>
@@ -327,7 +324,7 @@ export function AssetCard({
           {asset.channel === 'general' ? <span>{t('content.general')}</span> : <ChannelIcon channel={asset.channel} size={12} />}
           {asset.market && <span>{asset.market}</span>}
           {asset.market && asset.language && <span className="text-sand-300">·</span>}
-          {asset.language && <span>{asset.language}</span>}
+          {asset.language && <span>{presentation?.language ? t(presentation.language) : asset.language}</span>}
         </div>
         <p className="mt-auto border-t border-sand-200 pt-2 font-mono text-[11px] text-sand-600">{assetPerformanceLabel(asset, t)}</p>
       </div>
@@ -338,18 +335,13 @@ export function AssetCard({
 }
 
 function assetTypeLabel(type: AssetType, t: (key: TranslationKey) => string): string {
-  const key = TYPE_LABEL_KEYS[type]
-  return key ? t(key) : TYPE_LABEL[type] ?? String(type)
+  const key = Object.hasOwn(TYPE_LABEL_KEYS, type) ? TYPE_LABEL_KEYS[type] : undefined
+  return key ? t(key) : (Object.hasOwn(TYPE_LABEL, type) ? TYPE_LABEL[type] : String(type))
 }
 
 function assetPerformanceLabel(asset: ContentAsset, t: (key: TranslationKey) => string): string {
   if (!asset.assetKind || !asset.assetStatus) return asset.perf
-  const statusKey = STATUS_LABEL_KEYS[asset.assetStatus]
+  const statusKey = Object.hasOwn(STATUS_LABEL_KEYS, asset.assetStatus) ? STATUS_LABEL_KEYS[asset.assetStatus] : undefined
   const status = statusKey ? t(statusKey) : asset.assetStatus
   return `${assetTypeLabel(asset.type, t)} · ${status}`
-}
-
-function knownDisplayLabel(value: string, keys: Readonly<Record<string, TranslationKey>>, t: (key: TranslationKey) => string): string {
-  const key = keys[value]
-  return key ? t(key) : value
 }

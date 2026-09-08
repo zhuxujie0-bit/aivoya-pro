@@ -156,7 +156,7 @@ export function GenerateContentModal({ open, type, onOpenChange, onSaved }: Gene
   const productName = productOptions.find((p) => p.id === product)?.name ?? ''
   const isImageResult = result?.type === 'poster' || result?.type === 'product_image'
   const resultParagraphs = result?.textContent?.split('\n').map((l) => l.trim()).filter(Boolean) ?? []
-  const outputLanguageKey = MARKET_LANGUAGE_LABEL_KEYS[market]
+  const outputLanguageKey = Object.hasOwn(MARKET_LANGUAGE_LABEL_KEYS, market) ? MARKET_LANGUAGE_LABEL_KEYS[market] : undefined
   const imageCopyLanguage = MARKET_LANGUAGE[market]
   const visibleErrorMessage = generationError?.kind === 'key' ? t(generationError.key) : generationError?.message ?? ''
 
@@ -329,7 +329,7 @@ function generateTypeLabel(type: GenerateType, t: (key: TranslationKey) => strin
     [originalText('视频脚本')]: 'content.generateTypeVideoScript',
     [originalText('数字人视频')]: 'content.generateTypeDigitalHumanVideo',
   }
-  const key = keys[type]
+  const key = Object.hasOwn(keys, type) ? keys[type] : undefined
   return key ? t(key) : type
 }
 
@@ -339,7 +339,7 @@ function roleLabel(role: string, t: (key: TranslationKey) => string): string {
     [originalText('工程师')]: 'content.roleEngineer',
     [originalText('企业高管')]: 'content.roleExecutive',
   }
-  const key = keys[role]
+  const key = Object.hasOwn(keys, role) ? keys[role] : undefined
   return key ? t(key) : role
 }
 
@@ -356,6 +356,6 @@ function languageLabel(language: string, t: (key: TranslationKey) => string): st
     [originalText('葡语')]: 'content.languagePortugueseShort',
     [originalText('葡萄牙语（巴西）')]: 'content.languagePortugueseBrazil',
   }
-  const key = keys[language]
+  const key = Object.hasOwn(keys, language) ? keys[language] : undefined
   return key ? t(key) : language
 }

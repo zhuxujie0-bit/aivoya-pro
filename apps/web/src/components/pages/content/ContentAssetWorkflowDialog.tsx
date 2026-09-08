@@ -762,7 +762,7 @@ function fixedVideoDownloadError(error: unknown, t: Translate): string {
 
 function contentAssetErrorMessage(error: unknown, t: Translate): string {
   if (error instanceof ContentAssetClientError) {
-    const key = CONTENT_ASSET_ERROR_KEYS[error.code]
+    const key = Object.hasOwn(CONTENT_ASSET_ERROR_KEYS, error.code) ? CONTENT_ASSET_ERROR_KEYS[error.code] : undefined
     return key ? t(key) : t('content.generationFailedWithCode', { code: error.code })
   }
   return error instanceof Error ? error.message : t('content.operationFailedRetry')

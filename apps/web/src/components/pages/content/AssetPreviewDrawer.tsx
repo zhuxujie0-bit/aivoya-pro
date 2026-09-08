@@ -1,3 +1,4 @@
+import { getCanonicalAssetPresentation } from './mapCanonicalAsset'
 import { useEffect, useMemo, useState } from 'react'
 import { AlertCircle, Archive, Download, FileText, Loader2, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -68,6 +69,7 @@ export function AssetPreviewDrawer({
   productNames = {},
 }: AssetPreviewDrawerProps) {
   const { t } = useLanguage()
+  const presentation = asset ? getCanonicalAssetPresentation(asset) : undefined
   const ownClient = useMemo(() => createAssetClient(), [])
   const assetClient = injectedClient ?? ownClient
   const [download, setDownload] = useState<DownloadState>({ status: 'idle' })
@@ -143,7 +145,7 @@ export function AssetPreviewDrawer({
                         : asset.channel}
                   </Metadata>
                   <Metadata label={t('content.targetMarket')}>{asset.market}</Metadata>
-                  <Metadata label={t('content.language')}>{asset.language}</Metadata>
+                  <Metadata label={t('content.language')}>{presentation?.language ? t(presentation.language) : asset.language}</Metadata>
                   <Metadata label={t('content.relatedProduct')}>{asset.productId ? productNames[asset.productId] ?? t('content.unknownProduct') : t('content.unlinkedProduct')}</Metadata>
                   <Metadata label={t('content.createdAt')}>{asset.created}</Metadata>
                   {asset.assetStatus && <Metadata label={t('content.assetStatus')}>{assetStatusLabel(asset.assetStatus, t)}</Metadata>}
@@ -218,11 +220,11 @@ function downloadError(error: unknown, t: (key: TranslationKey) => string): stri
 }
 
 function assetTypeLabel(type: ContentAsset['type'], t: (key: TranslationKey) => string): string {
-  const key = TYPE_LABEL_KEYS[type]
-  return key ? t(key) : TYPE_LABEL[type] ?? String(type)
+  const key = Object.hasOwn(TYPE_LABEL_KEYS, type) ? TYPE_LABEL_KEYS[type] : undefined
+  return key ? t(key) : (Object.hasOwn(TYPE_LABEL, type) ? TYPE_LABEL[type] : String(type))
 }
 
 function assetStatusLabel(status: string, t: (key: TranslationKey) => string): string {
-  const key = ASSET_STATUS_LABEL_KEYS[status]
+  const key = Object.hasOwn(ASSET_STATUS_LABEL_KEYS, status) ? ASSET_STATUS_LABEL_KEYS[status] : undefined
   return key ? t(key) : status
 }
