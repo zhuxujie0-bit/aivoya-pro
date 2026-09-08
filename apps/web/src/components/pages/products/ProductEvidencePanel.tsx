@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, FileText, Image as ImageIcon, MapPin, Scan
 
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText } from '@/i18n/types'
 import {
   PRODUCT_EVIDENCE_OUTCOME_COPY,
   type ProductEvidenceBlock,
@@ -312,7 +313,9 @@ function EvidenceAssetGroupCard({
 const OFFICE_MEDIA_PATH = /^(?:word|xl|ppt)\/media\//u
 
 function formatEvidenceSource(source: ProductEvidenceSource, sourceFileIsFallback: boolean, t: Translator): string {
-  const fileName = sourceFileIsFallback ? t('products.sourceFile') : source.fileName
+  const fileName = sourceFileIsFallback && source.fileName === originalText('来源文件')
+    ? t('products.sourceFile')
+    : source.fileName
   const lineEnd = source.lineEnd === undefined || source.lineEnd === source.lineStart ? '' : `–${source.lineEnd}`
   const details = [
     source.archiveEntry

@@ -547,7 +547,7 @@ export default defineMessages({
     "products.startParsing": "Start parsing",
     "products.productMaterialParseFailed": "Product material parsing failed",
     "products.removeFromProduct": "Remove from product",
-    "products.materialsNotParsed": "Materials have not finished parsing. You can generate content once they are ready.",
+    "products.materialsNotParsed": "Parsing is not complete. You can generate content after it finishes.",
     "products.removeMaterialQuestion": "Remove this material from the product?",
     "products.removeMaterialDescription": "This only removes the material from the product. The original file bytes will not be deleted.",
     "products.cancel": "Cancel",
