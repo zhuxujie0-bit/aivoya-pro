@@ -353,9 +353,10 @@ export default function Leads() {
     return out
   }, [verifReq, scoreBand, countries, stages, sources])
 
-  const hasFilter = chips.length > 0 || search.trim() !== ''
+  const hasFilter = chips.length > 0 || search.trim() !== '' || relation !== undefined
   const resetFilters = () => {
     setSearch('')
+    setRelation(undefined)
     setVerifReq(new Set())
     setScoreBand('all')
     setCountries(new Set())
@@ -901,12 +902,14 @@ export default function Leads() {
           ) : leads.length === 0 && pageMeta.total === 0 ? (
             <EmptyState
               icon={Target}
-              title={tab === 'square' ? '广场还没有线索' : '我的线索还是空的'}
-              description={tab === 'square'
+              title={hasFilter ? '没有符合筛选的客户' : tab === 'square' ? '广场还没有线索' : '我的线索还是空的'}
+              description={hasFilter
+                ? '请调整筛选条件，或清空筛选查看全部客户。'
+                : tab === 'square'
                 ? '运行一次客户搜索，搜索结果会自动出现在这里。'
                 : relation ? '当前来源分类没有符合条件的线索。' : '你搜索到的线索会自动加入，也可以去线索广场认领。'}
-              actionLabel="去搜索"
-              onAction={() => navigate('/search')}
+              actionLabel={hasFilter ? '清空筛选' : '去搜索'}
+              onAction={hasFilter ? resetFilters : () => navigate('/search')}
             />
           ) : (
             <>

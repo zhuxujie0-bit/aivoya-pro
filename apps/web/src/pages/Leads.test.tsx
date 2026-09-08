@@ -150,6 +150,31 @@ describe("Leads", () => {
     expect(screen.getByText("运行一次客户搜索，搜索结果会自动出现在这里。")).toBeTruthy()
   })
 
+  it("shows a filtered empty state and clears the active filter without claiming the pool is empty", async () => {
+    const target = persistedManualLead({ company: { name: "Filtered Target", country: "Germany" } })
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://aivoya.test")
+      return url.searchParams.get("q")
+        ? json({ ...pageResponse([], { total: 0 }), summary: { ...pageResponse([target]).summary, leadCount: 1, companyCount: 1 } })
+        : json(pageResponse([target]))
+    })
+    vi.stubGlobal("fetch", fetch)
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+    expect(await screen.findByText("Filtered Target")).toBeTruthy()
+
+    fireEvent.change(screen.getByPlaceholderText("搜索公司 / 联系人"), { target: { value: "does-not-exist" } })
+    expect(await screen.findByText("没有符合筛选的客户")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "清空筛选" })).toBeTruthy()
+    expect(screen.queryByText("广场还没有线索")).toBeNull()
+    expect(screen.queryByRole("button", { name: "去搜索" })).toBeNull()
+
+    fireEvent.click(screen.getByRole("button", { name: "清空筛选" }))
+    await screen.findByText("Filtered Target")
+    const lastRequest = String(fetch.mock.calls.at(-1)?.[0])
+    expect(lastRequest).not.toContain("q=does-not-exist")
+  })
+
   it("preserves available and disabled claim states in square list rows", async () => {
     const leads = [
       persistedManualLead({ id: "claim-available", company: { name: "Available Buyer", country: "Germany" }, claimState: "AVAILABLE" }),
