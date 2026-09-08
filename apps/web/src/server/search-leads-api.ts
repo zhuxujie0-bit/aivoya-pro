@@ -10,6 +10,7 @@ import type { RequestActor } from "./request-actor"
 import { createEverifyProvider, VerificationProviderError } from "./everify-provider"
 import { createPverifyProvider } from "./pverify-provider"
 import { createImportYetiVerificationProvider } from "./importyeti-verification-provider"
+import { reserveCredit, QuotaExceededError } from "./quota-gate"
 
 export interface SearchLeadsServerEnv {
   TRADE_DATA_PROVIDER?: string
@@ -1301,6 +1302,16 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
     }
   }
 
+  let reservation
+  try {
+    reservation = await reserveCredit({ tenantId: context.actor.tenantId, actorId: context.actor.userId, entitlementKey: "lead.search", amount: 1 })
+  } catch (error) {
+    if (error instanceof QuotaExceededError) {
+      return jsonResponse({ ok: false, error: providerError("quota", "credit_exhausted", "额度不足，请购买额度或升级套餐", false) }, 402)
+    }
+    throw error
+  }
+
   const discoveryProvider = createCompanyDiscoveryProvider(context, parsed.input)
   const verificationProvider = createOutscraperProvider(context)
   const enrichmentProvider = createLeadEnrichmentProvider(context)
@@ -1526,6 +1537,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
       await context.repository.saveIdempotencyKey(idempotencyKey, job.id)
     }
 
+    await reservation.commit()
     return jsonResponse({ ok: true, job, results }, 201)
   } catch (error) {
     if (error instanceof SearchLeadProviderError) {
@@ -1546,6 +1558,7 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
         }
         await context.repository.saveJob(job, fallbackResults)
         await activateSearchResultRelations(fallbackResults, context)
+        await reservation.commit()
         return jsonResponse({
           ok: true,
           job,
@@ -1565,12 +1578,14 @@ async function handleCreateSearchJob(request: Request, context: SearchLeadsServe
         completedAt: context.now(),
       }
       await context.repository.saveJob(job, [])
+      await reservation.release()
       return jsonResponse({ ok: false, job, error: body }, statusCodeForCategory(error.category, error.statusCode))
     }
     const message = error instanceof Error
       ? `Search job failed: ${redact(error.message)}`
       : "Search job failed before a safe provider response was available."
     const body = providerError("task3", "unknown_provider_error", message, true)
+    await reservation.release()
     return jsonResponse({ ok: false, error: body }, 502)
   }
 }
@@ -1926,33 +1941,53 @@ async function performLeadContactRefresh(leadId: string, context: SearchLeadsSer
     })
   }
 
-  const enrichment = await createLeadEnrichmentProvider(context).enrich(lead.company, {
-    query: lead.company.name,
-    limit: 3,
-    country: lead.company.country,
-    detailLevel: "full",
-  }, refreshMarker)
-  for (const source of enrichment.sources) await context.repository.appendSource(source)
-  for (const item of enrichment.contacts) {
-    await context.repository.upsertContact({
-      ...item.contact,
-      companyId: lead.companyId,
-      sourceIds: item.source ? [item.source.id] : [],
-      enrichedAt: now,
-    })
+  let reservation
+  try {
+    reservation = await reserveCredit({ tenantId: context.actor.tenantId, actorId: context.actor.userId, entitlementKey: "lead.enrich", amount: 1 })
+  } catch (error) {
+    if (error instanceof QuotaExceededError) {
+      return jsonResponse({ ok: false, error: providerError("quota", "credit_exhausted", "额度不足，请购买额度或升级套餐", false) }, 402)
+    }
+    throw error
   }
-  const updatedContacts = await context.repository.listCompanyContacts(lead.companyId)
-  if (updatedContacts[0]) await context.repository.setLeadPrimaryContact(leadId, updatedContacts[0].id, now)
-  for (const usage of enrichment.usage) await context.repository.appendUsage(usage)
-  return jsonResponse({
-    ok: true,
-    leadId,
-    contacts: updatedContacts.slice(0, 3),
-    totalContacts: updatedContacts.length,
-    completedAt: now,
-    skipped: false,
-    charged: enrichment.usage.some((entry) => entry.credits > 0),
-  })
+
+  try {
+    const enrichment = await createLeadEnrichmentProvider(context).enrich(lead.company, {
+      query: lead.company.name,
+      limit: 3,
+      country: lead.company.country,
+      detailLevel: "full",
+    }, refreshMarker)
+    for (const source of enrichment.sources) await context.repository.appendSource(source)
+    for (const item of enrichment.contacts) {
+      await context.repository.upsertContact({
+        ...item.contact,
+        companyId: lead.companyId,
+        sourceIds: item.source ? [item.source.id] : [],
+        enrichedAt: now,
+      })
+    }
+    const updatedContacts = await context.repository.listCompanyContacts(lead.companyId)
+    if (updatedContacts[0]) await context.repository.setLeadPrimaryContact(leadId, updatedContacts[0].id, now)
+    for (const usage of enrichment.usage) await context.repository.appendUsage(usage)
+    const charged = enrichment.usage.some((entry) => entry.credits > 0)
+    // Only consume a quota credit when the provider actually billed us; a no-op
+    // enrichment (no new contacts / no credits) releases the reservation instead.
+    if (charged) await reservation.commit()
+    else await reservation.release()
+    return jsonResponse({
+      ok: true,
+      leadId,
+      contacts: updatedContacts.slice(0, 3),
+      totalContacts: updatedContacts.length,
+      completedAt: now,
+      skipped: false,
+      charged,
+    })
+  } catch (error) {
+    await reservation.release()
+    throw error
+  }
 }
 
 function leadContractError(code: "LEAD_NOT_FOUND" | "LEAD_NOT_LISTED" | "LEAD_ALREADY_CLAIMED" | "IDEMPOTENCY_KEY_REQUIRED", status: number): Response {
@@ -2140,6 +2175,8 @@ async function verifyLeadsThreeLevel(leadIds: string[], context: SearchLeadsServ
   const scope = leadScopeForActor(context.actor)
   const visible = new Map((await context.repository.getLeadsForVerification(leadIds, scope)).map((lead) => [lead.id, lead]))
   const leads = leadIds.flatMap((id) => visible.get(id) ? [visible.get(id)!] : [])
+  const reservation = await reserveCredit({ tenantId: context.actor.tenantId, actorId: context.actor.userId, entitlementKey: "lead.verify", amount: leads.length })
+  try {
   const errorsByLead = new Map<string, Array<{ channel: VerificationResult["channel"]; message: string }>>()
   const pushError = (leadId: string, channel: VerificationResult["channel"], message: string) => {
     errorsByLead.set(leadId, [...(errorsByLead.get(leadId) ?? []), { channel, message }])
@@ -2194,7 +2231,12 @@ async function verifyLeadsThreeLevel(leadIds: string[], context: SearchLeadsServ
     else if (count > 0) partial += 1
     else failed += 1
   }
+  await reservation.commit()
   return { results, summary: { requested: leadIds.length, completed, partial, failed } }
+  } catch (error) {
+    await reservation.release()
+    throw error
+  }
 }
 
 function safeVerificationError(error: unknown): string {
@@ -2203,7 +2245,15 @@ function safeVerificationError(error: unknown): string {
 }
 
 async function handleVerifyLead(leadId: string, context: SearchLeadsServerContext): Promise<Response> {
-  const result = await verifyLeadsThreeLevel([leadId], context)
+  let result
+  try {
+    result = await verifyLeadsThreeLevel([leadId], context)
+  } catch (error) {
+    if (error instanceof QuotaExceededError) {
+      return jsonResponse({ ok: false, error: providerError("quota", "credit_exhausted", "额度不足，请购买额度或升级套餐", false) }, 402)
+    }
+    throw error
+  }
   const leadResult = result.results[0]
   if (!leadResult) return jsonResponse({ ok: false, error: providerError("task3", "record_not_found", `Lead ${leadId} was not found.`, false) }, 404)
   return jsonResponse({ ok: true, ...leadResult, summary: result.summary })
@@ -2215,7 +2265,15 @@ async function handleBatchVerifyLeads(request: Request, context: SearchLeadsServ
   const ids = uniqueStrings(body.leadIds.filter((value): value is string => typeof value === "string" && Boolean(value.trim())).map((value) => value.trim()))
   if (ids.length === 0) return jsonResponse({ ok: false, error: providerError("task3", "validation_failed", "At least one leadId is required.", false) }, 400)
   if (ids.length > 100) return jsonResponse({ ok: false, error: providerError("task3", "validation_failed", "At most 100 leads can be verified per request.", false) }, 422)
-  const result = await verifyLeadsThreeLevel(ids, context)
+  let result
+  try {
+    result = await verifyLeadsThreeLevel(ids, context)
+  } catch (error) {
+    if (error instanceof QuotaExceededError) {
+      return jsonResponse({ ok: false, error: providerError("quota", "credit_exhausted", "额度不足，请购买额度或升级套餐", false) }, 402)
+    }
+    throw error
+  }
   return jsonResponse({ ok: true, ...result })
 }
 
