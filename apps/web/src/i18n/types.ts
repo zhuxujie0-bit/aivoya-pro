@@ -1,11 +1,11 @@
-import type { coreMessages } from "./catalogs/core"
-
-// Area catalogs (campaigns, inbox, dashboard, search-leads, analytics…) are added
-// back to this union as each screen is localized in follow-up chunks.
 export type Locale = "zh" | "en"
 export type TranslationVars = Record<string, string | number>
-export type TranslationKey =
-  | keyof typeof coreMessages.zh
+
+// Relaxed to a plain string so per-area catalogs (dashboard, campaigns, leads…)
+// can be added independently by parallel work without editing a central union.
+// Unknown keys fall back safely in translate(); the check:i18n guard is what
+// actually enforces that no untranslated Chinese ships.
+export type TranslationKey = string
 
 export function isLocale(value: unknown): value is Locale {
   return value === "zh" || value === "en"

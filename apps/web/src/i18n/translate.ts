@@ -7,7 +7,11 @@ export function resolveMessage(locale: Locale, zhValue: string, enValue?: string
 }
 
 export function translate(locale: Locale, key: TranslationKey, vars?: TranslationVars): string {
-  return resolveMessage(locale, catalog.zh[key], catalog.en[key] || catalog.zh[key], vars)
+  // Fall back to the Chinese entry, then the key itself, so an unknown key
+  // (e.g. an area catalog not yet merged) never throws or renders "undefined".
+  const zh = catalog.zh[key] ?? key
+  const en = catalog.en[key] ?? catalog.zh[key] ?? key
+  return resolveMessage(locale, zh, en, vars)
 }
 
 export function formatNumber(locale: Locale, value: number, options?: Intl.NumberFormatOptions): string {
