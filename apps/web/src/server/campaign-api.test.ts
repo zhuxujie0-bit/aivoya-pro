@@ -12,7 +12,7 @@ import {
   campaignExecutionReadiness,
 } from "./campaign-api"
 import type { CampaignMetricsCounts, CampaignRepository, CampaignRow } from "./campaign-prisma-repository"
-import { CampaignAudienceValidationError } from "./campaign-prisma-repository"
+import { CampaignAudienceValidationError, CampaignRecipientValidationError } from "./campaign-prisma-repository"
 import type { RequestActor } from "./request-actor"
 
 describe("statusLabel", () => {
@@ -548,6 +548,18 @@ describe("POST /api/v1/campaigns creation guard", () => {
     })
 
     await expect(handleCampaignApiRequest(request, { actor, repository })).rejects.toThrow("database unavailable")
+  })
+
+  it("Email 收件人准入失败映射为 validation_failed", async () => {
+    const repository = {
+      createCampaign: async () => { throw new CampaignRecipientValidationError() },
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(new Request("http://localhost/api/v1/campaigns", {
+      method: "POST",
+      body: JSON.stringify({ name: "Email campaign", leadIds: ["lead-1"], steps: [{ position: 0, dayOffset: 0, channel: "email", body: "正文" }] }),
+    }), { actor, repository })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ ok: false, error: { category: "validation_failed", message: expect.stringContaining("有效邮箱") } })
   })
 
   it("未知节点渠道在落库前被拒绝", async () => {

@@ -1,5 +1,5 @@
 import { actorCan, type RequestActor } from "./request-actor"
-import { CampaignAudienceValidationError } from "./campaign-prisma-repository"
+import { CampaignAudienceValidationError, CampaignRecipientValidationError } from "./campaign-prisma-repository"
 import type {
   AudienceMemberRecord,
   CampaignMetricsCounts,
@@ -401,6 +401,9 @@ async function handleCreateCampaign(
     campaign = await repository.createCampaign(actor.tenantId, input)
   } catch (error) {
     if (error instanceof CampaignAudienceValidationError) {
+      return validationFailed(error.message)
+    }
+    if (error instanceof CampaignRecipientValidationError) {
       return validationFailed(error.message)
     }
     throw error

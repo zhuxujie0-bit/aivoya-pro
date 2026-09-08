@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import type { PrismaClient } from "@prisma/client"
+import { evaluateCampaignEmailEligibility } from "../lib/campaign-eligibility"
 
 export type CampaignStatus = "draft" | "running" | "paused" | "done"
 
@@ -7,6 +8,13 @@ export class CampaignAudienceValidationError extends Error {
   constructor() {
     super("部分目标客户已不可用，请返回目标客户步骤重新选择。")
     this.name = "CampaignAudienceValidationError"
+  }
+}
+
+export class CampaignRecipientValidationError extends Error {
+  constructor() {
+    super("部分目标客户没有有效邮箱，请补全或修正联系人后重试。")
+    this.name = "CampaignRecipientValidationError"
   }
 }
 
@@ -424,9 +432,26 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       return client.$transaction(async (transaction) => {
         const availableLeads = await transaction.lead.findMany({
           where: { tenantId, id: { in: leadIds } },
-          select: { id: true },
+          select: { id: true, contactId: true },
         })
         if (availableLeads.length !== leadIds.length) throw new CampaignAudienceValidationError()
+        if ((input.steps ?? []).some((step) => step.channel === "email")) {
+          const contactIds = availableLeads.map((lead) => lead.contactId).filter((id): id is string => Boolean(id))
+          const contacts = contactIds.length > 0 ? await transaction.contact.findMany({
+            where: { tenantId, id: { in: contactIds } },
+            select: { id: true, email: true, verificationStatus: true },
+          }) : []
+          const contactsById = new Map(contacts.map((contact) => [contact.id, contact] as const))
+          const invalidRecipient = availableLeads.some((lead) => {
+            const contact = lead.contactId ? contactsById.get(lead.contactId) : undefined
+            return !evaluateCampaignEmailEligibility({
+              email: contact?.email,
+              verified: contact?.verificationStatus === "verified",
+              knownInvalid: contact?.verificationStatus === "undeliverable",
+            }).eligible
+          })
+          if (invalidRecipient) throw new CampaignRecipientValidationError()
+        }
         const campaign = await transaction.campaign.create({
           data: {
             id: `campaign-${randomUUID()}`,

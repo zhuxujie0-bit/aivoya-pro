@@ -67,6 +67,36 @@ suite('campaign creation persistence (isolated PostgreSQL schema)', () => {
     expect(await client.campaignAudience.count()).toBe(0)
   })
 
+  it.each([
+    ['missing email', null, 'unknown'],
+    ['malformed email', 'buyer.example.com', 'unknown'],
+    ['explicitly undeliverable email', 'buyer@example.com', 'undeliverable'],
+  ])('rejects an Email campaign recipient with %s before any write', async (_label, email, verificationStatus) => {
+    await client.contact.update({ where: { id: 'contact-a' }, data: { email, verificationStatus } })
+    await expect(repository.createCampaign('tenant-a', {
+      ...input,
+      steps: [{ position: 0, dayOffset: 0, channel: 'email', body: 'First' }],
+    })).rejects.toThrow('没有有效邮箱')
+    expect(await client.campaign.count()).toBe(0)
+    expect(await client.campaignAudience.count()).toBe(0)
+    expect(await client.campaignStep.count()).toBe(0)
+  })
+
+  it('allows a valid unverified Email recipient and a non-Email draft without an email', async () => {
+    await client.contact.update({ where: { id: 'contact-a' }, data: { email: 'buyer@example.com', verificationStatus: 'unknown' } })
+    await expect(repository.createCampaign('tenant-a', {
+      ...input,
+      steps: [{ position: 0, dayOffset: 0, channel: 'email', body: 'First' }],
+    })).resolves.toMatchObject({ status: 'draft' })
+    await client.contact.update({ where: { id: 'contact-c' }, data: { email: null, verificationStatus: 'unknown' } })
+    await expect(repository.createCampaign('tenant-a', {
+      ...input,
+      name: 'LinkedIn only',
+      leadIds: ['lead-c'],
+      steps: [{ position: 0, dayOffset: 0, channel: 'linkedin', body: 'Connect' }],
+    })).resolves.toMatchObject({ status: 'draft' })
+  })
+
   it('rolls back the campaign if step persistence fails', async () => {
     await expect(repository.createCampaign('tenant-a', {
       ...input,
