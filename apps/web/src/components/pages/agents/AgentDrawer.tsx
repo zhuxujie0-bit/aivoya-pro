@@ -31,7 +31,6 @@ interface AgentDrawerProps {
   agent: AgentKey | null
   onClose: () => void
   takeover: Record<AgentKey, boolean>
-  onTakeover: (agent: AgentKey, value: boolean) => void
   stats: readonly GrowthRunAgentStats[]
   recent: readonly GrowthRunTaskItem[]
   statsLoading: boolean
@@ -41,7 +40,7 @@ interface AgentDrawerProps {
 }
 
 /** Agent 详情 Drawer（agents.md §Section 5：560px，能力边界 / 运行统计 / 最近任务 / 提示词） */
-export function AgentDrawer({ agent, onClose, takeover, onTakeover, stats, recent, statsLoading, statsError, recentLoading, recentError }: AgentDrawerProps) {
+export function AgentDrawer({ agent, onClose, takeover, stats, recent, statsLoading, statsError, recentLoading, recentError }: AgentDrawerProps) {
   const { locale, t } = useLanguage()
   const def = agent ? AGENT_MAP[agent] : null
   const profile = agent ? AGENT_PROFILES[agent] : null
@@ -93,15 +92,11 @@ export function AgentDrawer({ agent, onClose, takeover, onTakeover, stats, recen
                 <div>
                   <p className="text-body-sm font-semibold text-sand-900">{t('agents.manualTakeoverMode')}</p>
                   <p className="text-caption text-sand-500">{t('agents.takeoverDescription')}</p>
+                  <p className="mt-1 text-caption text-amber-700">{t('cx-observability.takeoverUnavailable')}</p>
                 </div>
                 <Switch
                   checked={takeover[agent]}
-                  onCheckedChange={(v) => {
-                    onTakeover(agent, v)
-                    toast.success(v ? t('agents.enteredTakeover', { agent: t(profileKeys.codename) }) : t('agents.resumedAutomatic', { agent: t(profileKeys.codename) }), {
-                      description: v ? t('agents.takeoverQueueDescription') : t('agents.automaticExecutionDescription'),
-                    })
-                  }}
+                  disabled
                 />
               </div>
             </div>

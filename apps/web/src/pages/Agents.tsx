@@ -25,7 +25,7 @@ import { listGrowthRuns, type GrowthRunAgentStatsResponse, type GrowthRunRecord 
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText } from '@/i18n/types'
 import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
-import { toLatestRunByKind, toTaskLogItems } from '@/components/pages/agents/agent-run-helpers'
+import { toLatestRunByKind, toTaskLogItems, type AgentTaskLogItem } from '@/components/pages/agents/agent-run-helpers'
 import { RelatedJobsPanel } from '@/components/pages/agents/RelatedJobsPanel'
 import { useRelatedJobsPolling } from '@/lib/jobs/use-related-jobs'
 
@@ -102,7 +102,7 @@ async function loadReviewItems(signal: AbortSignal): Promise<ReviewItem[]> {
 export default function Agents() {
   const { t } = useLanguage()
   const [drawerAgent, setDrawerAgent] = useState<AgentKey | null>(null)
-  const [takeover, setTakeover] = useState<Record<AgentKey, boolean>>({
+  const [takeover] = useState<Record<AgentKey, boolean>>({
     xiwei: false, guanlan: false, lieying: false, zhiyin: false,
     zhibi: false, shouheng: false, feishu: false, fupan: false,
   })
@@ -254,8 +254,28 @@ export default function Agents() {
     return res.ok === true
   }
 
-  const setAgentTakeover = (agent: AgentKey, value: boolean) =>
-    setTakeover((prev) => ({ ...prev, [agent]: value }))
+  const exportRunLogs = () => {
+    if (canonicalRecent.length === 0) {
+      toast.info(t('cx-observability.noLogsToExport'))
+      return
+    }
+    const payload = canonicalRecent.map((run: AgentTaskLogItem) => ({
+      id: run.id,
+      agent: run.agentKey,
+      status: run.status,
+      summary: run.summary,
+      startedAt: run.startedAt,
+      finishedAt: run.finishedAt,
+    }))
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = t('cx-observability.agentLogFilename')
+    anchor.click()
+    URL.revokeObjectURL(url)
+    toast.success(t('cx-observability.logsExported'))
+  }
 
   return (
     <div>
@@ -267,18 +287,14 @@ export default function Agents() {
             <Button
               variant="outline"
               className="border-sand-300"
-              onClick={() =>
-                toast.success(t('agents.exportLogCreated'), { description: t('agents.exportLogDestination') })
-              }
+              onClick={exportRunLogs}
             >
               <Download size={14} />
               {t('agents.exportRunLogs')}
             </Button>
             <Button
               className="bg-pine-800 text-white hover:bg-pine-700"
-              onClick={() =>
-                toast.success(t('agents.canvasReady'), { description: t('agents.canvasReadyDescription') })
-              }
+              onClick={() => toast.info(t('cx-observability.orchestrationUnavailable'), { description: t('cx-observability.orchestrationUnavailableDescription') })}
             >
               <Workflow size={14} />
               {t('agents.orchestrateNewWorkflow')}
@@ -372,7 +388,6 @@ export default function Agents() {
         agent={drawerAgent}
         onClose={() => setDrawerAgent(null)}
         takeover={takeover}
-        onTakeover={setAgentTakeover}
         stats={canonicalStats}
         recent={canonicalRecent}
         statsLoading={agentRuns.loading}
