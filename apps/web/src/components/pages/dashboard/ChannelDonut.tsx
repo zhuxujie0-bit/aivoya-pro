@@ -7,7 +7,7 @@ import { EmptyState } from '@/components/shared/EmptyState'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
 
-const CHANNEL_LABEL_KEYS: Record<ChannelSlice['key'], string> = {
+const CHANNEL_LABEL_KEYS: Partial<Record<ChannelSlice['key'], string>> = {
   email: 'dashboard.channelEmail',
   linkedin: 'dashboard.channelLinkedIn',
   whatsapp: 'dashboard.channelWhatsApp',
@@ -82,6 +82,7 @@ export function ChannelDonut({ slices, loading = false, error }: ChannelDonutPro
       <ul className="mt-4 flex flex-col">
         {slices.map((s) => {
           const share = totalTarget > 0 ? (s.value / totalTarget) * 100 : 0
+          const channelLabelKey = CHANNEL_LABEL_KEYS[s.key]
           return (
             <li
               key={s.key}
@@ -93,7 +94,7 @@ export function ChannelDonut({ slices, loading = false, error }: ChannelDonutPro
               onMouseLeave={() => setActive(null)}
             >
               <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: s.color }} />
-              <span className="flex-1 text-body-sm font-medium text-sand-800">{t(CHANNEL_LABEL_KEYS[s.key])}</span>
+              <span className="flex-1 text-body-sm font-medium text-sand-800">{typeof channelLabelKey === 'string' ? t(channelLabelKey) : s.name}</span>
               <span className="font-mono text-body-sm font-medium text-sand-900">{fmtNum(s.value)}</span>
               <span className="w-12 text-right font-mono text-caption text-sand-500">{fmtPct(share)}</span>
               <span className="w-[86px] text-right text-caption text-sand-500">

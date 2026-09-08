@@ -21,7 +21,7 @@ const TYPE_STYLE: Record<GrowthSuggestionType, { icon: LucideIcon; chipClass: st
   响应提醒: { icon: MessageSquareReply, chipClass: 'bg-amber-100 text-amber-600' },
 }
 
-const TYPE_LABEL_KEYS: Record<GrowthSuggestionType, string> = {
+const TYPE_LABEL_KEYS: Partial<Record<GrowthSuggestionType, string>> = {
   市场窗口: 'dashboard.suggestionTypeMarketWindow',
   内容优化: 'dashboard.suggestionTypeContentOptimization',
   线索补全: 'dashboard.suggestionTypeLeadEnrichment',
@@ -99,7 +99,9 @@ export function AiSuggestions() {
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <AnimatePresence initial={false}>
           {visible.map((s, i) => {
-            const style = TYPE_STYLE[s.type] ?? TYPE_STYLE.市场窗口
+            const hasKnownType = Object.prototype.hasOwnProperty.call(TYPE_STYLE, s.type)
+            const style = hasKnownType ? TYPE_STYLE[s.type] : TYPE_STYLE.市场窗口
+            const typeLabelKey = hasKnownType ? TYPE_LABEL_KEYS[s.type] : undefined
             const Icon = style.icon
             return (
               <motion.div
@@ -121,7 +123,7 @@ export function AiSuggestions() {
                     className={cn('inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption font-medium', style.chipClass)}
                   >
                     <Icon size={11} />
-                    {t(TYPE_LABEL_KEYS[s.type])}
+                    {typeof typeLabelKey === 'string' ? t(typeLabelKey) : s.type}
                   </motion.span>
                   <EvidenceChip count={s.evidenceCount} />
                 </div>

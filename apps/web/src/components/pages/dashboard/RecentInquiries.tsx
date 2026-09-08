@@ -32,7 +32,7 @@ const HEADERS = [
   { key: 'category', labelKey: 'dashboard.inquiryHeaderCategory' },
 ] as const
 
-const INTENT_LABEL_KEYS: Record<LiveConversationDto['intent'], string> = {
+const INTENT_LABEL_KEYS: Partial<Record<LiveConversationDto['intent'], string>> = {
   询盘: 'dashboard.inquiryIntentInquiry',
   要资料: 'dashboard.inquiryIntentRequestInfo',
   约会议: 'dashboard.inquiryIntentScheduleMeeting',
@@ -83,7 +83,9 @@ export function formatRelativeTime(iso: string, now: number = Date.now()): strin
 /** 把真实会话映射为最近询盘行（纯函数，便于单测）。 */
 export function mapConversationToRow(dto: LiveConversationDto, now: number = Date.now()): RecentInquiryRow {
   const channel = (dto.channel ?? 'email') as ChannelKey
-  const category = dto.salesCategory ? CATEGORY_LABEL[dto.salesCategory] : undefined
+  const category = dto.salesCategory && Object.prototype.hasOwnProperty.call(CATEGORY_LABEL, dto.salesCategory)
+    ? CATEGORY_LABEL[dto.salesCategory]
+    : undefined
   const fallback = CATEGORY_LABEL.uncertain
   return {
     id: dto.id,
@@ -127,12 +129,14 @@ function mapConversationToLocalizedRow(
 ): RecentInquiryRow {
   const row = mapConversationToRow(dto, now)
   const category = dto.salesCategory ?? 'uncertain'
+  const intentLabelKey = INTENT_LABEL_KEYS[dto.intent]
+  const categoryLabelKey = CATEGORY_LABEL_KEYS[category]
   return {
     ...row,
     company: dto.customerCompany ?? dto.customer?.company ?? dto.customerName ?? t('dashboard.unknownCustomer'),
-    intent: t(INTENT_LABEL_KEYS[dto.intent]),
+    intent: typeof intentLabelKey === 'string' ? t(intentLabelKey) : dto.intent,
     time: formatLocalizedRelativeTime(dto.lastMessageAt, now, t, date),
-    categoryLabel: t(CATEGORY_LABEL_KEYS[category] ?? 'dashboard.inquiryCategoryUncertain'),
+    categoryLabel: typeof categoryLabelKey === 'string' ? t(categoryLabelKey) : t('dashboard.inquiryCategoryUncertain'),
   }
 }
 
