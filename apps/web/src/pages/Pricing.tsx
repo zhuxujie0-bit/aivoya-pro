@@ -1,0 +1,170 @@
+import { useEffect, useState } from 'react'
+import { toast } from 'sonner'
+import {
+  CREDIT_DISPLAY_ORDER,
+  CREDITS,
+  PACKS,
+  PLAN_KEYS,
+  PLANS,
+  UNLIMITED,
+  type CreditKey,
+  type PackDef,
+  type PlanDef,
+} from '@aivoya/contracts/pricing/catalog'
+import { PageHeader } from '@/components/shared'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Toaster } from '@/components/ui/sonner'
+import { CreditPurchaseDialog } from '@/components/pages/settings/CreditPurchaseDialog'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { pricingCreditLabel, pricingPackLabel, pricingPlanName, pricingPlanSupport } from '@/lib/pricing/presentation'
+
+type PricingLanguage = ReturnType<typeof useLanguage>
+
+function money(v: number | null, { t, number }: PricingLanguage): string {
+  if (v === null) return t('pricing.custom')
+  if (v === 0) return '¥0'
+  return `¥${number(v)}`
+}
+function qty(n: number, { t, number }: PricingLanguage): string {
+  return n === UNLIMITED ? t('pricing.unlimited') : number(n)
+}
+
+/** Upgrade/CTA button per plan — records intent (客户经理 follows up); no payment yet. */
+function planCta(plan: PlanDef, currentPlan: string | null, { t, number }: PricingLanguage) {
+  const planName = pricingPlanName(plan.key, t, plan.name)
+  const base = 'mt-auto w-full pt-5'
+  if (currentPlan && currentPlan === plan.name) {
+    return <div className={base}><Button className="w-full" variant="outline" disabled>{t('pricing.currentPlan')}</Button></div>
+  }
+  if (plan.custom) {
+    return <div className={base}><Button className="w-full" onClick={() => toast.success(t('pricing.accountManagerNotified'), { description: t('pricing.customPlanContact') })}>{t('pricing.contactManager')}</Button></div>
+  }
+  if (plan.annualRmb === 0) {
+    return <div className={base}><Button className="w-full" variant="outline" onClick={() => toast.success(t('pricing.freeAvailable'), { description: t('pricing.signInToStart') })}>{t('pricing.startFree')}</Button></div>
+  }
+  return (
+    <div className={base}>
+      <Button
+        className="w-full"
+        variant={plan.featured ? 'default' : 'outline'}
+        onClick={() => toast.success(t('pricing.upgradeRecorded'), { description: t('pricing.upgradeContact', { plan: planName, price: plan.annualRmb ? t('pricing.annualPrice', { price: number(plan.annualRmb) }) : '' }) })}
+      >
+        {t('pricing.upgradeTo', { plan: planName })}
+      </Button>
+    </div>
+  )
+}
+
+/** 价格说明页：套餐、单项额度价目、计费规则（对客户展示）。 */
+export default function Pricing() {
+  const language = useLanguage()
+  const { t, number } = language
+  const [currentPlan, setCurrentPlan] = useState<string | null>(null)
+  const [buyPack, setBuyPack] = useState<PackDef | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    void fetch('/api/v1/me', { credentials: 'include', headers: { Accept: 'application/json' } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((me) => { if (!cancelled) setCurrentPlan(me?.subscription?.planName ?? null) })
+      .catch(() => undefined)
+    return () => { cancelled = true }
+  }, [])
+  const rowKeys = CREDIT_DISPLAY_ORDER
+
+  return (
+    <div className="flex flex-col gap-8">
+      <PageHeader title={t('pricing.title')} description={t('pricing.description')} />
+
+      {/* 套餐 */}
+      <section>
+        <h2 className="mb-3 text-h3 text-sand-900">{t('pricing.plans')}</h2>
+        <div className="grid gap-4 lg:grid-cols-4">
+          {PLAN_KEYS.map((key) => {
+            const plan = PLANS[key]
+            return (
+              <div
+                key={key}
+                className={`flex flex-col rounded-xl border p-5 ${
+                  plan.featured ? 'border-pine-500 bg-pine-50 shadow-card' : 'border-sand-200 bg-white'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="text-body font-semibold text-sand-900">{pricingPlanName(plan.key, t, plan.name)}</span>
+                  {currentPlan === plan.name
+                    ? <Badge className="bg-pine-700 text-white hover:bg-pine-700">{t('pricing.currentPlan')}</Badge>
+                    : plan.featured && <Badge>{t('pricing.popular')}</Badge>}
+                </div>
+                <div className="mt-2">
+                  <span className="text-h2 text-sand-900">{money(plan.annualRmb, language)}</span>
+                  {plan.annualRmb !== null && plan.annualRmb > 0 && <span className="text-caption text-sand-500">{t('pricing.perYear')}</span>}
+                  {plan.custom && <span className="text-caption text-sand-500">{t('pricing.startingFrom')}</span>}
+                </div>
+                {plan.monthlyRmb !== null && plan.monthlyRmb > 0 && (
+                  <p className="text-caption text-sand-500">{t('pricing.monthlyAlternative', { price: plan.monthlyRmb })}</p>
+                )}
+                <dl className="mt-4 flex flex-col gap-1.5 border-t border-sand-200/70 pt-4 text-body-sm">
+                  {rowKeys.map((ck) => (
+                    <div key={ck} className="flex justify-between">
+                      <dt className="text-sand-600">{pricingCreditLabel(ck, t, CREDITS[ck].label)}</dt>
+                      <dd className="font-mono text-sand-800">{qty(plan.quotas[ck as CreditKey], language)}</dd>
+                    </div>
+                  ))}
+                  <div className="flex justify-between"><dt className="text-sand-600">{t('pricing.seats')}</dt><dd className="font-mono text-sand-800">{qty(plan.seats, language)}</dd></div>
+                  <div className="flex justify-between"><dt className="text-sand-600">{t('pricing.support')}</dt><dd className="text-sand-800">{pricingPlanSupport(plan.key, t, plan.support)}</dd></div>
+                </dl>
+                {planCta(plan, currentPlan, language)}
+              </div>
+            )
+          })}
+        </div>
+      </section>
+
+      {/* 单项额度价目 */}
+      <section>
+        <h2 className="mb-3 text-h3 text-sand-900">{t('pricing.topUps')}</h2>
+        <div className="overflow-hidden rounded-xl border border-sand-200 bg-white">
+          <table className="w-full text-body-sm">
+            <thead>
+              <tr className="border-b border-sand-200 bg-sand-50 text-left text-caption text-sand-500">
+                <th className="px-4 py-2 font-medium">{t('pricing.credit')}</th>
+                <th className="px-4 py-2 font-medium">{t('pricing.pack')}</th>
+                <th className="px-4 py-2 text-right font-medium">{t('pricing.unitPrice')}</th>
+                <th className="px-4 py-2 text-right font-medium">{t('pricing.actions')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {PACKS.map((pack) => (
+                <tr key={pack.id} className="border-b border-sand-100 last:border-0">
+                  <td className="px-4 py-2.5 text-sand-800">{pricingCreditLabel(pack.creditKey, t, CREDITS[pack.creditKey].label)}</td>
+                  <td className="px-4 py-2.5 text-sand-600">{pricingPackLabel(pack.id, t, pack.label)} · {number(pack.quantity)} {pack.creditKey === 'digital_human.avatars' ? t(pack.quantity === 1 ? 'pricing.avatarSingular' : 'pricing.avatarPlural') : t(pack.quantity === 1 ? 'pricing.useSingular' : 'pricing.usePlural')}</td>
+                  <td className="px-4 py-2.5 text-right font-mono text-sand-900">
+                    ¥{pack.priceRmb} <span className="text-sand-400">{t('pricing.unitPriceDetail', { price: (pack.priceRmb / pack.quantity).toFixed(2), unit: t(pack.creditKey === 'digital_human.avatars' ? 'pricing.avatarSingular' : 'pricing.useSingular') })}</span>
+                  </td>
+                  <td className="px-4 py-2.5 text-right">
+                    <Button size="sm" variant="outline" onClick={() => setBuyPack(pack)}>{t('pricing.buy')}</Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* 计费说明 */}
+      <section>
+        <h2 className="mb-3 text-h3 text-sand-900">{t('pricing.billingRules')}</h2>
+        <ul className="flex flex-col gap-2 rounded-xl border border-sand-200 bg-white p-5 text-body-sm text-sand-700">
+          <li>{t('pricing.monthlyPrefix')}<strong className="text-sand-900">{t('pricing.monthlyReset')}</strong>{t('pricing.packValidityPrefix')}<strong className="text-sand-900">{t('pricing.packValidity')}</strong>{t('pricing.sentenceEnd')}</li>
+          <li>{t('pricing.quotaPausePrefix')}<strong className="text-sand-900">{t('pricing.purchaseCredits')}</strong>{t('pricing.or')}<strong className="text-sand-900">{t('pricing.upgradePlan')}</strong>{t('pricing.continueSuffix')}</li>
+          <li>· <strong className="text-sand-900">{t('pricing.verificationLabel')}</strong>{t('pricing.verificationRule')}</li>
+          <li>{t('pricing.annualRule')}</li>
+          <li>{t('pricing.paymentsPrefix')}<strong className="text-sand-900">{t('pricing.bankTransfers')}</strong>{t('pricing.invoicesPrefix')}<strong className="text-sand-900">{t('pricing.vatInvoices')}</strong>{t('pricing.sentenceEnd')}</li>
+        </ul>
+      </section>
+
+      {buyPack && <CreditPurchaseDialog pack={buyPack} onClose={() => setBuyPack(null)} />}
+      <Toaster />
+    </div>
+  )
+}

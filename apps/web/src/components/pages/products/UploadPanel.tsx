@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ChangeEvent, DragEvent, MutableRefObject } from 'react'
+import type { ChangeEvent, DragEvent, MutableRefObject, RefObject } from 'react'
 import { motion } from 'framer-motion'
 import { AlertCircle, Check, CheckCircle2, Clipboard, CloudUpload, FileSearch, FileText, Gem, Loader2, Play, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -134,6 +134,7 @@ export function UploadPanel({
   const [appendSearch, setAppendSearch] = useState('')
   const [appendProductId, setAppendProductId] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
+  const confirmationRef = useRef<HTMLElement>(null)
   const mounted = useRef(true)
   const growthRunLocks = useRef(new Set<string>())
 
@@ -142,6 +143,17 @@ export function UploadPanel({
     if (openPickerRef) openPickerRef.current = () => inputRef.current?.click()
     return () => { mounted.current = false }
   }, [openPickerRef])
+
+  /**
+   * 「添加资料」按钮在产品详情页顶部，确认条却渲染在这个面板里——生产上它落在
+   * 首屏往下 20 屏的位置。用户点了按钮、选完文件，从他的视角看什么都没发生。
+   * 确认条从无到有时把它自己带到视线中央；依赖是这个布尔量，不是每次 render。
+   */
+  const confirmationVisible = pendingFiles !== null
+  useEffect(() => {
+    if (!confirmationVisible) return
+    confirmationRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [confirmationVisible])
 
   const patchItem = (id: string, patch: Partial<QueueItem>) => {
     if (!mounted.current) return
@@ -313,7 +325,7 @@ export function UploadPanel({
       let boundCount = 0
       await runWithConcurrency(items, UPLOAD_FILE_CONCURRENCY, async ({ id, file, operationKey }) => {
         let phase: UploadPhase = 'upload'
-        let productId = sharedProductId
+        const productId = sharedProductId
         try {
           const uploadId = await retryTransientCommand(
             () => uploadProductMaterial(file, {
@@ -446,6 +458,7 @@ export function UploadPanel({
 
       {pendingFiles && (
         <AssignmentConfirmation
+          containerRef={confirmationRef}
           files={pendingFiles}
           mode={assignmentMode}
           productName={pendingProductName}
@@ -496,9 +509,11 @@ export function UploadPanel({
 }
 
 function AssignmentConfirmation({
-  files, mode, productName, onModeChange, onProductNameChange, search, onSearchChange,
+  containerRef, files, mode, productName, onModeChange, onProductNameChange, search, onSearchChange,
   products, selectedProductId, onProductSelect, onConfirm, onCancel, busy, lockedTo,
 }: {
+  /** 面板出现时由父组件用它把确认条滚进视线。 */
+  containerRef?: RefObject<HTMLElement | null>
   files: readonly File[]
   mode: AssignmentMode
   productName: string
@@ -520,7 +535,7 @@ function AssignmentConfirmation({
 
   if (lockedTo) {
     return (
-      <section className="mt-5 rounded-lg border border-pine-200 bg-pine-50/60 p-4" data-testid="assignment-confirmation">
+      <section ref={containerRef} className="mt-5 rounded-lg border border-pine-200 bg-pine-50/60 p-4" data-testid="assignment-confirmation">
         <h3 className="text-body-sm font-semibold text-sand-900">{t('products.confirmBeforeUpload')}</h3>
         <p className="mt-1 text-body-sm text-sand-700">
           {t(files.length === 1 ? 'products.materialsWillBeAddedOne' : 'products.materialsWillBeAddedMany', { count: files.length })}<span className="font-medium text-pine-800">{lockedTo}</span>
@@ -554,7 +569,7 @@ function AssignmentConfirmation({
   }
 
   return (
-    <section className="mt-5 rounded-lg border border-pine-200 bg-pine-50/60 p-4" data-testid="assignment-confirmation">
+    <section ref={containerRef} className="mt-5 rounded-lg border border-pine-200 bg-pine-50/60 p-4" data-testid="assignment-confirmation">
       <div>
         <h3 className="text-body-sm font-semibold text-sand-900">{t('products.confirmMaterialAssignment')}</h3>
         <p className="mt-1 text-caption text-sand-600">

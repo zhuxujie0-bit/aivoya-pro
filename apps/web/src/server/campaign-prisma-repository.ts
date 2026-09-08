@@ -185,6 +185,35 @@ export interface MaterializeResult {
 }
 
 /**
+ * A pending SendJob that is due to send, hydrated with the step content and the
+ * lead's contact so the follow-up worker can hand it straight to the SMTP path
+ * without any further lookups. `email` is empty when the lead has no contact
+ * email — the worker fails such a job permanently rather than sending nowhere.
+ */
+export interface DueSendJob {
+  id: string
+  campaignId: string
+  leadId: string
+  stepId: string
+  subject: string
+  body: string
+  email: string
+  fullName: string
+  company: string
+  attempts: number
+}
+
+/** How the follow-up worker reports a failed send back to the SendJob row. */
+export interface SendJobFailureUpdate {
+  error: string
+  now: Date
+  /** When set, the job stays "pending" and only becomes due again at this time. */
+  retryAt?: Date
+  /** When true, the job is marked "failed" permanently (no more retries). */
+  permanent?: boolean
+}
+
+/**
  * Result of materializing per-lead review records (Conversation + pending
  * Message rows) for one campaign so the Agent-center authorization queue is fed.
  */
@@ -263,6 +292,25 @@ export interface CampaignRepository {
    */
   materializeCampaignJobs(tenantId: string, campaignId: string, now: Date): Promise<MaterializeResult>
   /**
+   * Tenant IDs that currently own at least one 'running' campaign. The follow-up
+   * worker uses this to drive a per-tenant tick without scanning every tenant.
+   */
+  listRunningCampaignTenantIds(): Promise<string[]>
+  /**
+   * Pending SendJob rows whose send window has elapsed (`scheduledAt <= now` and
+   * any `retryScheduledAt` also elapsed), hydrated with step content + lead
+   * contact and capped at `limit`, oldest first. This is the follow-up worker's
+   * work queue.
+   */
+  listDueSendJobs(tenantId: string, now: Date, limit: number): Promise<DueSendJob[]>
+  /** Marks a SendJob "sent" (idempotent: a non-pending job is left untouched). */
+  markSendJobSent(tenantId: string, jobId: string, now: Date): Promise<void>
+  /**
+   * Records a failed send attempt: increments `attempts`, stores `lastError`, and
+   * either reschedules the job (retryScheduledAt) or fails it permanently.
+   */
+  markSendJobFailed(tenantId: string, jobId: string, update: SendJobFailureUpdate): Promise<void>
+  /**
    * Idempotently materializes the first-round outreach content for every
    * audience lead into a `Conversation` (one per lead x campaign) plus a
    * `Message` with status "pending-approval", so the content surfaces in the
@@ -278,6 +326,17 @@ const DAY_MS = 24 * 60 * 60 * 1000
 /** Deterministic scheduledAt for a step: campaign anchor + dayOffset days. */
 export function stepScheduledAt(anchor: Date, dayOffset: number): Date {
   return new Date(anchor.getTime() + Math.max(0, dayOffset) * DAY_MS)
+}
+
+/**
+ * The id of a campaign's initial-outreach step: the lowest-position step with a
+ * non-empty body — the SAME step `materializeReviews` sends through the human
+ * approval queue. SendJobs (the auto-send follow-up plan) intentionally EXCLUDE
+ * this step so the opening email is never delivered twice (once on approve, once
+ * by the worker). Returns null when no step has content yet.
+ */
+export function firstOutreachStepId(steps: { id: string; body: string }[]): string | null {
+  return steps.find((step) => step.body.trim().length > 0)?.id ?? null
 }
 
 /** True when a Message.toHandle already holds a plausible email address. */
@@ -705,7 +764,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         const [steps, audience, existing] = await Promise.all([
           client.campaignStep.findMany({
             where: { tenantId, campaignId: campaign.id },
-            select: { id: true, dayOffset: true },
+            select: { id: true, dayOffset: true, body: true },
             orderBy: { position: "asc" },
           }),
           client.campaignAudience.findMany({
@@ -718,9 +777,13 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
           }),
         ])
         if (steps.length === 0 || audience.length === 0) continue
+        // The opening email is handled by the approval queue, not the auto-send
+        // plan — skip it so it never delivers twice.
+        const firstStepId = firstOutreachStepId(steps)
         const existingKeys = new Set(existing.map((row) => `${row.leadId}::${row.stepId}`))
         for (const member of audience) {
           for (const step of steps) {
+            if (step.id === firstStepId) continue
             const key = `${member.leadId}::${step.id}`
             if (existingKeys.has(key)) continue
             const scheduledAt = stepScheduledAt(campaign.createdAt, step.dayOffset)
@@ -748,7 +811,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       const [steps, audience, existing] = await Promise.all([
         client.campaignStep.findMany({
           where: { tenantId, campaignId },
-          select: { id: true, dayOffset: true },
+          select: { id: true, dayOffset: true, body: true },
           orderBy: { position: "asc" },
         }),
         client.campaignAudience.findMany({
@@ -760,6 +823,9 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
           select: { leadId: true, stepId: true },
         }),
       ])
+      // The opening email is delivered by the approval queue — the auto-send plan
+      // owns only the follow-up steps, so skip the first outreach step here.
+      const firstStepId = firstOutreachStepId(steps)
       const existingKeys = new Set(existing.map((row) => `${row.leadId}::${row.stepId}`))
       let alreadyDone = 0
       const toCreate: {
@@ -773,6 +839,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       }[] = []
       for (const member of audience) {
         for (const step of steps) {
+          if (step.id === firstStepId) continue
           const key = `${member.leadId}::${step.id}`
           if (existingKeys.has(key)) {
             alreadyDone += 1
@@ -801,6 +868,106 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         })
       }
       return { scheduled: toCreate.length, alreadyDone }
+    },
+
+    async listRunningCampaignTenantIds() {
+      const rows = await client.campaign.findMany({
+        where: { status: "running" },
+        select: { tenantId: true },
+        distinct: ["tenantId"],
+        orderBy: { tenantId: "asc" },
+      })
+      return rows.map((row) => row.tenantId)
+    },
+
+    async listDueSendJobs(tenantId, now, limit) {
+      const jobs = await client.sendJob.findMany({
+        where: {
+          tenantId,
+          status: "pending",
+          scheduledAt: { lte: now },
+          OR: [{ retryScheduledAt: null }, { retryScheduledAt: { lte: now } }],
+        },
+        orderBy: { scheduledAt: "asc" },
+        take: Math.max(1, limit),
+        select: { id: true, campaignId: true, leadId: true, stepId: true, attempts: true },
+      })
+      if (jobs.length === 0) return []
+
+      // Step content is shared across leads, so cache each step lookup per tick.
+      const stepCache = new Map<string, { subject: string; body: string } | null>()
+      const loadStep = async (stepId: string) => {
+        if (stepCache.has(stepId)) return stepCache.get(stepId)!
+        const step = await client.campaignStep.findFirst({
+          where: { tenantId, id: stepId },
+          select: { subject: true, body: true },
+        })
+        const value = step ? { subject: step.subject, body: step.body } : null
+        stepCache.set(stepId, value)
+        return value
+      }
+
+      const due: DueSendJob[] = []
+      for (const job of jobs) {
+        const step = await loadStep(job.stepId)
+        if (!step) continue // step was deleted; skip — nothing to send
+        // Same lead+contact resolution the review/audience paths use.
+        const lead = await client.lead.findFirst({
+          where: { tenantId, id: job.leadId },
+          select: { companyId: true, contactId: true },
+        })
+        let company = ""
+        let fullName = ""
+        let email = ""
+        if (lead) {
+          const companyRow = await client.company.findFirst({
+            where: { tenantId, id: lead.companyId },
+            select: { name: true },
+          })
+          company = companyRow?.name ?? ""
+          if (lead.contactId) {
+            const contactRow = await client.contact.findFirst({
+              where: { tenantId, id: lead.contactId },
+              select: { fullName: true, email: true },
+            })
+            fullName = contactRow?.fullName ?? ""
+            email = contactRow?.email ?? ""
+          }
+        }
+        due.push({
+          id: job.id,
+          campaignId: job.campaignId,
+          leadId: job.leadId,
+          stepId: job.stepId,
+          subject: step.subject,
+          body: step.body,
+          email,
+          fullName,
+          company,
+          attempts: job.attempts,
+        })
+      }
+      return due
+    },
+
+    async markSendJobSent(tenantId, jobId, now) {
+      await client.sendJob.updateMany({
+        where: { tenantId, id: jobId, status: "pending" },
+        data: { status: "sent", lastError: null, retryScheduledAt: null, updatedAt: now },
+      })
+    },
+
+    async markSendJobFailed(tenantId, jobId, update) {
+      await client.sendJob.updateMany({
+        where: { tenantId, id: jobId, status: "pending" },
+        data: {
+          status: update.permanent ? "failed" : "pending",
+          attempts: { increment: 1 },
+          lastError: update.error.slice(0, 500),
+          retryScheduledAt: update.permanent ? null : update.retryAt ?? null,
+          updatedAt: update.now,
+        },
+      })
     },
 
     async materializeReviews(tenantId, campaignId) {

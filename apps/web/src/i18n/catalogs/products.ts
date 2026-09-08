@@ -2,6 +2,8 @@ import { defineMessages } from "../types"
 
 export default defineMessages({
   zh: {
+    "products.collapseOverview": "收起",
+    "products.expandAllOverview": "展开全部 {count} 条",
     "products.libraryTitle": "产品资料库",
     "products.loadingKnowledgeProfiles": "正在加载产品知识档案…",
     "products.productsUnavailable": "产品资料暂时无法加载",
@@ -328,6 +330,8 @@ export default defineMessages({
     "products.errorParseCancelled": "资料已上传，但解析任务已取消，请重新上传或重试。",
   },
   en: {
+    "products.collapseOverview": "Show less",
+    "products.expandAllOverview": "Show all {count} items",
     "products.libraryTitle": "Product library",
     "products.loadingKnowledgeProfiles": "Loading product knowledge profiles…",
     "products.productsUnavailable": "Product materials are temporarily unavailable",

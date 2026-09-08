@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router'
 import {
   Bell, Bot, Boxes, ChevronsUpDown, CircleHelp, FolderOpen, Inbox, LayoutDashboard,
-  Menu, PanelLeftClose, PanelLeftOpen, Radar, Search, Send, Settings, ShieldCheck,
+  Menu, PanelLeftClose, PanelLeftOpen, Radar, Receipt, Search, Send, Settings, ShieldCheck,
   Target, TrendingUp, UserPlus,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -66,7 +66,10 @@ const NAV_GROUPS: readonly NavGroup[] = [
       { to: '/agents', labelKey: 'core.pageAgentCenter', icon: Bot },
     ],
   },
-  { labelKey: 'core.navSystem', items: [{ to: '/settings', labelKey: 'core.pageSettings', icon: Settings }] },
+  { labelKey: 'core.navSystem', items: [
+    { to: '/pricing', labelKey: 'core.pagePricing', icon: Receipt },
+    { to: '/settings', labelKey: 'core.pageSettings', icon: Settings },
+  ] },
 ] as const
 
 /** 顶栏标题 + 面包屑映射（返回 i18n key，渲染时按当前语言解析） */
@@ -82,6 +85,7 @@ function pageMeta(pathname: string): { titleKey: TranslationKey; crumbKeys: Tran
   if (pathname.startsWith('/inbox')) return { titleKey: 'core.pageUnifiedInbox', crumbKeys: ['core.navEngage', 'core.pageUnifiedInbox'] }
   if (pathname.startsWith('/analytics')) return { titleKey: 'core.pageAnalytics', crumbKeys: ['core.navInsight', 'core.pageAnalytics'] }
   if (pathname.startsWith('/agents')) return { titleKey: 'core.pageAgentCenter', crumbKeys: ['core.navInsight', 'core.pageAgentCenter'] }
+  if (pathname.startsWith('/pricing')) return { titleKey: 'core.pagePricing', crumbKeys: ['core.navSystem', 'core.pagePricing'] }
   if (pathname.startsWith('/settings')) return { titleKey: 'core.pageSettings', crumbKeys: ['core.navSystem', 'core.pageSettings'] }
   return { titleKey: 'core.pageGrowthWorkspace', crumbKeys: ['core.navOverview'] }
 }
@@ -269,7 +273,9 @@ function Sidebar({ collapsed, session, pendingReviewCount, inboxUnreadCount, onL
                   <>
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate text-body-sm font-medium text-[#E9F0EA]">{session.displayName}</span>
-                      <span className="truncate text-caption text-pine-300">{sessionRoleLabel(session, t)}</span>
+                      <span className="truncate text-caption text-pine-300">
+                        {sessionRoleLabel(session, t)}{session.planName ? ` · ${session.planName}` : ''}
+                      </span>
                     </span>
                     <ChevronsUpDown size={14} className="shrink-0 text-[#5F7A6D]" />
                   </>
@@ -278,7 +284,7 @@ function Sidebar({ collapsed, session, pendingReviewCount, inboxUnreadCount, onL
             </DropdownMenuTrigger>
             <DropdownMenuContent side={collapsed ? 'right' : 'top'} align="start" className="w-56 rounded-lg">
               <DropdownMenuLabel className="flex flex-col">
-                <span className="text-body-sm font-semibold text-sand-900">{session.displayName} · {sessionRoleLabel(session, t)}</span>
+                <span className="text-body-sm font-semibold text-sand-900">{session.displayName} · {sessionRoleLabel(session, t)}{session.planName ? ` · ${session.planName}` : ''}</span>
                 <span className="font-mono text-[10px] font-normal text-sand-500">{session.email}</span>
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
@@ -535,7 +541,7 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56 rounded-lg">
             <DropdownMenuLabel className="flex flex-col">
-              <span className="text-body-sm font-semibold text-sand-900">{session.displayName} · {sessionRoleLabel(session, t)}</span>
+              <span className="text-body-sm font-semibold text-sand-900">{session.displayName} · {sessionRoleLabel(session, t)}{session.planName ? ` · ${session.planName}` : ''}</span>
               <span className="font-mono text-[10px] font-normal text-sand-500">{session.email}</span>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />

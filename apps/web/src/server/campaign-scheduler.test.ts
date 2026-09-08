@@ -5,7 +5,7 @@ import type {
   DueSendJobPlan,
   MaterializeResult,
 } from "./campaign-prisma-repository"
-import { stepScheduledAt } from "./campaign-prisma-repository"
+import { firstOutreachStepId, stepScheduledAt } from "./campaign-prisma-repository"
 import { runCampaignTick } from "./campaign-scheduler"
 
 // Pure due-step calculation: a campaign step becomes due at
@@ -41,6 +41,31 @@ describe("stepScheduledAt — anchor + dayOffset days", () => {
     const original = anchor.getTime()
     stepScheduledAt(anchor, 10)
     expect(anchor.getTime()).toBe(original)
+  })
+})
+
+describe("firstOutreachStepId — the step the approval queue owns, excluded from auto-send", () => {
+  it("returns the lowest-position step that has a non-empty body", () => {
+    const steps = [
+      { id: "s1", body: "Opening pitch." },
+      { id: "s2", body: "Follow-up one." },
+      { id: "s3", body: "Follow-up two." },
+    ]
+    expect(firstOutreachStepId(steps)).toBe("s1")
+  })
+
+  it("skips leading empty-body steps and picks the first with content", () => {
+    const steps = [
+      { id: "s1", body: "   " },
+      { id: "s2", body: "" },
+      { id: "s3", body: "Actual opener." },
+    ]
+    expect(firstOutreachStepId(steps)).toBe("s3")
+  })
+
+  it("returns null when no step has content yet (nothing to send or exclude)", () => {
+    expect(firstOutreachStepId([{ id: "s1", body: "" }, { id: "s2", body: "  " }])).toBeNull()
+    expect(firstOutreachStepId([])).toBeNull()
   })
 })
 

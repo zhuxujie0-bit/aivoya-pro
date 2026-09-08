@@ -17,10 +17,12 @@ const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 export default function Settings() {
   const session = useWorkspaceSession()
   const { t } = useLanguage()
-  // 成员只见团队区块（查看自己的账号与授权）；API 集成/合规/品牌/账单等均为管理员专属，
-  // 对应接口在服务端同样有 admin 守卫，这里是同一规则的渲染层表达。
+  // 成员可见：团队区块（查看自己的账号与授权）+ 只读的用量额度（知道自己还剩多少，不含价目/购买）。
+  // API 集成/合规/品牌/套餐变更等仍为管理员专属；对应接口在服务端同样有 admin 守卫，这里是渲染层表达。
   const isAdmin = session?.role === 'admin'
-  const sections = isAdmin ? SETTINGS_SECTIONS : SETTINGS_SECTIONS.filter((s) => s.id === 'team')
+  const sections = isAdmin
+    ? SETTINGS_SECTIONS
+    : SETTINGS_SECTIONS.filter((s) => s.id === 'team' || s.id === 'billing')
 
   return (
     <motion.div
@@ -36,7 +38,7 @@ export default function Settings() {
         <SettingsNav sections={sections} />
         <div className="flex w-full max-w-[880px] flex-col gap-4">
           <TeamSection />
-          {isAdmin && (
+          {isAdmin ? (
             <>
               <IntegrationsSection />
               <BuyerIntelligenceProviderSection />
@@ -44,6 +46,9 @@ export default function Settings() {
               <BrandSection />
               <BillingSection />
             </>
+          ) : (
+            // 成员只读额度：显示「还剩 N」，隐藏价目、升级与购买入口。
+            <BillingSection readOnly />
           )}
         </div>
       </div>

@@ -21,6 +21,8 @@ export const PERMISSION_KEYS = [
   'job.create',
   'job.read',
   'job.recover',
+  // Internal staff only — cross-tenant billing/account administration (operator console).
+  'system.admin',
 ] as const
 
 export type PermissionKey = (typeof PERMISSION_KEYS)[number]

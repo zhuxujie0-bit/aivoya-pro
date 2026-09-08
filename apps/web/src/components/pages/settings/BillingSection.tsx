@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Bot, Plus } from 'lucide-react'
-import { toast } from 'sonner'
+// Import the catalog from its subpath (not the '@aivoya/contracts' barrel): the barrel
+// re-exports server-only modules that use node:crypto, which crash in the browser.
+import { CREDITS, CREDIT_DISPLAY_ORDER, PACKS, creditLabel, type PackDef } from '@aivoya/contracts/pricing/catalog'
 import { fmtNum } from '@/data/mock'
 import { Button } from '@/components/ui/button'
 import { SettingsSection } from './Section'
+import { CreditPurchaseDialog } from './CreditPurchaseDialog'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import type { TranslationKey } from '@/i18n/types'
+import { pricingCreditLabel, pricingCreditDescription } from '@/lib/pricing/presentation'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -34,10 +38,11 @@ interface MeResponse {
 
 interface QuotaBar {
   key: string
+  label: string
+  desc: string
   used: string | null
   limit: string | null
   reserved: string | null
-  amber: boolean
 }
 
 const ENTITLEMENT_LABEL_KEYS: Record<string, TranslationKey> = {
@@ -48,16 +53,22 @@ const ENTITLEMENT_LABEL_KEYS: Record<string, TranslationKey> = {
   'buyer.discovery.provider_requests': 'settings.billing.quota.buyerRequests',
 }
 
+// Order the meters the way the pricing catalog does, and label them from the same
+// single source of truth so the billing screen stays in sync with plans/prices.
+const CREDIT_ORDER = new Map(CREDIT_DISPLAY_ORDER.map((key, index) => [key as string, index]))
+
 function toQuotaBars(entitlements: readonly MeEntitlement[]): QuotaBar[] {
   return entitlements
     .filter((entitlement) => entitlement.kind === 'QUOTA' && entitlement.enabled)
     .map((entitlement) => ({
       key: entitlement.key,
+      label: creditLabel(entitlement.key),
+      desc: Object.hasOwn(CREDITS, entitlement.key) ? CREDITS[entitlement.key as keyof typeof CREDITS].desc : '',
       used: entitlement.used,
       limit: entitlement.limit,
       reserved: entitlement.reserved,
-      amber: entitlement.key === 'phase0.test.jobs',
     }))
+    .sort((left, right) => (CREDIT_ORDER.get(left.key) ?? 99) - (CREDIT_ORDER.get(right.key) ?? 99))
 }
 
 function countValue(value: string | null): number | null {
@@ -71,12 +82,18 @@ function displayCount(value: string | null): string {
   return parsed === null ? '—' : fmtNum(parsed)
 }
 
-/** Section 5 — 用量与账单 */
-export function BillingSection() {
+/**
+ * Section 5 — 用量与账单
+ *
+ * readOnly: 面向普通成员的只读额度视图——展示「还剩 N」与本月用量，但隐藏一切
+ * 花钱入口（额度不足购买 CTA、数字人增购）。购买/升级属于管理员（老板）的决策。
+ */
+export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}) {
   const { t, date } = useLanguage()
   const [quotaBars, setQuotaBars] = useState<QuotaBar[] | null>(null)
   const [billingSummary, setBillingSummary] = useState<MeResponse | null>(null)
   const [billingLoading, setBillingLoading] = useState(true)
+  const [buyPack, setBuyPack] = useState<PackDef | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -167,31 +184,54 @@ export function BillingSection() {
           {quotaBars?.map((bar, i) => {
             const used = countValue(bar.used)
             const limit = countValue(bar.limit)
-            const pct = used !== null && limit !== null && limit > 0
-              ? Math.min(100, (used / limit) * 100)
-              : 0
+            const remaining = used !== null && limit !== null ? Math.max(0, limit - used) : null
+            // Bar = proportion REMAINING (a fuel gauge): full green when credits are plentiful,
+            // shrinking + turning amber → red as they run low. Falls back to a full bar when the
+            // limit is unknown/zero so a healthy account never looks empty.
+            const remainingPct = remaining !== null && limit !== null && limit > 0
+              ? Math.max(0, Math.min(100, (remaining / limit) * 100))
+              : 100
+            // Color thresholds by proportion REMAINING: amber at ≤1/3 left, red at ≤1/10 left.
+            const low = remainingPct <= 100 / 3
+            const critical = remainingPct <= 10
+            const barColor = critical ? 'bg-red-500' : low ? 'bg-amber-500' : 'bg-pine-500'
             return (
               <div key={bar.key}>
-                <div className="mb-1.5 flex items-center justify-between">
-                  <span className="text-body-sm font-medium text-sand-800">
-                    {Object.hasOwn(ENTITLEMENT_LABEL_KEYS, bar.key) ? t(ENTITLEMENT_LABEL_KEYS[bar.key]) : bar.key}
+                <div className="mb-1.5 flex items-baseline justify-between">
+                  <span className="text-body-sm font-medium text-sand-800" title={pricingCreditDescription(bar.key, t, bar.desc)}>
+                    {pricingCreditLabel(bar.key, t, Object.hasOwn(ENTITLEMENT_LABEL_KEYS, bar.key) ? t(ENTITLEMENT_LABEL_KEYS[bar.key]) : bar.label)}
                   </span>
-                  <span className="font-mono text-caption text-sand-600">
-                    {displayCount(bar.used)} / {displayCount(bar.limit)}
+                  <span className="text-caption text-sand-600">
+                    {t('settings.billing.remainingPrefix')}<span className={cn('font-mono font-medium', critical ? 'text-red-600' : low ? 'text-amber-600' : 'text-sand-800')}>{remaining === null ? '—' : fmtNum(remaining)}</span>
+                    <span className="ml-1 font-mono text-[11px] text-sand-500">{t('settings.billing.usageFraction', { used: displayCount(bar.used), limit: displayCount(bar.limit) })}</span>
                   </span>
                 </div>
                 <div className="h-1.5 overflow-hidden rounded-full bg-sand-200">
                   <motion.div
-                    className={cn('h-full rounded-full', bar.amber ? 'bg-amber-500' : 'bg-pine-400')}
+                    className={cn('h-full rounded-full', barColor)}
                     initial={{ width: 0 }}
-                    whileInView={{ width: `${pct}%` }}
+                    whileInView={{ width: `${remainingPct}%` }}
                     viewport={{ once: true, amount: 0.6 }}
                     transition={{ duration: 0.8, delay: i * 0.1, ease: EASE }}
                   />
                 </div>
-                {bar.reserved !== null && (
-                  <p className="mt-1 text-right font-mono text-[11px] text-sand-500">{t('settings.billing.reserved', { count: displayCount(bar.reserved) })}</p>
-                )}
+                <div className="mt-1 flex items-center justify-between">
+                  {(() => {
+                    const pack = !readOnly && low ? PACKS.find((p) => p.creditKey === bar.key) : undefined
+                    return pack ? (
+                      <button
+                        type="button"
+                        onClick={() => setBuyPack(pack)}
+                        className={cn('text-[11px] font-medium hover:underline', critical ? 'text-red-600' : 'text-amber-600')}
+                      >
+                        {t('settings.billing.buyLowCredits')}
+                      </button>
+                    ) : <span />
+                  })()}
+                  {bar.reserved !== null && countValue(bar.reserved) ? (
+                    <p className="font-mono text-[11px] text-sand-500">{t('settings.billing.reserved', { count: displayCount(bar.reserved) })}</p>
+                  ) : null}
+                </div>
               </div>
             )
           })}
@@ -201,27 +241,42 @@ export function BillingSection() {
           {billingLoading && <p className="py-4 text-center text-body-sm text-sand-500">{t('settings.billing.loading')}</p>}
         </div>
 
-        {/* 附加服务 */}
-        <div className="mt-5 flex items-center gap-3 rounded-md border border-sand-200 bg-sand-50 p-4">
-          <span className="flex h-9 w-9 items-center justify-center rounded-md bg-pine-100 text-pine-600">
-            <Bot size={16} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-body-sm font-medium text-sand-900">
-              {t('settings.billing.avatarQuota')} <span className="ml-1 font-mono text-caption text-sand-600">2 / 2</span>
-            </p>
-            <p className="text-caption text-sand-500">{t('settings.billing.avatarQuotaFull')}</p>
-          </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => toast.success(t('settings.billing.purchaseRecorded'), { description: t('settings.billing.purchaseRecordedDescription') })}
-          >
-            <Plus size={14} />
-            {t('settings.billing.purchase')}
-          </Button>
-        </div>
+        {/* 附加服务：数字人形象加购入口（仅管理员可见）。用量数字来自实时额度桶，非写死。 */}
+        {!readOnly && (() => {
+          const avatarBar = quotaBars?.find((bar) => bar.key === 'digital_human.avatars')
+          if (!avatarBar) return null
+          const used = countValue(avatarBar.used)
+          const limit = countValue(avatarBar.limit)
+          const remaining = used !== null && limit !== null ? Math.max(0, limit - used) : null
+          const status = remaining === null
+            ? t('settings.billing.avatarQuotaMore')
+            : remaining === 0
+              ? t('settings.billing.avatarQuotaFull')
+              : t('settings.billing.avatarQuotaRemaining', { count: fmtNum(remaining) })
+          const avatarPack = PACKS.find((pack) => pack.creditKey === 'digital_human.avatars')
+          return (
+            <div className="mt-5 flex items-center gap-3 rounded-md border border-sand-200 bg-sand-50 p-4">
+              <span className="flex h-9 w-9 items-center justify-center rounded-md bg-pine-100 text-pine-600">
+                <Bot size={16} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-body-sm font-medium text-sand-900">
+                  {pricingCreditLabel(avatarBar.key, t, avatarBar.label)} <span className="ml-1 font-mono text-caption text-sand-600">{displayCount(avatarBar.used)} / {displayCount(avatarBar.limit)}</span>
+                </p>
+                <p className="text-caption text-sand-500">{status}</p>
+              </div>
+              {avatarPack && (
+                <Button variant="ghost" size="sm" onClick={() => setBuyPack(avatarPack)}>
+                  <Plus size={14} />
+                  {t('settings.billing.purchase')}
+                </Button>
+              )}
+            </div>
+          )
+        })()}
       </SettingsSection>
+
+      {buyPack && <CreditPurchaseDialog pack={buyPack} onClose={() => setBuyPack(null)} />}
     </div>
   )
 }

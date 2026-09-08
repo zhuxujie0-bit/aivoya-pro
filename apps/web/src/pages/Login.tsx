@@ -126,11 +126,11 @@ export default function Login() {
   const [challengeId, setChallengeId] = useState<string | null>(null)
   const [leaving, setLeaving] = useState(false)
 
-  /** 登录成功过渡：logo mark 居中 scale 1→1.2 opacity→0 500ms，随后进入 / */
-  const enterWith = (session: WorkspaceSession) => {
+  /** 登录成功过渡：logo mark 居中 scale 1→1.2 opacity→0 500ms，随后进入目标页。 */
+  const enterWith = (session: WorkspaceSession, destination = '/') => {
     setSession(session)
     setLeaving(true)
-    window.setTimeout(() => navigate('/'), 550)
+    window.setTimeout(() => navigate(destination), 550)
   }
 
   const authenticate = async (humanVerificationProof?: string) => {
@@ -159,7 +159,9 @@ export default function Login() {
       if (!meResponse.ok) throw new Error('AUTH_REQUIRED')
       const current = await meResponse.json() as MeSnapshot
       // 会话（角色 + 已授权功能）统一由 /me 的真实权限派生 — 见 sessionFromMe。
-      enterWith(sessionFromMe(current))
+      // 内部运营账号（system.admin）直达运营后台，绕过客户仪表盘。
+      const destination = current.permissions?.includes('system.admin') ? '/admin/billing' : '/'
+      enterWith(sessionFromMe(current), destination)
     } catch {
       setError(true)
       setErrorMessageKey('auth.login.invalidCredentials')
