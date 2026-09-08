@@ -38,6 +38,33 @@ afterEach(() => {
 })
 
 describe("Leads", () => {
+  it("keeps the selected customer when starting outreach from details", async () => {
+    const target = persistedManualLead({ id: "lead-detail-outreach", contact: { fullName: "Buyer", email: "buyer@example.com" } })
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => String(input) === "/api/v1/leads/lead-detail-outreach"
+      ? json({ ok: true, lead: target }) : json(pageResponse([target])))
+    const router = createMemoryRouter([
+      { path: "/leads", element: <Leads /> },
+      { path: "/campaigns", element: <div data-testid="outreach-route">Campaign</div> },
+      { path: "/inbox", element: <div>Unrelated inbox</div> },
+    ], { initialEntries: ["/leads?leadId=lead-detail-outreach"] })
+    render(<RouterProvider router={router} />)
+    await screen.findByRole("button", { name: "发起触达" })
+    fireEvent.click(screen.getByRole("button", { name: "发起触达" }))
+    expect(vi.mocked(toast.info).mock.calls).toEqual([])
+    expect(await screen.findByTestId("outreach-route")).toBeTruthy()
+    expect(router.state.location.state.preselectLeads[0].id).toBe("lead-detail-outreach")
+  })
+
+  it("does not offer a fake assignment or quote generation for an ordinary member", async () => {
+    const target = persistedManualLead({ id: "lead-detail-actions" })
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => String(input) === "/api/v1/leads/lead-detail-actions"
+      ? json({ ok: true, lead: target }) : json(pageResponse([target])))
+    render(<MemoryRouter initialEntries={["/leads?leadId=lead-detail-actions"]}><Leads /></MemoryRouter>)
+    await screen.findByRole("button", { name: "发起触达" })
+    expect(screen.queryByRole("button", { name: "转交同事" })).toBeNull()
+    expect((screen.getByRole("button", { name: "生成报价资料" }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it("opens and highlights the tenant-visible lead from a refreshable leadId deep link", async () => {
     const target = persistedManualLead({ id: "lead-visible-360", company: { name: "Deep Link Manufacturing", country: "Germany" } })
     vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
@@ -139,7 +166,7 @@ describe("Leads", () => {
     fireEvent.click(screen.getByRole("button", { name: "发内容" }))
 
     expect(toast.info).toHaveBeenCalledWith("暂不能进入活动", {
-      description: "请先在客户详情补全并验证可用邮箱。",
+      description: "请先在客户详情补全有效邮箱；未验证的有效邮箱也可创建草稿。",
     })
     expect(screen.getByRole("dialog")).toBeTruthy()
   })

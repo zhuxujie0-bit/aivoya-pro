@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
+import { Link } from 'react-router'
 import {
   CREDIT_DISPLAY_ORDER,
   CREDITS,
@@ -39,11 +40,8 @@ function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { 
   if (currentPlan && currentPlan === plan.name) {
     return <div className={base}><Button className="w-full" variant="outline" disabled>{t('pricing.currentPlan')}</Button></div>
   }
-  if (plan.custom) {
-    return <div className={base}><Button className="w-full" onClick={() => toast.success(t('pricing.accountManagerNotified'), { description: t('pricing.customPlanContact') })}>{t('pricing.contactManager')}</Button></div>
-  }
   if (plan.annualRmb === 0) {
-    return <div className={base}><Button className="w-full" variant="outline" onClick={() => toast.success(t('pricing.freeAvailable'), { description: t('pricing.signInToStart') })}>{t('pricing.startFree')}</Button></div>
+    return <div className={base}><Button className="w-full" variant="outline" asChild><Link to="/">{t('pricing.startFree')}</Link></Button></div>
   }
   const upgrade = async () => {
     try {
@@ -60,7 +58,7 @@ function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { 
         variant={plan.featured ? 'default' : 'outline'}
         onClick={() => { void upgrade() }}
       >
-        {t('pricing.upgradeTo', { plan: planName })}
+        {plan.custom ? t('pricing.contactManager') : t('pricing.upgradeTo', { plan: planName })}
       </Button>
     </div>
   )

@@ -632,7 +632,7 @@ export default function Leads() {
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))
-    if (action === 'campaign') toast.success(t('leads.addedToCampaign'), { description: t('leads.companyAddedToCampaign', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t), campaign: originalText('德国座椅系统 Q1') }) })
+    if (action === 'campaign') startEmailCampaign(lead)
     if (action === 'export') {
       exportLeads([lead], t('leads.businessCardFilename', { id: lead.id }))
       toast.success(t('leads.businessCardExported'), { description: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t) })
@@ -1020,9 +1020,9 @@ export default function Leads() {
                 onSort={onSort}
                 onSendContent={startEmailCampaign}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
-                onManualReview={(lead) =>
-                  toast.info(t('leads.manualReviewSubmitted'), { description: t('leads.manualReviewByShouheng', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t) }) })
-                }
+                onManualReview={(lead) => {
+                  toast.info(t('cx-actions.manualReviewUnavailable'), { description: t('cx-actions.manualReviewNextStep') }); openDrawer(lead)
+                }}
                 onRowAction={onRowAction}
                 showOwner={canAssign}
                 onAssign={canAssign ? (lead) => setAssignTarget([lead]) : undefined}
@@ -1039,9 +1039,9 @@ export default function Leads() {
                 onSort={onSort}
                 onSendContent={startEmailCampaign}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
-                onManualReview={(lead) =>
-                  toast.info(t('leads.manualReviewSubmitted'), { description: t('leads.manualReviewByShouheng', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t) }) })
-                }
+                onManualReview={(lead) => {
+                  toast.info(t('cx-actions.manualReviewUnavailable'), { description: t('cx-actions.manualReviewNextStep') }); openDrawer(lead)
+                }}
                 onRowAction={onRowAction}
                 showOwner={canAssign}
                 onAssign={canAssign ? (lead) => setAssignTarget([lead]) : undefined}
@@ -1223,10 +1223,10 @@ export default function Leads() {
         onRefreshContacts={refreshContacts}
         loadContacts={loadContacts}
         footer={() => (
-          <div className="flex items-center gap-2">
+          <div className="space-y-2"><div className="flex flex-wrap items-center gap-2">
             <Button
               className="flex-1 cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
-              onClick={() => { setDrawerOpen(false); navigate('/inbox') }}
+              onClick={() => { if (drawerLead) startEmailCampaign(drawerLead) }}
             >
               <Send size={14} />
               {t('leads.startOutreach')}
@@ -1234,20 +1234,21 @@ export default function Leads() {
             <Button
               variant="outline"
               className="cursor-pointer border-sand-300 text-sand-700 hover:bg-sand-100"
-              onClick={() => toast.success(t('leads.quoteMaterialsGenerating'), { description: t('leads.zhibiGeneratingQuote', { company: drawerLead?.company ?? t('leads.thisCustomer') }) })}
+              disabled
+              title={t('cx-actions.quoteUnavailable')}
             >
               <Handshake size={14} />
               {t('leads.generateQuoteMaterials')}
             </Button>
-            <Button
+            {canAssign && <Button
               variant="ghost"
               className="cursor-pointer text-sand-600"
-              onClick={() => { toast.success(t('leads.transferred'), { description: t('leads.transferredToColleague', { company: drawerLead?.company ?? t('leads.thisCustomer'), colleague: originalText('李婷（欧洲区）') }) }); setDrawerOpen(false) }}
+              onClick={() => { if (drawerLead) { setAssignTarget([drawerLead]); setDrawerOpen(false) } }}
             >
               <UserRoundPlus size={14} />
               {t('leads.transferToColleague')}
-            </Button>
-          </div>
+            </Button>}
+          </div><p className="text-caption text-sand-500">{t('cx-actions.quoteUnavailable')}</p></div>
         )}
       />
 
