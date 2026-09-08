@@ -451,7 +451,7 @@ export default defineMessages({
     'content.general': 'General',
     'content.generate': 'Generate',
     'content.generateContentAsset': 'Generate content asset',
-    'content.generateDialogDescription': 'Writing Agent creates from the product knowledge profile · Compliance Agent checks in parallel · Results are traceable',
+    'content.generateDialogDescription': 'Zhibi Agent creates from the product knowledge profile · Shouheng Agent checks in parallel · Results are traceable',
     'content.generateTypeDigitalHumanVideo': 'Digital human video',
     'content.generateTypeMarketingCopy': 'Marketing copy',
     'content.generateTypeProductImage': 'Product image',
@@ -630,7 +630,7 @@ export default defineMessages({
     'content.workflowFactoryTourDescription': 'Factory tour video',
     'content.workflowProductManual': 'Product manual',
     'content.workflowProductManualDescription': 'English web page and PDF',
-    'content.writingAgentGenerating': 'Writing Agent is generating…',
+    'content.writingAgentGenerating': 'Zhibi Agent is generating…',
     'content.zoomPreview': 'Zoom preview for {title}',
   },
 })
