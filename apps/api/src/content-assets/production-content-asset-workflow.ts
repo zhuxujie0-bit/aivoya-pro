@@ -272,10 +272,16 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
         await this.reserveQuota(tx, context, result.jobId)
         return result
       })
-      const view = await withTenantTransaction(this.txContext(context), (tx) =>
-        this.store.getView(tx, created.jobId),
-      )
-      return { body: toBackendJob(view), replayed: created.replayed }
+      try {
+        const view = await withTenantTransaction(this.txContext(context), (tx) =>
+          this.store.getView(tx, created.jobId),
+        )
+        return { body: toBackendJob(view), replayed: created.replayed }
+      } catch {
+        // The transaction above already committed the job, outbox and quota reservation.
+        // A failed readback is an uncertain response, never a rejected submission.
+        throw new ContentAssetWorkflowError('CONTENT_ASSET_SUBMISSION_READBACK_UNAVAILABLE', 503)
+      }
     } catch (error) {
       throw mapStoreError(error)
     }

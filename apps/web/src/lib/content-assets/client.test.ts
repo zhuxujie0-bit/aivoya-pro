@@ -57,11 +57,11 @@ describe('browser content asset workflow port', () => {
     expect(userFacingError(error)).toBe('数字人功能需要额外服务配置，暂未开通')
   })
 
-  it.each([400, 401, 403, 404, 405, 413, 415, 422])(
+  it.each([400, 422])(
     'clears a pending intent after a definitive HTTP %s submission rejection',
     async (status) => {
       const storage = new MemoryStorage()
-      const fetchImpl = vi.fn(async () => json({ code: `HTTP_${status}` }, status))
+      const fetchImpl = vi.fn(async () => json({ code: 'CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED' }, status))
       const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
 
       await expect(port.start(submission, `definitive-${status}`)).rejects.toMatchObject({ status })
@@ -71,7 +71,7 @@ describe('browser content asset workflow port', () => {
     },
   )
 
-  it.each([408, 409, 429, 500, 502, 503])(
+  it.each([400, 401, 403, 404, 408, 409, 422, 429, 500, 502, 503])(
     'keeps the pending intent when HTTP %s does not prove the submission was unaccepted',
     async (status) => {
       const storage = new MemoryStorage()
@@ -97,7 +97,7 @@ describe('browser content asset workflow port', () => {
     expect(port.hasPendingIntent(productId)).toBe(true)
   })
 
-  it('removes a previously recoverable intent when resume receives a definitive rejection', async () => {
+  it('preserves an uncertain accepted request when a later replay receives a validation error', async () => {
     const storage = new MemoryStorage()
     let attempts = 0
     const fetchImpl = vi.fn(async () => {
@@ -111,8 +111,8 @@ describe('browser content asset workflow port', () => {
     expect(port.hasPendingIntent(productId)).toBe(true)
 
     await expect(port.resumePending(productId)).rejects.toMatchObject({ status: 400 })
-    expect(port.hasPendingIntent(productId)).toBe(false)
-    await expect(port.resumePending(productId)).resolves.toBeNull()
+    expect(port.hasPendingIntent(productId)).toBe(true)
+    await expect(port.start(submission, 'different-operation')).rejects.toMatchObject({ code: 'CONTENT_ASSET_PENDING_SUBMISSION_EXISTS' })
     expect(fetchImpl).toHaveBeenCalledTimes(2)
   })
 

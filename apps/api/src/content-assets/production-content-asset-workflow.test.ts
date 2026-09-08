@@ -7,6 +7,7 @@ import {
 } from '@aivoya/contracts'
 import {
   canonicalValueHash,
+  ContentAssetWorkflowStoreError,
   contentGenerationPeriodKey,
   TEST_JOB_ENTITLEMENT_KEY,
   TEST_JOB_PERIOD_KEY,
@@ -228,11 +229,26 @@ function subject(
     events: { append },
     s3: { send: headObject },
   })
-  return { workflow, createOrReplay, reserve, reserveFromCandidates, enqueue, append, headObject }
+  return { workflow, createOrReplay, getView, reserve, reserveFromCandidates, enqueue, append, headObject }
 }
 
 describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER) is unaffected', () => {
   beforeEach(() => { state.tx = tx() })
+
+  it.each(['CONTENT_ASSET_WORKFLOW_NOT_FOUND', 'CONTENT_ASSET_WORKFLOW_INCOMPLETE'])(
+    'keeps post-commit %s readback failure retryable with the original operation key', async code => {
+      const { workflow, createOrReplay, getView, reserveFromCandidates } = subject()
+      getView.mockRejectedValueOnce(new ContentAssetWorkflowStoreError(code))
+      const request = { productId, generationType: 'PRODUCT_MANUAL' as const }
+      const options = { idempotencyKey: 'accepted-readback-failure', signal: new AbortController().signal }
+      await expect(workflow.createJob({ tenantId, actorId, requestId: jobId }, request, options))
+        .rejects.toMatchObject({ code: 'CONTENT_ASSET_SUBMISSION_READBACK_UNAVAILABLE', status: 503 })
+      expect(createOrReplay).toHaveBeenCalledTimes(1)
+      expect(reserveFromCandidates).toHaveBeenCalledTimes(1)
+      await expect(workflow.createJob({ tenantId, actorId, requestId: jobId }, request, options))
+        .resolves.toMatchObject({ body: { jobId } })
+    },
+  )
 
   it('reads a tenant-owned locale poster only from the persisted result object key', async () => {
     const bytes = Buffer.from([137, 80, 78, 71])

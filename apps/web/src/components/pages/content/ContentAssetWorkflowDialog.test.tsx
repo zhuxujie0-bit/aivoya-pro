@@ -291,7 +291,7 @@ describe('ContentAssetWorkflowDialog', () => {
     await waitFor(() => expect(port.startKeys).toHaveLength(2))
     expect(port.startKeys[1]).not.toBe(firstKey)
     expect(port.submissions[1]?.generationType).toBe('PRODUCT_MANUAL')
-    expect(await screen.findByText('存在未完成的上次任务，请选择恢复或放弃后再开始')).toBeTruthy()
+    expect(await screen.findByText('上次提交结果尚未确认，请先恢复原请求，避免重复生成')).toBeTruthy()
   })
 
   it('uses a Chinese fallback when product loading fails and keeps the raw error in the console', async () => {
@@ -408,7 +408,7 @@ describe('ContentAssetWorkflowDialog', () => {
     expect(port.getCalls).toBe(3)
   })
 
-  it('clears a pending submission only after the user explicitly abandons it', async () => {
+  it('retries an uncertain submission without pretending to cancel a possibly accepted task', async () => {
     const port = new WorkflowFake([], new Error('暂时无法恢复提交'))
     const user = userEvent.setup()
 
@@ -416,8 +416,11 @@ describe('ContentAssetWorkflowDialog', () => {
 
     expect(await screen.findByText('暂时无法恢复提交')).toBeTruthy()
     expect(port.clearCalls).toBe(0)
-    await user.click(screen.getByRole('button', { name: '放弃旧尝试' }))
-    expect(port.clearCalls).toBe(1)
+    expect(screen.queryByRole('button', { name: '放弃旧尝试' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: '恢复上次提交' }))
+    expect(port.resumeCalls).toBe(2)
+    expect(port.clearCalls).toBe(0)
+    expect(port.startCalls).toBe(0)
   })
 
   it('maps a fixed-generation configuration failure instead of showing the generic backend message', async () => {

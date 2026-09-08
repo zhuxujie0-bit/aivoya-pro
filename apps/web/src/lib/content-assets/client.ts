@@ -125,7 +125,7 @@ export function userFacingError(error: unknown): string {
       CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED: '该产品还没有可用的产品知识，请先完成资料解析',
       CONTENT_ASSET_GENERATION_TYPE_NOT_CONNECTED: '该生成类型暂未开通',
       CONTENT_ASSET_WORKFLOW_UNAVAILABLE: '内容资产生成服务暂不可用',
-      CONTENT_ASSET_PENDING_SUBMISSION_EXISTS: '存在未完成的上次任务，请选择恢复或放弃后再开始',
+      CONTENT_ASSET_PENDING_SUBMISSION_EXISTS: '上次提交结果尚未确认，请先恢复原请求，避免重复生成',
       CONTENT_ASSET_RENDER_FAILED: '生成过程中发生错误，请重试',
       CONTENT_ASSET_POSTER_NOT_FOUND: '海报文件不存在，请重新生成',
       VALIDATION_FAILED: '提交信息有误，请刷新后重试',
@@ -260,12 +260,22 @@ interface PendingSubmission {
   readonly sourceFileIds?: readonly string[]
   readonly generationType: ContentAssetGenerationType
   readonly locale: ContentAssetLocale
+  /** A restored request may already have committed before its response was lost. */
+  readonly restored?: true
 }
 
-// These responses reject the request before the canonical transaction can commit a job. Keep
-// 408/409/429 and 5xx intents: they can represent a lost response, an existing idempotent run, or
-// an intermediary failure, so deleting their operation key could trigger a duplicate submission.
-const definitiveSubmissionRejectionStatuses = new Set([400, 401, 403, 404, 405, 413, 415, 422])
+// Only known input checks prove a fresh submission was rejected before commit. A generic HTTP
+// status can instead be a proxy/readback failure. Restored requests always retain their original
+// key because an earlier attempt may already have committed, even if this replay is rejected.
+const definitiveSubmissionRejectionCodes = new Set([
+  'VALIDATION_FAILED',
+  'CONTENT_ASSET_INPUT_INVALID',
+  'CONTENT_ASSET_PRODUCT_NOT_AVAILABLE',
+  'CONTENT_ASSET_SOURCE_FILE_NOT_AVAILABLE',
+  'CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED',
+  'FACTORY_TOUR_IMAGES_REQUIRED',
+  'DIGITAL_HUMAN_CONFIG_MISSING',
+])
 
 async function submitPendingJob(
   baseUrl: string,
@@ -278,8 +288,9 @@ async function submitPendingJob(
     return await submitJob(baseUrl, fetchImpl, submission, signal)
   } catch (error) {
     if (error instanceof ContentAssetClientError
-      && error.status !== undefined
-      && definitiveSubmissionRejectionStatuses.has(error.status)) {
+      && !submission.restored
+      && (error.status === 400 || error.status === 422)
+      && definitiveSubmissionRejectionCodes.has(error.code)) {
       storage?.removeItem(pendingSubmissionStorageKey(submission.productId))
     }
     throw error
@@ -369,6 +380,7 @@ function parsePendingSubmission(raw: string): PendingSubmission {
       : {}),
     generationType: value.generationType,
     locale: customerFacingLocale,
+    restored: true,
   }
 }
 
