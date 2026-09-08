@@ -50,6 +50,7 @@ import {
 } from "./src/server/growth-suggestions-runtime"
 import { createWebsiteBackfillRuntime, isWebsiteBackfillApiPath } from "./src/server/website-backfill-runtime"
 import { createDesktopLeadSyncRuntime, isDesktopLeadSyncApiPath, startDesktopLeadSyncPoll } from "./src/server/desktop-lead-sync-runtime"
+import { createDigitalHumanRuntime, isDigitalHumanApiPath } from "./src/server/digital-human-runtime"
 import { createSettingsRuntime, isSettingsApiPath } from "./src/server/settings-runtime"
 import { createComposerAssetsRuntime, isComposerAssetsApiPath } from "./src/server/composer-assets-runtime"
 import { createDashboardAnalyticsRuntime, isDashboardAnalyticsApiPath } from "./src/server/dashboard-analytics-runtime"
@@ -120,6 +121,7 @@ export function requiresAuthenticatedSession(pathname: string): boolean {
     || isDesktopLeadSyncApiPath(pathname)
     || isDashboardAnalyticsApiPath(pathname)
     || isAutonomousReplyRunsApiPath(pathname)
+    || isDigitalHumanApiPath(pathname)
 }
 
 export class RequestBodyTooLargeError extends Error {
@@ -454,6 +456,8 @@ function buyerIntelligenceApiPlugin(
     DESKTOP_LEAD_SYNC_TENANTS: env.DESKTOP_LEAD_SYNC_TENANTS,
   }
   const desktopLeadSyncRuntime = createDesktopLeadSyncRuntime({ env: desktopSyncEnv })
+  // 数字人形象训练：解析会话 actor 后按 digital_human.avatars 额度扣减（quota-gate 自读 CANONICAL_DATABASE_URL）。
+  const digitalHumanRuntime = createDigitalHumanRuntime({ actorResolver })
   const settingsRuntime = createSettingsRuntime({ prisma: webPrismaClient, actorResolver })
   const dashboardAnalyticsRuntime = createDashboardAnalyticsRuntime({ prisma: webPrismaClient, actorResolver })
   const analyticsRuntime = createAnalyticsRuntime({ prisma: webPrismaClient, actorResolver })
@@ -539,6 +543,8 @@ function buyerIntelligenceApiPlugin(
           ? websiteBackfillRuntime
         : isDesktopLeadSyncApiPath(pathname)
           ? desktopLeadSyncRuntime
+        : isDigitalHumanApiPath(pathname)
+          ? digitalHumanRuntime
         : isDashboardAnalyticsApiPath(pathname)
           ? dashboardAnalyticsRuntime
         : isAutonomousReplyRunsApiPath(pathname)
