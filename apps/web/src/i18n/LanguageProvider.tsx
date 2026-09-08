@@ -38,10 +38,22 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   return <LanguageContext.Provider value={value}>{children}</LanguageContext.Provider>
 }
 
+// Fallback context for components rendered outside a LanguageProvider — notably
+// unit tests that render a single component in isolation. It resolves everything
+// in Chinese (the default locale) with a no-op setLocale, so such renders behave
+// exactly as before i18n was introduced. The real app always mounts the provider
+// (see main.tsx), so this fallback never affects production behavior.
+const DEFAULT_CONTEXT: LanguageContextValue = {
+  locale: "zh",
+  setLocale: () => {},
+  t: (key, vars) => translate("zh", key, vars),
+  number: (value, options) => formatNumber("zh", value, options),
+  date: (value, options) => formatDate("zh", value, options),
+  percent: (value, options) => formatPercent("zh", value, options),
+}
+
 export function useLanguage(): LanguageContextValue {
-  const value = useContext(LanguageContext)
-  if (!value) throw new Error("useLanguage must be used within a LanguageProvider")
-  return value
+  return useContext(LanguageContext) ?? DEFAULT_CONTEXT
 }
 
 function readStoredLocale(): Locale {

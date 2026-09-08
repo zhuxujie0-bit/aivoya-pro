@@ -60,8 +60,10 @@ describe("LanguageProvider", () => {
     expect(document.documentElement.lang).toBe("en")
   })
 
-  it("rejects useLanguage outside LanguageProvider", () => {
-    expect(() => render(<Probe />)).toThrow("useLanguage must be used within a LanguageProvider")
+  it("falls back to a Chinese default when used outside a LanguageProvider", () => {
+    render(<Probe />)
+    expect(screen.getByTestId("locale").textContent).toBe("zh")
+    expect(screen.getByTestId("review-count").textContent).toBe("待审核 3 项")
   })
 })
 
