@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { CREDITS, type PackDef } from '@aivoya/contracts/pricing/catalog'
+import { createBillingIntent } from '@/lib/billing/intents-client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -19,13 +20,20 @@ import {
  */
 export function CreditPurchaseDialog({ pack, onClose }: { pack: PackDef; onClose: () => void }) {
   const [count, setCount] = useState(1)
+  const [busy, setBusy] = useState(false)
   const unit = pack.creditKey === 'digital_human.avatars' ? '个' : '次'
   const total = pack.priceRmb * count
-  const submit = () => {
-    toast.success('已记录加购意向', {
-      description: `${count} × ${pack.label}（${(pack.quantity * count).toLocaleString('zh-CN')} ${unit} · 合计 ¥${total.toLocaleString('zh-CN')}）— 客户经理将与您联系`,
-    })
-    onClose()
+  const submit = async () => {
+    setBusy(true)
+    try {
+      await createBillingIntent({ kind: 'topup', packId: pack.id, quantity: count })
+      toast.success('已提交加购申请', { description: '客户经理会尽快为您开通额度' })
+      onClose()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '提交失败，请稍后重试')
+    } finally {
+      setBusy(false)
+    }
   }
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -56,8 +64,8 @@ export function CreditPurchaseDialog({ pack, onClose }: { pack: PackDef; onClose
           <p className="text-caption text-sand-500">支持对公转账 · 可开具增值税发票</p>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>取消</Button>
-          <Button onClick={submit}>确认购买</Button>
+          <Button variant="outline" onClick={onClose} disabled={busy}>取消</Button>
+          <Button onClick={() => { void submit() }} disabled={busy}>确认购买</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

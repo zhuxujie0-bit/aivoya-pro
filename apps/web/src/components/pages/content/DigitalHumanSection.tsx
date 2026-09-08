@@ -91,15 +91,35 @@ export function DigitalHumanSection({ onToast }: { onToast: (msg: string) => voi
   const [trainOpen, setTrainOpen] = useState(false)
   const [licenseFile, setLicenseFile] = useState<string | null>(null)
   const [videoFile, setVideoFile] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
 
-  const canSubmit = licenseFile !== null && videoFile !== null
+  const canSubmit = licenseFile !== null && videoFile !== null && !submitting
 
-  const submitTraining = () => {
+  const submitTraining = async () => {
     if (!canSubmit) return
-    setTrainOpen(false)
-    onToast(`已提交训练申请 · 授权书「${licenseFile}」+ 素材「${videoFile}」,预计 24 小时完成`)
-    setLicenseFile(null)
-    setVideoFile(null)
+    setSubmitting(true)
+    try {
+      const response = await fetch('/api/v1/digital-humans/train', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+      if (response.ok) {
+        setTrainOpen(false)
+        onToast(`已提交训练申请 · 授权书「${licenseFile}」+ 素材「${videoFile}」,预计 24 小时完成`)
+        setLicenseFile(null)
+        setVideoFile(null)
+      } else if (response.status === 402) {
+        onToast('数字人形象额度不足,请购买额度或升级套餐')
+      } else {
+        onToast('提交训练申请失败,请稍后重试')
+      }
+    } catch {
+      onToast('提交训练申请失败,请稍后重试')
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   return (
@@ -149,7 +169,7 @@ export function DigitalHumanSection({ onToast }: { onToast: (msg: string) => voi
 
             <div className="flex justify-end gap-2">
               <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => setTrainOpen(false)}>取消</Button>
-              <Button size="sm" className="cursor-pointer" disabled={!canSubmit} onClick={submitTraining}>提交训练</Button>
+              <Button size="sm" className="cursor-pointer" disabled={!canSubmit} onClick={() => void submitTraining()}>{submitting ? '提交中…' : '提交训练'}</Button>
             </div>
           </div>
         </div>

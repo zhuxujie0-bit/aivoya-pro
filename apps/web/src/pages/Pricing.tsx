@@ -11,12 +11,14 @@ import {
   type CreditKey,
   type PackDef,
   type PlanDef,
+  type PlanKey,
 } from '@aivoya/contracts/pricing/catalog'
 import { PageHeader } from '@/components/shared'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
 import { CreditPurchaseDialog } from '@/components/pages/settings/CreditPurchaseDialog'
+import { createBillingIntent } from '@/lib/billing/intents-client'
 
 function money(v: number | null): string {
   if (v === null) return '定制'
@@ -27,8 +29,8 @@ function qty(n: number): string {
   return n === UNLIMITED ? '不限' : n.toLocaleString('zh-CN')
 }
 
-/** Upgrade/CTA button per plan — records intent (客户经理 follows up); no payment yet. */
-function planCta(plan: PlanDef, currentPlan: string | null) {
+/** Upgrade/CTA button per plan — records a real intent (客户经理 follows up); no payment yet. */
+function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null) {
   const base = 'mt-auto w-full pt-5'
   if (currentPlan && currentPlan === plan.name) {
     return <div className={base}><Button className="w-full" variant="outline" disabled>当前套餐</Button></div>
@@ -39,12 +41,20 @@ function planCta(plan: PlanDef, currentPlan: string | null) {
   if (plan.annualRmb === 0) {
     return <div className={base}><Button className="w-full" variant="outline" onClick={() => toast.success('免费版即刻可用', { description: '登录后即可开始使用' })}>免费开始</Button></div>
   }
+  const upgrade = async () => {
+    try {
+      await createBillingIntent({ kind: 'upgrade', targetPlanKey: planKey, quantity: 1 })
+      toast.success('已提交升级申请', { description: '客户经理会尽快与您联系开通' })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '提交失败，请稍后重试')
+    }
+  }
   return (
     <div className={base}>
       <Button
         className="w-full"
         variant={plan.featured ? 'default' : 'outline'}
-        onClick={() => toast.success('已记录升级意向', { description: `客户经理将携${plan.name}方案（${plan.annualRmb ? `¥${plan.annualRmb.toLocaleString('zh-CN')}/年` : ''}）与您联系` })}
+        onClick={() => { void upgrade() }}
       >
         升级到{plan.name}
       </Button>
@@ -107,7 +117,7 @@ export default function Pricing() {
                   <div className="flex justify-between"><dt className="text-sand-600">席位</dt><dd className="font-mono text-sand-800">{qty(plan.seats)}</dd></div>
                   <div className="flex justify-between"><dt className="text-sand-600">支持</dt><dd className="text-sand-800">{plan.support}</dd></div>
                 </dl>
-                {planCta(plan, currentPlan)}
+                {planCta(key, plan, currentPlan)}
               </div>
             )
           })}

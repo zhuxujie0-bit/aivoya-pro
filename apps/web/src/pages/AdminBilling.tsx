@@ -3,12 +3,14 @@ import { toast } from 'sonner'
 import {
   CREDIT_DISPLAY_ORDER,
   CREDITS,
+  PACKS,
   PLAN_KEYS,
   PLANS,
   creditLabel,
   type CreditKey,
   type PlanKey,
 } from '@aivoya/contracts/pricing/catalog'
+import type { BillingIntentView } from '@aivoya/contracts/billing/intents'
 import { PageHeader } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -42,6 +44,19 @@ interface TenantRow {
 
 const CURRENT_PERIOD = new Date().toISOString().slice(0, 7)
 
+/** 把一条意向翻译成中文可读的请求说明。 */
+function intentLabel(intent: BillingIntentView): string {
+  if (intent.kind === 'topup') {
+    const pack = PACKS.find((p) => p.id === intent.packId)
+    const name = pack?.label ?? intent.packId ?? '未知加购包'
+    return `${name} × ${intent.quantity}`
+  }
+  const planName = intent.targetPlanKey && intent.targetPlanKey in PLANS
+    ? PLANS[intent.targetPlanKey as PlanKey].name
+    : intent.targetPlanKey ?? '未知套餐'
+  return `升级到 ${planName}`
+}
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/v1${path}`, {
     credentials: 'include',
@@ -59,6 +74,8 @@ export default function AdminBilling() {
   const [adjustFor, setAdjustFor] = useState<TenantRow | null>(null)
   const [planFor, setPlanFor] = useState<TenantRow | null>(null)
   const [creating, setCreating] = useState(false)
+  const [intents, setIntents] = useState<BillingIntentView[] | null>(null)
+  const [busyIntent, setBusyIntent] = useState<string | null>(null)
 
   const reload = useCallback(() => {
     setError(null)
@@ -67,7 +84,41 @@ export default function AdminBilling() {
       .catch(() => setError('无法读取租户列表（需要 system.admin 权限，且 admin API 正在运行）'))
   }, [])
 
+  const reloadIntents = useCallback(() => {
+    api<{ intents: BillingIntentView[] }>('/admin/billing-intents')
+      .then((data) => setIntents(data.intents))
+      .catch(() => setIntents([]))
+  }, [])
+
   useEffect(reload, [reload])
+  useEffect(reloadIntents, [reloadIntents])
+
+  const approveIntent = async (id: string) => {
+    setBusyIntent(id)
+    try {
+      await api(`/admin/billing-intents/${id}/approve`, { method: 'POST' })
+      toast.success('已批准并开通')
+      reloadIntents()
+      reload()
+    } catch {
+      toast.error('批准失败')
+    } finally {
+      setBusyIntent(null)
+    }
+  }
+
+  const rejectIntent = async (id: string) => {
+    setBusyIntent(id)
+    try {
+      await api(`/admin/billing-intents/${id}/reject`, { method: 'POST' })
+      toast('已拒绝')
+      reloadIntents()
+    } catch {
+      toast.error('拒绝失败')
+    } finally {
+      setBusyIntent(null)
+    }
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -78,6 +129,40 @@ export default function AdminBilling() {
       />
 
       {error && <p className="rounded-md border border-danger/30 bg-danger/5 p-4 text-body-sm text-danger">{error}</p>}
+
+      <div className="rounded-xl border border-sand-200 bg-white p-5 shadow-card">
+        <h2 className="text-body font-semibold text-sand-900">
+          意向收件箱 <span className="text-caption font-normal text-sand-500">（待处理 {intents?.length ?? 0}）</span>
+        </h2>
+        {intents === null ? (
+          <p className="mt-3 text-body-sm text-sand-500">正在读取意向…</p>
+        ) : intents.length === 0 ? (
+          <p className="mt-3 text-body-sm text-sand-500">暂无待处理意向</p>
+        ) : (
+          <ul className="mt-3 flex flex-col divide-y divide-sand-100">
+            {intents.map((intent) => (
+              <li key={intent.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-body-sm font-semibold text-sand-900">{intent.tenantName}</span>
+                    <Badge variant="secondary">{intent.tenantSlug}</Badge>
+                    <Badge>{intentLabel(intent)}</Badge>
+                  </div>
+                  {intent.note && <p className="mt-0.5 text-caption text-sand-600">备注：{intent.note}</p>}
+                  <p className="mt-0.5 text-caption text-sand-400">
+                    {new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(intent.createdAt))}
+                  </p>
+                </div>
+                <div className="flex shrink-0 gap-2">
+                  <Button size="sm" onClick={() => { void approveIntent(intent.id) }} disabled={busyIntent === intent.id}>批准</Button>
+                  <Button size="sm" variant="outline" onClick={() => { void rejectIntent(intent.id) }} disabled={busyIntent === intent.id}>拒绝</Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
       {!tenants && !error && <p className="text-body-sm text-sand-500">正在读取租户…</p>}
 
       {tenants?.map((t) => (
