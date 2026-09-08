@@ -22,6 +22,8 @@ import {
 } from '@/lib/campaigns/client'
 import { getGrowthRunAgentStats, listGrowthRuns, type GrowthRunAgentStatsResponse, type GrowthRunRecord } from '@/lib/products/client'
 import type { GrowthRunTaskItem } from '@/components/pages/agents/TaskLog'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText } from '@/i18n/types'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 const GROWTH_RUN_POLL_INTERVAL_MS = 30_000
@@ -41,8 +43,15 @@ function mapReviewDtoToItem(dto: ReviewItemDto): ReviewItem {
     submittedBy: 'zhibi',
     submittedAt: formatSubmittedAt(dto.createdAt),
     preview: { subject: dto.subject || undefined, body: dto.body },
-    compliance: { level: 'pass', text: '合规预检通过 · 待人工授权后外发' },
-    impact: company ? `将发送至 ${company} 的联系人` : '待人工授权后进入发送队列',
+    compliance: { level: 'pass', text: originalText('合规预检通过 · 待人工授权后外发') },
+    impact: company ? `${originalText('将发送至 ')}${company}${originalText(' 的联系人')}` : originalText('待人工授权后进入发送队列'),
+    presentation: {
+      submittedAtIso: dto.createdAt,
+      submittedAtDiffMinutes: relativeMinutes(dto.createdAt),
+      complianceKey: 'agents.reviewCompliancePassed',
+      impactKind: company ? 'company' : 'queue',
+      impactCompany: company,
+    },
   }
 }
 
@@ -50,15 +59,21 @@ function formatSubmittedAt(iso: string): string {
   const ts = Date.parse(iso)
   if (Number.isNaN(ts)) return iso
   const diffMin = Math.round((Date.now() - ts) / 60000)
-  if (diffMin < 1) return '刚刚'
-  if (diffMin < 60) return `${diffMin} 分钟前`
+  if (diffMin < 1) return originalText('刚刚')
+  if (diffMin < 60) return `${diffMin}${originalText(' 分钟前')}`
   const diffHr = Math.round(diffMin / 60)
-  if (diffHr < 24) return `${diffHr} 小时前`
+  if (diffHr < 24) return `${diffHr}${originalText(' 小时前')}`
   return new Date(ts).toLocaleDateString('zh-CN')
+}
+
+function relativeMinutes(iso: string): number | undefined {
+  const timestamp = Date.parse(iso)
+  return Number.isNaN(timestamp) ? undefined : Math.round((Date.now() - timestamp) / 60_000)
 }
 
 /** AI Agent 编排中心（agents.md：编排画布 / 状态网格 / 实时日志 / 审核队列 / 详情 Drawer） */
 export default function Agents() {
+  const { t } = useLanguage()
   const [drawerAgent, setDrawerAgent] = useState<AgentKey | null>(null)
   const [takeover, setTakeover] = useState<Record<AgentKey, boolean>>({
     xiwei: false, guanlan: false, lieying: false, zhiyin: false,
@@ -223,28 +238,28 @@ export default function Agents() {
   return (
     <div>
       <PageHeader
-        title="AI Agent 中心"
-        description="8 类专业 Agent 协同"
+        title={t('agents.title')}
+        description={t('agents.description')}
         actions={
           <>
             <Button
               variant="outline"
               className="border-sand-300"
               onClick={() =>
-                toast.success('日志导出任务已创建', { description: '完成后将发送至 zhangrui@jingcheng-auto.com' })
+                toast.success(t('agents.exportLogCreated'), { description: t('agents.exportLogDestination') })
               }
             >
               <Download size={14} />
-              运行日志导出
+              {t('agents.exportRunLogs')}
             </Button>
             <Button
               className="bg-pine-800 text-white hover:bg-pine-700"
               onClick={() =>
-                toast.success('编排画布已就绪', { description: '拖拽节点即可调整数据流，变更需人工授权后生效' })
+                toast.success(t('agents.canvasReady'), { description: t('agents.canvasReadyDescription') })
               }
             >
               <Workflow size={14} />
-              编排新工作流
+              {t('agents.orchestrateNewWorkflow')}
             </Button>
           </>
         }

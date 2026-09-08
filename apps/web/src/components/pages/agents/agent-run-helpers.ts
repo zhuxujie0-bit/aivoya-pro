@@ -1,16 +1,26 @@
 import type { AgentRunRecentResponse, AgentRunSummaryResponse } from '@aivoya/contracts/agent-runs'
 import { AGENTS, type AgentKey } from '@/data/mock'
+import { originalText, type TranslationKey } from '@/i18n/types'
 
 export type AgentKindSummary = AgentRunSummaryResponse['byKind'][number]
 export type AgentRecentRunItem = AgentRunRecentResponse['items'][number]
 
 export const RUN_STATUS_LABEL: Record<AgentRecentRunItem['status'], string> = {
-  RUNNING: '运行中',
-  SUCCEEDED: '成功',
-  FAILED: '失败',
-  CANCELLED: '已取消',
-  BLOCKED: '待处理',
-  ABORTED: '已中止',
+  RUNNING: originalText('运行中'),
+  SUCCEEDED: originalText('成功'),
+  FAILED: originalText('失败'),
+  CANCELLED: originalText('已取消'),
+  BLOCKED: originalText('待处理'),
+  ABORTED: originalText('已中止'),
+}
+
+export const RUN_STATUS_LABEL_KEY: Record<AgentRecentRunItem['status'], TranslationKey> = {
+  RUNNING: 'agents.statusRunning',
+  SUCCEEDED: 'agents.statusSucceeded',
+  FAILED: 'agents.statusFailed',
+  CANCELLED: 'agents.statusCancelled',
+  BLOCKED: 'agents.statusBlocked',
+  ABORTED: 'agents.statusAborted',
 }
 
 const EMPTY_KIND_SUMMARY: Omit<AgentKindSummary, 'kind'> = {
@@ -30,7 +40,17 @@ export function formatAgentDuration(durationMs: number | null | undefined): stri
   if (typeof durationMs !== 'number' || !Number.isFinite(durationMs)) return '—'
   if (durationMs < 1_000) return `${Math.round(durationMs)}ms`
   if (durationMs < 60_000) return `${(durationMs / 1_000).toFixed(1)}s`
-  return `${(durationMs / 60_000).toFixed(1)}分钟`
+  return `${(durationMs / 60_000).toFixed(1)}${originalText('分钟')}`
+}
+
+export function formatAgentDurationLocalized(
+  durationMs: number | null | undefined,
+  t: (key: TranslationKey, vars?: Record<string, string | number>) => string,
+): string {
+  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 60_000) {
+    return formatAgentDuration(durationMs)
+  }
+  return t('agents.durationMinutes', { value: (durationMs / 60_000).toFixed(1) })
 }
 
 /**

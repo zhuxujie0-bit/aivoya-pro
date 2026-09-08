@@ -2,7 +2,8 @@ import { motion } from 'framer-motion'
 import { ArrowRight, Bot, CircleCheck, ShieldCheck, Timer } from 'lucide-react'
 import { AGENTS } from '@/data/mock'
 import { cn } from '@/lib/utils'
-import { formatAgentDuration, formatAgentSuccessRate } from './agent-run-helpers'
+import { formatAgentDurationLocalized, formatAgentSuccessRate } from './agent-run-helpers'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 /** 8 类预设 Agent 的总数（design.md §2.4，固定值，不随后端数据变化）。 */
 const TOTAL_AGENT_KINDS = AGENTS.length
@@ -25,14 +26,15 @@ interface StatusBarProps {
 
 /** 全局状态条（agents.md §Section 0：4 格横排，stagger 60ms + count-up） */
 export function StatusBar({ runningCount, today, pendingCount, onGoReview, loading = false, error = false }: StatusBarProps) {
+  const { t } = useLanguage()
   const allIdle = runningCount === 0
   const unavailable = loading || error || runningCount === null
-  const unavailableNote = error ? '数据加载失败' : loading ? '正在加载数据' : '数据暂不可用'
+  const unavailableNote = t(error ? 'agents.dataLoadFailed' : loading ? 'agents.dataLoading' : 'agents.dataUnavailable')
   const cells = [
     {
       key: 'agents',
       icon: Bot,
-      label: '运行中 Agent',
+      label: t('agents.runningAgents'),
       value: (
         <span className="flex items-center gap-2">
           {/* 静态点：「谁在跑」已经由画布节点的辉光和卡片边框表达，这里再闪一次
@@ -45,35 +47,35 @@ export function StatusBar({ runningCount, today, pendingCount, onGoReview, loadi
           </span>
         </span>
       ),
-      note: unavailable ? unavailableNote : allIdle ? '当前无运行中任务' : `${TOTAL_AGENT_KINDS - runningCount} 个空闲`,
+      note: unavailable ? unavailableNote : allIdle ? t('agents.noRunningTasks') : t('agents.idleCount', { count: TOTAL_AGENT_KINDS - runningCount }),
       noteClass: unavailable ? 'text-danger' : allIdle ? 'text-sand-500' : 'text-success',
     },
     {
       key: 'tasks',
       icon: Timer,
-      label: '今日任务',
+      label: t('agents.todayTasks'),
       value: <span className="font-display text-data-md text-sand-900">{today ? today.executionCount : '—'}</span>,
-      note: unavailable ? unavailableNote : today ? `平均耗时 ${formatAgentDuration(today.averageDurationMs)}` : '数据暂不可用',
+      note: unavailable ? unavailableNote : today ? t('agents.averageDuration', { duration: formatAgentDurationLocalized(today.averageDurationMs, t) }) : t('agents.dataUnavailable'),
       noteClass: unavailable || !today ? 'text-danger' : 'text-sand-500',
     },
     {
       key: 'rate',
       icon: CircleCheck,
-      label: '任务成功率',
+      label: t('agents.taskSuccessRate'),
       value: <span className="font-display text-data-md text-sand-900">{formatAgentSuccessRate(today?.successRate)}</span>,
-      note: unavailable ? unavailableNote : today ? `平均耗时 ${formatAgentDuration(today.averageDurationMs)}` : '数据暂不可用',
+      note: unavailable ? unavailableNote : today ? t('agents.averageDuration', { duration: formatAgentDurationLocalized(today.averageDurationMs, t) }) : t('agents.dataUnavailable'),
       noteClass: unavailable || !today ? 'text-danger' : 'text-sand-500',
     },
     {
       key: 'review',
       icon: ShieldCheck,
-      label: '待人工审核',
+      label: t('agents.pendingManualReview'),
       value: (
         <span className={cn('font-display text-data-md', pendingCount > 0 ? 'text-amber-600' : 'text-success')}>
           {pendingCount}
         </span>
       ),
-      note: pendingCount > 0 ? '未授权内容不会外发' : '队列已清空',
+      note: pendingCount > 0 ? t('agents.unauthorizedNotSent') : t('agents.queueCleared'),
       noteClass: pendingCount > 0 ? 'text-amber-600' : 'text-success',
       action: pendingCount > 0,
     },
@@ -106,7 +108,7 @@ export function StatusBar({ runningCount, today, pendingCount, onGoReview, loadi
               onClick={onGoReview}
               className="flex shrink-0 cursor-pointer items-center gap-1 self-center rounded-md bg-amber-500 px-2.5 py-1.5 text-caption font-medium text-pine-950 transition-colors duration-fast hover:bg-amber-400"
             >
-              去处理
+              {t('agents.goProcess')}
               <ArrowRight size={12} />
             </button>
           )}
