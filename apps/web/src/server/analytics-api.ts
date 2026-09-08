@@ -39,6 +39,11 @@ interface FunnelValues {
   deal: number
 }
 
+interface FunnelAggregate {
+  values: FunnelValues
+  cohorts: Record<FunnelKey, Set<string>>
+}
+
 interface AnalyticsTrendPoint {
   date: string
   label: string
@@ -123,19 +128,17 @@ export async function handleAnalyticsRequest(
     start: new Date(current.start.getTime() - (current.end.getTime() - current.start.getTime())),
     end: current.start,
   }
-  const trend = makeRange("90d", now)
-
   try {
     const [funnel, previousFunnel, channels, markets, trendRows, eventCount] = await Promise.all([
       aggregateFunnel(context.prisma, actor.tenantId, current),
       aggregateFunnel(context.prisma, actor.tenantId, previous),
       aggregateChannels(context.prisma, actor.tenantId, current),
       aggregateMarkets(context.prisma, actor.tenantId, current),
-      aggregateTrend(context.prisma, actor.tenantId, trend),
+      aggregateTrend(context.prisma, actor.tenantId, current),
       countInteractionEvents(context.prisma, actor.tenantId, current),
     ])
-    const currentReplyRate = rate(funnel.replied, funnel.reached)
-    const previousReplyRate = rate(previousFunnel.replied, previousFunnel.reached)
+    const currentReplyRate = cohortRate(funnel.cohorts.reached, funnel.cohorts.replied)
+    const previousReplyRate = cohortRate(previousFunnel.cohorts.reached, previousFunnel.cohorts.replied)
 
     return json({
       ok: true,
@@ -154,7 +157,7 @@ export async function handleAnalyticsRequest(
   }
 }
 
-async function aggregateFunnel(prisma: PrismaClient, tenantId: string, range: WindowRange): Promise<FunnelValues> {
+async function aggregateFunnel(prisma: PrismaClient, tenantId: string, range: WindowRange): Promise<FunnelAggregate> {
   const [leads, verifications, sendJobs, interactions, conversations, incomingMessages, deals] = await Promise.all([
     prisma.lead.findMany({
       where: { tenantId, createdAt: { gte: range.start, lt: range.end } },
@@ -173,8 +176,8 @@ async function aggregateFunnel(prisma: PrismaClient, tenantId: string, range: Wi
       select: { leadId: true, type: true },
     }),
     prisma.conversation.findMany({
-      where: { tenantId, updatedAt: { gte: range.start, lt: range.end } },
-      select: { id: true, leadId: true, intent: true, salesCategory: true },
+      where: { tenantId },
+      select: { id: true, leadId: true, intent: true, salesCategory: true, updatedAt: true },
     }),
     prisma.message.findMany({
       where: { tenantId, direction: "incoming", createdAt: { gte: range.start, lt: range.end } },
@@ -197,48 +200,58 @@ async function aggregateFunnel(prisma: PrismaClient, tenantId: string, range: Wi
     const leadId = conversationLeadIds.get(row.conversationId)
     if (leadId) replied.add(leadId)
   }
+  const incomingConversationIds = new Set(incomingMessages.map(({ conversationId }) => conversationId))
   const inquiries = new Set(
     conversations
-      .filter((row) => row.leadId && isInquiry(row.intent, row.salesCategory))
+      .filter((row) => row.leadId && isInquiry(row.intent, row.salesCategory)
+        && (inRange(row.updatedAt, range) || incomingConversationIds.has(row.id)))
       .map((row) => row.leadId as string),
   )
-
-  return {
-    discovered: new Set(leads.map((row) => row.id)).size,
+  const cohorts: FunnelAggregate["cohorts"] = {
+    discovered: new Set(leads.map((row) => row.id)),
     verified: new Set([
       ...leads.filter((row) => row.verificationStatus === "verified").map((row) => row.id),
       ...verifications.map((row) => row.leadId),
-    ]).size,
-    reached: new Set(sendJobs.map((row) => row.leadId)).size,
-    opened: opened.size,
-    replied: replied.size,
-    inquiry: inquiries.size,
-    deal: new Set(deals.map((row) => row.leadId)).size,
+    ]),
+    reached: new Set(sendJobs.map((row) => row.leadId)),
+    opened,
+    replied,
+    inquiry: inquiries,
+    deal: new Set(deals.map((row) => row.leadId)),
   }
+  return { values: {
+    discovered: cohorts.discovered.size,
+    verified: cohorts.verified.size,
+    reached: cohorts.reached.size,
+    opened: cohorts.opened.size,
+    replied: cohorts.replied.size,
+    inquiry: cohorts.inquiry.size,
+    deal: cohorts.deal.size,
+  }, cohorts }
 }
 
 async function aggregateChannels(prisma: PrismaClient, tenantId: string, range: WindowRange): Promise<AnalyticsDto["channels"]> {
-  const [campaigns, sentJobs, interactions, conversations, messages] = await Promise.all([
-    prisma.campaign.findMany({ where: { tenantId }, select: { id: true, channel: true } }),
+  const [steps, sentJobs, interactions, conversations, messages] = await Promise.all([
+    prisma.campaignStep.findMany({ where: { tenantId }, select: { id: true, channel: true } }),
     prisma.sendJob.findMany({
       where: { tenantId, status: "sent", updatedAt: { gte: range.start, lt: range.end } },
-      select: { campaignId: true, leadId: true },
+      select: { stepId: true, leadId: true },
     }),
     prisma.interactionEvent.findMany({
       where: { tenantId, type: { in: ["opened", "replied"] }, createdAt: { gte: range.start, lt: range.end } },
       select: { channel: true, type: true, leadId: true },
     }),
     prisma.conversation.findMany({
-      where: { tenantId, updatedAt: { gte: range.start, lt: range.end } },
-      select: { id: true, leadId: true, channel: true, intent: true, salesCategory: true },
+      where: { tenantId },
+      select: { id: true, leadId: true, channel: true, intent: true, salesCategory: true, updatedAt: true },
     }),
     prisma.message.findMany({
-      where: { tenantId, createdAt: { gte: range.start, lt: range.end } },
-      select: { conversationId: true, direction: true, createdAt: true },
+      where: { tenantId, createdAt: { lt: range.end } },
+      select: { conversationId: true, direction: true, status: true, createdAt: true, sentAt: true, receivedAt: true },
       orderBy: { createdAt: "asc" },
     }),
   ])
-  const campaignChannels = new Map(campaigns.map((row) => [row.id, row.channel as ChannelKey]))
+  const stepChannels = new Map(steps.map((row) => [row.id, row.channel as ChannelKey]))
   const byChannel = new Map<ChannelKey, {
     reached: Set<string>
     opened: Set<string>
@@ -250,7 +263,7 @@ async function aggregateChannels(prisma: PrismaClient, tenantId: string, range: 
   }]))
 
   for (const row of sentJobs) {
-    const channel = campaignChannels.get(row.campaignId)
+    const channel = stepChannels.get(row.stepId)
     if (channel && byChannel.has(channel)) byChannel.get(channel)!.reached.add(row.leadId)
   }
   for (const row of interactions) {
@@ -260,23 +273,39 @@ async function aggregateChannels(prisma: PrismaClient, tenantId: string, range: 
     if (row.type === "opened") current.opened.add(row.leadId)
     if (row.type === "replied") current.replied.add(row.leadId)
   }
+  const conversationChannels = new Map(conversations.map((row) => [row.id, { channel: row.channel as ChannelKey, leadId: row.leadId }]))
+  const currentIncoming = messages.filter((row) => row.direction === "incoming"
+    && inRange(messageEventAt(row), range))
+  const incomingConversationIds = new Set(currentIncoming.map(({ conversationId }) => conversationId))
   for (const row of conversations) {
     const current = byChannel.get(row.channel as ChannelKey)
-    if (current && isInquiry(row.intent, row.salesCategory)) current.inquiry.add(row.id)
+    if (current && row.leadId && isInquiry(row.intent, row.salesCategory)
+      && (inRange(row.updatedAt, range) || incomingConversationIds.has(row.id))) {
+      current.inquiry.add(row.leadId)
+    }
   }
-  const conversationChannels = new Map(conversations.map((row) => [row.id, { channel: row.channel as ChannelKey, leadId: row.leadId }]))
-  const lastOutgoing = new Map<string, Date>()
-  for (const row of messages) {
+  for (const row of currentIncoming) {
     const conversation = conversationChannels.get(row.conversationId)
     const current = conversation ? byChannel.get(conversation.channel) : undefined
     if (!current) continue
-    if (row.direction === "outgoing") {
-      lastOutgoing.set(row.conversationId, row.createdAt)
-    } else {
-      if (conversation?.leadId) current.replied.add(conversation.leadId)
-      const sentAt = lastOutgoing.get(row.conversationId)
-      if (sentAt) current.responseMinutes.push(Math.max(0, (row.createdAt.getTime() - sentAt.getTime()) / 60000))
-    }
+    if (conversation?.leadId) current.replied.add(conversation.leadId)
+  }
+  for (const conversation of conversations) {
+    const current = byChannel.get(conversation.channel as ChannelKey)
+    if (!current) continue
+    const conversationMessages = messages.filter(({ conversationId }) => conversationId === conversation.id)
+    const firstIncoming = conversationMessages
+      .filter((message) => message.direction === "incoming" && inRange(messageEventAt(message), range))
+      .sort((left, right) => messageEventAt(left).getTime() - messageEventAt(right).getTime())[0]
+    if (!firstIncoming) continue
+    const incomingAt = messageEventAt(firstIncoming)
+    const sentAt = conversationMessages
+      .filter((message) => message.direction === "outgoing" && isActuallySent(message.status)
+        && messageEventAt(message) <= incomingAt)
+      .map(messageEventAt)
+      .sort((left, right) => left.getTime() - right.getTime())
+      .at(-1)
+    if (sentAt) current.responseMinutes.push((incomingAt.getTime() - sentAt.getTime()) / 60000)
   }
 
   return CHANNELS.map(([key, name, color]) => {
@@ -287,9 +316,9 @@ async function aggregateChannels(prisma: PrismaClient, tenantId: string, range: 
       opened: current.opened.size,
       replied: current.replied.size,
       inquiry: current.inquiry.size,
-      openRate: rate(current.opened.size, current.reached.size),
-      replyRate: rate(current.replied.size, current.reached.size),
-      inquiryRate: rate(current.inquiry.size, current.reached.size),
+      openRate: cohortRate(current.reached, current.opened),
+      replyRate: cohortRate(current.reached, current.replied),
+      inquiryRate: cohortRate(current.reached, current.inquiry),
       firstResponseMinutes: current.responseMinutes.length > 0
         ? average(current.responseMinutes)
         : null,
@@ -299,11 +328,7 @@ async function aggregateChannels(prisma: PrismaClient, tenantId: string, range: 
 }
 
 async function aggregateMarkets(prisma: PrismaClient, tenantId: string, range: WindowRange): Promise<AnalyticsDto["markets"]> {
-  const [leads, companies, sendJobs, interactions, conversations, messages] = await Promise.all([
-    prisma.lead.findMany({
-      where: { tenantId, createdAt: { gte: range.start, lt: range.end } },
-      select: { id: true, companyId: true },
-    }),
+  const [companies, sendJobs, interactions, conversations, messages] = await Promise.all([
     prisma.company.findMany({ where: { tenantId }, select: { id: true, country: true } }),
     prisma.sendJob.findMany({
       where: { tenantId, status: "sent", updatedAt: { gte: range.start, lt: range.end } },
@@ -314,16 +339,14 @@ async function aggregateMarkets(prisma: PrismaClient, tenantId: string, range: W
       select: { leadId: true },
     }),
     prisma.conversation.findMany({
-      where: { tenantId, updatedAt: { gte: range.start, lt: range.end } },
-      select: { id: true, leadId: true, intent: true, salesCategory: true },
+      where: { tenantId },
+      select: { id: true, leadId: true, intent: true, salesCategory: true, updatedAt: true },
     }),
     prisma.message.findMany({
       where: { tenantId, direction: "incoming", createdAt: { gte: range.start, lt: range.end } },
       select: { conversationId: true },
     }),
   ])
-  const countries = new Map(companies.map((row) => [row.id, row.country?.trim() ?? ""]))
-  const leadCountries = new Map(leads.map((row) => [row.id, countries.get(row.companyId) ?? ""]))
   const reached = new Set(sendJobs.map((row) => row.leadId))
   const replied = new Set(interactions.map((row) => row.leadId))
   const conversationsById = new Map(conversations.map((row) => [row.id, row]))
@@ -331,7 +354,16 @@ async function aggregateMarkets(prisma: PrismaClient, tenantId: string, range: W
     const conversation = conversationsById.get(message.conversationId)
     if (conversation?.leadId) replied.add(conversation.leadId)
   }
-  const inquiries = new Set(conversations.filter((row) => row.leadId && isInquiry(row.intent, row.salesCategory)).map((row) => row.leadId as string))
+  const incomingConversationIds = new Set(messages.map(({ conversationId }) => conversationId))
+  const inquiries = new Set(conversations.filter((row) => row.leadId && isInquiry(row.intent, row.salesCategory)
+    && (inRange(row.updatedAt, range) || incomingConversationIds.has(row.id))).map((row) => row.leadId as string))
+  const relevantLeadIds = new Set([...reached, ...replied, ...inquiries])
+  const leads = relevantLeadIds.size === 0 ? [] : await prisma.lead.findMany({
+    where: { tenantId, id: { in: [...relevantLeadIds] } },
+    select: { id: true, companyId: true },
+  })
+  const countries = new Map(companies.map((row) => [row.id, row.country?.trim() ?? ""]))
+  const leadCountries = new Map(leads.map((row) => [row.id, countries.get(row.companyId) ?? ""]))
   const grouped = new Map<string, { country: string; reached: number; replied: number; inquiries: number }>()
   for (const country of leadCountries.values()) {
     if (!country) continue
@@ -341,7 +373,17 @@ async function aggregateMarkets(prisma: PrismaClient, tenantId: string, range: W
   for (const leadId of replied) incrementMarket(grouped, leadCountries.get(leadId), "replied")
   for (const leadId of inquiries) incrementMarket(grouped, leadCountries.get(leadId), "inquiries")
   return [...grouped.values()]
-    .map((row) => ({ ...row, iso: countryIso(row.country), replyRate: rate(row.replied, row.reached) }))
+    .map((row) => {
+      const countryLeadIds = new Set([...relevantLeadIds].filter((leadId) => leadCountries.get(leadId) === row.country))
+      return {
+        ...row,
+        iso: countryIso(row.country),
+        replyRate: cohortRate(
+          new Set([...reached].filter((leadId) => countryLeadIds.has(leadId))),
+          new Set([...replied].filter((leadId) => countryLeadIds.has(leadId))),
+        ),
+      }
+    })
     .sort((a, b) => b.inquiries - a.inquiries || b.reached - a.reached)
 }
 
@@ -356,7 +398,7 @@ async function aggregateTrend(prisma: PrismaClient, tenantId: string, range: Win
       select: { leadId: true, type: true, createdAt: true },
     }),
     prisma.conversation.findMany({
-      where: { tenantId, updatedAt: { gte: range.start, lt: range.end } },
+      where: { tenantId },
       select: { id: true, leadId: true, intent: true, salesCategory: true, updatedAt: true },
     }),
     prisma.message.findMany({
@@ -389,11 +431,17 @@ async function aggregateTrend(prisma: PrismaClient, tenantId: string, range: Win
     if (row.type === "replied") point.replied.add(row.leadId)
   }
   for (const row of conversations) {
-    if (row.leadId && isInquiry(row.intent, row.salesCategory)) getDay(row.updatedAt).inquiry.add(row.leadId)
+    if (row.leadId && isInquiry(row.intent, row.salesCategory) && inRange(row.updatedAt, range)) {
+      getDay(row.updatedAt).inquiry.add(row.leadId)
+    }
   }
   for (const row of messages) {
-    const leadId = conversationById.get(row.conversationId)?.leadId
+    const conversation = conversationById.get(row.conversationId)
+    const leadId = conversation?.leadId
     if (leadId) getDay(row.createdAt).replied.add(leadId)
+    if (leadId && conversation && isInquiry(conversation.intent, conversation.salesCategory)) {
+      getDay(row.createdAt).inquiry.add(leadId)
+    }
   }
   for (const row of deals) if (row.closedAt) getDay(row.closedAt).deal.add(row.leadId)
   return [...days.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, row]) => ({
@@ -415,17 +463,17 @@ async function countInteractionEvents(prisma: PrismaClient, tenantId: string, ra
   return rows.length
 }
 
-function toFunnelDto(values: FunnelValues, previous?: FunnelValues): AnalyticsDto["funnel"] {
+function toFunnelDto(aggregate: FunnelAggregate, previous?: FunnelAggregate): AnalyticsDto["funnel"] {
   return FUNNEL_DEFINITIONS.map(([key, label, definition], index) => {
-    const previousStage = index > 0 ? values[FUNNEL_DEFINITIONS[index - 1]![0]] : null
+    const previousKey = index > 0 ? FUNNEL_DEFINITIONS[index - 1]![0] : null
     const previousRate = previous && index > 0
-      ? rate(previous[key], previous[FUNNEL_DEFINITIONS[index - 1]![0]])
+      ? cohortRate(previous.cohorts[previousKey!], previous.cohorts[key])
       : null
-    const currentRate = previousStage === null ? null : rate(values[key], previousStage)
+    const currentRate = previousKey === null ? null : cohortRate(aggregate.cohorts[previousKey], aggregate.cohorts[key])
     return {
       key,
       label,
-      value: values[key],
+      value: aggregate.values[key],
       rateFromPrev: currentRate,
       deltaPt: currentRate !== null && previousRate !== null ? currentRate - previousRate : null,
       definition,
@@ -437,8 +485,11 @@ function isInquiry(intent: string, salesCategory: string | null): boolean {
   return intent === "询盘" || salesCategory === "qualified_prospect" || salesCategory === "customer_buyer"
 }
 
-function rate(numerator: number, denominator: number): number | null {
-  return denominator > 0 ? (numerator / denominator) * 100 : null
+function cohortRate(denominator: ReadonlySet<string>, numerator: ReadonlySet<string>): number | null {
+  if (denominator.size === 0) return null
+  let overlap = 0
+  for (const id of numerator) if (denominator.has(id)) overlap += 1
+  return (overlap / denominator.size) * 100
 }
 
 function average(values: number[]): number {
@@ -462,6 +513,18 @@ function parseRange(value: string | null): RangeKey {
 function makeRange(range: RangeKey, end: Date): WindowRange {
   const days = range === "7d" ? 7 : range === "90d" ? 90 : 30
   return { start: new Date(end.getTime() - days * 24 * 60 * 60 * 1000), end }
+}
+
+function inRange(value: Date, range: WindowRange): boolean {
+  return value >= range.start && value < range.end
+}
+
+function messageEventAt(message: { createdAt: Date; sentAt?: Date | null; receivedAt?: Date | null }): Date {
+  return message.receivedAt ?? message.sentAt ?? message.createdAt
+}
+
+function isActuallySent(status: string): boolean {
+  return status === "provider-accepted" || status === "sent" || status === "delivered" || status === "read"
 }
 
 function countryIso(country: string): string {

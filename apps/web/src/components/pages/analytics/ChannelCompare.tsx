@@ -127,7 +127,7 @@ export function ChannelCompare({ channels, loading = false, error = null }: { ch
             </tr>
           ))}</tbody>
         </table>
-        <p className="mt-3 rounded-lg bg-sand-100 px-3.5 py-3 text-caption leading-relaxed text-sand-600">{t('analytics.channelDataNote')}</p>
+        <p className="mt-3 rounded-lg bg-sand-100 px-3.5 py-3 text-caption leading-relaxed text-sand-600">{t('cx-analytics.channelRateNote')}</p>
       </div>
     </div>
   )

@@ -64,7 +64,7 @@ export function CompareFunnel({ compare, funnel, loading = false, error = null, 
             {i > 0 && (
               <div className="flex items-center gap-1 py-0.5 pl-2 text-caption text-sand-500">
                 <MoveDown size={11} className="text-sand-400" />
-                <span className="font-mono">{stage.rateFromPrev?.toFixed(1)}%</span>
+                <span className="font-mono">{stage.rateFromPrev === null ? '—' : `${stage.rateFromPrev.toFixed(1)}%`}</span>
                 {compare && stage.deltaPt !== null && (
                   <span
                     className={cn(
@@ -115,6 +115,9 @@ export function CompareFunnel({ compare, funnel, loading = false, error = null, 
           </div>
         )
       })}
+      <p className="mt-4 rounded-lg bg-sand-100 px-3.5 py-3 text-caption leading-relaxed text-sand-600">
+        {t('cx-analytics.funnelRateNote')}
+      </p>
     </div>
   )
 }
