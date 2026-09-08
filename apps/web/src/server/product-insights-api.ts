@@ -183,6 +183,7 @@ function parseMaterial(value: unknown): ProductKnowledgeMaterial {
     fileName: requiredString(item.originalName),
     status: requiredString(item.status),
     sha256: requiredString(item.sha256),
+    createdAt: optionalString(item.createdAt),
   }
 }
 
@@ -198,6 +199,7 @@ function parseKnowledgeItem(value: unknown): ProductKnowledgeItem {
     dimension,
     versionId: requiredString(currentVersion.id),
     versionNumber: requiredNumber(currentVersion.versionNumber),
+    versionCreatedAt: optionalString(currentVersion.createdAt),
     title: requiredString(currentVersion.title),
     body: requiredString(currentVersion.body),
     evidence: rawEvidence.map(parseEvidence),
@@ -207,6 +209,7 @@ function parseKnowledgeItem(value: unknown): ProductKnowledgeItem {
 function parseEvidence(value: unknown): ProductKnowledgeEvidence {
   const item = requiredRecord(value)
   return {
+    id: optionalString(item.id),
     productFileId: requiredString(item.productFileId),
     locator: item.locator,
     excerpt: requiredString(item.excerpt),
@@ -260,6 +263,10 @@ function requiredString(value: unknown): string {
 function requiredNumber(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value)) throw new ProductKnowledgeSourceError(502)
   return value
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === "string" && value ? value : undefined
 }
 
 function ensureTrailingSlash(value: string): string {

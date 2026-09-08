@@ -185,11 +185,16 @@ const productDimensionScoresSchema = z.object({
     label: z.literal('产品简介 / 产品定位'),
     hasData: z.boolean(),
     items: z.array(z.object({
+      id: z.string().min(1).optional(),
       title: z.string(),
       content: z.string(),
       sources: z.array(z.object({
+        id: z.string().min(1).optional(),
+        evidenceId: z.string().min(1).optional(),
+        productFileId: z.string().min(1).optional(),
         fileName: z.string(),
         location: z.string(),
+        createdAt: z.string().datetime({ offset: true }).nullable().optional(),
       }).strict()),
     }).strict()),
   }).strict(),

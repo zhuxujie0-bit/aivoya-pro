@@ -33,9 +33,11 @@ export interface ProductKnowledgeMaterial {
   fileName: string
   status: string
   sha256: string
+  createdAt?: string
 }
 
 export interface ProductKnowledgeEvidence {
+  id?: string
   productFileId: string
   locator: unknown
   excerpt: string
@@ -49,6 +51,7 @@ export interface ProductKnowledgeItem {
   title: string
   body: string
   evidence: readonly ProductKnowledgeEvidence[]
+  versionCreatedAt?: string
 }
 
 export interface ProductKnowledgeSource {
@@ -58,11 +61,16 @@ export interface ProductKnowledgeSource {
 }
 
 export interface ProductOverviewItem {
+  id: string
   title: string
   content: string
   sources: Array<{
+    id: string
+    evidenceId: string
+    productFileId?: string
     fileName: string
     location: string
+    createdAt: string | null
   }>
 }
 
@@ -128,6 +136,7 @@ export function calculateProductScoreProjection(
   const facts = orderedItems
     .filter((item) => item.dimension === "facts")
     .map((item) => toOverviewItem(item, orderedMaterials))
+    .sort(compareOverviewItems)
 
   return {
     productId: source.productId,
@@ -249,13 +258,46 @@ function toOverviewItem(
     const fileName = files.get(evidence.productFileId)
     if (!fileName) continue
     const location = locatorLabel(evidence.locator)
-    const key = `${fileName}\u0000${location}`
+    const evidenceId = evidence.id ?? stableOverviewSourceId(item.id, evidence)
+    const key = evidenceId
     if (seen.has(key)) continue
     seen.add(key)
-    sources.push({ fileName, location })
+    const material = materials.find(({ id }) => id === evidence.productFileId)
+    sources.push({
+      id: evidenceId,
+      evidenceId,
+      productFileId: evidence.productFileId,
+      fileName,
+      location,
+      createdAt: material?.createdAt ?? item.versionCreatedAt ?? null,
+    })
   }
-  sources.sort((left, right) => `${left.fileName}\u0000${left.location}`.localeCompare(`${right.fileName}\u0000${right.location}`))
-  return { title: item.title, content: item.body, sources }
+  sources.sort((left, right) => compareOptionalDateDesc(left.createdAt, right.createdAt) || left.id.localeCompare(right.id))
+  return { id: item.id, title: item.title, content: item.body, sources }
+}
+
+function compareOverviewItems(left: ProductOverviewItem, right: ProductOverviewItem): number {
+  const leftDate = latestSourceDate(left)
+  const rightDate = latestSourceDate(right)
+  return compareOptionalDateDesc(leftDate, rightDate) || left.id.localeCompare(right.id)
+}
+
+function latestSourceDate(item: ProductOverviewItem): string | null {
+  return item.sources.reduce<string | null>((latest, source) => {
+    if (!source.createdAt) return latest
+    return !latest || source.createdAt > latest ? source.createdAt : latest
+  }, null)
+}
+
+function compareOptionalDateDesc(left: string | null, right: string | null): number {
+  if (left && right) return right.localeCompare(left)
+  if (left) return -1
+  if (right) return 1
+  return 0
+}
+
+function stableOverviewSourceId(itemId: string, evidence: ProductKnowledgeEvidence): string {
+  return createHash("sha256").update(JSON.stringify({ itemId, evidence })).digest("hex")
 }
 
 function locatorLabel(value: unknown): string {

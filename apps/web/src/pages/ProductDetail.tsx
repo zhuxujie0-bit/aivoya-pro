@@ -645,11 +645,12 @@ function CanonicalProductDetail({
                   <p className="text-caption text-sand-500">
                     {item.sources.length > 0
                       ? item.sources.map((source, sourceIndex) => (
-                        <span key={`${source.fileName}-${source.location}`}>
+                        <span key={source.id ?? source.evidenceId ?? `${source.productFileId ?? source.fileName}-${source.location}`}>
                           {sourceIndex > 0 && <span className="px-1 text-sand-300">·</span>}
                           <span className="text-sand-600">{source.fileName}</span>
                           <span className="px-1 text-sand-400">·</span>
                           <span>{source.location}</span>
+                          {source.createdAt && <><span className="px-1 text-sand-300">·</span><span>资料时间 {source.createdAt.slice(0, 10)}</span></>}
                         </span>
                       ))
                       : <span className="text-sand-400">{t('products.sourceNotLocated')}</span>}
