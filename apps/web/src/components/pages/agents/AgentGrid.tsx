@@ -6,8 +6,18 @@ import { AgentAvatar, type AgentStatus } from '@/components/shared'
 import { cn } from '@/lib/utils'
 import type { GrowthRunAgentStats } from '@/lib/products/client'
 import { gridCardRunningStyle } from './growth-run-visuals'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { AGENT_PROFILE_MESSAGE_KEYS } from './data'
+import type { TranslationKey } from '@/i18n/types'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
+
+const STATUS_LABEL_KEYS: Record<string, TranslationKey> = {
+  pending: 'agents.statusPending',
+  running: 'agents.statusRunning',
+  done: 'agents.statusSucceeded',
+  failed: 'agents.statusFailed',
+}
 
 interface AgentGridProps {
   onSelect: (agent: AgentKey) => void
@@ -55,7 +65,9 @@ function AgentCard({
   error: boolean
   onSelect: (agent: AgentKey) => void
 }) {
+  const { t } = useLanguage()
   const def = AGENT_MAP[agentKey]
+  const profileKeys = AGENT_PROFILE_MESSAGE_KEYS[agentKey]
   const unavailable = loading || error
   const resolvedSummary = summary ?? {
     agentKey,
@@ -65,16 +77,16 @@ function AgentCard({
     latest: null,
   }
   const status: AgentStatus = taken ? 'review' : !unavailable && resolvedSummary.running > 0 ? 'running' : 'idle'
-  const statusText = taken ? '已接管' : loading ? '加载中' : error ? '加载失败' : !summary ? '暂无记录' : resolvedSummary.running > 0 ? '运行中' : '空闲'
+  const statusText = t(taken ? 'agents.statusTakenOver' : loading ? 'agents.statusLoading' : error ? 'agents.statusLoadFailed' : !summary ? 'agents.statusNoRecords' : resolvedSummary.running > 0 ? 'agents.statusRunning' : 'agents.statusIdle')
   const [hover, setHover] = useState(false)
 
   const latestText = loading
-    ? '正在加载运行记录…'
+    ? t('agents.loadingRunRecordsEllipsis')
     : error
-      ? '运行记录加载失败，请稍后重试'
+      ? t('agents.recentRunRecordsLoadFailed')
       : resolvedSummary.latest
-        ? `[${resolvedSummary.latest.status === 'done' ? '成功' : resolvedSummary.latest.status === 'failed' ? '失败' : resolvedSummary.latest.status === 'running' ? '运行中' : '待执行'}] ${resolvedSummary.latest.summary?.trim() || '（无摘要）'}`
-        : '近期暂无运行记录'
+        ? `[${Object.hasOwn(STATUS_LABEL_KEYS, resolvedSummary.latest.status) ? t(STATUS_LABEL_KEYS[resolvedSummary.latest.status]) : resolvedSummary.latest.status}] ${resolvedSummary.latest.summary?.trim() || t('agents.noSummary')}`
+        : t('agents.noRecentRunRecords')
 
   return (
     <motion.div
@@ -98,7 +110,13 @@ function AgentCard({
     >
       {/* 顶行：头像 + 名称 + 状态 */}
       <div className="flex items-start justify-between gap-2">
-        <AgentAvatar agent={agentKey} size={32} showName status={status} className="min-w-0" />
+        <div className="flex min-w-0 items-center gap-2.5">
+          <AgentAvatar agent={agentKey} size={32} status={status} />
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate text-body-sm font-semibold text-sand-900">{t(profileKeys.codename)} · {t(profileKeys.name)}</span>
+            <span className="truncate text-caption text-sand-500">{t(profileKeys.duty)}</span>
+          </span>
+        </div>
         <span
           className={cn(
             'mt-0.5 shrink-0 text-caption',
@@ -120,21 +138,21 @@ function AgentCard({
       <div className="mt-3 grid grid-cols-3 gap-1 text-center">
         <div>
           <p className="font-mono text-[15px] font-medium leading-5 text-sand-900">{unavailable ? '—' : resolvedSummary.running}</p>
-          <p className="mt-0.5 text-caption text-sand-500">运行中</p>
+          <p className="mt-0.5 text-caption text-sand-500">{t('agents.statusRunning')}</p>
         </div>
         <div>
           <p className="font-mono text-[15px] font-medium leading-5 text-success">{unavailable ? '—' : resolvedSummary.succeededLast24Hours}</p>
-          <p className="mt-0.5 text-caption text-sand-500">近 24h 成功</p>
+          <p className="mt-0.5 text-caption text-sand-500">{t('agents.last24hSucceeded')}</p>
         </div>
         <div>
           <p className="font-mono text-[15px] font-medium leading-5 text-danger">{unavailable ? '—' : resolvedSummary.failedLast24Hours}</p>
-          <p className="mt-0.5 text-caption text-sand-500">近 24h 失败</p>
+          <p className="mt-0.5 text-caption text-sand-500">{t('agents.last24hFailed')}</p>
         </div>
       </div>
 
       {/* 底部：职责简述 + hover 配置入口 */}
       <div className="mt-2 flex items-center justify-between gap-2">
-        <p className="min-w-0 flex-1 truncate text-[10px] text-sand-400">{def.duty}</p>
+        <p className="min-w-0 flex-1 truncate text-[10px] text-sand-400">{t(profileKeys.duty)}</p>
         <button
           type="button"
           onClick={(e) => {
@@ -147,7 +165,7 @@ function AgentCard({
           )}
         >
           <Settings2 size={12} />
-          配置
+          {t('agents.configure')}
         </button>
       </div>
     </motion.div>

@@ -4,6 +4,7 @@ import { EmptyState } from '@/components/shared/EmptyState'
 import { fmtNum } from '@/data/mock'
 import { WORLD_DOTS, WORLD_DOTS_COLS, WORLD_DOTS_ROWS } from '@/data/worldDots'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 const VW = 970
 const VH = 380
@@ -39,13 +40,14 @@ export interface WorldMarket {
  * + 右侧 Top 市场列表。租户所在地未由当前会话提供，不画出发点或连线。
  */
 export function WorldMapPanel({ markets, loading = false, error, showList = true, fallbackImage = false, className }: WorldMapPanelProps) {
+  const { t } = useLanguage()
   const [hover, setHover] = useState<WorldMarket | null>(null)
   const sorted = [...markets].sort((a, b) => b.customers - a.customers)
   const maxCustomers = sorted[0]?.customers ?? 1
 
-  if (loading) return <div className={cn('h-[380px] animate-pulse rounded-md bg-sand-100', className)} aria-label="市场数据加载中" />
+  if (loading) return <div className={cn('h-[380px] animate-pulse rounded-md bg-sand-100', className)} aria-label={t('shared.marketDataLoading')} />
   if (error || sorted.length === 0) {
-    return <EmptyState icon={Globe} title="暂无市场分布" description={error ?? '线索还没有关联到可识别的国家。'} className={cn('h-[380px] py-8', className)} />
+    return <EmptyState icon={Globe} title={t('shared.noMarketDistribution')} description={error ?? t('shared.noRecognizedLeadCountries')} className={cn('h-[380px] py-8', className)} />
   }
 
   return (
@@ -53,16 +55,16 @@ export function WorldMapPanel({ markets, loading = false, error, showList = true
       {/* 地图区 */}
       <div className="relative min-w-0 flex-1">
         {fallbackImage ? (
-          <img src="./empty-map.png" alt="世界地图客户分布" className="h-auto w-full" />
+          <img src="./empty-map.png" alt={t('shared.worldCustomerDistribution')} className="h-auto w-full" />
         ) : (
-          <svg viewBox={`0 0 ${VW} ${VH}`} className="block h-auto w-full" role="img" aria-label="世界地图客户分布">
+          <svg viewBox={`0 0 ${VW} ${VH}`} className="block h-auto w-full" role="img" aria-label={t('shared.worldCustomerDistribution')}>
             {/* 陆地点阵 */}
             {WORLD_DOTS.map(([c, r]) => (
               <circle key={`${c}-${r}`} cx={gx(c)} cy={gy(r)} r={2.3} fill="#D6CFC0" />
             ))}
             {/* 市场脉冲动点 */}
             {sorted.map((m) => {
-              const grid = MARKET_GRID_BY_ISO[m.iso]
+              const grid = marketGrid(m.iso)
               if (!grid) return null
               const x = gx(grid[0])
               const y = gy(grid[1])
@@ -88,22 +90,27 @@ export function WorldMapPanel({ markets, loading = false, error, showList = true
           <div
             className="pointer-events-none absolute z-10 -translate-x-1/2 rounded-md bg-pine-950 px-2.5 py-1.5 text-caption text-white shadow-raised"
             style={{
-              left: `${(((MARKET_GRID_BY_ISO[hover.iso]?.[0] ?? 0) + 0.5) / WORLD_DOTS_COLS) * 100}%`,
-              top: `${(((MARKET_GRID_BY_ISO[hover.iso]?.[1] ?? 0) + 0.5) / WORLD_DOTS_ROWS) * 100}%`,
+              left: `${(((marketGrid(hover.iso)?.[0] ?? 0) + 0.5) / WORLD_DOTS_COLS) * 100}%`,
+              top: `${(((marketGrid(hover.iso)?.[1] ?? 0) + 0.5) / WORLD_DOTS_ROWS) * 100}%`,
               transform: 'translate(-50%, -120%)',
             }}
           >
             <p className="font-medium">{hover.country}</p>
-            <p className="text-pine-300">客户 {fmtNum(hover.customers)} · 本月 +{hover.monthlyNew}</p>
+            <p className="text-pine-300">
+              {t(hover.customers === 1 ? 'shared.oneCustomerThisMonth' : 'shared.customerCountThisMonth', {
+                customers: fmtNum(hover.customers),
+                monthlyNew: hover.monthlyNew,
+              })}
+            </p>
           </div>
         )}
         {/* 图例 */}
         <div className="mt-2 flex items-center gap-4 text-caption text-sand-500">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-sand-300" /> 陆地
+            <span className="h-1.5 w-1.5 rounded-full bg-sand-300" /> {t('shared.land')}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> 目标市场
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> {t('shared.targetMarket')}
           </span>
         </div>
       </div>
@@ -111,7 +118,7 @@ export function WorldMapPanel({ markets, loading = false, error, showList = true
       {/* 右侧 Top 市场列表 */}
       {showList && (
         <div className="w-[228px] shrink-0">
-          <p className="mb-2 text-caption font-medium text-sand-600">Top 市场</p>
+          <p className="mb-2 text-caption font-medium text-sand-600">{t('shared.topMarkets')}</p>
           <ul className="flex flex-col">
             {sorted.map((m, i) => (
               <li
@@ -140,4 +147,8 @@ export function WorldMapPanel({ markets, loading = false, error, showList = true
       )}
     </div>
   )
+}
+
+function marketGrid(iso: string): readonly [number, number] | undefined {
+  return Object.hasOwn(MARKET_GRID_BY_ISO, iso) ? MARKET_GRID_BY_ISO[iso] : undefined
 }

@@ -1,6 +1,15 @@
 import type { LeadPageMeta, LeadPageQuery } from './pagination'
 import { serializeLeadPageQuery } from './pagination'
 import { normalizeTask3ApiBaseUrl, type LeadPoolSummaryDto, type Task3ApiResponse, type Task3ClientConfig } from '@/lib/search-leads/client'
+import { originalText, type TranslationKey } from '@/i18n/types'
+
+const LOCAL_ERROR = Symbol('lead-page-local-error')
+
+interface LocalLeadPageError {
+  category: string
+  message: string
+  [LOCAL_ERROR]: TranslationKey
+}
 
 export interface LeadPageFacets {
   countries: string[]
@@ -28,7 +37,16 @@ export async function listTask3LeadPage(
   })
   const body = await response.json().catch(() => ({
     ok: false,
-    error: { category: 'malformed_provider_response', message: '分页线索接口返回了非 JSON 响应。' },
+    error: {
+      category: 'malformed_provider_response',
+      message: originalText('分页线索接口返回了非 JSON 响应。'),
+      [LOCAL_ERROR]: 'leads.malformedLeadPageResponse',
+    } satisfies LocalLeadPageError,
   }))
   return body as Task3ApiResponse<Task3LeadPageResponse>
+}
+
+export function getLocalLeadPageErrorKey(error: unknown): TranslationKey | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  return LOCAL_ERROR in error ? (error as LocalLeadPageError)[LOCAL_ERROR] : undefined
 }

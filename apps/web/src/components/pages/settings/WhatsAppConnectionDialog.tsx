@@ -20,6 +20,8 @@ import {
   type WhatsAppConnectionStatus,
 } from '@/lib/whatsapp/client'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText, type TranslationKey } from '@/i18n/types'
 
 interface WhatsAppConnectionDialogProps {
   open: boolean
@@ -27,12 +29,21 @@ interface WhatsAppConnectionDialogProps {
   onAccountsChange?: (accounts: PublicWhatsAppAccount[]) => void
 }
 
-const STATUS_LABELS: Record<string, string> = {
-  disconnected: '未连接', connecting: '连接中', connected: '已连接', reconnecting: '重新连接中',
-  'action-required': '需要操作', stopped: '已断开', deleting: '正在删除', error: '连接异常',
+const STATUS_LABEL_KEYS: Record<string, TranslationKey> = {
+  disconnected: 'settings.whatsapp.status.disconnected',
+  connecting: 'settings.whatsapp.status.connecting',
+  connected: 'settings.whatsapp.status.connected',
+  reconnecting: 'settings.whatsapp.status.reconnecting',
+  'action-required': 'settings.whatsapp.status.actionRequired',
+  stopped: 'settings.whatsapp.status.stopped',
+  deleting: 'settings.whatsapp.status.deleting',
+  error: 'settings.whatsapp.status.error',
 }
 
 export function WhatsAppConnectionDialog({ open, onOpenChange, onAccountsChange }: WhatsAppConnectionDialogProps) {
+  const { t } = useLanguage()
+  const tRef = useRef(t)
+  useEffect(() => { tRef.current = t }, [t])
   const [accounts, setAccounts] = useState<PublicWhatsAppAccount[]>([])
   const [statuses, setStatuses] = useState<Record<string, WhatsAppConnectionStatus>>({})
   const [loading, setLoading] = useState(false)
@@ -47,7 +58,9 @@ export function WhatsAppConnectionDialog({ open, onOpenChange, onAccountsChange 
     const result = await listWhatsAppAccounts()
     setLoading(false)
     if (!result.ok || !result.accounts) {
-      toast.error('无法读取 WhatsApp 账号', { description: result.error?.message ?? '请稍后重试。' })
+      toast.error(tRef.current('settings.whatsapp.accountsLoadFailed'), {
+        description: result.error?.message ?? tRef.current('settings.common.tryAgain'),
+      })
       return
     }
     setAccounts(result.accounts)
@@ -105,10 +118,10 @@ export function WhatsAppConnectionDialog({ open, onOpenChange, onAccountsChange 
             [account.id]: latestTimestamp(current[account.id], reconnectAllowedAt) ?? reconnectAllowedAt,
           }))
         }
-        toast.error('WhatsApp 操作未完成', { description: result.error?.message ?? '请稍后重试。' })
+        toast.error(t('settings.whatsapp.actionFailed'), { description: result.error?.message ?? t('settings.common.tryAgain') })
         return
       }
-      toast.success(kind === 'delete' ? 'WhatsApp 账号删除已提交' : 'WhatsApp 操作已提交')
+      toast.success(t(kind === 'delete' ? 'settings.whatsapp.deleteSubmitted' : 'settings.whatsapp.actionSubmitted'))
       await refresh()
     } finally {
       if (activeActionRef.current === key) {
@@ -124,14 +137,14 @@ export function WhatsAppConnectionDialog({ open, onOpenChange, onAccountsChange 
     activeActionRef.current = key
     setAction('create')
     try {
-      const created = await createWhatsAppAccount({ displayName: 'WhatsApp 商务账号' })
+      const created = await createWhatsAppAccount({ displayName: originalText('WhatsApp 商务账号') })
       if (!created.ok || !created.account) {
-        toast.error('无法创建 WhatsApp 账号', { description: created.error?.message ?? '请稍后重试。' })
+        toast.error(t('settings.whatsapp.createFailed'), { description: created.error?.message ?? t('settings.common.tryAgain') })
         return
       }
       const connected = await connectWhatsAppAccount(created.account.id)
-      if (!connected.ok) toast.error('账号已创建，但连接未启动', { description: connected.error?.message ?? '请在列表中重试连接。' })
-      else toast.success('WhatsApp 连接已启动')
+      if (!connected.ok) toast.error(t('settings.whatsapp.createdConnectFailed'), { description: connected.error?.message ?? t('settings.whatsapp.retryFromList') })
+      else toast.success(t('settings.whatsapp.connectStarted'))
       await refresh()
     } finally {
       if (activeActionRef.current === key) {
@@ -147,12 +160,12 @@ export function WhatsAppConnectionDialog({ open, onOpenChange, onAccountsChange 
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="rounded-xl sm:max-w-[560px]">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2"><MessageCircle size={18} className="text-success" />连接 WhatsApp 商务账号</DialogTitle>
-          <DialogDescription>扫码或输入配对码完成连接；账号与状态会自动刷新。</DialogDescription>
+          <DialogTitle className="flex items-center gap-2"><MessageCircle size={18} className="text-success" />{t('settings.whatsapp.dialogTitle')}</DialogTitle>
+          <DialogDescription>{t('settings.whatsapp.dialogDescription')}</DialogDescription>
         </DialogHeader>
 
         <div className="max-h-[55vh] space-y-3 overflow-y-auto py-1">
-          {loading && accounts.length === 0 ? <p className="flex items-center gap-2 text-body-sm text-sand-500"><Loader2 size={14} className="animate-spin" />正在读取账号…</p> : null}
+          {loading && accounts.length === 0 ? <p className="flex items-center gap-2 text-body-sm text-sand-500"><Loader2 size={14} className="animate-spin" />{t('settings.whatsapp.loadingAccounts')}</p> : null}
           {accounts.map((account) => {
             const status = statuses[account.id]
             const code = status?.connectionCode
@@ -162,51 +175,54 @@ export function WhatsAppConnectionDialog({ open, onOpenChange, onAccountsChange 
               localCooldowns[account.id],
             )
             const connectionCoolingDown = isFutureTimestamp(reconnectAllowedAt)
+            const displayStatus = status?.status ?? account.status
             return (
               <div key={account.id} className="rounded-lg border border-sand-200 bg-sand-50 p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <p className="text-body-sm font-semibold text-sand-900">{account.displayName || 'WhatsApp 商务账号'}</p>
-                    <p className="mt-0.5 text-caption text-sand-600">{status?.phoneNumber ?? account.phoneNumber ?? '尚未绑定手机号'} · 今日 {account.sentToday}/{account.dailyLimit}</p>
+                    <p className="text-body-sm font-semibold text-sand-900">{account.displayName || t('settings.whatsapp.accountDefault')}</p>
+                    <p className="mt-0.5 text-caption text-sand-600">
+                      {status?.phoneNumber ?? account.phoneNumber ?? t('settings.whatsapp.noPhone')} · {t('settings.whatsapp.todayUsage', { sent: account.sentToday, limit: account.dailyLimit })}
+                    </p>
                   </div>
                   <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-caption font-medium', status?.status === 'connected' ? 'bg-success-bg text-success' : 'bg-sand-100 text-sand-500')}>
-                    {STATUS_LABELS[status?.status ?? account.status] ?? account.status}
+                    {Object.hasOwn(STATUS_LABEL_KEYS, displayStatus) ? t(STATUS_LABEL_KEYS[displayStatus]) : displayStatus}
                   </span>
                 </div>
                 {status?.error && <p className="mt-2 text-caption text-danger">{status.error}</p>}
                 {code?.type === 'qr' && <QrDisplay value={code.value} />}
-                {code?.type === 'pairing-code' && <p className="mt-3 rounded-md border border-sand-200 bg-white px-3 py-2 text-body-sm text-sand-700">配对码：<code className="font-mono font-semibold">{code.value}</code></p>}
+                {code?.type === 'pairing-code' && <p className="mt-3 rounded-md border border-sand-200 bg-white px-3 py-2 text-body-sm text-sand-700">{t('settings.whatsapp.pairingCode')}<code className="font-mono font-semibold">{code.value}</code></p>}
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {status?.status === 'connected' ? <>
-                    <ActionButton busy={action === `${account.id}:reconnect`} disabled={actionInFlight || connectionCoolingDown} onClick={() => void runAction(account, 'reconnect')}>重新连接</ActionButton>
-                    <ActionButton busy={action === `${account.id}:stop`} disabled={actionInFlight} onClick={() => void runAction(account, 'stop')}>断开连接</ActionButton>
-                  </> : <ActionButton busy={action === `${account.id}:connect`} disabled={actionInFlight || connectionCoolingDown} onClick={() => void runAction(account, 'connect')}>连接</ActionButton>}
-                  <Button size="sm" variant="ghost" disabled={actionInFlight} onClick={() => setDeleteTarget(account)} className="text-danger hover:text-danger">删除账号</Button>
+                    <ActionButton busy={action === `${account.id}:reconnect`} disabled={actionInFlight || connectionCoolingDown} onClick={() => void runAction(account, 'reconnect')}>{t('settings.whatsapp.reconnect')}</ActionButton>
+                    <ActionButton busy={action === `${account.id}:stop`} disabled={actionInFlight} onClick={() => void runAction(account, 'stop')}>{t('settings.whatsapp.disconnect')}</ActionButton>
+                  </> : <ActionButton busy={action === `${account.id}:connect`} disabled={actionInFlight || connectionCoolingDown} onClick={() => void runAction(account, 'connect')}>{t('settings.whatsapp.connect')}</ActionButton>}
+                  <Button size="sm" variant="ghost" disabled={actionInFlight} onClick={() => setDeleteTarget(account)} className="text-danger hover:text-danger">{t('settings.whatsapp.deleteAccount')}</Button>
                 </div>
               </div>
             )
           })}
-          {!loading && accounts.length === 0 && <p className="text-body-sm text-sand-500">尚未连接 WhatsApp 商务账号。</p>}
+          {!loading && accounts.length === 0 && <p className="text-body-sm text-sand-500">{t('settings.whatsapp.noAccounts')}</p>}
         </div>
 
         <DialogFooter>
-          <Button variant="ghost" className="text-sand-600" onClick={() => onOpenChange(false)}>关闭</Button>
+          <Button variant="ghost" className="text-sand-600" onClick={() => onOpenChange(false)}>{t('settings.whatsapp.close')}</Button>
           <Button className="bg-pine-800 text-white hover:bg-pine-700" disabled={action !== null} onClick={() => void createAndConnect()}>
-            {action === 'create' && <Loader2 size={14} className="animate-spin" />}添加账号并连接
+            {action === 'create' && <Loader2 size={14} className="animate-spin" />}{t('settings.whatsapp.addAndConnect')}
           </Button>
         </DialogFooter>
       </DialogContent>
       <AlertDialog open={deleteTarget !== null} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <AlertDialogContent className="rounded-xl sm:max-w-[420px]">
           <AlertDialogHeader>
-            <AlertDialogTitle>删除 WhatsApp 账号？</AlertDialogTitle>
-            <AlertDialogDescription>删除后将停止此账号的连接。该操作需在下一步确认。</AlertDialogDescription>
+            <AlertDialogTitle>{t('settings.whatsapp.deleteTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('settings.whatsapp.deleteDescription')}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogCancel>{t('settings.whatsapp.cancel')}</AlertDialogCancel>
             <AlertDialogAction className="bg-danger text-white hover:bg-danger/90" onClick={() => {
               if (deleteTarget) void runAction(deleteTarget, 'delete')
-            }}>确认删除</AlertDialogAction>
+            }}>{t('settings.whatsapp.confirmDelete')}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -238,6 +254,7 @@ function ActionButton({ busy, disabled, children, onClick }: { busy: boolean; di
 }
 
 function QrDisplay({ value }: { value: string }) {
-  if (value.startsWith('data:image/')) return <img src={value} alt="WhatsApp 登录二维码" className="mt-3 h-40 w-40 rounded-md border border-sand-200 bg-white p-2" />
-  return <div className="mt-3 inline-flex rounded-md border border-sand-200 bg-white p-2" aria-label="WhatsApp 登录二维码"><QRCodeSVG value={value} size={144} level="M" /></div>
+  const { t } = useLanguage()
+  if (value.startsWith('data:image/')) return <img src={value} alt={t('settings.whatsapp.qrAlt')} className="mt-3 h-40 w-40 rounded-md border border-sand-200 bg-white p-2" />
+  return <div className="mt-3 inline-flex rounded-md border border-sand-200 bg-white p-2" aria-label={t('settings.whatsapp.qrAlt')}><QRCodeSVG value={value} size={144} level="M" /></div>
 }

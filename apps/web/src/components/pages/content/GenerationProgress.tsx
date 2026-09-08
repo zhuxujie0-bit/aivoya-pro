@@ -1,13 +1,34 @@
 import { useEffect, useMemo, useState } from 'react'
 
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
 import {
   computePhaseStates,
   currentPhase,
   computeWeightedProgress,
   type GenerationCheckpoint,
+  type PhaseId,
   type PhaseRenderState,
 } from './generation-progress'
+
+const PHASE_LABEL_KEYS: Record<PhaseId, TranslationKey> = {
+  EVIDENCE: 'content.phaseEvidence',
+  IMAGE_GENERATION: 'content.phaseImageGeneration',
+  REGIONAL_COPY: 'content.phaseRegionalCopy',
+  LAYOUT: 'content.phaseLayout',
+  PDF: 'content.phasePdf',
+  MANIFEST: 'content.phaseManifest',
+}
+
+const PHASE_DESCRIPTION_KEYS: Record<PhaseId, TranslationKey> = {
+  EVIDENCE: 'content.phaseEvidenceDescription',
+  IMAGE_GENERATION: 'content.phaseImageGenerationDescription',
+  REGIONAL_COPY: 'content.phaseRegionalCopyDescription',
+  LAYOUT: 'content.phaseLayoutDescription',
+  PDF: 'content.phasePdfDescription',
+  MANIFEST: 'content.phaseManifestDescription',
+}
 
 interface GenerationProgressProps {
   readonly checkpoints: ReadonlyArray<{ step: string; status: string }>
@@ -23,6 +44,7 @@ interface GenerationProgressProps {
  * supplies the checkpoints it already polls and never has this component fetch anything itself.
  */
 export function GenerationProgress({ checkpoints, startedAt, className }: GenerationProgressProps) {
+  const { t } = useLanguage()
   const normalized = useMemo<readonly GenerationCheckpoint[]>(
     () => checkpoints.map(({ step, status }) => ({ step, status })),
     [checkpoints],
@@ -32,8 +54,8 @@ export function GenerationProgress({ checkpoints, startedAt, className }: Genera
   const current = useMemo(() => currentPhase(normalized), [normalized])
   const elapsedLabel = useElapsedLabel(startedAt, percent >= 100)
 
-  const headlineLabel = current.phase ? current.phase.label : '已完成'
-  const detailLine = current.phase ? phaseDetailLine(current.phase.description, current.state) : ''
+  const headlineLabel = current.phase ? t(PHASE_LABEL_KEYS[current.phase.id]) : t('content.completed')
+  const detailLine = current.phase ? phaseDetailLine(current.phase.id, current.state, t) : ''
 
   return (
     <div className={cn('rounded-lg border border-sand-200 bg-white p-4', className)}>
@@ -43,8 +65,8 @@ export function GenerationProgress({ checkpoints, startedAt, className }: Genera
           <p className="mt-0.5 text-body-sm font-medium text-sand-700">{headlineLabel}</p>
         </div>
         {elapsedLabel && (
-          <p className="text-caption tabular-nums text-sand-500" aria-label="已耗时">
-            已耗时 {elapsedLabel}
+          <p className="text-caption tabular-nums text-sand-500" aria-label={t('content.elapsed')}>
+            {t('content.elapsedValue', { elapsed: elapsedLabel })}
           </p>
         )}
       </div>
@@ -54,7 +76,7 @@ export function GenerationProgress({ checkpoints, startedAt, className }: Genera
           <div
             key={phase.id}
             role="img"
-            aria-label={`${phase.label}：${phaseStateLabel(state)}`}
+            aria-label={t('content.phaseState', { phase: t(PHASE_LABEL_KEYS[phase.id]), state: phaseStateLabel(state, t) })}
             className={cn(
               'h-1.5 flex-1 rounded-full transition-colors',
               phaseBarClassName(state),
@@ -66,7 +88,7 @@ export function GenerationProgress({ checkpoints, startedAt, className }: Genera
       <div className="mt-2 flex justify-between text-caption text-sand-400">
         {phaseStates.map(({ phase }) => (
           <span key={phase.id} className="flex-1 truncate text-center first:text-left last:text-right">
-            {phase.label}
+            {t(PHASE_LABEL_KEYS[phase.id])}
           </span>
         ))}
       </div>
@@ -83,19 +105,19 @@ export function GenerationProgress({ checkpoints, startedAt, className }: Genera
   )
 }
 
-function phaseDetailLine(description: string, state: PhaseRenderState): string {
-  if (state === 'FAILED') return '此步骤失败'
-  if (state === 'WAITING') return '等待供应商响应…'
-  return description
+function phaseDetailLine(phaseId: PhaseId, state: PhaseRenderState, t: (key: TranslationKey) => string): string {
+  if (state === 'FAILED') return t('content.phaseFailed')
+  if (state === 'WAITING') return t('content.waitingForProviderEllipsis')
+  return t(PHASE_DESCRIPTION_KEYS[phaseId])
 }
 
-function phaseStateLabel(state: PhaseRenderState): string {
+function phaseStateLabel(state: PhaseRenderState, t: (key: TranslationKey) => string): string {
   switch (state) {
-    case 'DONE': return '已完成'
-    case 'ACTIVE': return '进行中'
-    case 'WAITING': return '等待供应商响应'
-    case 'FAILED': return '失败'
-    case 'PENDING': return '待办'
+    case 'DONE': return t('content.completed')
+    case 'ACTIVE': return t('content.inProgress')
+    case 'WAITING': return t('content.waitingForProvider')
+    case 'FAILED': return t('content.failed')
+    case 'PENDING': return t('content.pending')
   }
 }
 

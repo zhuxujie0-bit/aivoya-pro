@@ -15,6 +15,8 @@ import {
 } from '@/components/ui/dialog'
 import { ChannelIcon } from '@/components/shared'
 import type { ChannelKey } from '@/data/mock'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText } from '@/i18n/types'
 
 export interface AuthorizeBatch {
   channel: ChannelKey
@@ -24,8 +26,8 @@ export interface AuthorizeBatch {
 }
 
 const DEFAULT_BATCHES: readonly AuthorizeBatch[] = [
-  { channel: 'email', count: 4, window: '今天 15:00（柏林 09:00）', note: 'D0 首轮补发 · 新增受众' },
-  { channel: 'linkedin', count: 2, window: '今天 16:00（柏林 10:00）', note: 'D3 连接请求' },
+  { channel: 'email', count: 4, window: originalText('今天 15:00（柏林 09:00）'), note: originalText('D0 首轮补发 · 新增受众') },
+  { channel: 'linkedin', count: 2, window: originalText('今天 16:00（柏林 10:00）'), note: originalText('D3 连接请求') },
 ]
 
 interface AuthorizeModalProps {
@@ -37,8 +39,10 @@ interface AuthorizeModalProps {
 }
 
 export function AuthorizeModal({ open, onOpenChange, onConfirmed, batches = DEFAULT_BATCHES }: AuthorizeModalProps) {
+  const { t } = useLanguage()
   const [phase, setPhase] = useState<'idle' | 'loading' | 'done'>('idle')
   const total = batches.reduce((acc, b) => acc + b.count, 0)
+  const usingDefaultBatches = batches === DEFAULT_BATCHES
 
   const reset = (o: boolean) => {
     if (!o) setPhase('idle')
@@ -62,20 +66,20 @@ export function AuthorizeModal({ open, onOpenChange, onConfirmed, batches = DEFA
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <ShieldCheck size={18} className="text-amber-500" />
-            授权发送确认
+            {t('campaigns.authorizeTitle')}
           </DialogTitle>
           <DialogDescription>
-            以下 {total} 条内容已通过 守衡 Agent 合规预检，授权后由 拾节 Agent 按时区窗口外发。
+            {t('campaigns.authorizeDescription', { total })}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-2">
-          {batches.map((b) => (
+          {batches.map((b, index) => (
             <div key={b.channel} className="flex items-center gap-3 rounded-md border border-sand-200 bg-sand-50/60 px-3.5 py-3">
               <ChannelIcon channel={b.channel} chip size={14} />
               <div className="min-w-0 flex-1">
-                <p className="text-body-sm font-medium text-sand-900">{b.note}</p>
-                <p className="text-caption text-sand-500">发送窗口：{b.window}</p>
+                <p className="text-body-sm font-medium text-sand-900">{usingDefaultBatches ? t(index === 0 ? 'campaigns.defaultEmailBatchNote' : 'campaigns.defaultLinkedinBatchNote') : b.note}</p>
+                <p className="text-caption text-sand-500">{t('campaigns.sendWindow', { window: usingDefaultBatches ? t(index === 0 ? 'campaigns.defaultEmailWindow' : 'campaigns.defaultLinkedinWindow') : b.window })}</p>
               </div>
               <span className="font-mono text-body-sm font-semibold text-sand-900">×{b.count}</span>
             </div>
@@ -83,12 +87,12 @@ export function AuthorizeModal({ open, onOpenChange, onConfirmed, batches = DEFA
         </div>
 
         <div className="rounded-md border border-amber-500/30 bg-amber-50 px-3.5 py-2.5 text-caption leading-5 text-amber-600">
-          合规提示：仅本次列出的 {total} 条内容获得授权；后续批次仍需逐批人工授权，未授权内容不会外发。
+          {t('campaigns.complianceNotice', { total })}
         </div>
 
         <DialogFooter>
           <Button variant="ghost" className="cursor-pointer" onClick={() => reset(false)} disabled={phase === 'loading'}>
-            取消
+            {t('campaigns.cancel')}
           </Button>
           <Button
             className="cursor-pointer bg-amber-500 text-pine-950 hover:bg-amber-400"
@@ -97,9 +101,9 @@ export function AuthorizeModal({ open, onOpenChange, onConfirmed, batches = DEFA
           >
             {phase === 'loading' && <Loader2 size={14} className="mr-1.5 animate-spin" />}
             {phase === 'done' && <CheckCircle2 size={14} className="mr-1.5" />}
-            {phase === 'idle' && '确认授权发送'}
-            {phase === 'loading' && '授权中…'}
-            {phase === 'done' && '已授权'}
+            {phase === 'idle' && t('campaigns.confirmAuthorize')}
+            {phase === 'loading' && t('campaigns.authorizing')}
+            {phase === 'done' && t('campaigns.authorized')}
           </Button>
         </DialogFooter>
       </DialogContent>

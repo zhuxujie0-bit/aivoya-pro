@@ -3,6 +3,7 @@ import { TrendingDown, TrendingUp } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { fmtNum } from '@/data/mock'
 import { useCountUp } from './useCountUp'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 interface StatCardProps {
   /** 指标名（caption sand-600） */
@@ -37,13 +38,15 @@ export function StatCard({
   delta,
   deltaSuffix = '%',
   deltaText,
-  deltaLabel = '较上月',
+  deltaLabel,
   spark,
   format,
   decimals = 0,
   suffix = '',
   className,
 }: StatCardProps) {
+  const { t } = useLanguage()
+  const resolvedDeltaLabel = deltaLabel === undefined ? t('shared.comparedWithLastMonth') : deltaLabel
   const { ref, value: current } = useCountUp<HTMLDivElement>(value, { duration: 800, decimals })
   const display = format ? format(current) : `${fmtNum(Math.round(current * 10 ** decimals) / 10 ** decimals)}${suffix}`
   const positive = (delta ?? 0) >= 0
@@ -81,7 +84,7 @@ export function StatCard({
               {deltaText ?? `${positive ? '↑' : '↓'} ${Math.abs(delta).toFixed(1)}${deltaSuffix}`}
             </span>
           )}
-          <span className="text-caption text-sand-500">{deltaLabel}</span>
+          <span className="text-caption text-sand-500">{resolvedDeltaLabel}</span>
         </div>
         {spark && spark.length > 1 && (
           <svg viewBox="0 0 100 40" preserveAspectRatio="none" className="h-10 w-24 shrink-0" aria-hidden>

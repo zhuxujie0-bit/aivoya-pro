@@ -3,31 +3,60 @@ import { motion } from 'framer-motion'
 import { Check, Database, FileSearch, Gauge, Linkedin, ListFilter, Radar, Search as SearchIcon, SquareCode, X } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
 import { SEARCH_STATS } from './data'
-import { buildProgressCounterCopy } from './search-progress-copy'
-import { liveSearchProgressView, type SearchJobProgressSnapshot } from '@/lib/search-leads/search-job-progress'
+import type { SearchJobProgressSnapshot } from '@/lib/search-leads/search-job-progress'
 
 interface StepDef {
-  label: string
+  labelKey: TranslationKey
   icon: LucideIcon
   /** 该步耗时（ms） */
   duration: number
 }
 
 const STEPS: readonly StepDef[] = [
-  { label: '解析需求', icon: FileSearch, duration: 700 },
-  { label: '生成检索式', icon: SquareCode, duration: 800 },
-  { label: '多源并行检索', icon: Radar, duration: 2000 },
-  { label: '去重与画像补全', icon: ListFilter, duration: 900 },
-  { label: '匹配评分', icon: Gauge, duration: 1000 },
+  { labelKey: 'search.progressParseNeeds', icon: FileSearch, duration: 700 },
+  { labelKey: 'search.progressBuildQuery', icon: SquareCode, duration: 800 },
+  { labelKey: 'search.progressMultiSource', icon: Radar, duration: 2000 },
+  { labelKey: 'search.progressDeduplicate', icon: ListFilter, duration: 900 },
+  { labelKey: 'search.progressScoreMatches', icon: Gauge, duration: 1000 },
 ]
 
-const SOURCE_PULSE: readonly { icon: LucideIcon; label: string }[] = [
-  { icon: Database, label: '买家信号' },
-  { icon: SearchIcon, label: '公开核验' },
-  { icon: Database, label: '联系人补全' },
-  { icon: Linkedin, label: 'LinkedIn' },
+const SOURCE_PULSE: readonly { icon: LucideIcon; labelKey: TranslationKey }[] = [
+  { icon: Database, labelKey: 'search.sourceBuyerSignals' },
+  { icon: SearchIcon, labelKey: 'search.sourcePublicVerification' },
+  { icon: Database, labelKey: 'search.sourceContactEnrichment' },
+  { icon: Linkedin, labelKey: 'search.sourceLinkedIn' },
 ]
+
+const LIVE_PHASE_LABEL_KEYS = new Map<string, TranslationKey>(Object.entries({
+  analyzing: 'search.livePhaseAnalyzing',
+  planning: 'search.livePhasePlanning',
+  discovering: 'search.livePhaseDiscovering',
+  verifying: 'search.livePhaseVerifying',
+  deduplicating: 'search.livePhaseDeduplicating',
+  scoring: 'search.livePhaseScoring',
+  completed: 'search.livePhaseCompleted',
+  failed: 'search.livePhaseFailed',
+}))
+
+const LIVE_PHASE_ACTIVE_STEPS = new Map<string, number>(Object.entries({
+  analyzing: 0,
+  planning: 1,
+  discovering: 2,
+  verifying: 3,
+  deduplicating: 3,
+  scoring: 4,
+  completed: 4,
+  failed: 4,
+}))
+
+const LIVE_PROVIDER_LABEL_KEYS = new Map<string, TranslationKey>(Object.entries({
+  outscraper: 'search.providerCompanyData',
+  apollo: 'search.providerContactData',
+  importyeti: 'search.providerCustomsTradeData',
+}))
 
 interface SearchProgressProps {
   onComplete: () => void
@@ -39,6 +68,7 @@ interface SearchProgressProps {
 
 /** 搜索执行进度（search.md Section 3：5 步横向进度 + 实时计数 + 剩余时间） */
 export function SearchProgress({ onComplete, onCancel, liveMode = false, statusMessage, liveProgress }: SearchProgressProps) {
+  const { t } = useLanguage()
   const [activeStep, setActiveStep] = useState(0)
   const [found, setFound] = useState(0)
   const [deduped, setDeduped] = useState(0)
@@ -90,16 +120,17 @@ export function SearchProgress({ onComplete, onCancel, liveMode = false, statusM
     return () => window.clearInterval(timer)
   }, [liveMode])
 
-  const fallbackCounterCopy = buildProgressCounterCopy({
-    liveMode,
-    found,
-    deduped,
-    remainSeconds: remain,
-  })
-  const liveView = liveMode && liveProgress ? liveSearchProgressView(liveProgress, now) : undefined
-  const visibleActiveStep = liveView?.activeStep ?? activeStep
-  const counterCopy = liveView ?? fallbackCounterCopy
-  const detailMessage = liveView?.detail ?? statusMessage
+  const visibleActiveStep = liveMode && liveProgress
+    ? LIVE_PHASE_ACTIVE_STEPS.get(liveProgress.phase) ?? activeStep
+    : activeStep
+  const localizedLiveView = liveMode && liveProgress ? localizedLiveProgress(liveProgress, now, t) : undefined
+  const counterCopy = localizedLiveView ?? (liveMode
+    ? { primary: t('search.progressProcessingRealSearch'), secondary: t('search.progressCountsAfterResults') }
+    : {
+      primary: t('search.progressFoundAndDeduped', { found, deduped }),
+      secondary: t('search.progressEstimatedRemaining', { time: formatRemaining(remain) }),
+    })
+  const detailMessage = localizedLiveView?.detail ?? statusMessage
 
   return (
     <motion.section
@@ -117,7 +148,7 @@ export function SearchProgress({ onComplete, onCancel, liveMode = false, statusM
             const active = i === visibleActiveStep
             const Icon = step.icon
             return (
-              <li key={step.label} className={cn('flex items-center', i < STEPS.length - 1 && 'min-w-0 flex-1')}>
+              <li key={step.labelKey} className={cn('flex items-center', i < STEPS.length - 1 && 'min-w-0 flex-1')}>
                 <div className="flex shrink-0 flex-col items-center gap-1.5">
                   <span
                     className={cn(
@@ -140,15 +171,15 @@ export function SearchProgress({ onComplete, onCancel, liveMode = false, statusM
                       !done && !active && 'text-sand-400',
                     )}
                   >
-                    {step.label}
+                    {t(step.labelKey)}
                   </span>
                   {/* 多源能力轮流脉冲（进行中节点下方） */}
                   {active && i === 2 && (
                     <span className="flex items-center gap-1.5">
                       {SOURCE_PULSE.map((s, j) => (
                         <motion.span
-                          key={s.label}
-                          title={s.label}
+                          key={s.labelKey}
+                          title={t(s.labelKey)}
                           animate={{ opacity: [0.25, 1, 0.25] }}
                           transition={{ duration: 1.2, repeat: Infinity, delay: 0.3 * j, ease: 'easeInOut' }}
                           className="flex h-5 w-5 items-center justify-center rounded-md bg-pine-50 text-pine-600"
@@ -189,10 +220,57 @@ export function SearchProgress({ onComplete, onCancel, liveMode = false, statusM
             className="mt-0.5 inline-flex cursor-pointer items-center gap-1 text-caption text-sand-400 transition-colors duration-fast hover:text-danger"
           >
             <X size={11} />
-            取消搜索
+            {t('search.cancelSearch')}
           </button>
         </div>
       </div>
     </motion.section>
   )
+}
+
+function localizedLiveProgress(
+  progress: SearchJobProgressSnapshot,
+  now: Date,
+  t: ReturnType<typeof useLanguage>['t'],
+): { primary: string; secondary: string; detail: string } {
+  const phaseKey = LIVE_PHASE_LABEL_KEYS.get(progress.phase)
+  const phaseLabel = phaseKey ? t(phaseKey) : progress.phase
+  const providerSummary = progress.providers
+    .filter((provider) => provider.raw > 0 || provider.status === 'running')
+    .map((provider) => {
+      const providerKey = LIVE_PROVIDER_LABEL_KEYS.get(provider.providerId)
+      const providerName = providerKey ? t(providerKey) : provider.providerId
+      if (provider.status === 'running') return t('search.providerSearching', { provider: providerName })
+      if (provider.status === 'failed') return t('search.providerNoResponse', { provider: providerName })
+      return t('search.providerResultCount', { provider: providerName, count: provider.raw })
+    })
+    .join(' · ')
+  const detail = providerSummary ? t('search.phaseWithProviderSummary', { phase: phaseLabel, providers: providerSummary }) : phaseLabel
+  const waitingProvider = progress.providers.find((provider) => provider.status === 'running')
+  const waitingProviderKey = waitingProvider ? LIVE_PROVIDER_LABEL_KEYS.get(waitingProvider.providerId) : undefined
+  const waitingProviderName = waitingProvider
+    ? waitingProviderKey ? t(waitingProviderKey) : waitingProvider.providerId
+    : t('search.currentDataSource')
+  const elapsed = Number.isFinite(new Date(progress.updatedAt).getTime())
+    ? Math.max(0, Math.floor((now.getTime() - new Date(progress.updatedAt).getTime()) / 1000))
+    : 0
+  const remaining = Math.max(0, progress.estimatedRemainingSeconds - elapsed)
+  const secondary = progress.phase === 'completed'
+    ? t('search.searchComplete')
+    : progress.phase === 'failed'
+      ? t('search.searchIncomplete')
+      : remaining === 0
+        ? t('search.waitingForProvider', { provider: waitingProviderName })
+        : t('search.progressEstimatedRemainingApprox', { time: formatRemaining(remaining) })
+  return {
+    primary: t('search.progressFoundAndDeduped', { found: progress.discovered, deduped: progress.unique }),
+    secondary,
+    detail,
+  }
+}
+
+function formatRemaining(seconds: number): string {
+  const minutes = Math.floor(seconds / 60)
+  const remainder = seconds % 60
+  return `${String(minutes).padStart(2, '0')}:${String(remainder).padStart(2, '0')}`
 }

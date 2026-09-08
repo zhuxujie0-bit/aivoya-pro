@@ -1,4 +1,5 @@
 import { AlertTriangle, Image as ImageIcon, LoaderCircle } from 'lucide-react'
+import { useLanguage } from '@/i18n/LanguageProvider'
 import { cn } from '@/lib/utils'
 
 /**
@@ -29,6 +30,7 @@ const COVER_ICON_SIZE = 22
 
 /** 产品头像 / 档案封面图：统一状态语汇（生成中 / 生成失败 / 中性占位），绝不用占位假图顶替。 */
 export function ProductGeneratedImage({ image, variant, productName, size, className }: ProductGeneratedImageProps) {
+  const { t } = useLanguage()
   const iconSize = variant === 'avatar' ? AVATAR_ICON_SIZE : COVER_ICON_SIZE
   const dimensionStyle = variant === 'avatar' ? { width: size ?? 56, height: size ?? 56 } : undefined
   const baseClassName = cn(
@@ -42,7 +44,7 @@ export function ProductGeneratedImage({ image, variant, productName, size, class
       <div className={baseClassName} style={dimensionStyle}>
         <img
           src={image.url}
-          alt={`${productName}${variant === 'avatar' ? '头像' : '封面图'}`}
+          alt={t(variant === 'avatar' ? 'products.productAvatarAlt' : 'products.productCoverAlt', { product: productName })}
           className="h-full w-full object-cover"
         />
       </div>
@@ -53,7 +55,7 @@ export function ProductGeneratedImage({ image, variant, productName, size, class
     return (
       <div className={cn(baseClassName, 'flex-col gap-1 text-sand-400')} style={dimensionStyle}>
         <LoaderCircle size={iconSize} className="animate-spin" aria-hidden />
-        {variant === 'cover' && <span className="text-[10px]">生成中</span>}
+        {variant === 'cover' && <span className="text-[10px]">{t('products.generating')}</span>}
       </div>
     )
   }
@@ -63,10 +65,10 @@ export function ProductGeneratedImage({ image, variant, productName, size, class
       <div
         className={cn(baseClassName, 'flex-col gap-1 text-sand-400')}
         style={dimensionStyle}
-        title={`${variant === 'avatar' ? '头像' : '封面图'}生成失败`}
+        title={t(variant === 'avatar' ? 'products.avatarGenerationFailed' : 'products.coverGenerationFailed')}
       >
         <AlertTriangle size={iconSize} aria-hidden />
-        {variant === 'cover' && <span className="text-[10px]">生成失败</span>}
+        {variant === 'cover' && <span className="text-[10px]">{t('products.generationFailed')}</span>}
       </div>
     )
   }

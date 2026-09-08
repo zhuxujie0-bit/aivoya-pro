@@ -1,6 +1,13 @@
 import type { LeadStage } from '@/data/mock'
 import type { LiveConversationDto } from '@/lib/email/inbox-client'
-import type { ChatMessage, Conversation, InboxCustomer } from './inbox-data'
+import { originalText } from '@/i18n/types'
+import {
+  setInboxPresentation,
+  type ChatMessage,
+  type Conversation,
+  type InboxCustomer,
+  type InboxPresentation,
+} from './inbox-data'
 
 export function mapLiveConversation(dto: LiveConversationDto): Conversation {
   const uncertain = dto.salesCategory === 'uncertain'
@@ -14,10 +21,11 @@ export function mapLiveConversation(dto: LiveConversationDto): Conversation {
       ?? identityText(dto.customerCompany)
       ?? (channel === 'email' ? emailDomain(dto.customerHandle) : null)
   const displayName = contactName
-    ?? (companyName ? `未识别联系人 · ${companyName}` : dto.customerHandle)
-  const customer = mapCustomer(dto, uncertain, { displayName, companyName, channel })
+    ?? (companyName ? `${originalText('未识别联系人 · ')}${companyName}` : dto.customerHandle)
+  const customerResult = mapCustomer(dto, uncertain, { displayName, companyName, channel })
+  const customer = customerResult.customer
   const draft = uncertain ? null : dto.draft
-  return {
+  const conversation: Conversation = {
     conversationId: dto.id,
     leadId: uncertain ? null : dto.leadId ?? null,
     customerHandle: dto.customerHandle,
@@ -34,12 +42,14 @@ export function mapLiveConversation(dto: LiveConversationDto): Conversation {
     read: dto.read ?? false,
     archived: dto.archived ?? false,
     time: timeLabel(dto.lastMessageAt),
-    language: dto.language || '未知',
+    language: dto.language || originalText('未知'),
     preview: dto.preview,
-    city: uncertain ? '未知' : dto.customer?.city || '未知',
+    city: uncertain ? originalText('未知') : dto.customer?.city || originalText('未知'),
     messages: dto.messages.map(mapMessage),
     draft: {
-      basedOn: draft?.evidence.length ? '已验证客户与产品证据' : '邮件上下文',
+      basedOn: draft?.evidence.length
+        ? originalText('已验证客户与产品证据')
+        : originalText('邮件上下文'),
       paragraphs: draft?.paragraphs ?? [],
       evidence: (draft?.evidence ?? []).map((evidence) => ({
         file: evidence.providerId,
@@ -52,14 +62,37 @@ export function mapLiveConversation(dto: LiveConversationDto): Conversation {
     aiNote: uncertain ? '' : dto.aiNote ?? '',
     touchTimeline: dto.messages.slice(-4).map((message) => ({
       date: shortDate(message.createdAt),
-      text: `${message.direction === 'incoming' ? '收到' : '发送'} ${dto.channel === 'whatsapp' ? 'WhatsApp' : 'Email'}`,
+      text: originalText(`${message.direction === 'incoming' ? '收到' : '发送'} ${dto.channel === 'whatsapp' ? 'WhatsApp' : 'Email'}`),
     })),
     intentProducts: [],
     dealProbability: uncertain ? null : conversionValue(dto),
     conversion: uncertain ? {
-      state: 'insufficient_data', label: '证据不足', reasons: [], asOf: null, dataCompleteness: null,
+      state: 'insufficient_data', label: originalText('证据不足'), reasons: [], asOf: null, dataCompleteness: null,
     } : conversionView(dto),
   }
+  const presentation: InboxPresentation = {
+    ...(contactName === null && companyName
+      ? { displayName: { key: 'inbox.unidentifiedContactAtCompany', vars: { company: companyName } } }
+      : {}),
+    ...(companyName === null ? { companyName: { key: 'inbox.unknownCompany' } } : {}),
+    ...(dto.language ? {} : { language: { key: 'inbox.unknown' } }),
+    ...((uncertain || !dto.customer?.city) ? { city: { key: 'inbox.unknown' } } : {}),
+    ...customerResult.presentation,
+    draftBasedOn: { key: draft?.evidence.length ? 'inbox.verifiedCustomerProductEvidence' : 'inbox.emailContext' },
+    touchTimeline: dto.messages.slice(-4).map((message) => ({
+      key: message.direction === 'incoming'
+        ? dto.channel === 'whatsapp' ? 'inbox.timelineReceivedWhatsapp' : 'inbox.timelineReceivedEmail'
+        : dto.channel === 'whatsapp' ? 'inbox.timelineSentWhatsapp' : 'inbox.timelineSentEmail',
+    })),
+    conversionLabel: { key: uncertain
+      ? 'inbox.insufficientEvidence'
+      : dto.conversionState === 'calibrated'
+        ? 'inbox.calibrated'
+        : dto.conversionEstimate?.state === 'estimated'
+          ? 'inbox.ruleEstimate'
+          : 'inbox.insufficientEvidence' },
+  }
+  return setInboxPresentation(conversation, presentation)
 }
 
 export function preserveSelectedConversation(
@@ -116,22 +149,30 @@ function mapCustomer(
     companyName: string | null
     channel: Conversation['channel']
   },
-): InboxCustomer {
+): { customer: InboxCustomer; presentation: InboxPresentation } {
   const fallbackRole = identity.channel === 'whatsapp'
-    ? 'WhatsApp 联系人'
-    : identity.channel === 'linkedin' ? 'LinkedIn 联系人' : '邮箱联系人'
+    ? originalText('WhatsApp 联系人')
+    : identity.channel === 'linkedin' ? originalText('LinkedIn 联系人') : originalText('邮箱联系人')
+  const fallbackRoleKey = identity.channel === 'whatsapp'
+    ? 'inbox.whatsappContact'
+    : identity.channel === 'linkedin' ? 'inbox.linkedinContact' : 'inbox.emailContact'
   if (uncertain) {
-    return {
+    return { customer: {
       id: dto.id,
-      company: identity.companyName ?? '未知公司',
-      country: '未知',
+      company: identity.companyName ?? originalText('未知公司'),
+      country: originalText('未知'),
       countryIso: '--',
       role: fallbackRole,
       contact: { name: identity.displayName, title: fallbackRole },
       verification: ['pending', 'pending', 'pending'],
       scores: { credibility: null, maturity: null, priority: null },
-      stage: '已回复',
-    }
+      stage: originalText('已回复'),
+    }, presentation: {
+      ...(identity.companyName === null ? { customerCompany: { key: 'inbox.unknownCompany' } } : {}),
+      customerCountry: { key: 'inbox.unknown' },
+      customerTitle: { key: fallbackRoleKey },
+      customerStage: { key: 'inbox.stageReplied' },
+    } }
   }
   const live = dto.customer
   const persistedScores = {
@@ -144,25 +185,32 @@ function mapCustomer(
   const scores = hasPersistedScores
     ? persistedScores
     : scoreRecord(live?.scores)
-  return {
+  const contactTitle = identityText(live?.contactTitle)
+  const stage = leadStage(live?.stage)
+  return { customer: {
     id: dto.id,
-    company: identity.companyName ?? '未知公司',
-    country: live?.country || '未知',
+    company: identity.companyName ?? originalText('未知公司'),
+    country: live?.country || originalText('未知'),
     countryIso: '--',
     role: fallbackRole,
     contact: {
       name: identity.displayName,
-      title: identityText(live?.contactTitle) ?? fallbackRole,
+      title: contactTitle ?? fallbackRole,
     },
     verification: ['pending', 'pass', 'pending'],
     scores,
-    stage: leadStage(live?.stage),
-  }
+    stage,
+  }, presentation: {
+    ...(identity.companyName === null ? { customerCompany: { key: 'inbox.unknownCompany' } } : {}),
+    ...(!live?.country ? { customerCountry: { key: 'inbox.unknown' } } : {}),
+    ...(contactTitle === null ? { customerTitle: { key: fallbackRoleKey } } : {}),
+    customerStage: { key: stageKey(stage) },
+  } }
 }
 
 function identityText(value: string | null | undefined): string | null {
   const normalized = value?.trim() ?? ''
-  return normalized && normalized !== '待补全联系人' ? normalized : null
+  return normalized && normalized !== originalText('待补全联系人') ? normalized : null
 }
 
 function emailDomain(handle: string): string | null {
@@ -198,16 +246,16 @@ function conversionValue(dto: LiveConversationDto): number | null {
 function conversionView(dto: LiveConversationDto): NonNullable<Conversation['conversion']> {
   const calibrated = calibratedConversion(dto)
   if (calibrated !== null) {
-    return { state: 'calibrated', label: '已校准', reasons: [], asOf: dto.scoreUpdatedAt ?? null, dataCompleteness: null }
+    return { state: 'calibrated', label: originalText('已校准'), reasons: [], asOf: dto.scoreUpdatedAt ?? null, dataCompleteness: null }
   }
   const estimate = dto.conversionEstimate
   if (estimate?.state === 'estimated') {
     return {
-      state: 'estimated', label: '规则估计', reasons: estimate.reasons,
+      state: 'estimated', label: originalText('规则估计'), reasons: estimate.reasons,
       asOf: estimate.asOf, dataCompleteness: estimate.dataCompleteness,
     }
   }
-  return { state: 'insufficient_data', label: '证据不足', reasons: estimate?.reasons ?? [], asOf: null, dataCompleteness: estimate?.dataCompleteness ?? null }
+  return { state: 'insufficient_data', label: originalText('证据不足'), reasons: estimate?.reasons ?? [], asOf: null, dataCompleteness: estimate?.dataCompleteness ?? null }
 }
 
 function calibratedConversion(dto: LiveConversationDto): number | null {
@@ -218,10 +266,17 @@ function calibratedConversion(dto: LiveConversationDto): number | null {
 }
 
 function leadStage(value: string | undefined): LeadStage {
-  if (value === 'qualified') return '询盘中'
-  if (value === 'in_campaign') return '已触达'
-  if (value === 'verified') return '已验证'
-  return value ? '已回复' : '已回复'
+  if (value === 'qualified') return originalText('询盘中')
+  if (value === 'in_campaign') return originalText('已触达')
+  if (value === 'verified') return originalText('已验证')
+  return originalText('已回复')
+}
+
+function stageKey(stage: LeadStage): string {
+  if (stage === originalText('询盘中')) return 'inbox.stageInquiry'
+  if (stage === originalText('已触达')) return 'inbox.stageContacted'
+  if (stage === originalText('已验证')) return 'inbox.stageVerified'
+  return 'inbox.stageReplied'
 }
 
 function timeLabel(value: string): string {

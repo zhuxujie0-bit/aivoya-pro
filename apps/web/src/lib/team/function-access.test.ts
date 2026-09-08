@@ -80,6 +80,28 @@ describe("function access policy", () => {
     expect(session.functions).toContain("team")
   })
 
+  it("preserves pricing access for a verified internal operator", () => {
+    const session = sessionFromMe({
+      user: { id: "o1", email: "operator@aivoya.test", displayName: "Internal operator" },
+      membership: { roles: ["operator"] },
+      permissions: ["system.admin"],
+    })
+    expect(session.role).toBe("admin")
+    expect(session.functions).toContain("billing")
+    expect(canAccessPath(session, "/pricing")).toBe(true)
+  })
+
+  it("does not infer internal admin access from an operator role name or admin email", () => {
+    const session = sessionFromMe({
+      user: { id: "o2", email: "admin@aivoya.test", displayName: "Administrator" },
+      membership: { roles: ["operator"] },
+      permissions: ["tenant.read", "analytics.read"],
+    })
+    expect(session.role).toBe("member")
+    expect(session.functions).not.toContain("billing")
+    expect(canAccessPath(session, "/pricing")).toBe(false)
+  })
+
   it("treats a member with no permissions as having no gated access", () => {
     const session = sessionFromMe({
       user: { id: "u2", email: "empty@aivoya.test", displayName: "空" },

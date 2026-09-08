@@ -1,5 +1,12 @@
 import type { CreateBillingIntentRequest } from '@aivoya/contracts/billing/intents'
 
+const localSubmissionErrors = new WeakSet<Error>()
+
+/** Identifies this client's own fallback without matching arbitrary Error.message text. */
+export function isBillingIntentSubmissionError(error: unknown): boolean {
+  return error instanceof Error && localSubmissionErrors.has(error)
+}
+
 /**
  * 记录一条计费「意向」(billing intent)——加购(topup)或升级(upgrade)。
  * 意向进入运营收件箱待客户经理审批开通；此处不涉及任何支付。
@@ -13,6 +20,8 @@ export async function createBillingIntent(input: CreateBillingIntentRequest): Pr
     body: JSON.stringify(input),
   })
   if (!res.ok) {
-    throw new Error('提交失败，请稍后重试或联系客户经理')
+    const error = new Error('提交失败，请稍后重试或联系客户经理')
+    localSubmissionErrors.add(error)
+    throw error
   }
 }

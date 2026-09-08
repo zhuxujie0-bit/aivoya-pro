@@ -1,11 +1,12 @@
 /**
  * 数字人专区（content.md §3）：形象库横条卡 + 试听波形 + 训练新形象虚线卡。
  */
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Play, Plus, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { SectionCard } from '@/components/shared'
+import { useLanguage } from '@/i18n/LanguageProvider'
 import { DIGITAL_HUMANS } from './data'
 
 /** 试听中波形（3 根竖条 600ms 循环，React.memo 隔离 perpetual 动画） */
@@ -23,6 +24,7 @@ const Waveform = () => (
 )
 
 function HumanCard({ human, index, onToast }: { human: (typeof DIGITAL_HUMANS)[number]; index: number; onToast: (msg: string) => void }) {
+  const { t } = useLanguage()
   const [playing, setPlaying] = useState(false)
 
   const togglePlay = () => {
@@ -31,7 +33,7 @@ function HumanCard({ human, index, onToast }: { human: (typeof DIGITAL_HUMANS)[n
       return
     }
     setPlaying(true)
-    onToast(`正在试听「${human.name}」样例（德语 TTS · 口型同步）`)
+    onToast(t('content.previewingDigitalHuman', { name: human.name }))
     window.setTimeout(() => setPlaying(false), 4000)
   }
 
@@ -72,13 +74,13 @@ function HumanCard({ human, index, onToast }: { human: (typeof DIGITAL_HUMANS)[n
           {playing ? (
             <>
               <Square size={11} className="mr-1.5" />
-              停止
+              {t('content.stop')}
               <span className="ml-2"><Waveform /></span>
             </>
           ) : (
             <>
               <Play size={12} className="mr-1.5" />
-              试听样例
+              {t('content.previewSample')}
             </>
           )}
         </Button>
@@ -88,6 +90,9 @@ function HumanCard({ human, index, onToast }: { human: (typeof DIGITAL_HUMANS)[n
 }
 
 export function DigitalHumanSection({ onToast }: { onToast: (msg: string) => void }) {
+  const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [trainOpen, setTrainOpen] = useState(false)
   const [licenseFile, setLicenseFile] = useState<string | null>(null)
   const [videoFile, setVideoFile] = useState<string | null>(null)
@@ -107,23 +112,23 @@ export function DigitalHumanSection({ onToast }: { onToast: (msg: string) => voi
       })
       if (response.ok) {
         setTrainOpen(false)
-        onToast(`已提交训练申请 · 授权书「${licenseFile}」+ 素材「${videoFile}」,预计 24 小时完成`)
+        onToast(tRef.current('content.trainingSubmitted', { licenseFile, videoFile }))
         setLicenseFile(null)
         setVideoFile(null)
       } else if (response.status === 402) {
-        onToast('数字人形象额度不足,请购买额度或升级套餐')
+        onToast(tRef.current('content.trainingCreditsInsufficient'))
       } else {
-        onToast('提交训练申请失败,请稍后重试')
+        onToast(tRef.current('content.trainingSubmissionFailed'))
       }
     } catch {
-      onToast('提交训练申请失败,请稍后重试')
+      onToast(tRef.current('content.trainingSubmissionFailed'))
     } finally {
       setSubmitting(false)
     }
   }
 
   return (
-    <SectionCard title="数字人形象库" description="基于授权形象训练 · 支持 6 种语言口型同步">
+    <SectionCard title={t('content.digitalHumanLibrary')} description={t('content.digitalHumanLibraryDescription')}>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {DIGITAL_HUMANS.map((h, i) => (
           <HumanCard key={h.id} human={h} index={i} onToast={onToast} />
@@ -134,8 +139,8 @@ export function DigitalHumanSection({ onToast }: { onToast: (msg: string) => voi
           className="flex min-h-[132px] cursor-pointer flex-col items-center justify-center gap-2 rounded-md border border-dashed border-sand-300 bg-sand-50/40 text-sand-500 transition-colors duration-fast hover:border-pine-400 hover:text-pine-700"
         >
           <Plus size={20} />
-          <span className="text-body-sm font-medium">训练新形象</span>
-          <span className="text-caption text-sand-400">需上传授权书与 5 分钟形象素材</span>
+          <span className="text-body-sm font-medium">{t('content.trainNewAvatar')}</span>
+          <span className="text-caption text-sand-400">{t('content.trainingRequirements')}</span>
         </button>
       </div>
 
@@ -150,26 +155,26 @@ export function DigitalHumanSection({ onToast }: { onToast: (msg: string) => voi
             onClick={(e) => e.stopPropagation()}
           >
             <div className="mb-1 flex items-center justify-between">
-              <h3 className="text-body font-semibold text-sand-900">训练新形象</h3>
+              <h3 className="text-body font-semibold text-sand-900">{t('content.trainNewAvatar')}</h3>
               <button type="button" className="cursor-pointer rounded-md p-1 text-sand-400 hover:bg-sand-100" onClick={() => setTrainOpen(false)}>✕</button>
             </div>
-            <p className="mb-4 text-caption text-sand-500">上传形象授权书与至少 5 分钟的正面形象视频素材。</p>
+            <p className="mb-4 text-caption text-sand-500">{t('content.uploadTrainingMaterials')}</p>
 
             <label className="mb-3 block cursor-pointer rounded-lg border border-dashed border-sand-300 p-3 text-body-sm transition-colors hover:border-pine-400">
-              <span className="mb-1 block text-caption text-sand-500">① 形象授权书(PDF/图片)</span>
-              <span className={licenseFile ? 'text-pine-700' : 'text-sand-400'}>{licenseFile ?? '点击选择文件'}</span>
+              <span className="mb-1 block text-caption text-sand-500">{t('content.avatarReleaseLabel')}</span>
+              <span className={licenseFile ? 'text-pine-700' : 'text-sand-400'}>{licenseFile ?? t('content.clickToChooseFile')}</span>
               <input type="file" accept=".pdf,image/*" className="hidden" onChange={(e) => setLicenseFile(e.target.files?.[0]?.name ?? null)} />
             </label>
 
             <label className="mb-4 block cursor-pointer rounded-lg border border-dashed border-sand-300 p-3 text-body-sm transition-colors hover:border-pine-400">
-              <span className="mb-1 block text-caption text-sand-500">② 形象视频素材(≥5 分钟)</span>
-              <span className={videoFile ? 'text-pine-700' : 'text-sand-400'}>{videoFile ?? '点击选择文件'}</span>
+              <span className="mb-1 block text-caption text-sand-500">{t('content.avatarVideoLabel')}</span>
+              <span className={videoFile ? 'text-pine-700' : 'text-sand-400'}>{videoFile ?? t('content.clickToChooseFile')}</span>
               <input type="file" accept="video/*" className="hidden" onChange={(e) => setVideoFile(e.target.files?.[0]?.name ?? null)} />
             </label>
 
             <div className="flex justify-end gap-2">
-              <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => setTrainOpen(false)}>取消</Button>
-              <Button size="sm" className="cursor-pointer" disabled={!canSubmit} onClick={() => void submitTraining()}>{submitting ? '提交中…' : '提交训练'}</Button>
+              <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => setTrainOpen(false)}>{t('content.cancel')}</Button>
+              <Button size="sm" className="cursor-pointer" disabled={!canSubmit} onClick={() => void submitTraining()}>{t(submitting ? 'content.trainingSubmitting' : 'content.submitTraining')}</Button>
             </div>
           </div>
         </div>

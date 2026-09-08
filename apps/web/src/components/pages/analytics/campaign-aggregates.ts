@@ -1,7 +1,9 @@
 import type { CampaignDto } from '@/lib/campaigns/client'
+import { originalText } from '@/i18n/types'
 
 /** 无真实来源时的占位标签（诚实标注，不编造数值）。 */
-export const NO_DATA_LABEL = '数据接入中'
+// Legacy exported default retained for non-localized callers; analytics UI translates its own placeholder.
+export const NO_DATA_LABEL = originalText('数据接入中')
 
 /** 单个活动的效果拆解行（真实数据驱动）。 */
 export interface CampaignBreakdownRow {

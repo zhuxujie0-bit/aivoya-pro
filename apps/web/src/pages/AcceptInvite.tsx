@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { motion } from 'framer-motion'
@@ -8,6 +8,9 @@ import type { InvitePreview } from '@aivoya/contracts/auth/invites'
 import { cn } from '@/lib/utils'
 import { setSession } from '@/lib/team/session'
 import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { LanguageToggle } from '@/i18n/LanguageToggle'
+import type { TranslationKey } from '@/i18n/types'
 
 const EASE_EXPO = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -22,6 +25,9 @@ type LoadState =
  */
 export default function AcceptInvite() {
   const navigate = useNavigate()
+  const { t } = useLanguage()
+  const translateRef = useRef(t)
+  useLayoutEffect(() => { translateRef.current = t }, [t])
   const [params] = useSearchParams()
   const token = params.get('token') ?? ''
 
@@ -29,7 +35,7 @@ export default function AcceptInvite() {
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
   const [showPwd, setShowPwd] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<TranslationKey | null>(null)
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
@@ -62,13 +68,13 @@ export default function AcceptInvite() {
   const submit = async (e?: FormEvent) => {
     e?.preventDefault()
     if (submitting || state.phase !== 'ready') return
-    setError('')
+    setError(null)
     if (password.length < 12) {
-      setError('密码至少 12 位。')
+      setError('auth.invite.weakPassword')
       return
     }
     if (password !== confirm) {
-      setError('两次输入的密码不一致。')
+      setError('auth.invite.passwordMismatch')
       return
     }
     setSubmitting(true)
@@ -90,12 +96,12 @@ export default function AcceptInvite() {
       const me = (await meResponse.json()) as MeSnapshot
       // 会话统一由 /me 的真实权限派生 —— 与登录页保持一致（见 sessionFromMe）。
       setSession(sessionFromMe(me))
-      toast.success('已加入团队，正在进入工作台…')
+      toast.success(translateRef.current('auth.invite.joined'))
       window.setTimeout(() => navigate('/'), 400)
     } catch {
       setSubmitting(false)
-      setError('设置密码失败，邀请可能已过期，请联系管理员重新发送邀请。')
-      toast.error('接受邀请失败')
+      setError('auth.invite.acceptFailedDescription')
+      toast.error(translateRef.current('auth.invite.acceptFailed'))
     }
   }
 
@@ -142,12 +148,12 @@ export default function AcceptInvite() {
           >
             <p className="text-micro uppercase text-amber-400">Team Invitation</p>
             <h1 className="mt-3 font-display text-display-xl text-[#F2F7F4]">
-              加入团队，
+              {t('auth.invite.heroLineOne')}
               <br />
-              一起把中国制造带向全球
+              {t('auth.invite.heroLineTwo')}
             </h1>
             <p className="mt-4 max-w-[420px] text-body text-[#9DB3A6]">
-              设置好你的登录密码即可进入 Aivoya 增长工作台，与同事协作发现客户、生成内容、发起触达。
+              {t('auth.invite.heroDescription')}
             </p>
           </motion.div>
         </div>
@@ -161,59 +167,62 @@ export default function AcceptInvite() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6, delay: 0.1, ease: EASE_EXPO }}
         >
-          <img src="./logo.svg" alt="Aivoya" className="h-10 w-10" />
+          <div className="flex items-center justify-between gap-4">
+            <img src="./logo.svg" alt="Aivoya" className="h-10 w-10" />
+            <LanguageToggle compact />
+          </div>
 
           {state.phase === 'loading' && (
             <div className="mt-6 flex items-center gap-2 text-body-sm text-sand-600">
               <Loader2 size={16} className="animate-spin" />
-              正在验证邀请…
+              {t('auth.invite.validating')}
             </div>
           )}
 
           {state.phase === 'invalid' && (
             <div className="mt-4">
-              <h1 className="text-h1 text-sand-900">邀请无效或已过期</h1>
+              <h1 className="text-h1 text-sand-900">{t('auth.invite.invalidTitle')}</h1>
               <p className="mt-2 text-body-sm text-sand-600">
-                此邀请链接不可用，可能已被撤销或已超过有效期。请联系你的管理员重新发送邀请。
+                {t('auth.invite.invalidDescription')}
               </p>
               <button
                 type="button"
                 onClick={() => navigate('/login')}
                 className="mt-6 inline-flex h-11 items-center justify-center rounded-md border border-sand-300 px-4 text-body-sm font-medium text-sand-700 transition hover:bg-sand-100"
               >
-                返回登录
+                {t('auth.register.backToLogin')}
               </button>
             </div>
           )}
 
           {state.phase === 'ready' && (
             <>
-              <h1 className="mt-4 text-h1 text-sand-900">设置密码，加入团队</h1>
+              <h1 className="mt-4 text-h1 text-sand-900">{t('auth.invite.title')}</h1>
               <p className="mt-1 text-body-sm text-sand-600">
-                你受邀加入 <span className="font-medium text-sand-900">{state.preview.tenantName}</span>
-                {state.preview.isAdmin && '（管理员）'}
+                {t('auth.invite.invitedPrefix')}<span className="font-medium text-sand-900">{state.preview.tenantName}</span>
+                {state.preview.isAdmin && t('auth.invite.adminSuffix')}
               </p>
 
               <form onSubmit={submit} className="mt-6 flex flex-col gap-3">
                 <div>
-                  <label className="mb-1 block text-caption font-medium text-sand-600">登录邮箱</label>
+                  <label className="mb-1 block text-caption font-medium text-sand-600">{t('auth.invite.email')}</label>
                   <input
                     type="email"
                     value={state.preview.email}
                     readOnly
-                    aria-label="登录邮箱"
+                    aria-label={t('auth.invite.email')}
                     className="h-11 w-full cursor-not-allowed rounded-md border border-sand-300 bg-sand-100 px-3.5 font-mono text-body text-sand-700"
                   />
                 </div>
 
                 <div className="relative">
-                  <label className="mb-1 block text-caption font-medium text-sand-600">设置密码（至少 12 位）</label>
+                  <label className="mb-1 block text-caption font-medium text-sand-600">{t('auth.invite.passwordLabel')}</label>
                   <input
                     type={showPwd ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="至少 12 位"
-                    aria-label="设置密码"
+                    placeholder={t('auth.invite.passwordPlaceholder')}
+                    aria-label={t('auth.invite.password')}
                     autoComplete="new-password"
                     className={cn(
                       'h-11 w-full rounded-md border bg-white px-3.5 pr-10 text-body text-sand-800 placeholder:text-sand-400 transition-all',
@@ -225,7 +234,7 @@ export default function AcceptInvite() {
                     type="button"
                     onClick={() => setShowPwd((v) => !v)}
                     className="absolute bottom-3 right-3 cursor-pointer text-sand-400 hover:text-sand-600"
-                    aria-label={showPwd ? '隐藏密码' : '显示密码'}
+                    aria-label={t(showPwd ? 'auth.login.hidePassword' : 'auth.login.showPassword')}
                     tabIndex={-1}
                   >
                     {showPwd ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -233,13 +242,13 @@ export default function AcceptInvite() {
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-caption font-medium text-sand-600">确认密码</label>
+                  <label className="mb-1 block text-caption font-medium text-sand-600">{t('auth.invite.confirmPassword')}</label>
                   <input
                     type={showPwd ? 'text' : 'password'}
                     value={confirm}
                     onChange={(e) => setConfirm(e.target.value)}
-                    placeholder="再次输入密码"
-                    aria-label="确认密码"
+                    placeholder={t('auth.invite.confirmPlaceholder')}
+                    aria-label={t('auth.invite.confirmPassword')}
                     autoComplete="new-password"
                     className={cn(
                       'h-11 w-full rounded-md border bg-white px-3.5 text-body text-sand-800 placeholder:text-sand-400 transition-all',
@@ -249,7 +258,7 @@ export default function AcceptInvite() {
                   />
                 </div>
 
-                {error && <p role="alert" className="text-caption text-danger">{error}</p>}
+                {error && <p role="alert" className="text-caption text-danger">{t(error)}</p>}
 
                 <button
                   type="submit"
@@ -259,10 +268,10 @@ export default function AcceptInvite() {
                   {submitting ? (
                     <>
                       <Loader2 size={15} className="animate-spin" />
-                      正在进入工作台…
+                      {t('auth.login.entering')}
                     </>
                   ) : (
-                    '设置密码并登录'
+                    t('auth.invite.submit')
                   )}
                 </button>
               </form>

@@ -4,6 +4,8 @@ import { Loader2, LogOut, ShieldCheck } from 'lucide-react'
 import { clearSession, setSession } from '@/lib/team/session'
 import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
 import { Toaster } from '@/components/ui/sonner'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { LanguageToggle } from '@/i18n/LanguageToggle'
 
 /**
  * 运营后台外壳（内部专用）。
@@ -13,6 +15,7 @@ import { Toaster } from '@/components/ui/sonner'
  * /admin/login。控制台的数据接口本身也有 system.admin 守卫，这里是同一规则的外壳表达。
  */
 export default function AdminConsoleLayout() {
+  const { t } = useLanguage()
   const navigate = useNavigate()
   const [state, setState] = useState<'checking' | 'ok' | 'denied'>('checking')
   const [operator, setOperator] = useState<{ name: string; email: string } | null>(null)
@@ -68,13 +71,14 @@ export default function AdminConsoleLayout() {
       <header className="flex items-center justify-between border-b border-pine-800 bg-pine-950 px-6 py-3">
         <div className="flex items-center gap-2.5">
           <img src="./logo-light.svg" alt="Aivoya" className="h-7 w-7" />
-          <span className="font-display text-body font-bold text-[#E9F0EA]">Aivoya 运营后台</span>
+          <span className="font-display text-body font-bold text-[#E9F0EA]">{t('admin.brand')}</span>
           <span className="inline-flex items-center gap-1 rounded-full border border-pine-700 px-2 py-0.5 text-micro uppercase text-pine-300">
             <ShieldCheck size={11} />
-            内部
+            {t('admin.internalBadge')}
           </span>
         </div>
         <div className="flex items-center gap-3">
+          <LanguageToggle compact />
           <span className="hidden text-caption text-pine-200 sm:inline">
             {operator?.name} · {operator?.email}
           </span>
@@ -84,7 +88,7 @@ export default function AdminConsoleLayout() {
             className="inline-flex items-center gap-1.5 rounded-md border border-pine-700 px-3 py-1.5 text-caption text-pine-100 transition hover:bg-pine-900"
           >
             <LogOut size={13} />
-            退出
+            {t('admin.logout')}
           </button>
         </div>
       </header>

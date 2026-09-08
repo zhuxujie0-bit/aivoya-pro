@@ -6,6 +6,9 @@ import { AGENT_MAP, type AgentKey } from '@/data/mock'
 import type { GrowthRunRecord, GrowthRunStepStatus } from '@/lib/products/client'
 import { cn } from '@/lib/utils'
 import { canvasNodeStyle, edgeTier } from './growth-run-visuals'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
+import { AGENT_PROFILE_MESSAGE_KEYS } from './data'
 
 /* ============================== 画布几何（stage 1040×360，snake 三行流向） ============================== */
 
@@ -49,21 +52,17 @@ interface OrchestrationCanvasProps {
   runError?: boolean
 }
 
-const STEP_STATUS_META: Record<GrowthRunStepStatus, { label: string; className: string; dotClassName: string }> = {
-  pending: { label: '待执行', className: 'bg-sand-100 text-sand-500', dotClassName: 'bg-sand-400' },
-  running: { label: '运行中', className: 'bg-info-bg text-info', dotClassName: 'bg-info' },
-  done: { label: '已完成', className: 'bg-success-bg text-success', dotClassName: 'bg-success' },
-  failed: { label: '失败', className: 'bg-danger-bg text-danger', dotClassName: 'bg-danger' },
+const STEP_STATUS_META: Record<GrowthRunStepStatus, { labelKey: TranslationKey; className: string; dotClassName: string }> = {
+  pending: { labelKey: 'agents.statusPending', className: 'bg-sand-100 text-sand-500', dotClassName: 'bg-sand-400' },
+  running: { labelKey: 'agents.statusRunning', className: 'bg-info-bg text-info', dotClassName: 'bg-info' },
+  done: { labelKey: 'agents.statusDone', className: 'bg-success-bg text-success', dotClassName: 'bg-success' },
+  failed: { labelKey: 'agents.statusFailed', className: 'bg-danger-bg text-danger', dotClassName: 'bg-danger' },
 }
 
-function runStatusLabel(status: GrowthRunRecord['status']): string {
-  return STEP_STATUS_META[status === 'done' ? 'done' : status === 'failed' ? 'failed' : 'running'].label
-}
-
-function formatStartedAt(value: string): string {
+function formatStartedAt(value: string, locale: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat('zh-CN', {
+  return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   }).format(date)
 }
@@ -85,6 +84,7 @@ export function OrchestrationCanvas({
   runLoading = false,
   runError = false,
 }: OrchestrationCanvasProps) {
+  const { locale, t } = useLanguage()
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [dims, setDims] = useState({ w: 1040, h: 380 })
   const [view, setView] = useState({ scale: 1, x: 0, y: 10 })
@@ -184,17 +184,17 @@ export function OrchestrationCanvas({
       {/* 标题行 + 图例 + 视图控制 */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-sand-200 px-5 py-3.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <h3 className="text-h3 text-sand-900">增长闭环编排</h3>
+          <h3 className="text-h3 text-sand-900">{t('agents.orchestrationTitle')}</h3>
           {run && (
             <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-caption text-sand-500" data-testid="growth-run-identity">
               <span className="rounded bg-pine-50 px-1.5 py-0.5 font-mono text-pine-700" data-testid="growth-run-id" title={run.id}>
                 {truncateRunId(run.id)}
               </span>
-              <span className="max-w-[180px] truncate" data-testid="growth-run-product">{run.productName ?? '未关联产品'}</span>
+              <span className="max-w-[180px] truncate" data-testid="growth-run-product">{run.productName ?? t('agents.noLinkedProduct')}</span>
               <span className="text-sand-300" aria-hidden>·</span>
-              <span>开始 {formatStartedAt(run.startedAt)}</span>
+              <span>{t('agents.startedAt', { time: formatStartedAt(run.startedAt, locale) })}</span>
               <span className={cn('rounded-full px-2 py-0.5 font-medium', STEP_STATUS_META[run.status === 'done' ? 'done' : run.status === 'failed' ? 'failed' : 'running'].className)}>
-                {runStatusLabel(run.status)}
+                {run.status === 'done' ? t('agents.statusDone') : run.status === 'failed' ? t('agents.statusFailed') : run.status === 'running' ? t('agents.statusRunning') : run.status}
               </span>
             </div>
           )}
@@ -203,11 +203,11 @@ export function OrchestrationCanvas({
           <span className="hidden items-center gap-4 text-caption text-sand-500 md:flex">
             <span className="flex items-center gap-1.5">
               <svg width="22" height="6" aria-hidden><line x1="0" y1="3" x2="22" y2="3" stroke="#265947" strokeWidth="2" /></svg>
-              实线 = 数据流
+              {t('agents.solidLineDataFlow')}
             </span>
             <span className="flex items-center gap-1.5">
               <svg width="22" height="6" aria-hidden><line x1="0" y1="3" x2="22" y2="3" stroke="#D98E2B" strokeWidth="2" strokeDasharray="4 3" /></svg>
-              虚线 = 审核节点 / 回流
+              {t('agents.dashedLineReviewLoop')}
             </span>
           </span>
           <button
@@ -216,7 +216,7 @@ export function OrchestrationCanvas({
             className="flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:bg-sand-100 hover:text-sand-800"
           >
             <RotateCcw size={12} />
-            复位视图
+            {t('agents.resetView')}
           </button>
         </div>
       </header>
@@ -229,7 +229,7 @@ export function OrchestrationCanvas({
           )}
           role={runError ? 'alert' : undefined}
         >
-          {runLoading ? '正在加载运行记录' : runError ? '运行记录加载失败，请稍后重试' : '尚无运行记录'}
+          {t(runLoading ? 'agents.loadingRunRecords' : runError ? 'agents.runRecordsLoadFailed' : 'agents.noRunRecords')}
         </div>
       )}
 
@@ -298,7 +298,7 @@ export function OrchestrationCanvas({
                 </motion.g>
               )
             })}
-            <text x="64" y="180" fontSize="10" fill="#948B77" fontFamily="IBM Plex Mono, monospace">数据回流</text>
+            <text x="64" y="180" fontSize="10" fill="#948B77" fontFamily="IBM Plex Mono, monospace">{t('agents.dataFeedback')}</text>
           </svg>
 
           {/* 节点层 */}
@@ -307,7 +307,10 @@ export function OrchestrationCanvas({
             const taken = takeover[n.key]
             const step = stepByAgent.get(n.key)
             const stepStatus = step?.status ?? 'pending'
-            const statusMeta = STEP_STATUS_META[stepStatus]
+            const knownStatus = Object.hasOwn(STEP_STATUS_META, stepStatus)
+            const statusMeta = knownStatus ? STEP_STATUS_META[stepStatus] : STEP_STATUS_META.pending
+            const statusLabel = knownStatus ? t(statusMeta.labelKey) : stepStatus
+            const profileKeys = AGENT_PROFILE_MESSAGE_KEYS[n.key]
             const isRunning = stepStatus === 'running'
             if (n.diamond) {
               /* 守衡：菱形人工授权点。它的品牌色历来是 amber（不是 shouheng 在
@@ -330,7 +333,7 @@ export function OrchestrationCanvas({
                     onClick={() => handleNodeClick(n.key)}
                     onPointerMove={nodeTooltip(n.key)}
                     onPointerLeave={() => setTooltip(null)}
-                    aria-label={`${def.codename} · ${def.name} · ${statusMeta.label}`}
+                    aria-label={`${t(profileKeys.codename)} · ${t(profileKeys.name)} · ${statusLabel}`}
                     data-running={isRunning ? 'true' : undefined}
                     className="relative cursor-pointer transition-transform duration-fast hover:scale-105"
                   >
@@ -349,19 +352,19 @@ export function OrchestrationCanvas({
                         >
                           {def.char}
                         </span>
-                        <span className="text-[11px] font-medium leading-none text-sand-800">{def.codename}</span>
+                        <span className="text-[11px] font-medium leading-none text-sand-800">{t(profileKeys.codename)}</span>
                       </span>
                     </span>
                     {pendingCount > 0 && (
                       <span className="absolute -right-7 -top-2 rounded-full bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-pine-950 shadow-card">
-                        {pendingCount} 待审
+                        {t('agents.pendingReviewCount', { count: pendingCount })}
                       </span>
                     )}
                   </button>
-                  <span className="mt-2.5 text-caption font-medium text-amber-600">人工授权点</span>
+                  <span className="mt-2.5 text-caption font-medium text-amber-600">{t('agents.manualAuthorizationPoint')}</span>
                   <span className={cn('mt-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium', statusMeta.className)}>
                     <span className={cn('h-1.5 w-1.5 rounded-full', statusMeta.dotClassName)} />
-                    {statusMeta.label}
+                    {statusLabel}
                   </span>
                 </motion.div>
               )
@@ -381,7 +384,7 @@ export function OrchestrationCanvas({
                   onClick={() => handleNodeClick(n.key)}
                   onPointerMove={nodeTooltip(n.key)}
                   onPointerLeave={() => setTooltip(null)}
-                  aria-label={`${def.codename} · ${def.name} · ${statusMeta.label}`}
+                  aria-label={`${t(profileKeys.codename)} · ${t(profileKeys.name)} · ${statusLabel}`}
                   data-running={isRunning ? 'true' : undefined}
                   data-testid={`growth-run-node-glow-${n.key}`}
                   className={cn(
@@ -396,16 +399,16 @@ export function OrchestrationCanvas({
                   >
                     {def.char}
                   </span>
-                  <span className="relative z-10 text-caption font-medium leading-none text-sand-800">{def.codename}</span>
+                  <span className="relative z-10 text-caption font-medium leading-none text-sand-800">{t(profileKeys.codename)}</span>
                   {taken && (
                     <span className="absolute -top-2 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-amber-500 px-1.5 py-px text-[9px] font-semibold leading-tight text-pine-950">
-                      已接管
+                      {t('agents.statusTakenOver')}
                     </span>
                   )}
                 </button>
                 <span className={cn('mx-auto mt-1 inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium', statusMeta.className)}>
                   <span className={cn('h-1.5 w-1.5 rounded-full', statusMeta.dotClassName)} />
-                  {statusMeta.label}
+                  {statusLabel}
                 </span>
               </motion.div>
             )
@@ -420,6 +423,7 @@ export function OrchestrationCanvas({
           >
             {(() => {
               const def = AGENT_MAP[tooltip.key]
+              const profileKeys = AGENT_PROFILE_MESSAGE_KEYS[tooltip.key]
               return (
                 <>
                   <div className="flex items-center gap-2">
@@ -430,8 +434,8 @@ export function OrchestrationCanvas({
                       {def.char}
                     </span>
                     <div className="min-w-0">
-                      <p className="text-body-sm font-semibold leading-tight">{def.codename} · {def.name}</p>
-                      <p className="truncate text-caption text-pine-200">{def.duty}</p>
+                      <p className="text-body-sm font-semibold leading-tight">{t(profileKeys.codename)} · {t(profileKeys.name)}</p>
+                      <p className="truncate text-caption text-pine-200">{t(profileKeys.duty)}</p>
                     </div>
                   </div>
                   {stepByAgent.get(tooltip.key)?.summary && (
@@ -439,7 +443,7 @@ export function OrchestrationCanvas({
                       {stepByAgent.get(tooltip.key)?.summary}
                     </p>
                   )}
-                  <p className="mt-1.5 text-[11px] text-amber-300">点击查看详情与提示词配置</p>
+                  <p className="mt-1.5 text-[11px] text-amber-300">{t('agents.viewDetailsPrompt')}</p>
                 </>
               )
             })()}

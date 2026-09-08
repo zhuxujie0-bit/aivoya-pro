@@ -1,6 +1,15 @@
 import type { VerificationStatus } from "@/data/mock"
-import type { Lead, LeadStageEx } from "./leads-data"
+import { originalText } from "@/i18n/types"
+import { setLeadPresentation, type Lead, type LeadPresentation, type LeadStageEx } from "./leads-data"
 import { task3SearchResultToDisplayResult, type Task3DisplayResult } from "../search/task3-real-data-workflow"
+
+export interface LeadDrawerSourceProvenance {
+  rawCountry: string
+  missingContactName: boolean
+  missingContactTitle: boolean
+}
+
+const DRAWER_SOURCE_PROVENANCE = new WeakMap<Task3DisplayResult, LeadDrawerSourceProvenance>()
 
 /**
  * Shape a persisted lead like a Task 3 search result so the search view-model
@@ -8,8 +17,10 @@ import { task3SearchResultToDisplayResult, type Task3DisplayResult } from "../se
  */
 export function leadRecordToDisplayResult(value: unknown): Task3DisplayResult {
   const row = recordValue(value)
+  const company = recordValue(row.company)
+  const contact = recordValue(row.contact)
   const evidence = arrayValue(row.evidence).map(recordValue)
-  return task3SearchResultToDisplayResult({
+  const result = task3SearchResultToDisplayResult({
     ...row,
     intelligence: {
       companyOverview: stringValue(recordValue(row.company).description),
@@ -18,6 +29,16 @@ export function leadRecordToDisplayResult(value: unknown): Task3DisplayResult {
       dataSources: arrayValue(row.sourceIds),
     },
   })
+  DRAWER_SOURCE_PROVENANCE.set(result, {
+    rawCountry: stringValue(company.country),
+    missingContactName: !stringValue(contact.fullName),
+    missingContactTitle: !stringValue(contact.title),
+  })
+  return result
+}
+
+export function getLeadDrawerSourceProvenance(result: Task3DisplayResult): LeadDrawerSourceProvenance | undefined {
+  return DRAWER_SOURCE_PROVENANCE.get(result)
 }
 
 export function task3LeadToLead(value: unknown): Lead {
@@ -44,15 +65,15 @@ export function task3LeadToLead(value: unknown): Lead {
   const customsEvidence = evidence.find((item) => stringValue(item.providerId) === "importyeti")
   const tradeStats = recordValue(company.tradeStats)
 
-  return {
+  const lead: Lead = {
     id: stringValue(row.id) || `task3-${stringValue(company.name)}`,
-    company: stringValue(company.name) || "未命名公司",
-    country: country === "United States" ? "美国" : country || "—",
+    company: stringValue(company.name) || originalText("未命名公司"),
+    country: country === "United States" ? originalText("美国") : country || "—",
     countryIso: country === "United States" ? "US" : (country.slice(0, 2).toUpperCase() || "—"),
-    role: stringValue(company.category) || "真实数据线索",
+    role: stringValue(company.category) || originalText("真实数据线索"),
     contact: {
-      name: stringValue(contact.fullName) || "待补全联系人",
-      title: stringValue(contact.title) || "采购 / 负责人",
+      name: stringValue(contact.fullName) || originalText("待补全联系人"),
+      title: stringValue(contact.title) || originalText("采购 / 负责人"),
     },
     verification: [phoneVerification, emailVerification, customsVerification],
     scores: {
@@ -61,16 +82,16 @@ export function task3LeadToLead(value: unknown): Lead {
       priority: numberValue(scores.priority),
     },
     stage: mapStage(stringValue(row.stage)),
-    source: fromOverseas ? "海外线索" : manuallyAdded ? "手动添加" : fromDesktop ? "桌面端导入" : "搜索",
+    source: fromOverseas ? originalText("海外线索") : manuallyAdded ? originalText("手动添加") : fromDesktop ? originalText("桌面端导入") : originalText("搜索"),
     relationTypes,
-    lastActivity: fromOverseas ? "海外线索" : manuallyAdded ? "手动添加客户 · 刚刚" : fromDesktop ? "桌面端导入" : "搜索",
+    lastActivity: fromOverseas ? originalText("海外线索") : manuallyAdded ? originalText("手动添加客户 · 刚刚") : fromDesktop ? originalText("桌面端导入") : originalText("搜索"),
     phone: stringValue(company.phone) || stringValue(contact.phone)
       ? {
         number: stringValue(company.phone) || stringValue(contact.phone),
-        status: phoneVerification === "pass" ? "已验证" : phoneVerification === "fail" ? "无效" : "待验证",
+        status: phoneVerification === "pass" ? originalText("已验证") : phoneVerification === "fail" ? originalText("无效") : originalText("待验证"),
         region: [stringValue(company.city), stringValue(company.state), country].filter(Boolean).join(", "),
-        lineType: "公开号码",
-        verifiedAt: capturedAt.slice(0, 10) || "待验证",
+        lineType: originalText("公开号码"),
+        verifiedAt: capturedAt.slice(0, 10) || originalText("待验证"),
       }
       : null,
     email: stringValue(contact.email)
@@ -79,7 +100,7 @@ export function task3LeadToLead(value: unknown): Lead {
         format: true,
         mx: emailVerification === "pass",
         smtp: emailVerification === "pass",
-        risk: emailVerification === "pass" ? "低" : emailVerification === "fail" ? "高" : "中",
+        risk: emailVerification === "pass" ? originalText("低") : emailVerification === "fail" ? originalText("高") : originalText("中"),
         disposable: false,
       }
       : null,
@@ -91,36 +112,66 @@ export function task3LeadToLead(value: unknown): Lead {
         ...(stringValue(tradeStats.hsCode) ? { hsCode: stringValue(tradeStats.hsCode) } : {}),
         ...(customsVerification === "pass"
           ? {}
-          : { failReason: customsVerification === "fail" ? "海关贸易数据未验证通过" : "暂无确定的海关贸易记录" }),
+          : { failReason: customsVerification === "fail" ? originalText("海关贸易数据未验证通过") : originalText("暂无确定的海关贸易记录") }),
       },
     nextReview: "2026-07-29",
     ...(stringValue(row.ownerMemberId) ? { ownerMemberId: stringValue(row.ownerMemberId) } : {}),
     ...(stringValue(row.ownerName) ? { ownerName: stringValue(row.ownerName) } : {}),
     intentProducts: evidence.map((item) => stringValue(item.claim)).filter(Boolean).slice(0, 3),
-    campaign: "待加入首轮触达活动",
+    campaign: originalText("待加入首轮触达活动"),
     timeline: [
       {
-        date: capturedAt.slice(5, 10) || "今天",
-        text: fromOverseas ? "海外线索入池" : manuallyAdded ? "手动添加客户入池" : fromDesktop ? "桌面端导入" : "搜索",
+        date: capturedAt.slice(5, 10) || originalText("今天"),
+        text: fromOverseas ? originalText("海外线索入池") : manuallyAdded ? originalText("手动添加客户入池") : fromDesktop ? originalText("桌面端导入") : originalText("搜索"),
         current: true,
       },
       ...evidence.slice(0, 2).map((item) => ({
-        date: stringValue(item.capturedAt).slice(5, 10) || "证据",
+        date: stringValue(item.capturedAt).slice(5, 10) || originalText("证据"),
         text: stringValue(item.claim),
       })),
     ],
     aiInsight: evidence[0]
-      ? `建议先复核联系人，再基于证据切入：${stringValue(evidence[0].claim)}`
-      : "真实数据线索已入池，建议先运行三级验证再进入触达序列。",
+      ? `${originalText("建议先复核联系人，再基于证据切入：")}${stringValue(evidence[0].claim)}`
+      : originalText("真实数据线索已入池，建议先运行三级验证再进入触达序列。"),
     dealProbability: Math.min(45, Math.max(6, Math.round(numberValue(scores.priority) * 0.35))),
   }
+
+  const presentation: LeadPresentation = {
+    ...(!stringValue(company.name) ? { company: { key: 'leads.unnamedCompany' } } : {}),
+    ...(country === "United States" ? { country: { key: 'leads.countryUnitedStates' } } : {}),
+    ...(!stringValue(company.category) ? { role: { key: 'leads.realDataLead' } } : {}),
+    ...(!stringValue(contact.fullName) ? { contactName: { key: 'leads.contactPending' } } : {}),
+    ...(!stringValue(contact.title) ? { contactTitle: { key: 'leads.procurementOrOwner' } } : {}),
+    lastActivity: { key: fromOverseas ? 'leads.sourceOverseas' : manuallyAdded ? 'leads.manualCustomerJustNow' : fromDesktop ? 'leads.sourceDesktopImport' : 'leads.sourceSearch' },
+    ...(lead.phone ? {
+      phone: {
+        status: { key: phoneVerification === "pass" ? 'leads.phoneVerified' : phoneVerification === "fail" ? 'leads.phoneInvalid' : 'leads.pendingVerification' },
+        lineType: { key: 'leads.publicNumber' },
+        ...(!capturedAt.slice(0, 10) ? { verifiedAt: { key: 'leads.pendingVerification' } } : {}),
+      },
+    } : {}),
+    ...(customsVerification !== "pass" && lead.customs ? {
+      customsFailReason: { key: customsVerification === "fail" ? 'leads.customsNotVerified' : 'leads.noConfirmedCustomsRecords' },
+    } : {}),
+    campaign: { key: 'leads.pendingFirstOutreachCampaign' },
+    timeline: [
+      {
+        ...(!capturedAt.slice(5, 10) ? { date: { key: 'leads.today' } } : {}),
+        text: { key: fromOverseas ? 'leads.timelineOverseasAdded' : manuallyAdded ? 'leads.timelineManualAdded' : fromDesktop ? 'leads.sourceDesktopImport' : 'leads.sourceSearch' },
+      },
+      ...evidence.slice(0, 2).map((item) => ({
+        ...(!stringValue(item.capturedAt).slice(5, 10) ? { date: { key: 'leads.evidence' } } : {}),
+      })),
+    ],
+  }
+  return setLeadPresentation(lead, presentation)
 }
 
 function mapStage(stage: string): LeadStageEx {
-  if (stage === "verified" || stage === "qualified") return "已验证"
-  if (stage === "in_campaign") return "已触达"
-  if (stage === "disqualified") return "高风险"
-  return "新发现"
+  if (stage === "verified" || stage === "qualified") return originalText("已验证")
+  if (stage === "in_campaign") return originalText("已触达")
+  if (stage === "disqualified") return originalText("高风险")
+  return originalText("新发现")
 }
 
 function mapVerificationStatus(status: string): VerificationStatus {

@@ -16,6 +16,7 @@ import {
   type InvitePending,
   type InviteView,
 } from "@aivoya/contracts/auth/invites"
+import type { TranslationKey, TranslationVars } from "@/i18n/types"
 
 // Thin browser client for the canonical team/members API (apps/api, proxied at /api/v1/members).
 // Same-origin, so the session cookie rides along automatically — no credentials option needed.
@@ -40,6 +41,40 @@ const ERROR_MESSAGES: Record<string, string> = {
   INVITE_NOT_FOUND: "未找到该邀请，可能已被撤销或已过期。",
   INVITE_EMAIL_IN_USE: "该邮箱已被工作区占用，无法再次邀请。",
   INVITE_ALREADY_ACCEPTED: "该邀请已被接受。",
+}
+
+const ERROR_MESSAGE_KEYS: Record<string, TranslationKey> = {
+  MEMBER_PROVISIONING_UNAVAILABLE: "settings.team.error.provisioningUnavailable",
+  EMAIL_IN_USE: "settings.team.error.emailInUse",
+  MEMBER_NOT_FOUND: "settings.team.error.memberNotFound",
+  CANNOT_SUSPEND_SELF: "settings.team.error.cannotSuspendSelf",
+  CANNOT_DEMOTE_SELF: "settings.team.error.cannotDemoteSelf",
+  TENANT_ADMIN_ROLE_MISSING: "settings.team.error.adminRoleMissing",
+  VALIDATION_FAILED: "settings.team.error.validationFailed",
+  FORBIDDEN: "settings.team.error.forbidden",
+  INVITE_NOT_FOUND: "settings.team.error.inviteNotFound",
+  INVITE_EMAIL_IN_USE: "settings.team.error.inviteEmailInUse",
+  INVITE_ALREADY_ACCEPTED: "settings.team.error.inviteAlreadyAccepted",
+}
+
+interface MemberErrorCopy { key: TranslationKey; vars?: TranslationVars }
+// Sidecar metadata marks only errors authored by this client. Public response objects,
+// Error.message, and server messages retain their existing values and serialization.
+const localErrorCopy = new WeakMap<object, MemberErrorCopy>()
+
+export function getMemberErrorCopy(error: unknown): MemberErrorCopy | undefined {
+  return error !== null && typeof error === "object" ? localErrorCopy.get(error) : undefined
+}
+
+function markLocalError<T extends object>(error: T, copy: MemberErrorCopy): T {
+  localErrorCopy.set(error, copy)
+  return error
+}
+
+function memberRequestError(error: { message: string }): Error {
+  const thrown = new Error(error.message)
+  const copy = getMemberErrorCopy(error)
+  return copy ? markLocalError(thrown, copy) : thrown
 }
 
 export function listMembers(fetcher: typeof fetch = fetch): Promise<MembersResult<MemberView[]>> {
@@ -97,7 +132,7 @@ export async function createInvite(
       return parsed.success ? parsed.data : null
     },
   )
-  if (!result.ok) throw new Error(result.error.message)
+  if (!result.ok) throw memberRequestError(result.error)
   return result.data
 }
 
@@ -111,7 +146,7 @@ export async function listInvites(fetcher: typeof fetch = fetch): Promise<Invite
       return parsed.success ? parsed.data.invites : null
     },
   )
-  if (!result.ok) throw new Error(result.error.message)
+  if (!result.ok) throw memberRequestError(result.error)
   return result.data
 }
 
@@ -132,7 +167,7 @@ export async function resetMemberPassword(
       return parsed.success ? parsed.data : null
     },
   )
-  if (!result.ok) throw new Error(result.error.message)
+  if (!result.ok) throw memberRequestError(result.error)
   return result.data
 }
 
@@ -144,7 +179,7 @@ export async function revokeInvite(id: string, fetcher: typeof fetch = fetch): P
     // 204 无正文：json() 失败会得到 null，视为成功。
     () => true,
   )
-  if (!result.ok) throw new Error(result.error.message)
+  if (!result.ok) throw memberRequestError(result.error)
 }
 
 async function request<T>(
@@ -157,7 +192,7 @@ async function request<T>(
   try {
     response = await fetcher(path, init)
   } catch {
-    return { ok: false, error: { message: "无法连接团队权限服务，请确认服务正在运行后重试。" } }
+    return { ok: false, error: markLocalError({ message: "无法连接团队权限服务，请确认服务正在运行后重试。" }, { key: "settings.team.error.connection" }) }
   }
 
   let json: unknown = null
@@ -169,18 +204,20 @@ async function request<T>(
 
   if (!response.ok) {
     const code = extractCode(json)
-    return {
-      ok: false,
-      error: {
-        code,
-        message: (code && ERROR_MESSAGES[code]) || extractMessage(json) || `请求失败（${response.status}）。`,
-      },
+    const mapped = Boolean(code && Object.hasOwn(ERROR_MESSAGES, code))
+    const sourceMessage = extractMessage(json)
+    const error = {
+      code,
+      message: (mapped ? ERROR_MESSAGES[code!] : undefined) || sourceMessage || `请求失败（${response.status}）。`,
     }
+    if (mapped) markLocalError(error, { key: ERROR_MESSAGE_KEYS[code!] })
+    else if (!sourceMessage) markLocalError(error, { key: "settings.team.error.requestFailed", vars: { status: response.status } })
+    return { ok: false, error }
   }
 
   const data = extract(json)
   if (data === null) {
-    return { ok: false, error: { message: "团队权限服务返回了无法识别的数据。" } }
+    return { ok: false, error: markLocalError({ message: "团队权限服务返回了无法识别的数据。" }, { key: "settings.team.error.malformed" }) }
   }
   return { ok: true, data }
 }

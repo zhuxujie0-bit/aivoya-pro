@@ -2,15 +2,61 @@ import { useState } from 'react'
 import { AlertTriangle, CheckCircle2, FileText, Image as ImageIcon, MapPin, ScanSearch, Table2 } from 'lucide-react'
 
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText } from '@/i18n/types'
 import {
-  formatProductEvidenceSource,
-  productEvidenceQualityLabel,
   PRODUCT_EVIDENCE_OUTCOME_COPY,
-  PRODUCT_EVIDENCE_TYPE_LABEL,
   type ProductEvidenceBlock,
   type ProductEvidenceObservation,
+  type ProductEvidenceSource,
   type ProductEvidenceViewModel,
 } from './product-evidence'
+
+type Translator = ReturnType<typeof useLanguage>['t']
+
+const EVIDENCE_TYPE_LABEL_KEY: Readonly<Record<ProductEvidenceBlock['evidenceType'], string>> = {
+  TEXT: 'products.evidenceTypeText',
+  TABLE: 'products.evidenceTypeTable',
+  METADATA: 'products.evidenceTypeImage',
+  OCR: 'products.evidenceTypeImageText',
+  VISION: 'products.evidenceTypeImageContent',
+}
+
+const OUTCOME_LABEL_KEY: Readonly<Record<ProductEvidenceViewModel['outcome'], string>> = {
+  COMPLETE: 'products.evidenceOutcomeComplete',
+  PARTIAL: 'products.evidenceOutcomePartial',
+  NEEDS_REVIEW: 'products.evidenceOutcomePartial',
+  NEEDS_OCR: 'products.evidenceOutcomeNeedsOcr',
+  NEEDS_VISION: 'products.evidenceOutcomeNeedsVision',
+  UNUSABLE: 'products.evidenceOutcomeUnusable',
+}
+
+const OUTCOME_DESCRIPTION_KEY: Readonly<Record<ProductEvidenceViewModel['outcome'], string>> = {
+  COMPLETE: 'products.evidenceOutcomeCompleteDescription',
+  PARTIAL: 'products.evidenceOutcomePartialDescription',
+  NEEDS_REVIEW: 'products.evidenceOutcomePartialDescription',
+  NEEDS_OCR: 'products.evidenceOutcomeNeedsOcrDescription',
+  NEEDS_VISION: 'products.evidenceOutcomeNeedsVisionDescription',
+  UNUSABLE: 'products.evidenceOutcomeUnusableDescription',
+}
+
+const QUALITY_LABEL_KEY: Readonly<Record<string, string>> = {
+  PARTIAL_EXTRACTION: 'products.evidenceQualityPartial',
+  TABLE_HEADER_INFERRED: 'products.evidenceQualityInferredHeader',
+  NO_TEXT_FOUND: 'products.evidenceQualityNoText',
+}
+
+function evidenceTypeLabel(type: ProductEvidenceBlock['evidenceType'], t: Translator): string {
+  return Object.prototype.hasOwnProperty.call(EVIDENCE_TYPE_LABEL_KEY, type)
+    ? t(EVIDENCE_TYPE_LABEL_KEY[type])
+    : String(type)
+}
+
+function evidenceQualityLabel(flag: string, t: Translator): string | undefined {
+  return Object.prototype.hasOwnProperty.call(QUALITY_LABEL_KEY, flag)
+    ? t(QUALITY_LABEL_KEY[flag])
+    : undefined
+}
 
 export interface ProductEvidencePanelProps {
   evidence: ProductEvidenceViewModel
@@ -106,25 +152,38 @@ function overviewEntries(blocks: readonly ProductEvidenceBlock[]): readonly Over
   return selected.sort((left, right) => left.order - right.order)
 }
 
-function evidenceTypeSummary(blocks: readonly ProductEvidenceBlock[]): string {
+function evidenceTypeSummary(blocks: readonly ProductEvidenceBlock[], t: Translator): string {
   const counts = blocks.reduce<Partial<Record<ProductEvidenceBlock['evidenceType'], number>>>((summary, block) => {
     summary[block.evidenceType] = (summary[block.evidenceType] ?? 0) + 1
     return summary
   }, {})
 
-  return Object.entries(PRODUCT_EVIDENCE_TYPE_LABEL)
-    .flatMap(([type, label]) => {
+  return Object.keys(EVIDENCE_TYPE_LABEL_KEY)
+    .flatMap((type) => {
       const count = counts[type as ProductEvidenceBlock['evidenceType']] ?? 0
-      return count > 0 ? [`${label} ${count}`] : []
+      return count > 0
+        ? [t('products.evidenceTypeCount', { type: evidenceTypeLabel(type as ProductEvidenceBlock['evidenceType'], t), count })]
+        : []
     })
     .join(' · ')
 }
 
-function EvidenceItem({ block, onZoom }: { block: ProductEvidenceBlock; onZoom?: (src: string) => void }) {
-  const Icon = evidenceIcons[block.evidenceType]
+function EvidenceItem({
+  block,
+  sourceFileIsFallback,
+  onZoom,
+}: {
+  block: ProductEvidenceBlock
+  sourceFileIsFallback: boolean
+  onZoom?: (src: string) => void
+}) {
+  const { t } = useLanguage()
+  const Icon = Object.prototype.hasOwnProperty.call(evidenceIcons, block.evidenceType)
+    ? evidenceIcons[block.evidenceType]
+    : FileText
   const text = blockText(block)
   const qualityLabels = block.qualityFlags
-    .map((flag) => productEvidenceQualityLabel(flag))
+    .map((flag) => evidenceQualityLabel(flag, t))
     .filter((label): label is string => label !== undefined)
 
   return (
@@ -133,7 +192,7 @@ function EvidenceItem({ block, onZoom }: { block: ProductEvidenceBlock; onZoom?:
         <span className="flex h-7 w-7 items-center justify-center rounded-md bg-pine-50 text-pine-700">
           <Icon size={15} />
         </span>
-        <span className="text-body-sm font-semibold text-sand-900">{PRODUCT_EVIDENCE_TYPE_LABEL[block.evidenceType]}</span>
+        <span className="text-body-sm font-semibold text-sand-900">{evidenceTypeLabel(block.evidenceType, t)}</span>
         {qualityLabels.map((label) => (
           <span key={label} className="rounded-full bg-sand-100 px-2 py-0.5 text-[10px] text-sand-500">{label}</span>
         ))}
@@ -144,24 +203,35 @@ function EvidenceItem({ block, onZoom }: { block: ProductEvidenceBlock; onZoom?:
       {block.previewUrl && (
         <EvidenceAssetPreview
           src={block.previewUrl}
-          alt={`资料图片：${formatProductEvidenceSource(block.source)}`}
+          alt={t('products.materialImageAlt', { source: formatEvidenceSource(block.source, sourceFileIsFallback, t) })}
           onZoom={onZoom}
         />
       )}
 
       <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-sand-500">
         <MapPin size={13} className="text-sand-400" />
-        <span>{formatProductEvidenceSource(block.source)}</span>
+        <span>{formatEvidenceSource(block.source, sourceFileIsFallback, t)}</span>
       </div>
     </li>
   )
 }
 
-function EvidenceOverviewItem({ block, onZoom }: { block: ProductEvidenceBlock; onZoom?: (src: string) => void }) {
-  const Icon = evidenceIcons[block.evidenceType]
+function EvidenceOverviewItem({
+  block,
+  sourceFileIsFallback,
+  onZoom,
+}: {
+  block: ProductEvidenceBlock
+  sourceFileIsFallback: boolean
+  onZoom?: (src: string) => void
+}) {
+  const { t } = useLanguage()
+  const Icon = Object.prototype.hasOwnProperty.call(evidenceIcons, block.evidenceType)
+    ? evidenceIcons[block.evidenceType]
+    : FileText
   const text = blockText(block)
   const qualityLabels = block.qualityFlags
-    .map((flag) => productEvidenceQualityLabel(flag))
+    .map((flag) => evidenceQualityLabel(flag, t))
     .filter((label): label is string => label !== undefined)
 
   return (
@@ -170,12 +240,12 @@ function EvidenceOverviewItem({ block, onZoom }: { block: ProductEvidenceBlock; 
         <span className="flex h-7 w-7 items-center justify-center rounded-md bg-pine-50 text-pine-700">
           <Icon size={15} />
         </span>
-        <span className="text-body-sm font-semibold text-sand-900">{PRODUCT_EVIDENCE_TYPE_LABEL[block.evidenceType]}</span>
+        <span className="text-body-sm font-semibold text-sand-900">{evidenceTypeLabel(block.evidenceType, t)}</span>
         {qualityLabels.map((label) => (
           <span key={label} className="rounded-full bg-sand-100 px-2 py-0.5 text-[10px] text-sand-500">{label}</span>
         ))}
         {block.source.pageNumber !== undefined && (
-          <span className="ml-auto text-caption text-sand-500">第 {block.source.pageNumber} 页</span>
+          <span className="ml-auto text-caption text-sand-500">{t('products.locatorPage', { value: block.source.pageNumber })}</span>
         )}
       </div>
 
@@ -183,7 +253,7 @@ function EvidenceOverviewItem({ block, onZoom }: { block: ProductEvidenceBlock; 
         {block.previewUrl ? (
           <EvidenceAssetPreview
             src={block.previewUrl}
-            alt={`资料图片：${formatProductEvidenceSource(block.source)}`}
+            alt={t('products.materialImageAlt', { source: formatEvidenceSource(block.source, sourceFileIsFallback, t) })}
             className="mt-0 h-full w-full rounded-md border border-sand-200 bg-sand-50 object-cover"
             onZoom={onZoom}
           />
@@ -196,7 +266,16 @@ function EvidenceOverviewItem({ block, onZoom }: { block: ProductEvidenceBlock; 
 }
 
 /** 图片组合卡：上半是图片本体，下半是它的图中文字与视觉解读——信息与载体不再分离。 */
-function EvidenceAssetGroupCard({ blocks, onZoom }: { blocks: readonly ProductEvidenceBlock[]; onZoom?: (src: string) => void }) {
+function EvidenceAssetGroupCard({
+  blocks,
+  sourceFileIsFallback,
+  onZoom,
+}: {
+  blocks: readonly ProductEvidenceBlock[]
+  sourceFileIsFallback: boolean
+  onZoom?: (src: string) => void
+}) {
+  const { t } = useLanguage()
   const previewUrl = blocks.find((block) => block.previewUrl)?.previewUrl
   const source = blocks.find((block) => block.source.pageNumber !== undefined)?.source ?? blocks[0]!.source
   const ocrText = blocks.filter((b) => b.evidenceType === 'OCR').map(blockText).find((t) => t)
@@ -208,27 +287,62 @@ function EvidenceAssetGroupCard({ blocks, onZoom }: { blocks: readonly ProductEv
         <span className="flex h-7 w-7 items-center justify-center rounded-md bg-pine-50 text-pine-700">
           <ImageIcon size={15} />
         </span>
-        <span className="text-body-sm font-semibold text-sand-900">图片</span>
+        <span className="text-body-sm font-semibold text-sand-900">{t('products.evidenceTypeImage')}</span>
         {source.pageNumber !== undefined && (
-          <span className="ml-auto text-caption text-sand-500">第 {source.pageNumber} 页</span>
+          <span className="ml-auto text-caption text-sand-500">{t('products.locatorPage', { value: source.pageNumber })}</span>
         )}
       </div>
       {previewUrl && (
         <div className="mt-2 min-h-0 flex-[3] overflow-hidden">
           <EvidenceAssetPreview
             src={previewUrl}
-            alt={`资料图片：${formatProductEvidenceSource(source)}`}
+            alt={t('products.materialImageAlt', { source: formatEvidenceSource(source, sourceFileIsFallback, t) })}
             className="mt-0 h-full w-full rounded-md border border-sand-200 bg-sand-50 object-cover"
             onZoom={onZoom}
           />
         </div>
       )}
       <div className="mt-2 min-h-0 flex-1 overflow-hidden text-body-sm leading-5 text-sand-800">
-        {ocrText && <p className="line-clamp-2">图中文字：{ocrText}</p>}
+        {ocrText && <p className="line-clamp-2">{t('products.imageTextPrefix')}{ocrText}</p>}
         {visionText && <p className="line-clamp-2 text-sand-600">{visionText}</p>}
       </div>
     </li>
   )
+}
+
+const OFFICE_MEDIA_PATH = /^(?:word|xl|ppt)\/media\//u
+
+function formatEvidenceSource(source: ProductEvidenceSource, sourceFileIsFallback: boolean, t: Translator): string {
+  const fileName = sourceFileIsFallback && source.fileName === originalText('来源文件')
+    ? t('products.sourceFile')
+    : source.fileName
+  const lineEnd = source.lineEnd === undefined || source.lineEnd === source.lineStart ? '' : `–${source.lineEnd}`
+  const details = [
+    source.archiveEntry
+      ? OFFICE_MEDIA_PATH.test(source.archiveEntry)
+        ? t('products.sourceDocumentImage')
+        : t('products.sourceArchiveEntry', { entry: source.archiveEntry })
+      : undefined,
+    source.pageNumber === undefined ? undefined : t('products.locatorPage', { value: source.pageNumber }),
+    source.tableNumber === undefined ? undefined : t('products.locatorTable', { value: source.tableNumber }),
+    source.rowNumber === undefined ? undefined : t('products.locatorRow', { value: source.rowNumber }),
+    source.lineStart === undefined ? undefined : t('products.locatorLine', { start: source.lineStart, end: lineEnd }),
+    source.paragraphNumber === undefined ? undefined : t('products.locatorParagraph', { value: source.paragraphNumber }),
+    source.slideNumber === undefined ? undefined : t('products.locatorSlide', { value: source.slideNumber }),
+    source.sheetName ? t('products.locatorWorksheet', { name: source.sheetName }) : undefined,
+    source.cellRange ? t('products.locatorCell', { range: source.cellRange }) : undefined,
+    source.startMs === undefined ? undefined : t('products.locatorStart', { value: formatMilliseconds(source.startMs) }),
+    source.endMs === undefined ? undefined : t('products.locatorEnd', { value: formatMilliseconds(source.endMs) }),
+  ].filter((value): value is string => Boolean(value))
+
+  return details.length > 0 ? `${fileName} · ${details.join(' · ')}` : fileName
+}
+
+function formatMilliseconds(milliseconds: number): string {
+  const totalSeconds = Math.floor(milliseconds / 1_000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return `${minutes}:${String(seconds).padStart(2, '0')}`
 }
 
 function EvidenceAssetPreview({ src, alt, className, onZoom }: { src: string; alt: string; className?: string; onZoom?: (src: string) => void }) {
@@ -248,10 +362,20 @@ function EvidenceAssetPreview({ src, alt, className, onZoom }: { src: string; al
 }
 
 export function ProductEvidencePanel({ evidence, className }: ProductEvidencePanelProps) {
-  const outcome = PRODUCT_EVIDENCE_OUTCOME_COPY[evidence.outcome]
+  const { t } = useLanguage()
+  const outcome = Object.prototype.hasOwnProperty.call(PRODUCT_EVIDENCE_OUTCOME_COPY, evidence.outcome)
+    ? PRODUCT_EVIDENCE_OUTCOME_COPY[evidence.outcome]
+    : undefined
   const blocks = orderedBlocks(evidence.blocks)
   const overview = overviewEntries(blocks)
-  const typeSummary = evidenceTypeSummary(blocks)
+  const sourceFileIsFallback = evidence.fileName === undefined
+  const typeSummary = evidenceTypeSummary(blocks, t)
+  const outcomeLabel = Object.prototype.hasOwnProperty.call(OUTCOME_LABEL_KEY, evidence.outcome)
+    ? t(OUTCOME_LABEL_KEY[evidence.outcome])
+    : outcome?.label ?? String(evidence.outcome)
+  const outcomeDescription = Object.prototype.hasOwnProperty.call(OUTCOME_DESCRIPTION_KEY, evidence.outcome)
+    ? t(OUTCOME_DESCRIPTION_KEY[evidence.outcome])
+    : outcome?.description ?? String(evidence.outcome)
   const [expanded, setExpanded] = useState(false)
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
 
@@ -262,24 +386,24 @@ export function ProductEvidencePanel({ evidence, className }: ProductEvidencePan
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 id="product-evidence-title" className="text-h3 text-sand-900">资料读取结果</h2>
+          <h2 id="product-evidence-title" className="text-h3 text-sand-900">{t('products.materialReadResults')}</h2>
           <p className="mt-1 text-caption text-sand-500">
-            {evidence.fileName ? `来源文件：${evidence.fileName}` : '来源文件信息待补充'}
-            {blocks.length > 0 ? ` · 共 ${blocks.length} 条内容 · ${typeSummary}` : ''}
+            {sourceFileIsFallback ? t('products.sourceFilePending') : t('products.sourceFileNamed', { file: evidence.fileName ?? '' })}
+            {blocks.length > 0 ? t(blocks.length === 1 ? 'products.contentSummaryOne' : 'products.contentSummaryMany', { count: blocks.length, summary: typeSummary }) : ''}
           </p>
         </div>
-        <div className={cn('rounded-lg border px-3 py-2', outcome.className)}>
+        <div className={cn('rounded-lg border px-3 py-2', outcome?.className ?? 'border-sand-200 bg-sand-50 text-sand-700')}>
           <div className="flex items-center gap-1.5 text-body-sm font-semibold">
             {evidence.outcome === 'UNUSABLE' ? <AlertTriangle size={15} /> : <CheckCircle2 size={15} />}
-            <span>{outcome.label}</span>
+            <span>{outcomeLabel}</span>
           </div>
-          <p className="mt-0.5 text-caption opacity-90">{outcome.description}</p>
+          <p className="mt-0.5 text-caption opacity-90">{outcomeDescription}</p>
         </div>
       </div>
 
       {evidence.unreadableItems.length > 0 && (
         <div className="mt-4 rounded-md border border-sand-200 bg-white/70 px-3 py-2 text-caption text-sand-600">
-          <p className="font-medium text-sand-700">以下内容格式不支持，未能读取：</p>
+          <p className="font-medium text-sand-700">{t('products.unreadableItems')}</p>
           <ul className="mt-1 space-y-0.5">
             {evidence.unreadableItems.map((item) => (
               <li key={item.name}>{item.reason ? `${item.name} · ${item.reason}` : item.name}</li>
@@ -290,12 +414,12 @@ export function ProductEvidencePanel({ evidence, className }: ProductEvidencePan
 
       {blocks.length > 0 ? (
         <div className="mt-4">
-          <ul aria-label="资料内容" className={cn(expanded ? 'flex flex-col gap-3' : 'grid grid-cols-2 xl:grid-cols-3 gap-3')}>
+          <ul aria-label={t('products.materialContentsAria')} className={cn(expanded ? 'flex flex-col gap-3' : 'grid grid-cols-2 xl:grid-cols-3 gap-3')}>
             {expanded
-              ? blocks.map((block) => <EvidenceItem key={block.id} block={block} onZoom={setLightboxSrc} />)
+              ? blocks.map((block) => <EvidenceItem key={block.id} block={block} sourceFileIsFallback={sourceFileIsFallback} onZoom={setLightboxSrc} />)
               : overview.map((entry) => entry.kind === 'assetGroup'
-                ? <EvidenceAssetGroupCard key={entry.key} blocks={entry.blocks} onZoom={setLightboxSrc} />
-                : <EvidenceOverviewItem key={entry.block.id} block={entry.block} onZoom={setLightboxSrc} />)}
+                ? <EvidenceAssetGroupCard key={entry.key} blocks={entry.blocks} sourceFileIsFallback={sourceFileIsFallback} onZoom={setLightboxSrc} />
+                : <EvidenceOverviewItem key={entry.block.id} block={entry.block} sourceFileIsFallback={sourceFileIsFallback} onZoom={setLightboxSrc} />)}
           </ul>
           {(overview.length < blocks.length || expanded) && (
             <button
@@ -304,25 +428,25 @@ export function ProductEvidencePanel({ evidence, className }: ProductEvidencePan
               onClick={() => setExpanded((value) => !value)}
               className="mt-3 text-caption font-medium text-pine-700 hover:text-pine-600"
             >
-              {expanded ? '收起' : `查看全部 ${blocks.length} 条`}
+              {expanded ? t('products.collapse') : t(blocks.length === 1 ? 'products.viewAllOne' : 'products.viewAllMany', { count: blocks.length })}
             </button>
           )}
         </div>
       ) : (
         <div className="mt-4 rounded-lg border border-dashed border-sand-300 px-4 py-8 text-center text-caption text-sand-500">
-          这份资料暂时没有可展示的内容。
+          {t('products.noDisplayableContent')}
         </div>
       )}
       {lightboxSrc && (
         <div
           role="dialog"
-          aria-label="图片预览"
+          aria-label={t('products.imagePreview')}
           className="fixed inset-0 z-50 flex cursor-zoom-out items-center justify-center bg-black/70"
           onClick={() => setLightboxSrc(null)}
           onKeyDown={(event) => event.key === 'Escape' && setLightboxSrc(null)}
           tabIndex={-1}
         >
-          <img src={lightboxSrc} alt="图片预览" className="max-h-[85vh] max-w-[90vw] rounded-md object-contain" />
+          <img src={lightboxSrc} alt={t('products.imagePreview')} className="max-h-[85vh] max-w-[90vw] rounded-md object-contain" />
         </div>
       )}
     </section>

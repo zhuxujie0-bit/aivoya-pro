@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { CREDITS, type PackDef } from '@aivoya/contracts/pricing/catalog'
-import { createBillingIntent } from '@/lib/billing/intents-client'
+import { createBillingIntent, isBillingIntentSubmissionError } from '@/lib/billing/intents-client'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -12,6 +12,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { pricingCreditLabel, pricingPackLabel } from '@/lib/pricing/presentation'
 
 /**
  * Credit top-up checkout — quantity + live total, records purchase intent (客户经理 follows
@@ -19,18 +21,28 @@ import {
  * buy-when-low funnel. Swap the submit action for real WeChat Pay/Alipay checkout later.
  */
 export function CreditPurchaseDialog({ pack, onClose }: { pack: PackDef; onClose: () => void }) {
+  const { t, number } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [count, setCount] = useState(1)
   const [busy, setBusy] = useState(false)
-  const unit = pack.creditKey === 'digital_human.avatars' ? '个' : '次'
+  const packLabel = pricingPackLabel(pack.id, t, pack.label)
+  const unitFor = (quantity: number) => pack.creditKey === 'digital_human.avatars'
+    ? t(quantity === 1 ? 'settings.purchase.avatarUnit' : 'settings.purchase.avatarsUnit')
+    : t(quantity === 1 ? 'settings.purchase.creditUnit' : 'settings.purchase.creditsUnit')
   const total = pack.priceRmb * count
   const submit = async () => {
     setBusy(true)
     try {
       await createBillingIntent({ kind: 'topup', packId: pack.id, quantity: count })
-      toast.success('已提交加购申请', { description: '客户经理会尽快为您开通额度' })
+      const currentT = tRef.current
+      toast.success(currentT('settings.purchase.submitted'), { description: currentT('settings.purchase.submittedDescription') })
       onClose()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '提交失败，请稍后重试')
+      const currentT = tRef.current
+      toast.error(isBillingIntentSubmissionError(err)
+        ? currentT('pricing.billingSubmissionFailed')
+        : err instanceof Error ? err.message : currentT('settings.purchase.submitFailed'))
     } finally {
       setBusy(false)
     }
@@ -39,13 +51,16 @@ export function CreditPurchaseDialog({ pack, onClose }: { pack: PackDef; onClose
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-[420px]">
         <DialogHeader>
-          <DialogTitle>购买 · {pack.label}</DialogTitle>
+          <DialogTitle>{t('settings.purchase.title', { pack: packLabel })}</DialogTitle>
           <DialogDescription>
-            {CREDITS[pack.creditKey].label} · 每包 {pack.quantity.toLocaleString('zh-CN')} {unit} · ¥{pack.priceRmb}
+            {t('settings.purchase.description', {
+              credit: pricingCreditLabel(pack.creditKey, t, CREDITS[pack.creditKey].label),
+              quantity: number(pack.quantity), unit: unitFor(pack.quantity), price: pack.priceRmb,
+            })}
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
-          <label className="text-caption text-sand-600">数量（包）</label>
+          <label className="text-caption text-sand-600">{t('settings.purchase.quantity')}</label>
           <div className="flex items-center gap-3">
             <Button variant="outline" size="sm" onClick={() => setCount((c) => Math.max(1, c - 1))}>−</Button>
             <Input
@@ -58,14 +73,14 @@ export function CreditPurchaseDialog({ pack, onClose }: { pack: PackDef; onClose
             <Button variant="outline" size="sm" onClick={() => setCount((c) => c + 1)}>＋</Button>
           </div>
           <div className="flex items-center justify-between border-t border-sand-200 pt-3">
-            <span className="text-body-sm text-sand-600">合计</span>
-            <span className="text-h3 font-semibold text-sand-900">¥{total.toLocaleString('zh-CN')}</span>
+            <span className="text-body-sm text-sand-600">{t('settings.purchase.total')}</span>
+            <span className="text-h3 font-semibold text-sand-900">¥{number(total)}</span>
           </div>
-          <p className="text-caption text-sand-500">支持对公转账 · 可开具增值税发票</p>
+          <p className="text-caption text-sand-500">{t('settings.purchase.paymentNote')}</p>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={busy}>取消</Button>
-          <Button onClick={() => { void submit() }} disabled={busy}>确认购买</Button>
+          <Button variant="outline" onClick={onClose} disabled={busy}>{t('settings.team.cancel')}</Button>
+          <Button onClick={() => { void submit() }} disabled={busy}>{t('settings.purchase.confirm')}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

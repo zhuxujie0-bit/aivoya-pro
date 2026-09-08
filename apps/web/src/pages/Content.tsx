@@ -23,33 +23,69 @@ import {
   type AssetType, type ContentAsset, type SortKey,
 } from '@/components/pages/content/data'
 import { AssetClientError, createAssetClient, type AssetFolderView } from '@/lib/assets/client'
-import { mapCanonicalAsset } from '@/components/pages/content/mapCanonicalAsset'
+import { copyCanonicalAssetPresentation, mapCanonicalAsset } from '@/components/pages/content/mapCanonicalAsset'
 import { AssetCard } from '@/components/pages/content/AssetCard'
 import { ProductFolders, UNCLASSIFIED_PRODUCT } from '@/components/pages/content/ProductFolders'
 import { AssetPreviewDrawer } from '@/components/pages/content/AssetPreviewDrawer'
 import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 import { listProducts, type ProductView } from '@/lib/products/client'
 import { track, trackError } from '@/lib/telemetry'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText, type TranslationKey, type TranslationVars } from '@/i18n/types'
 
 type TabKey = AssetType | 'all'
 
-const TABS: readonly { key: TabKey; label: string }[] = [
-  { key: 'all', label: '全部' },
-  { key: 'poster', label: '海报' },
-  { key: 'document', label: '手册' },
-  { key: 'video', label: '视频' },
+const TABS: readonly { key: TabKey; labelKey: TranslationKey }[] = [
+  { key: 'all', labelKey: 'content.all' },
+  { key: 'poster', labelKey: 'content.assetTypePoster' },
+  { key: 'document', labelKey: 'content.assetTypeDocument' },
+  { key: 'video', labelKey: 'content.assetTypeVideo' },
 ]
 
-function assetErrorMessage(error: unknown, action: '归档' | '恢复' | '移动' | '文件夹' = '归档'): string {
+type Translate = (key: TranslationKey, vars?: TranslationVars) => string
+type AssetAction = 'archive' | 'restore' | 'move' | 'folder'
+
+const ASSET_PERMISSION_ERROR_KEYS: Record<AssetAction, TranslationKey> = {
+  archive: 'content.noArchivePermission',
+  restore: 'content.noRestorePermission',
+  move: 'content.noMovePermission',
+  folder: 'content.noFolderPermission',
+}
+
+const MARKET_LABEL_KEYS: Readonly<Record<string, TranslationKey>> = {
+  [originalText('德国')]: 'content.marketGermany',
+  [originalText('美国')]: 'content.marketUnitedStates',
+  [originalText('墨西哥')]: 'content.marketMexico',
+  [originalText('波兰')]: 'content.marketPoland',
+  [originalText('阿联酋')]: 'content.marketUae',
+  [originalText('越南')]: 'content.marketVietnam',
+  [originalText('巴西')]: 'content.marketBrazil',
+  [originalText('全球')]: 'content.marketGlobal',
+  [originalText('通用')]: 'content.general',
+}
+
+const LANGUAGE_LABEL_KEYS: Readonly<Record<string, TranslationKey>> = {
+  [originalText('中文')]: 'content.languageChinese',
+  [originalText('英语')]: 'content.languageEnglish',
+  [originalText('德语')]: 'content.languageGerman',
+  [originalText('西语')]: 'content.languageSpanishShort',
+  [originalText('葡语')]: 'content.languagePortugueseShort',
+  [originalText('阿语')]: 'content.languageArabicShort',
+  [originalText('越南语')]: 'content.languageVietnamese',
+  [originalText('通用')]: 'content.general',
+}
+
+function assetErrorMessage(error: unknown, action: AssetAction, t: Translate): string {
   if (error instanceof AssetClientError) {
-    if (error.status === 409) return '数据已被他人更新，请刷新后重试'
-    if (error.status === 403) return `没有${action}权限，请联系管理员开通`
+    if (error.status === 409) return t('content.dataUpdatedRetry')
+    if (error.status === 403) return t(ASSET_PERMISSION_ERROR_KEYS[action])
     return error.message
   }
-  return '请求失败，请稍后重试'
+  return t('content.requestFailedRetry')
 }
 
 export default function Content() {
+  const { t } = useLanguage()
   const navigate = useNavigate()
   const assetClient = useMemo(() => createAssetClient(), [])
   const [tab, setTab] = useState<TabKey>('all')
@@ -63,17 +99,17 @@ export default function Content() {
   const [preview, setPreview] = useState<ContentAsset | null>(null)
   const [assets, setAssets] = useState<readonly ContentAsset[]>([])
   const [assetsLoaded, setAssetsLoaded] = useState(false)
-  const [assetsError, setAssetsError] = useState('')
+  const [assetsError, setAssetsError] = useState<unknown | null>(null)
   const [view, setView] = useState<'active' | 'archived'>('active')
   const [archivedAssets, setArchivedAssets] = useState<readonly ContentAsset[]>([])
   const [archivedLoaded, setArchivedLoaded] = useState(false)
-  const [archivedError, setArchivedError] = useState('')
+  const [archivedError, setArchivedError] = useState<unknown | null>(null)
   const analyzedProducts = useAnalyzedProducts()
   const [folders, setFolders] = useState<readonly AssetFolderView[]>([])
-  const [folderError, setFolderError] = useState('')
+  const [folderError, setFolderError] = useState<unknown | null>(null)
   const [canonicalProducts, setCanonicalProducts] = useState<readonly ProductView[]>([])
   const [productsLoaded, setProductsLoaded] = useState(false)
-  const [productError, setProductError] = useState('')
+  const [productError, setProductError] = useState<unknown | null>(null)
   const [activeFolder, setActiveFolder] = useState<string | null>(null)
   const [folderDialogOpen, setFolderDialogOpen] = useState(false)
   const [newFolderName, setNewFolderName] = useState('')
@@ -95,7 +131,7 @@ export default function Content() {
             if (asset.kind !== 'POSTER') return mapped
             try {
               const poster = await assetClient.getAssetDownload(asset.id)
-              return { ...mapped, cover: poster.url }
+              return copyCanonicalAssetPresentation(mapped, { ...mapped, cover: poster.url })
             } catch {
               return mapped
             }
@@ -106,9 +142,9 @@ export default function Content() {
         cursor = result.nextCursor
       }
       setAssets(items)
-      setAssetsError('')
+      setAssetsError(null)
     } catch (error) {
-      setAssetsError(assetErrorMessage(error))
+      setAssetsError(error)
     }
     setAssetsLoaded(true)
   }, [assetClient])
@@ -116,9 +152,9 @@ export default function Content() {
   const loadFolders = useCallback(async () => {
     try {
       setFolders((await assetClient.listFolders()).items)
-      setFolderError('')
+      setFolderError(null)
     } catch (error) {
-      setFolderError(assetErrorMessage(error, '文件夹'))
+      setFolderError(error)
     }
   }, [assetClient])
 
@@ -136,9 +172,9 @@ export default function Content() {
         cursor = result.nextCursor
       }
       setArchivedAssets(items)
-      setArchivedError('')
+      setArchivedError(null)
     } catch (error) {
-      setArchivedError(assetErrorMessage(error))
+      setArchivedError(error)
     } finally {
       setArchivedLoaded(true)
     }
@@ -152,9 +188,9 @@ export default function Content() {
   useEffect(() => {
     let active = true
     void listProducts().then((page) => {
-      if (active) { setCanonicalProducts(page.items); setProductError('') }
+      if (active) { setCanonicalProducts(page.items); setProductError(null) }
     }).catch((error: unknown) => {
-      if (active) setProductError(error instanceof Error ? error.message : '产品加载失败')
+      if (active) setProductError(error)
     }).finally(() => { if (active) setProductsLoaded(true) })
     return () => { active = false }
   }, [])
@@ -163,7 +199,7 @@ export default function Content() {
     if (view === 'archived') void loadArchivedAssets()
   }, [loadArchivedAssets, view])
 
-  const notify = (msg: string) => toast.success(msg)
+  const notify = useCallback((msg: string) => toast.success(msg), [])
 
   const openCreateFolder = useCallback(() => {
     setRenamingFolder(null)
@@ -192,14 +228,14 @@ export default function Content() {
       setNewFolderName('')
       setFolderDialogOpen(false)
       if (!renamingFolder) setActiveFolder(saved.id)
-      notify(renamingFolder ? `已重命名为「${name}」` : `已新建文件夹「${name}」`)
+      notify(renamingFolder ? t('content.renamedFolder', { name }) : t('content.createdFolder', { name }))
       setRenamingFolder(null)
     } catch (error) {
-      toast.error(renamingFolder ? '重命名失败' : '新建失败', { description: assetErrorMessage(error, '文件夹') })
+      toast.error(renamingFolder ? t('content.renameFailed') : t('content.createFailed'), { description: assetErrorMessage(error, 'folder', t) })
     } finally {
       setSavingFolder(false)
     }
-  }, [assetClient, newFolderName, renamingFolder])
+  }, [assetClient, newFolderName, notify, renamingFolder, t])
 
   // 无二次确认：删文件夹不删资产（资产回到未分类），后果可逆，直接删 + toast 说清楚发生了什么
   // 比事先弹窗问一句更有用。
@@ -208,11 +244,11 @@ export default function Content() {
       await assetClient.archiveFolder(folder.id, folder.version, crypto.randomUUID())
       setFolders((previous) => previous.filter(({ id }) => id !== folder.id))
       setActiveFolder((previous) => previous === folder.id ? null : previous)
-      notify(`已归档文件夹「${folder.name}」`)
+      notify(t('content.archivedFolder', { name: folder.name }))
     } catch (error) {
-      toast.error('文件夹归档失败', { description: assetErrorMessage(error, '文件夹') })
+      toast.error(t('content.folderArchiveFailed'), { description: assetErrorMessage(error, 'folder', t) })
     }
-  }, [assetClient])
+  }, [assetClient, notify, t])
 
   /** 批量移动选中资产到自定义文件夹：先本地乐观更新，逐个持久化，失败的那份回滚。 */
   const moveSelectedToFolder = useCallback((folder: AssetFolderView) => {
@@ -220,7 +256,7 @@ export default function Content() {
     const ids = [...selectedIds]
     const previousActiveFolder = activeFolder
     const prevFolderIds = new Map(ids.map((id) => [id, assets.find((a) => a.id === id)?.folderId]))
-    setAssets((prev) => prev.map((a) => (ids.includes(a.id) ? { ...a, folderId: folder.id } : a)))
+    setAssets((prev) => prev.map((a) => (ids.includes(a.id) ? copyCanonicalAssetPresentation(a, { ...a, folderId: folder.id }) : a)))
     setSelectedIds([])
     void Promise.allSettled(ids.map((id) => {
       const version = assets.find((asset) => asset.id === id)?.assetVersion
@@ -234,16 +270,16 @@ export default function Content() {
       setAssets((previous) => previous.map((asset) => {
         const saved = savedAssets.get(asset.id)
         if (saved) return saved
-        return failedIds.includes(asset.id) ? { ...asset, folderId: prevFolderIds.get(asset.id) } : asset
+        return failedIds.includes(asset.id) ? copyCanonicalAssetPresentation(asset, { ...asset, folderId: prevFolderIds.get(asset.id) }) : asset
       }))
       if (failedIds.length > 0) {
-        toast.error(`${failedIds.length} 份资产移动失败`, { description: '请重试' })
+        toast.error(t(failedIds.length === 1 ? 'content.assetMoveFailedOne' : 'content.assetMoveFailedMany', { count: failedIds.length }), { description: t('content.pleaseRetry') })
       } else {
-        notify(`已移动 ${ids.length} 份资产至「${folder.name}」`)
+        notify(t(ids.length === 1 ? 'content.movedAssetsOne' : 'content.movedAssetsMany', { count: ids.length, name: folder.name }))
       }
       setActiveFolder(savedAssets.size > 0 ? folder.id : previousActiveFolder)
     })
-  }, [activeFolder, assetClient, selectedIds, assets])
+  }, [activeFolder, assetClient, selectedIds, assets, notify, t])
 
   /** 单资产归档：服务端成功后才从主列表移除；撤销也调用 canonical restore。 */
   const archiveAsset = useCallback((asset: ContentAsset) => {
@@ -251,35 +287,35 @@ export default function Content() {
     void assetClient.archiveAsset(asset.id, asset.assetVersion, crypto.randomUUID()).then((archived) => {
       setAssets((prev) => prev.filter((a) => a.id !== asset.id))
       setSelectedIds((prev) => prev.filter((id) => id !== asset.id))
-      toast.success(`已归档「${asset.title}」`, { action: {
-        label: '撤销', onClick: () => {
+      toast.success(t('content.archivedAsset', { title: asset.title }), { action: {
+        label: t('content.undo'), onClick: () => {
           void assetClient.restoreAsset(asset.id, archived.version, crypto.randomUUID())
             .then(loadAssets)
-            .catch((error: unknown) => toast.error('恢复失败', { description: assetErrorMessage(error, '恢复') }))
+            .catch((error: unknown) => toast.error(t('content.restoreFailed'), { description: assetErrorMessage(error, 'restore', t) }))
         },
       } })
-    }).catch((error: unknown) => toast.error('归档失败', { description: assetErrorMessage(error) }))
-  }, [assetClient, loadAssets])
+    }).catch((error: unknown) => toast.error(t('content.archiveFailed'), { description: assetErrorMessage(error, 'archive', t) }))
+  }, [assetClient, loadAssets, t])
 
   const restoreAsset = useCallback((asset: ContentAsset) => {
     if (asset.assetVersion === undefined) return
     void assetClient.restoreAsset(asset.id, asset.assetVersion, crypto.randomUUID()).then(() => {
       setArchivedAssets((previous) => previous.filter(({ id }) => id !== asset.id))
-      notify(`已恢复「${asset.title}」`)
+      notify(t('content.restoredAsset', { title: asset.title }))
       void loadAssets()
-    }).catch((error: unknown) => toast.error('恢复失败', { description: assetErrorMessage(error, '恢复') }))
-  }, [assetClient, loadAssets])
+    }).catch((error: unknown) => toast.error(t('content.restoreFailed'), { description: assetErrorMessage(error, 'restore', t) }))
+  }, [assetClient, loadAssets, notify, t])
 
   const deleteAsset = useCallback((asset: ContentAsset) => {
     if (asset.assetVersion === undefined) return
-    if (!window.confirm(`确定删除「${asset.title}」吗？删除后资产将移入已归档。`)) return
+    if (!window.confirm(t('content.confirmDeleteAsset', { title: asset.title }))) return
     void assetClient.deleteAsset(asset.id, asset.assetVersion, crypto.randomUUID()).then(() => {
       setAssets((previous) => previous.filter(({ id }) => id !== asset.id))
       setSelectedIds((previous) => previous.filter((id) => id !== asset.id))
       if (preview?.id === asset.id) setPreview(null)
-      toast.success(`已删除「${asset.title}」`)
-    }).catch((error: unknown) => toast.error('删除失败', { description: assetErrorMessage(error, '归档') }))
-  }, [assetClient, preview])
+      toast.success(t('content.deletedAsset', { title: asset.title }))
+    }).catch((error: unknown) => toast.error(t('content.deleteFailed'), { description: assetErrorMessage(error, 'archive', t) }))
+  }, [assetClient, preview, t])
 
   /** 批量归档(真实):移出主列表,4 秒内可撤销恢复 */
   const archiveSelected = useCallback(() => {
@@ -291,10 +327,13 @@ export default function Content() {
       const succeeded = new Set(targets.filter((_asset, index) => results[index]!.status === 'fulfilled').map(({ id }) => id))
       setAssets((previous) => previous.filter(({ id }) => !succeeded.has(id)))
       setSelectedIds((previous) => previous.filter((id) => !succeeded.has(id)))
-      if (succeeded.size > 0) notify(`已归档 ${succeeded.size} 份资产`)
-      if (succeeded.size < targets.length) toast.error(`${targets.length - succeeded.size} 份资产归档失败`)
+      if (succeeded.size > 0) notify(t(succeeded.size === 1 ? 'content.archivedAssetsOne' : 'content.archivedAssetsMany', { count: succeeded.size }))
+      if (succeeded.size < targets.length) {
+        const failedCount = targets.length - succeeded.size
+        toast.error(t(failedCount === 1 ? 'content.assetArchiveFailedOne' : 'content.assetArchiveFailedMany', { count: failedCount }))
+      }
     })
-  }, [assetClient, selectedIds, assets])
+  }, [assetClient, selectedIds, assets, notify, t])
 
   const hasFilters = Boolean(search) || channels.length > 0 || market !== 'all' || language !== 'all' || product !== 'all'
 
@@ -346,20 +385,27 @@ export default function Content() {
     [canonicalProducts],
   )
 
+  const assetsErrorMessage = assetsError === null ? '' : assetErrorMessage(assetsError, 'archive', t)
+  const archivedErrorMessage = archivedError === null ? '' : assetErrorMessage(archivedError, 'archive', t)
+  const folderErrorMessage = folderError === null ? '' : assetErrorMessage(folderError, 'folder', t)
+  const productErrorMessage = productError === null
+    ? ''
+    : productError instanceof Error ? productError.message : t('content.productLoadFailed')
+
   const chips: FilterChip[] = [
     ...channels.map((c) => ({
       key: `ch-${c}`,
       label: CHANNEL_MAP[c].label,
       onRemove: () => setChannels((prev) => prev.filter((x) => x !== c)),
     })),
-    ...(market !== 'all' ? [{ key: 'market', label: market, onRemove: () => setMarket('all') }] : []),
-    ...(language !== 'all' ? [{ key: 'lang', label: language, onRemove: () => setLanguage('all') }] : []),
+    ...(market !== 'all' ? [{ key: 'market', label: knownDisplayLabel(market, MARKET_LABEL_KEYS, t), onRemove: () => setMarket('all') }] : []),
+    ...(language !== 'all' ? [{ key: 'lang', label: knownDisplayLabel(language, LANGUAGE_LABEL_KEYS, t), onRemove: () => setLanguage('all') }] : []),
     // 产品 chip 标签解析顺序：真实产品 → 析微分析产品（productName）→ 未知产品；未归类特例
     ...(product !== 'all'
       ? [{
           key: 'prod',
           label: product === UNCLASSIFIED_PRODUCT
-            ? '未归类'
+            ? t('content.unclassified')
             : productNames[product]
               ?? analyzedProducts.find((p) => p.id === product)?.productName
               ?? product,
@@ -392,9 +438,9 @@ export default function Content() {
       <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} className="space-y-4 pb-24">
         <Toaster position="top-right" />
         <PageHeader
-          title="内容资产"
-          description={archivedError ? '已归档资产加载失败' : archivedLoaded ? `共 ${archivedAssets.length} 份已归档资产` : '已归档资产加载中…'}
-          actions={<Button variant="outline" onClick={() => setView('active')}>返回资产库</Button>}
+          title={t('content.contentAssets')}
+          description={archivedError ? t('content.archivedAssetsLoadFailed') : archivedLoaded ? t(archivedAssets.length === 1 ? 'content.archivedAssetCountOne' : 'content.archivedAssetCountMany', { count: archivedAssets.length }) : t('content.archivedAssetsLoading')}
+          actions={<Button variant="outline" onClick={() => setView('active')}>{t('content.backToAssetLibrary')}</Button>}
         />
         {archivedAssets.length > 0 ? (
           <div className="grid auto-rows-[330px] grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -413,9 +459,9 @@ export default function Content() {
             ))}
           </div>
         ) : archivedError ? (
-          <EmptyState icon={SearchX} title="已归档资产加载失败" description={archivedError} actionLabel="重试" onAction={() => void loadArchivedAssets()} />
+          <EmptyState icon={SearchX} title={t('content.archivedAssetsLoadFailed')} description={archivedErrorMessage} actionLabel={t('content.retry')} onAction={() => void loadArchivedAssets()} />
         ) : archivedLoaded ? (
-          <EmptyState icon={Archive} title="没有已归档资产" description="归档后的资产会出现在这里，可以随时恢复。" />
+          <EmptyState icon={Archive} title={t('content.noArchivedAssets')} description={t('content.archivedAssetsEmptyDescription')} />
         ) : null}
         <AssetPreviewDrawer
           asset={preview}
@@ -440,21 +486,21 @@ export default function Content() {
 
       {/* Section 0 — PageHeader */}
       <PageHeader
-        title="内容资产"
-        description={assetsError ? '资产加载失败' : assetsLoaded ? `共 ${tabCounts.all} 份资产` : '资产加载中…'}
+        title={t('content.contentAssets')}
+        description={assetsError ? t('content.assetsLoadFailed') : assetsLoaded ? t(tabCounts.all === 1 ? 'content.totalAssetCountOne' : 'content.totalAssetCountMany', { count: tabCounts.all }) : t('content.assetsLoading')}
         actions={
           <>
             <Button variant="outline" className="cursor-pointer" onClick={() => setView('archived')}>
               <Archive size={15} className="mr-1.5" />
-              已归档
+              {t('content.archived')}
             </Button>
             <Button variant="outline" className="cursor-pointer" onClick={openCreateFolder}>
               <FolderPlus size={15} className="mr-1.5" />
-              新建文件夹
+              {t('content.newFolder')}
             </Button>
             <Button className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700" onClick={() => navigate('/products')}>
               <Sparkles size={15} className="mr-1.5" />
-              去产品页生成内容
+              {t('content.goToProductsGenerate')}
             </Button>
           </>
         }
@@ -468,21 +514,21 @@ export default function Content() {
         className="rounded-lg border border-sand-200 bg-white shadow-card"
       >
         <div className="flex flex-wrap items-center border-b border-sand-200 px-3">
-          {TABS.map((t) => (
+          {TABS.map((tabOption) => (
             <button
-              key={t.key}
+              key={tabOption.key}
               type="button"
-              onClick={() => setTab(t.key)}
+              onClick={() => setTab(tabOption.key)}
               className={cn(
                 'relative cursor-pointer px-3 pb-3 pt-3.5 text-body-sm transition-colors duration-fast',
-                tab === t.key ? 'font-medium text-pine-800' : 'text-sand-600 hover:text-sand-900',
+                tab === tabOption.key ? 'font-medium text-pine-800' : 'text-sand-600 hover:text-sand-900',
               )}
             >
-              {t.label}
-              <span className={cn('ml-1.5 rounded px-1.5 py-0.5 font-mono text-[10px]', tab === t.key ? 'bg-pine-100 text-pine-700' : 'bg-sand-100 text-sand-500')}>
-                {tabCounts[t.key]}
+              {t(tabOption.labelKey)}
+              <span className={cn('ml-1.5 rounded px-1.5 py-0.5 font-mono text-[10px]', tab === tabOption.key ? 'bg-pine-100 text-pine-700' : 'bg-sand-100 text-sand-500')}>
+                {tabCounts[tabOption.key]}
               </span>
-              {tab === t.key && (
+              {tab === tabOption.key && (
                 <motion.span
                   layoutId="content-tab-indicator"
                   className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-amber-500"
@@ -494,7 +540,7 @@ export default function Content() {
         </div>
         <div className="px-4 py-3">
           <FilterBar
-            searchPlaceholder="搜索资产标题…"
+            searchPlaceholder={t('content.searchAssetTitles')}
             searchValue={search}
             onSearchChange={setSearch}
             chips={chips}
@@ -506,7 +552,7 @@ export default function Content() {
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button variant="outline" size="sm" className={cn('h-9 cursor-pointer', channels.length > 0 && 'border-pine-600 text-pine-700')}>
-                      渠道{channels.length > 0 ? ` · ${channels.length}` : ''}
+                      {t('content.channel')}{channels.length > 0 ? ` · ${channels.length}` : ''}
                       <ChevronDown size={13} className="ml-1 text-sand-400" />
                     </Button>
                   </DropdownMenuTrigger>
@@ -528,35 +574,35 @@ export default function Content() {
                 </DropdownMenu>
 
                 <Select value={market} onValueChange={setMarket}>
-                  <SelectTrigger size="sm" className="h-9 w-[128px]"><SelectValue placeholder="目标市场" /></SelectTrigger>
+                  <SelectTrigger size="sm" className="h-9 w-[128px]"><SelectValue placeholder={t('content.targetMarket')} /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">全部市场</SelectItem>
+                    <SelectItem value="all">{t('content.allMarkets')}</SelectItem>
                     {MARKET_OPTIONS.map((m) => (
-                      <SelectItem key={m} value={m}>{m}</SelectItem>
+                      <SelectItem key={m} value={m}>{knownDisplayLabel(m, MARKET_LABEL_KEYS, t)}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
 
                 <Select value={language} onValueChange={setLanguage}>
-                  <SelectTrigger size="sm" className="h-9 w-[112px]"><SelectValue placeholder="语言" /></SelectTrigger>
+                  <SelectTrigger size="sm" className="h-9 w-[112px]"><SelectValue placeholder={t('content.language')} /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">全部语言</SelectItem>
+                    <SelectItem value="all">{t('content.allLanguages')}</SelectItem>
                     {LANGUAGE_OPTIONS.map((l) => (
-                      <SelectItem key={l} value={l}>{l}</SelectItem>
+                      <SelectItem key={l} value={l}>{knownDisplayLabel(l, LANGUAGE_LABEL_KEYS, t)}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
 
                 <Select value={product} onValueChange={setProduct}>
-                  <SelectTrigger size="sm" className="h-9 w-auto min-w-[150px] max-w-[240px] *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:truncate"><SelectValue placeholder="关联产品" /></SelectTrigger>
+                  <SelectTrigger size="sm" className="h-9 w-auto min-w-[150px] max-w-[240px] *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:truncate"><SelectValue placeholder={t('content.relatedProduct')} /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">全部产品</SelectItem>
+                    <SelectItem value="all">{t('content.allProducts')}</SelectItem>
                     {canonicalProducts.map((p) => (
                       <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
                     ))}
                     {/* 析微分析产品 + 动态文件夹选中项的回显（与 chip 标签同一解析顺序） */}
                     {analyzedProducts.map((a) => (
-                        <SelectItem key={a.id} value={a.id}>{a.productName} · 本次分析</SelectItem>
+                        <SelectItem key={a.id} value={a.id}>{t('content.analyzedThisTime', { productName: a.productName })}</SelectItem>
                       ))}
                     {product !== 'all'
                       && product !== UNCLASSIFIED_PRODUCT
@@ -564,7 +610,7 @@ export default function Content() {
                       && !analyzedProducts.some((a) => a.id === product) && (
                         <SelectItem value={product}>{product}</SelectItem>
                     )}
-                    <SelectItem value={UNCLASSIFIED_PRODUCT}>未归类</SelectItem>
+                    <SelectItem value={UNCLASSIFIED_PRODUCT}>{t('content.unclassified')}</SelectItem>
                   </SelectContent>
                 </Select>
 
@@ -572,7 +618,7 @@ export default function Content() {
                   <SelectTrigger size="sm" className="h-9 w-[124px]"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {SORT_OPTIONS.map((s) => (
-                      <SelectItem key={s.key} value={s.key}>{s.label}</SelectItem>
+                      <SelectItem key={s.key} value={s.key}>{sortLabel(s.key, s.label, t)}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -585,25 +631,25 @@ export default function Content() {
       {/* Section 1.5 — 产品文件夹（按 productId 自动分组） */}
       <ProductFolders assets={assets} product={product} onSelect={setProduct} productNames={productNames} />
 
-      {(folderError || productError) && (
+      {Boolean(folderError || productError) && (
         <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-caption text-amber-800">
-          {[folderError && `文件夹加载失败：${folderError}`, productError && `产品加载失败：${productError}`].filter(Boolean).join('；')}
+          {[folderError && t('content.folderLoadFailedWithError', { error: folderErrorMessage }), productError && t('content.productLoadFailedWithError', { error: productErrorMessage })].filter(Boolean).join(t('content.errorSeparator'))}
         </p>
       )}
       {productsLoaded && canonicalProducts.length === 0 && !productError && (
-        <p className="text-caption text-sand-500">暂无 canonical 产品；可前往产品资料库创建。</p>
+        <p className="text-caption text-sand-500">{t('content.noCanonicalProducts')}</p>
       )}
 
       {/* Section 1.6 — 我的文件夹（用户自建,点击筛选;移入的资产从默认视图隐藏） */}
       {folders.length > 0 && (
         <div className="mb-4 flex flex-wrap items-center gap-2">
-          <span className="text-caption text-sand-500">我的文件夹:</span>
+          <span className="text-caption text-sand-500">{t('content.myFolders')}</span>
           <button
             type="button"
             onClick={() => setActiveFolder(null)}
             className={`cursor-pointer rounded-full border px-3 py-1 text-caption transition-colors ${activeFolder === null ? 'border-pine-600 bg-pine-50 text-pine-700' : 'border-sand-200 bg-white text-sand-600 hover:border-sand-300'}`}
           >
-            全部
+            {t('content.all')}
           </button>
           {folders.map((f) => (
             <div
@@ -620,7 +666,7 @@ export default function Content() {
               <button
                 type="button"
                 onClick={() => openRenameFolder(f)}
-                aria-label={`重命名「${f.name}」`}
+                aria-label={t('content.renameNamed', { name: f.name })}
                 className="cursor-pointer rounded-full p-1 text-sand-400 opacity-0 transition-opacity hover:bg-sand-100 hover:text-sand-700 group-hover:opacity-100"
               >
                 <Pencil size={11} />
@@ -628,7 +674,7 @@ export default function Content() {
               <button
                 type="button"
                 onClick={() => void handleArchiveFolder(f)}
-                aria-label={`归档「${f.name}」`}
+                aria-label={t('content.archiveNamed', { name: f.name })}
                 className="cursor-pointer rounded-full p-1 text-sand-400 opacity-0 transition-opacity hover:bg-danger/10 hover:text-danger group-hover:opacity-100"
               >
                 <Archive size={11} />
@@ -660,8 +706,8 @@ export default function Content() {
                 />
                 <button
                   type="button"
-                  aria-label={`删除「${a.title}」`}
-                  title="删除"
+                  aria-label={t('content.deleteNamed', { title: a.title })}
+                  title={t('content.delete')}
                   onClick={(event) => { event.stopPropagation(); deleteAsset(a) }}
                   className="absolute right-2 top-2 z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-white/95 text-sand-500 opacity-0 shadow-card transition-colors hover:bg-danger/10 hover:text-danger focus:opacity-100 group-hover/delete:opacity-100"
                 >
@@ -671,7 +717,7 @@ export default function Content() {
             ))}
           </div>
         ) : !assetsLoaded && !assetsError ? (
-          <div className="grid auto-rows-[330px] grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" aria-label="加载中">
+          <div className="grid auto-rows-[330px] grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" aria-label={t('content.loading')}>
             {Array.from({ length: 8 }, (_, i) => (
               <div key={i} className="animate-pulse rounded-lg border border-sand-200 bg-white p-4 shadow-card">
                 <div className="mb-3 aspect-[4/5] rounded-md bg-sand-100" />
@@ -684,9 +730,9 @@ export default function Content() {
           <div className="rounded-lg border border-sand-200 bg-white shadow-card">
             <EmptyState
               icon={SearchX}
-              title="内容资产加载失败"
-              description={assetsError}
-              actionLabel="重试"
+              title={t('content.contentAssetsLoadFailed')}
+              description={assetsErrorMessage}
+              actionLabel={t('content.retry')}
               onAction={() => void loadAssets()}
             />
           </div>
@@ -694,9 +740,9 @@ export default function Content() {
           <div className="rounded-lg border border-sand-200 bg-white shadow-card">
             <EmptyState
               icon={Sparkles}
-              title="还没有内容资产"
-              description="前往产品详情页，选择已解析的资料生成第一份内容资产"
-              actionLabel="去产品页生成内容"
+              title={t('content.noContentAssetsYet')}
+              description={t('content.noContentAssetsDescription')}
+              actionLabel={t('content.goToProductsGenerate')}
               onAction={() => navigate('/products')}
             />
           </div>
@@ -704,16 +750,16 @@ export default function Content() {
           <div className="rounded-lg border border-sand-200 bg-white shadow-card">
             <EmptyState
               icon={SearchX}
-              title="没有匹配的内容资产"
-              description="当前筛选条件下没有结果。重置筛选，或用 AI 生成一份新的渠道原生内容。"
-              actionLabel="重置筛选"
+              title={t('content.noMatchingContentAssets')}
+              description={t('content.noMatchingContentAssetsDescription')}
+              actionLabel={t('content.resetFilters')}
               onAction={resetFilters}
             />
           </div>
         )}
         {filtered.length > 0 && (
           <p className="mt-4 text-center text-caption text-sand-400">
-            共 {filtered.length} 份{tab !== 'all' ? `（全部 ${tabCounts.all} 份）` : ''} · 已按{sort === 'reply' ? '回复率' : sort === 'adoption' ? '采用率' : '最近更新'}排序
+            {contentAssetSummary(filtered.length, tab === 'all' ? null : tabCounts.all, sort, t)}
           </p>
         )}
       </motion.div>
@@ -745,16 +791,16 @@ export default function Content() {
               className="w-full max-w-sm rounded-xl border border-sand-200 bg-white p-5 shadow-overlay"
               onClick={(e) => e.stopPropagation()}
             >
-              <h3 className="mb-1 text-body font-semibold text-sand-900">{renamingFolder ? '重命名文件夹' : '新建文件夹'}</h3>
+              <h3 className="mb-1 text-body font-semibold text-sand-900">{renamingFolder ? t('content.renameFolder') : t('content.newFolder')}</h3>
               <p className="mb-4 text-caption text-sand-500">
-                {renamingFolder ? '修改文件夹名称，其中的资产保持不变。' : '把同类素材归类到一个文件夹,便于批量管理。'}
+                {renamingFolder ? t('content.renameFolderDescription') : t('content.newFolderDescription')}
               </p>
               <input
                 autoFocus
                 value={newFolderName}
                 onChange={(e) => setNewFolderName(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') void submitFolderDialog() }}
-                placeholder="如:Q1 德国活动素材"
+                placeholder={t('content.folderNameExample')}
                 className="mb-4 w-full rounded-lg border border-sand-200 px-3 py-2 text-body-sm outline-none focus:border-pine-500 focus:ring-2 focus:ring-pine-100"
               />
               <div className="flex justify-end gap-2">
@@ -764,7 +810,7 @@ export default function Content() {
                   className="cursor-pointer"
                   onClick={() => { setFolderDialogOpen(false); setNewFolderName(''); setRenamingFolder(null) }}
                 >
-                  取消
+                  {t('content.cancel')}
                 </Button>
                 <Button
                   size="sm"
@@ -772,7 +818,7 @@ export default function Content() {
                   onClick={() => void submitFolderDialog()}
                   disabled={!newFolderName.trim() || savingFolder}
                 >
-                  {renamingFolder ? '保存' : '创建'}
+                  {renamingFolder ? t('content.save') : t('content.create')}
                 </Button>
               </div>
             </motion.div>
@@ -791,17 +837,19 @@ export default function Content() {
             className="fixed bottom-6 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-xl border border-sand-200 bg-white px-4 py-3 shadow-overlay"
           >
             <span className="mr-1 text-body-sm text-sand-800">
-              已选 <span className="font-mono font-semibold text-pine-700">{selectedIds.length}</span> 份
+              {t('content.selectedPrefix')}{' '}
+              <span className="font-mono font-semibold text-pine-700">{selectedIds.length}</span>{' '}
+              {t(selectedIds.length === 1 ? 'content.selectedSuffixOne' : 'content.selectedSuffixMany')}
             </span>
             <Button size="sm" variant="outline" className="cursor-pointer" onClick={archiveSelected}>
               <Archive size={13} className="mr-1.5" />
-              归档
+              {t('content.archive')}
             </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button size="sm" variant="outline" className="cursor-pointer" disabled={folders.length === 0} title={folders.length === 0 ? '先新建一个文件夹' : '移动到文件夹'}>
+                <Button size="sm" variant="outline" className="cursor-pointer" disabled={folders.length === 0} title={folders.length === 0 ? t('content.createFolderFirst') : t('content.moveToFolder')}>
                   <FolderInput size={13} className="mr-1.5" />
-                  移动
+                  {t('content.move')}
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="start">
@@ -812,7 +860,7 @@ export default function Content() {
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
-            <button type="button" onClick={() => setSelectedIds([])} className="cursor-pointer rounded-md p-1.5 text-sand-400 hover:bg-sand-100 hover:text-sand-700" aria-label="取消选择">
+            <button type="button" onClick={() => setSelectedIds([])} className="cursor-pointer rounded-md p-1.5 text-sand-400 hover:bg-sand-100 hover:text-sand-700" aria-label={t('content.cancelSelection')}>
               <X size={14} />
             </button>
           </motion.div>
@@ -820,4 +868,40 @@ export default function Content() {
       </AnimatePresence>
     </motion.div>
   )
+}
+
+function knownDisplayLabel(value: string, keys: Readonly<Record<string, TranslationKey>>, t: Translate): string {
+  const key = Object.hasOwn(keys, value) ? keys[value] : undefined
+  return key ? t(key) : value
+}
+
+function sortLabel(sort: SortKey, fallback: string, t: Translate): string {
+  const keys: Record<SortKey, TranslationKey> = {
+    reply: 'content.sortByReplyRate',
+    adoption: 'content.sortByAdoptionRate',
+    updated: 'content.sortRecentlyUpdated',
+  }
+  const key = Object.hasOwn(keys, sort) ? keys[sort] : undefined
+  return key ? t(key) : fallback
+}
+
+function sortSummaryLabel(sort: SortKey, t: Translate): string {
+  const keys: Record<SortKey, TranslationKey> = {
+    reply: 'content.replyRate',
+    adoption: 'content.adoptionRate',
+    updated: 'content.recentlyUpdated',
+  }
+  const key = Object.hasOwn(keys, sort) ? keys[sort] : undefined
+  return key ? t(key) : sort
+}
+
+function contentAssetSummary(count: number, total: number | null, sort: SortKey, t: Translate): string {
+  const sortLabel = sortSummaryLabel(sort, t)
+  if (total === null) {
+    return t(count === 1 ? 'content.assetSummaryOne' : 'content.assetSummaryMany', { count, sort: sortLabel })
+  }
+  const key = count === 1
+    ? total === 1 ? 'content.filteredAssetSummaryOneOfOne' : 'content.filteredAssetSummaryOneOfMany'
+    : total === 1 ? 'content.filteredAssetSummaryManyOfOne' : 'content.filteredAssetSummaryManyOfMany'
+  return t(key, { count, total, sort: sortLabel })
 }

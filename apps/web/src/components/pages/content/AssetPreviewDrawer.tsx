@@ -1,3 +1,4 @@
+import { getCanonicalAssetPresentation } from './mapCanonicalAsset'
 import { useEffect, useMemo, useState } from 'react'
 import { AlertCircle, Archive, Download, FileText, Loader2, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -5,6 +6,8 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { ChannelIcon } from '@/components/shared'
 import { CHANNEL_MAP } from '@/data/mock'
 import { AssetClientError, createAssetClient } from '@/lib/assets/client'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
 import { ContentImageLightbox } from './ContentImageLightbox'
 import { TYPE_LABEL, type ContentAsset } from './data'
 
@@ -12,11 +15,20 @@ import { TYPE_LABEL, type ContentAsset } from './data'
  * mapCanonicalAsset 已经把语言统一成中文名，这里不再二次转换——曾经有三份各自
  * 为政的 displayLanguage，改了映射函数界面照旧是代码，因为下游又转回去了。
  */
-const ASSET_STATUS_LABEL: Record<string, string> = {
-  DRAFT: '草稿',
-  PENDING_REVIEW: '待审核',
-  APPROVED: '已通过',
-  ARCHIVED: '已归档',
+const ASSET_STATUS_LABEL_KEYS: Record<string, TranslationKey> = {
+  DRAFT: 'content.statusDraft',
+  PENDING_REVIEW: 'content.statusPendingReview',
+  APPROVED: 'content.statusApproved',
+  ARCHIVED: 'content.statusArchived',
+}
+
+const TYPE_LABEL_KEYS: Record<ContentAsset['type'], TranslationKey> = {
+  copy: 'content.assetTypeCopy',
+  image: 'content.assetTypeImage',
+  poster: 'content.assetTypePoster',
+  video: 'content.assetTypeVideo',
+  dh: 'content.assetTypeDigitalHuman',
+  document: 'content.assetTypeDocument',
 }
 
 type DownloadState =
@@ -28,7 +40,7 @@ type DownloadState =
    * 两者绝不能共用同一个签名 URL，否则要么预览变下载，要么下载按钮变预览。
    */
   | { status: 'ready'; assetId: string; previewUrl: string; downloadUrl: string }
-  | { status: 'error'; assetId: string; message: string }
+  | { status: 'error'; assetId: string; error: unknown }
 
 interface LightboxState {
   assetId: string
@@ -56,12 +68,15 @@ export function AssetPreviewDrawer({
   onDownload,
   productNames = {},
 }: AssetPreviewDrawerProps) {
+  const { t } = useLanguage()
+  const presentation = asset ? getCanonicalAssetPresentation(asset) : undefined
   const ownClient = useMemo(() => createAssetClient(), [])
   const assetClient = injectedClient ?? ownClient
   const [download, setDownload] = useState<DownloadState>({ status: 'idle' })
   const [lightbox, setLightbox] = useState<LightboxState | null>(null)
   const canonicalBinary = Boolean(asset?.assetKind && asset.assetKind !== 'COPY' && asset.mimeType)
   const archived = asset?.assetStatus === 'ARCHIVED'
+  const channelDefinition = asset?.channel && asset.channel !== 'general' ? CHANNEL_MAP[asset.channel] : undefined
 
   const closeDrawer = () => {
     setLightbox(null)
@@ -79,7 +94,7 @@ export function AssetPreviewDrawer({
         setDownload({ status: 'ready', assetId: asset.id, previewUrl: preview.url, downloadUrl: downloadable.url })
       }
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setDownload({ status: 'error', assetId: asset.id, message: downloadError(error) })
+      if (!controller.signal.aborted) setDownload({ status: 'error', assetId: asset.id, error })
     })
     return () => controller.abort()
   }, [archived, asset, assetClient, canonicalBinary])
@@ -95,10 +110,10 @@ export function AssetPreviewDrawer({
           <div className="flex min-h-full flex-col">
             <SheetHeader className="border-b border-sand-200 bg-white px-6 py-4">
               <SheetTitle className="flex items-center gap-2 text-h3 text-sand-900">
-                <span className="rounded bg-sand-100 px-1.5 py-0.5 text-[10px] font-medium text-sand-600">{TYPE_LABEL[asset.type]}</span>
+                <span className="rounded bg-sand-100 px-1.5 py-0.5 text-[10px] font-medium text-sand-600">{assetTypeLabel(asset.type, t)}</span>
                 {asset.title}
               </SheetTitle>
-              <SheetDescription className="sr-only">内容资产预览与生命周期操作</SheetDescription>
+              <SheetDescription className="sr-only">{t('content.assetPreviewDescription')}</SheetDescription>
             </SheetHeader>
 
             <div className="flex-1 space-y-4 px-6 py-5">
@@ -108,28 +123,32 @@ export function AssetPreviewDrawer({
                     {(asset.previewLines ?? []).map((line) => <p key={line} className="text-body leading-relaxed text-sand-800">{line}</p>)}
                   </div>
                 ) : archived ? (
-                  <PreviewMessage icon={Archive} text="已归档资产不可预览或下载" />
+                  <PreviewMessage icon={Archive} text={t('content.archivedUnavailable')} />
                 ) : visibleDownload.status === 'loading' ? (
-                  <PreviewMessage icon={Loader2} text="正在获取安全预览地址…" spin />
+                  <PreviewMessage icon={Loader2} text={t('content.loadingSecurePreview')} spin />
                 ) : visibleDownload.status === 'error' ? (
-                  <div role="alert"><PreviewMessage icon={AlertCircle} text={visibleDownload.message} /></div>
+                  <div role="alert"><PreviewMessage icon={AlertCircle} text={downloadError(visibleDownload.error, t)} /></div>
                 ) : visibleDownload.status === 'ready' ? (
                   <CanonicalPreview asset={asset} previewUrl={visibleDownload.previewUrl} onImageZoom={(src) => setLightbox({ assetId: asset.id, src })} />
                 ) : (
-                  <PreviewMessage icon={FileText} text="该资产暂无可预览文件" />
+                  <PreviewMessage icon={FileText} text={t('content.noPreviewFile')} />
                 )}
               </section>
 
               <section className="rounded-lg border border-sand-200 bg-white px-5 py-4">
                 <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-body-sm md:grid-cols-3">
-                  <Metadata label="渠道">
-                    {asset.channel === 'general' ? '通用' : <span className="inline-flex items-center gap-1.5"><ChannelIcon channel={asset.channel} size={13} />{CHANNEL_MAP[asset.channel].label}</span>}
+                  <Metadata label={t('content.channel')}>
+                    {asset.channel === 'general'
+                      ? t('content.general')
+                      : channelDefinition
+                        ? <span className="inline-flex items-center gap-1.5"><ChannelIcon channel={asset.channel} size={13} />{channelDefinition.label}</span>
+                        : asset.channel}
                   </Metadata>
-                  <Metadata label="目标市场">{asset.market}</Metadata>
-                  <Metadata label="语言">{asset.language}</Metadata>
-                  <Metadata label="关联产品">{asset.productId ? productNames[asset.productId] ?? '未知产品' : '未关联产品'}</Metadata>
-                  <Metadata label="创建时间">{asset.created}</Metadata>
-                  {asset.assetStatus && <Metadata label="资产状态">{ASSET_STATUS_LABEL[asset.assetStatus] ?? '未知状态'}</Metadata>}
+                  <Metadata label={t('content.targetMarket')}>{asset.market}</Metadata>
+                  <Metadata label={t('content.language')}>{presentation?.language ? t(presentation.language) : asset.language}</Metadata>
+                  <Metadata label={t('content.relatedProduct')}>{asset.productId ? productNames[asset.productId] ?? t('content.unknownProduct') : t('content.unlinkedProduct')}</Metadata>
+                  <Metadata label={t('content.createdAt')}>{asset.created}</Metadata>
+                  {asset.assetStatus && <Metadata label={t('content.assetStatus')}>{assetStatusLabel(asset.assetStatus, t)}</Metadata>}
                 </div>
               </section>
             </div>
@@ -137,20 +156,20 @@ export function AssetPreviewDrawer({
             <div className="sticky bottom-0 flex items-center gap-2 border-t border-sand-200 bg-white px-6 py-4">
               {visibleDownload.status === 'ready' && (
                 <a href={visibleDownload.downloadUrl} target="_blank" rel="noreferrer" onClick={() => onDownload?.(asset)} className="inline-flex h-9 items-center rounded-md border border-sand-300 px-3 text-body-sm text-pine-700">
-                  <Download size={14} className="mr-1.5" />下载文件
+                  <Download size={14} className="mr-1.5" />{t('content.downloadFile')}
                 </a>
               )}
               {archived ? (
                 asset.archiveRestoreKnown ? (
                   <Button variant="ghost" className="text-pine-700" onClick={() => { closeDrawer(); onRestore?.(asset) }}>
-                    <RotateCcw size={14} className="mr-1.5" />恢复
+                    <RotateCcw size={14} className="mr-1.5" />{t('content.restore')}
                   </Button>
                 ) : (
-                  <Button variant="ghost" disabled aria-label="无法恢复">历史状态未知，无法恢复</Button>
+                  <Button variant="ghost" disabled aria-label={t('content.cannotRestore')}>{t('content.unknownHistoryCannotRestore')}</Button>
                 )
               ) : onArchive ? (
                 <Button variant="ghost" className="text-sand-500" onClick={() => { closeDrawer(); onArchive(asset) }}>
-                  <Archive size={14} className="mr-1.5" />归档
+                  <Archive size={14} className="mr-1.5" />{t('content.archive')}
                 </Button>
               ) : null}
             </div>
@@ -162,12 +181,13 @@ export function AssetPreviewDrawer({
   )
 }
 function CanonicalPreview({ asset, previewUrl, onImageZoom }: { asset: ContentAsset; previewUrl: string; onImageZoom: (src: string) => void }) {
+  const { t } = useLanguage()
   if (asset.mimeType?.startsWith('image/')) {
     const src = asset.cover ?? previewUrl
     return (
       <button
         type="button"
-        aria-label={`放大预览 ${asset.title}`}
+        aria-label={t('content.zoomPreview', { title: asset.title })}
         className="block w-full cursor-zoom-in"
         onClick={() => onImageZoom(src)}
       >
@@ -179,7 +199,7 @@ function CanonicalPreview({ asset, previewUrl, onImageZoom }: { asset: ContentAs
     return <video controls src={previewUrl} aria-label={asset.title} className="block max-h-[min(70vh,720px)] w-full bg-pine-950 object-contain" />
   }
   if (asset.mimeType === 'application/pdf') return <iframe src={previewUrl} title={asset.title} className="h-[min(70vh,720px)] w-full border-0" />
-  return <PreviewMessage icon={FileText} text="该文件无法内联预览，请使用下载文件" />
+  return <PreviewMessage icon={FileText} text={t('content.cannotInlinePreview')} />
 }
 
 function PreviewMessage({ icon: Icon, text, spin = false }: { icon: typeof FileText; text: string; spin?: boolean }) {
@@ -190,11 +210,21 @@ function Metadata({ label, children }: { label: string; children: React.ReactNod
   return <div><p className="text-caption text-sand-500">{label}</p><div className="mt-0.5 text-sand-800">{children}</div></div>
 }
 
-function downloadError(error: unknown): string {
+function downloadError(error: unknown, t: (key: TranslationKey) => string): string {
   if (error instanceof AssetClientError) {
-    if (error.status === 403) return '没有下载权限'
-    if (error.status === 404) return '文件不存在'
+    if (error.status === 403) return t('content.noDownloadPermission')
+    if (error.status === 404) return t('content.fileNotFound')
     return error.message
   }
-  return error instanceof Error ? error.message : '预览地址获取失败'
+  return error instanceof Error ? error.message : t('content.previewUrlFailed')
+}
+
+function assetTypeLabel(type: ContentAsset['type'], t: (key: TranslationKey) => string): string {
+  const key = Object.hasOwn(TYPE_LABEL_KEYS, type) ? TYPE_LABEL_KEYS[type] : undefined
+  return key ? t(key) : (Object.hasOwn(TYPE_LABEL, type) ? TYPE_LABEL[type] : String(type))
+}
+
+function assetStatusLabel(status: string, t: (key: TranslationKey) => string): string {
+  const key = Object.hasOwn(ASSET_STATUS_LABEL_KEYS, status) ? ASSET_STATUS_LABEL_KEYS[status] : undefined
+  return key ? t(key) : status
 }

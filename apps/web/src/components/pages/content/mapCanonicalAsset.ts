@@ -7,6 +7,25 @@ import type { AssetView } from '@aivoya/contracts/assets'
 import type { ChannelKey } from '@/data/mock'
 import { CONTENT_ASSET_KIND_LABEL, contentAssetLibraryStatusPresentation } from '@/lib/content-assets/status'
 import type { AssetType, ContentAsset } from './data'
+import type { TranslationKey } from '@/i18n/types'
+
+interface CanonicalAssetPresentation {
+  topBadge?: TranslationKey
+  language?: TranslationKey
+}
+
+// Sidecar metadata never changes serialized assets, filter values, or helper results.
+const PRESENTATION = new WeakMap<ContentAsset, CanonicalAssetPresentation>()
+
+export function getCanonicalAssetPresentation(asset: ContentAsset): CanonicalAssetPresentation | undefined {
+  return PRESENTATION.get(asset)
+}
+
+export function copyCanonicalAssetPresentation(source: ContentAsset, target: ContentAsset): ContentAsset {
+  const presentation = PRESENTATION.get(source)
+  if (presentation) PRESENTATION.set(target, presentation)
+  return target
+}
 
 const KIND_TO_TYPE: Record<AssetView['kind'], AssetType> = {
   COPY: 'copy',
@@ -50,7 +69,7 @@ export function mapCanonicalAsset(asset: AssetView): ContentAsset {
     ? `${CONTENT_ASSET_API_BASE_URL}/content-assets/artifacts/${encodeURIComponent(version.generatedImageArtifactId)}/content`
     : undefined
 
-  return {
+  const mapped: ContentAsset = {
     id: asset.id,
     type: KIND_TO_TYPE[asset.kind],
     title: version.title,
@@ -76,4 +95,9 @@ export function mapCanonicalAsset(asset: AssetView): ContentAsset {
     mimeType: version.mimeType,
     archiveRestoreKnown: asset.status !== 'ARCHIVED' || asset.archivedFromStatus != null,
   }
+  PRESENTATION.set(mapped, {
+    ...(version.generationTruth === 'LOCAL_PLACEHOLDER' ? { topBadge: 'content.localPlaceholder' } : {}),
+    ...(version.language && /^(?:en)(?:[-_].*)?$/iu.test(version.language) ? { language: 'content.languageEnglish' } : {}),
+  })
+  return mapped
 }

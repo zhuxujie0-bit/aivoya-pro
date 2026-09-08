@@ -8,11 +8,12 @@ interface MultiSelectProps {
   options: readonly string[]
   selected: ReadonlySet<string>
   onToggle: (value: string) => void
+  renderOption?: (value: string) => string
   className?: string
 }
 
 /** 下拉多选（leads.md §3：已选值由 FilterBar chip 化展示，此处按钮显示计数） */
-export function MultiSelect({ label, options, selected, onToggle, className }: MultiSelectProps) {
+export function MultiSelect({ label, options, selected, onToggle, renderOption = (value) => value, className }: MultiSelectProps) {
   const count = options.filter((o) => selected.has(o)).length
   return (
     <Popover>
@@ -55,7 +56,7 @@ export function MultiSelect({ label, options, selected, onToggle, className }: M
               >
                 {active && <Check size={10} strokeWidth={3} />}
               </span>
-              {opt}
+              {renderOption(opt)}
             </button>
           )
         })}

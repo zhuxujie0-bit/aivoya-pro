@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
 import type { AnalyzedProduct } from '@/lib/products/analyzed-store'
 import { DIMENSIONS, type DimensionKey } from './data'
 
@@ -25,6 +26,7 @@ interface AnalyzedKnowledgePanelProps {
 }
 
 export function AnalyzedKnowledgePanel({ product }: AnalyzedKnowledgePanelProps) {
+  const { t } = useLanguage()
   const counts = DIMENSIONS.reduce<Record<DimensionKey, number>>((acc, d) => {
     acc[d.key] = product.knowledge[KNOWLEDGE_KEYS[d.key]]?.length ?? 0
     return acc
@@ -38,7 +40,7 @@ export function AnalyzedKnowledgePanel({ product }: AnalyzedKnowledgePanelProps)
     <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
       {/* 左：维度导航 */}
       <nav className="shrink-0 rounded-lg border border-sand-200 bg-white p-2 shadow-card lg:sticky lg:top-[88px] lg:w-[200px]">
-        <p className="px-2.5 pb-1.5 pt-1 text-micro-upper text-sand-400">七维价值结构</p>
+        <p className="px-2.5 pb-1.5 pt-1 text-micro-upper text-sand-400">{t('products.sevenDimensionValueStructure')}</p>
         <ul className="flex gap-0.5 overflow-x-auto lg:flex-col lg:overflow-visible">
           {DIMENSIONS.map((d) => {
             const isActive = d.key === active
@@ -62,9 +64,9 @@ export function AnalyzedKnowledgePanel({ product }: AnalyzedKnowledgePanelProps)
                   )}
                   <span
                     className={cn('h-1.5 w-1.5 shrink-0 rounded-full', count > 0 ? 'bg-success' : 'bg-sand-300')}
-                    title={`${count} 条`}
+                    title={t(count === 1 ? 'products.itemCountOne' : 'products.itemCountMany', { count })}
                   />
-                  <span className="min-w-0 flex-1 truncate">{d.label}</span>
+                  <span className="min-w-0 flex-1 truncate">{t(d.key === 'credibility' ? 'products.knowledgeDimensionCredibility' : `products.dimension.${d.key}`)}</span>
                   <span className="shrink-0 rounded-full bg-sand-100 px-1.5 py-px font-mono text-[10px] text-sand-500">
                     {count}
                   </span>
@@ -79,11 +81,11 @@ export function AnalyzedKnowledgePanel({ product }: AnalyzedKnowledgePanelProps)
       <div className="min-w-0 flex-1">
         <div className="mb-3 flex items-center justify-between">
           <p className="text-caption text-sand-600">
-            <span className="font-semibold text-sand-800">{DIMENSIONS.find((d) => d.key === active)?.label}</span>
-            {' '}· {items.length} 条知识 · 析微实时分析
+            <span className="font-semibold text-sand-800">{t(active === 'credibility' ? 'products.knowledgeDimensionCredibility' : `products.dimension.${active}`)}</span>
+            {t(items.length === 1 ? 'products.analyzedKnowledgeSummaryOne' : 'products.analyzedKnowledgeSummaryMany', { count: items.length })}
           </p>
           <span className="text-caption text-sand-500">
-            共 <span className="font-mono text-pine-700">{product.knowledgeCount}</span> 条七维知识
+            {t(product.knowledgeCount === 1 ? 'products.sevenDimensionKnowledgeTotalOne' : 'products.sevenDimensionKnowledgeTotalMany', { count: product.knowledgeCount })}
           </span>
         </div>
         <AnimatePresence mode="wait">
@@ -111,7 +113,7 @@ export function AnalyzedKnowledgePanel({ product }: AnalyzedKnowledgePanelProps)
             ))}
             {items.length === 0 && (
               <li className="rounded-lg border border-dashed border-sand-300 p-8 text-center text-caption text-sand-500">
-                该维度暂无析微分析结果，可补充更完整的产品资料后重新解析。
+                {t('products.analyzedDimensionEmpty')}
               </li>
             )}
           </motion.ul>

@@ -8,6 +8,8 @@ import {
 import { publicProviderLabel } from '@/lib/user-facing-provider-labels'
 import { cn } from '@/lib/utils'
 import { SettingsSection } from './Section'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -18,7 +20,30 @@ const PROVIDER_ICONS: Record<BuyerProviderKey, typeof Database> = {
   linkedin: Database,
 }
 
+const PROVIDER_LABEL_KEYS: Record<string, TranslationKey> = {
+  importyeti: 'settings.buyer.provider.importyeti',
+  apollo: 'settings.buyer.provider.apollo',
+  google: 'settings.buyer.provider.google',
+  linkedin: 'settings.buyer.provider.linkedin',
+}
+
+const PROVIDER_STATE_KEYS: Record<string, TranslationKey> = {
+  'importyeti:demo': 'settings.buyer.state.demoReady',
+  'importyeti:live-ready': 'settings.buyer.state.liveReady',
+  'importyeti:backend-required': 'settings.buyer.state.backendRequired',
+  'importyeti:not-configured': 'settings.buyer.state.needsConfig',
+  'apollo:manual': 'settings.buyer.state.manualReady',
+  'apollo:live-ready': 'settings.buyer.state.liveReady',
+  'apollo:backend-required': 'settings.buyer.state.backendRequired',
+  'apollo:not-configured': 'settings.buyer.state.needsConfig',
+  'google:manual': 'settings.buyer.state.manualQueryReady',
+  'google:backend-required': 'settings.buyer.state.compliantBackendRequired',
+  'linkedin:manual': 'settings.buyer.state.manualSearchReady',
+  'linkedin:backend-required': 'settings.buyer.state.compliantBackendRequired',
+}
+
 export function BuyerIntelligenceProviderSection() {
+  const { t } = useLanguage()
   const providerStatus = useMemo(() => buildBuyerProviderReadiness({
     runtime: 'browser',
     env: readBrowserProviderEnv(),
@@ -30,12 +55,13 @@ export function BuyerIntelligenceProviderSection() {
   return (
     <SettingsSection
       id="buyer-intelligence"
-      title="买家情报连接"
-      description="真实买家信号、企业核验、联系人补全和 LinkedIn 检索由后端统一托管。"
+      title={t('settings.buyer.title')}
+      description={t('settings.buyer.description')}
     >
       <div className="grid gap-3 md:grid-cols-2">
         {providerStatus.map((provider, index) => {
           const Icon = PROVIDER_ICONS[provider.key]
+          const stateLookup = `${provider.key}:${provider.mode}`
           return (
             <motion.article
               key={provider.key}
@@ -56,19 +82,25 @@ export function BuyerIntelligenceProviderSection() {
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="truncate text-body-sm font-semibold text-sand-900">{publicProviderLabel(provider.key)}</p>
+                    <p className="truncate text-body-sm font-semibold text-sand-900">
+                      {Object.hasOwn(PROVIDER_LABEL_KEYS, provider.key)
+                        ? t(PROVIDER_LABEL_KEYS[provider.key])
+                        : publicProviderLabel(provider.key)}
+                    </p>
                     <span
                       className={cn(
                         'shrink-0 rounded-full px-2 py-0.5 text-caption font-semibold',
                         provider.tone === 'success' ? 'bg-success-bg text-success' : 'bg-amber-100 text-amber-700',
                       )}
                     >
-                      {provider.stateLabel}
+                      {Object.hasOwn(PROVIDER_STATE_KEYS, stateLookup)
+                        ? t(PROVIDER_STATE_KEYS[stateLookup])
+                        : provider.stateLabel}
                     </span>
                   </div>
-                  <p className="mt-1 text-caption text-sand-600">连接状态由后端统一托管，前端不展示具体供应商或密钥信息。</p>
+                  <p className="mt-1 text-caption text-sand-600">{t('settings.buyer.managedConnection')}</p>
                   <p className="mt-2 text-caption text-sand-500">
-                    {provider.tone === 'success' ? '已可用于当前工作流。' : '如需启用，请在服务器环境中完成连接配置。'}
+                    {provider.tone === 'success' ? t('settings.buyer.ready') : t('settings.buyer.configureServer')}
                   </p>
                 </div>
               </div>
@@ -82,10 +114,10 @@ export function BuyerIntelligenceProviderSection() {
           <div className="min-w-0 flex-1">
             <p className="inline-flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
               <ServerCog size={15} />
-              后端 API 桥接
+              {t('settings.buyer.bridgeTitle')}
             </p>
             <p className="mt-1 text-caption text-sand-600">
-              密钥只放在后端环境变量，不进入浏览器包。前端只调用统一数据连接路由，由后端完成鉴权、缓存、用量记录和错误映射。
+              {t('settings.buyer.bridgeDescription')}
             </p>
           </div>
           <span className={cn(
@@ -93,7 +125,7 @@ export function BuyerIntelligenceProviderSection() {
             bridgeState.canUseLive ? 'bg-success-bg text-success' : 'bg-amber-100 text-amber-700',
           )}
           >
-            {bridgeState.label}
+            {t(bridgeState.canUseLive ? 'settings.buyer.backendConnected' : 'settings.buyer.waitingBackend')}
           </span>
         </div>
       </div>
@@ -113,7 +145,5 @@ function readBrowserProviderEnv() {
 }
 
 function classifyBuyerProviderBridge(input: { hasBackendBaseUrl: boolean }) {
-  return input.hasBackendBaseUrl
-    ? { canUseLive: true, label: '后端已连接' }
-    : { canUseLive: false, label: '等待后端' }
+  return { canUseLive: input.hasBackendBaseUrl }
 }

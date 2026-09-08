@@ -6,6 +6,8 @@ import { toast } from 'sonner'
 import type { KnowledgeEntryView } from '@aivoya/contracts/products'
 
 import { AgentAvatar, SectionCard } from '@/components/shared'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText } from '@/i18n/types'
 import { cn } from '@/lib/utils'
 import {
   archiveProduct,
@@ -46,11 +48,24 @@ const EVIDENCE_JOB_TYPE = 'product.prepare-evidence.v2'
 /** Products 页监听此事件刷新真实产品列表。 */
 const PRODUCT_CREATED_EVENT = 'aivoya:product-created'
 /** 后端错误码只用于排查，不直接展示给用户。 */
-const UPLOAD_FAILURE_MESSAGE = '这份资料没有读取成功，换一份再试'
+const UPLOAD_FAILURE_MESSAGE_KEY = 'products.uploadFailure'
+// These strings are persisted data, a proper name, or internal invariants rather than translatable UI copy.
+const UNNAMED_PRODUCT = originalText('未命名产品')
+const XIWEI_NAME = originalText('析微')
+const PARSE_JOB_INTEGRITY_ERROR = originalText('解析任务返回了不匹配的产品资料')
+const MISSING_TARGET_PRODUCT_ERROR = originalText('未选择目标产品')
+
+type Translator = ReturnType<typeof useLanguage>['t']
+type UiMessage = { readonly key: string } | { readonly text: string }
+
+function uiMessageText(message: UiMessage | undefined, t: Translator): string {
+  if (!message) return ''
+  return 'text' in message ? message.text : t(message.key)
+}
 
 class ParseJobIntegrityError extends Error {
   constructor() {
-    super('解析任务返回了不匹配的产品资料')
+    super(PARSE_JOB_INTEGRITY_ERROR)
     this.name = 'ParseJobIntegrityError'
   }
 }
@@ -71,7 +86,7 @@ type GrowthRunQueueStatus = 'idle' | 'starting' | 'running' | 'done' | 'failed'
 interface GrowthRunQueueState {
   readonly status: GrowthRunQueueStatus
   readonly runId?: string
-  readonly error?: string
+  readonly error?: UiMessage
 }
 
 interface QueueItem {
@@ -90,7 +105,7 @@ interface QueueItem {
   readonly jobId?: string
   readonly errorCode?: string
   readonly evidence?: ProductEvidenceViewModel
-  readonly error?: string
+  readonly error?: UiMessage
   readonly growthRun?: GrowthRunQueueState
 }
 
@@ -110,6 +125,7 @@ export function UploadPanel({
   openPickerRef, onCanonicalProductChanged, clientOptions, products = [],
   targetProductId, targetProductName, compact = false,
 }: UploadPanelProps = {}) {
+  const { t } = useLanguage()
   const [queue, setQueue] = useState<readonly QueueItem[]>([])
   const [busy, setBusy] = useState(false)
   const [pendingFiles, setPendingFiles] = useState<readonly File[] | null>(null)
@@ -182,7 +198,7 @@ export function UploadPanel({
         patchItem(itemId, {
           stage: 'failed', progress: 0,
           error: parseFailureMessage(job.errorCode, parseFailureReason(job.result)),
-          errorCode: job.errorCode ?? '未知', occurredAt: new Date().toISOString(),
+          errorCode: job.errorCode ?? undefined, occurredAt: new Date().toISOString(),
         })
         return
       }
@@ -199,14 +215,14 @@ export function UploadPanel({
         })
         notifyProductChanged()
         void ensureProfileImages(productId)
-        toast.success('资料已读取', { description: fileName })
+        toast.success(t('products.materialRead'), { description: fileName })
         return
       }
       if (job.status === 'DEAD' || job.status === 'CANCELLED' || job.status === 'BLOCKED') {
         patchItem(itemId, {
           stage: 'failed', progress: 0,
           error: parseFailureMessage(job.errorCode ?? 'PRODUCT_PARSE_FAILED', parseFailureReason(job.result)),
-          errorCode: job.errorCode ?? parseFailureReason(job.result) ?? '未知', occurredAt: new Date().toISOString(),
+          errorCode: job.errorCode ?? parseFailureReason(job.result), occurredAt: new Date().toISOString(),
         })
         return
       }
@@ -225,7 +241,7 @@ export function UploadPanel({
         })
         return
       }
-      patchItem(itemId, { stage: 'parsing', error: '状态读取暂时失败，正在自动重试…' })
+      patchItem(itemId, { stage: 'parsing', error: { key: 'products.statusReadRetrying' } })
       const delay = Math.min(POLL_INTERVAL_MS * 2 ** Math.min(transientFailures, 3), 12_000)
       window.setTimeout(() => void poll(itemId, productId, productFileId, jobId, fileName, transientFailures + 1), delay)
       return
@@ -274,7 +290,7 @@ export function UploadPanel({
     } catch (error) {
       const message = growthRunStartFailureMessage(error)
       patchItem(item.id, { growthRun: { status: 'failed', error: message } })
-      toast.error('增长工作流启动失败', { description: message })
+      toast.error(t('products.growthWorkflowStartFailed'), { description: uiMessageText(message, t) })
     } finally {
       growthRunLocks.current.delete(item.id)
     }
@@ -291,7 +307,7 @@ export function UploadPanel({
     }))
     setQueue((current) => [
       ...items.map(({ id, file }) => ({
-        id, fileName: file.name, fileSize: file.size, fileType: file.type || '未知',
+        id, fileName: file.name, fileSize: file.size, fileType: file.type,
         occurredAt: new Date().toISOString(), stage: 'uploading' as const, progress: 0,
       })),
       ...current,
@@ -301,7 +317,7 @@ export function UploadPanel({
     try {
       if (assignment.mode === 'new') {
         const product = await retryTransientCommand(
-          () => createProduct({ name: assignment.productName || '未命名产品' }, clientOptions, `new:${items[0]?.operationKey}:product`),
+          () => createProduct({ name: assignment.productName || UNNAMED_PRODUCT }, clientOptions, `new:${items[0]?.operationKey}:product`),
         )
         sharedProductId = product.id
         for (const { id } of items) patchItem(id, { productId: product.id, stage: 'uploading' })
@@ -318,7 +334,7 @@ export function UploadPanel({
             }, `${operationKey}:upload`),
           )
           patchItem(id, { uploadId, stage: 'attaching', progress: 48 })
-          if (!productId) throw new Error('未选择目标产品')
+          if (!productId) throw new Error(MISSING_TARGET_PRODUCT_ERROR)
           phase = 'attach'
           const productFile = await retryTransientCommand(
             () => attachProductFile(productId!, uploadId, clientOptions, `${operationKey}:attach`),
@@ -338,7 +354,7 @@ export function UploadPanel({
           const appendTargetDeleted = assignment.mode === 'append' && isNotFoundError(error)
           patchItem(id, {
             stage: 'failed', progress: 0,
-            error: appendTargetDeleted ? '所选产品已被删除，资料没有上传到其他产品，请重新选择。' : friendlyError(error, phase),
+            error: appendTargetDeleted ? { key: 'products.appendTargetDeleted' } : friendlyError(error, phase),
             errorCode: errorCodeOf(error), occurredAt: new Date().toISOString(), productId,
           })
         }
@@ -383,7 +399,7 @@ export function UploadPanel({
       if (!extension || !ACCEPTED_EXTENSIONS.includes(extension as typeof ACCEPTED_EXTENSIONS[number]) || file.size === 0) rejected += 1
       else accepted.push(file)
     }
-    if (rejected > 0) toast.warning('部分文件未上传', { description: '仅支持 DOC / DOCX / XLS / XLSX / PDF / PNG / JPEG / WebP / ZIP，且文件不能为空。' })
+    if (rejected > 0) toast.warning(t('products.someFilesNotUploaded'), { description: t('products.acceptedFileTypes') })
     if (accepted.length > 0) {
       // 两个入口都要停在确认这一步：选完文件绝不自动开传。
       // 产品详情页进来时归属已经定死（当前产品），所以不给选项，只让人确认一下。
@@ -416,13 +432,13 @@ export function UploadPanel({
 
   return (
     <SectionCard
-      title={compact ? '添加资料' : '上传与解析'}
-      description={compact ? '选好资料后确认一次，再上传并解析' : '先确认资料归属，再上传并构建产品知识档案'}
+      title={compact ? t('products.addMaterials') : t('products.uploadAndParse')}
+      description={compact ? t('products.compactUploadDescription') : t('products.uploadDescription')}
       contentClassName="p-5"
     >
       {!compact && (
         <motion.div
-          role="button" tabIndex={busy ? -1 : 0} aria-label="上传产品资料" aria-disabled={busy}
+          role="button" tabIndex={busy ? -1 : 0} aria-label={t('products.uploadProductMaterialsAria')} aria-disabled={busy}
           onClick={() => !busy && inputRef.current?.click()}
           onKeyDown={(event) => event.key === 'Enter' && !busy && inputRef.current?.click()}
           onDragOver={(event) => event.preventDefault()} onDrop={onDrop}
@@ -434,7 +450,7 @@ export function UploadPanel({
         >
           <input ref={inputRef} type="file" multiple accept={FILE_ACCEPT} className="hidden" disabled={busy} onChange={onPick} />
           {busy ? <Loader2 size={30} className="animate-spin text-pine-600" /> : <CloudUpload size={30} className="text-sand-400" />}
-          <p className="mt-3 text-body-sm font-semibold text-sand-800">拖拽或选择产品资料</p>
+          <p className="mt-3 text-body-sm font-semibold text-sand-800">{t('products.dragOrSelectMaterials')}</p>
           <p className="mt-1 text-caption text-sand-500">DOC / DOCX / XLS / XLSX / PDF / PNG / JPEG / WebP / ZIP</p>
         </motion.div>
       )}
@@ -456,17 +472,23 @@ export function UploadPanel({
           onConfirm={confirmAssignment}
           onCancel={() => setPendingFiles(null)}
           busy={busy}
-          lockedTo={targetProductId ? targetProductName ?? '当前产品' : undefined}
+          lockedTo={targetProductId ? targetProductName ?? t('products.currentProduct') : undefined}
         />
       )}
 
       <div className={cn(!compact && 'mt-5')}>
         <div className="mb-2 flex items-center justify-between text-caption text-sand-500">
-          <span className="font-medium text-sand-600">解析队列</span>
-          <span><span className="font-mono text-info">{activeCount}</span> 处理中 · <span className="font-mono text-success">{doneCount}</span> 已完成</span>
+          <span className="font-medium text-sand-600">{t('products.parseQueue')}</span>
+          <span>
+            <span className="font-mono text-info">{activeCount}</span>
+            {t(activeCount === 1 ? 'products.processingSuffixOne' : 'products.processingSuffixMany')}
+            {' · '}
+            <span className="font-mono text-success">{doneCount}</span>
+            {t(doneCount === 1 ? 'products.completedSuffixOne' : 'products.completedSuffixMany')}
+          </span>
         </div>
         {queue.length === 0 ? (
-          <div className="flex min-h-[72px] items-center justify-center rounded-md border border-dashed border-sand-200 px-4 text-caption text-sand-400">上传产品资料后，将在此实时展示读取进度</div>
+          <div className="flex min-h-[72px] items-center justify-center rounded-md border border-dashed border-sand-200 px-4 text-caption text-sand-400">{t('products.queueEmpty')}</div>
         ) : (
           <ul className="flex max-h-[420px] flex-col gap-2 overflow-y-auto">{queue.map((item) => <QueueRow key={item.id} item={item} onLaunchGrowthRun={launchGrowthRun} />)}</ul>
         )}
@@ -474,7 +496,7 @@ export function UploadPanel({
 
       {queue.some((item) => item.evidence) && (
         <div className="mt-5">
-          <p className="mb-2 text-caption font-medium text-sand-600">本次上传的读取结果</p>
+          <p className="mb-2 text-caption font-medium text-sand-600">{t('products.currentUploadResults')}</p>
           <div className="flex flex-col gap-3">
             {queue.map((item) => item.evidence && (
               <ProductEvidencePanel key={item.id} evidence={item.evidence} />
@@ -508,20 +530,21 @@ function AssignmentConfirmation({
   /** 有值表示归属已定（产品详情页入口），只确认不给选。 */
   lockedTo?: string
 }) {
+  const { t } = useLanguage()
   const single = files.length === 1
 
   if (lockedTo) {
     return (
       <section ref={containerRef} className="mt-5 rounded-lg border border-pine-200 bg-pine-50/60 p-4" data-testid="assignment-confirmation">
-        <h3 className="text-body-sm font-semibold text-sand-900">确认后开始上传</h3>
+        <h3 className="text-body-sm font-semibold text-sand-900">{t('products.confirmBeforeUpload')}</h3>
         <p className="mt-1 text-body-sm text-sand-700">
-          {files.length} 份资料将添加到 <span className="font-medium text-pine-800">{lockedTo}</span>
+          {t(files.length === 1 ? 'products.materialsWillBeAddedOne' : 'products.materialsWillBeAddedMany', { count: files.length })}<span className="font-medium text-pine-800">{lockedTo}</span>
         </p>
         <ul className="mt-2 space-y-0.5">
           {files.slice(0, 4).map((file) => (
             <li key={file.name} className="truncate text-caption text-sand-500">{file.name}</li>
           ))}
-          {files.length > 4 && <li className="text-caption text-sand-400">还有 {files.length - 4} 份</li>}
+          {files.length > 4 && <li className="text-caption text-sand-400">{t(files.length - 4 === 1 ? 'products.moreMaterialsOne' : 'products.moreMaterialsMany', { count: files.length - 4 })}</li>}
         </ul>
         <div className="mt-4 flex items-center gap-2">
           <button
@@ -530,7 +553,7 @@ function AssignmentConfirmation({
             disabled={busy}
             className="rounded-md bg-pine-800 px-3 py-2 text-body-sm font-medium text-white transition-colors hover:bg-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            开始上传
+            {t('products.startUpload')}
           </button>
           <button
             type="button"
@@ -538,7 +561,7 @@ function AssignmentConfirmation({
             disabled={busy}
             className="rounded-md border border-sand-300 bg-white px-3 py-2 text-body-sm text-sand-700 transition-colors hover:border-sand-400 disabled:opacity-50"
           >
-            取消
+            {t('products.cancel')}
           </button>
         </div>
       </section>
@@ -548,33 +571,33 @@ function AssignmentConfirmation({
   return (
     <section ref={containerRef} className="mt-5 rounded-lg border border-pine-200 bg-pine-50/60 p-4" data-testid="assignment-confirmation">
       <div>
-        <h3 className="text-body-sm font-semibold text-sand-900">先确认资料归属</h3>
+        <h3 className="text-body-sm font-semibold text-sand-900">{t('products.confirmMaterialAssignment')}</h3>
         <p className="mt-1 text-caption text-sand-600">
-          已选择 {files.length} 份资料，确认后才会开始上传。
-          {!single && '这几份会归入同一个产品——要建多个产品请分多次上传。'}
+          {t(files.length === 1 ? 'products.selectedMaterialsOne' : 'products.selectedMaterialsMany', { count: files.length })}
+          {!single && t('products.sameProductUploadHint')}
         </p>
       </div>
       <div className="mt-4 grid gap-2 md:grid-cols-2">
         <AssignmentOption
           checked={mode === 'new'}
           value="new"
-          label="新建产品"
-          description={single ? '这份资料建立一个新产品' : `${files.length} 份资料归入同一个新产品`}
+          label={t('products.createNewProduct')}
+          description={single ? t('products.createProductFromOneMaterial') : t('products.createProductFromMaterials', { count: files.length })}
           onChange={() => onModeChange('new')}
         />
         <AssignmentOption
           checked={mode === 'append'}
           value="append"
-          label="添加到已有产品"
-          description="资料挂到已选产品下"
+          label={t('products.addToExistingProduct')}
+          description={t('products.attachToSelectedProduct')}
           onChange={() => onModeChange('append')}
         />
       </div>
       {mode === 'new' && (
         <label className="mt-4 block text-caption font-medium text-sand-700">
-          产品名称
+          {t('products.productName')}
           <input
-            aria-label="产品名称"
+            aria-label={t('products.productName')}
             value={productName}
             onChange={(event) => onProductNameChange(event.target.value)}
             className="mt-1 h-9 w-full rounded-md border border-sand-300 bg-white px-3 text-body-sm font-normal outline-none focus:border-pine-600 focus:ring-2 focus:ring-pine-200"
@@ -585,17 +608,17 @@ function AssignmentConfirmation({
       {mode === 'append' && (
         <div className="mt-4">
           <label className="block text-caption font-medium text-sand-700">
-            搜索已有产品
+            {t('products.searchExistingProducts')}
             <input
-              aria-label="搜索已有产品"
+              aria-label={t('products.searchExistingProducts')}
               value={search}
               onChange={(event) => onSearchChange(event.target.value)}
-              placeholder="按产品名称搜索"
+              placeholder={t('products.searchByProductName')}
               className="mt-1 h-9 w-full rounded-md border border-sand-300 bg-white px-3 text-body-sm font-normal outline-none focus:border-pine-600 focus:ring-2 focus:ring-pine-200"
             />
           </label>
           <div className="mt-2 max-h-32 space-y-1 overflow-y-auto">
-            {products.length === 0 && <p className="px-2 py-1 text-caption text-sand-500">没有找到匹配的产品</p>}
+            {products.length === 0 && <p className="px-2 py-1 text-caption text-sand-500">{t('products.noMatchingProducts')}</p>}
             {products.map((product) => (
               <button
                 type="button"
@@ -614,7 +637,9 @@ function AssignmentConfirmation({
         </div>
       )}
       <div className="mt-4 flex items-center justify-between gap-3">
-        <p className="text-caption text-sand-500">{mode === 'append' && selectedProductId ? `将添加到：${products.find(({ id }) => id === selectedProductId)?.name ?? '已选产品'}` : '归属确认后可随时查看每份资料的进度。'}</p>
+        <p className="text-caption text-sand-500">{mode === 'append' && selectedProductId
+          ? t('products.willAddTo', { product: products.find(({ id }) => id === selectedProductId)?.name ?? t('products.selectedProduct') })
+          : t('products.progressAfterAssignment')}</p>
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
@@ -622,7 +647,7 @@ function AssignmentConfirmation({
             disabled={busy}
             className="rounded-md border border-sand-300 bg-white px-3 py-2 text-body-sm text-sand-700 transition-colors hover:border-sand-400 disabled:opacity-50"
           >
-            取消
+            {t('products.cancel')}
           </button>
           <button
             type="button"
@@ -630,7 +655,7 @@ function AssignmentConfirmation({
             disabled={busy || (mode === 'append' && !selectedProductId) || (mode === 'new' && productName.trim().length === 0)}
             className="rounded-md bg-pine-800 px-3 py-2 text-body-sm font-medium text-white transition-colors hover:bg-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            开始上传
+            {t('products.startUpload')}
           </button>
         </div>
       </div>
@@ -659,13 +684,14 @@ function AssignmentOption({ checked, value, label, description, onChange }: {
 }
 
 function QueueRow({ item, onLaunchGrowthRun }: { item: QueueItem; onLaunchGrowthRun: (item: QueueItem) => void }) {
+  const { t } = useLanguage()
   const Icon = item.stage === 'done' ? Check : item.stage === 'failed' ? X : item.stage === 'parsing' ? Gem : FileText
   return (
     <li className={cn('rounded-md border p-3', item.stage === 'failed' ? 'border-danger/30 bg-danger/5' : 'border-sand-200 bg-white')}>
       <div className="flex items-center gap-2">
         <span className={cn('flex h-7 w-7 items-center justify-center rounded-md', item.stage === 'done' ? 'bg-success/10 text-success' : item.stage === 'failed' ? 'bg-danger/10 text-danger' : 'bg-info-bg text-info')}><Icon size={14} /></span>
         <span className="min-w-0 flex-1 truncate text-body-sm font-medium text-sand-800">{item.fileName}</span>
-        <span className="flex items-center gap-1 text-caption text-sand-500"><AgentAvatar agent="xiwei" size={20} /> 析微</span>
+        <span className="flex items-center gap-1 text-caption text-sand-500"><AgentAvatar agent="xiwei" size={20} /> {XIWEI_NAME}</span>
       </div>
       <div className="mt-2 flex items-center gap-2">
         <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-sand-200"><div className={cn('h-full', item.stage === 'failed' ? 'bg-danger' : item.stage === 'done' ? 'bg-success' : 'bg-pine-600')} style={{ width: `${item.progress}%` }} /></div>
@@ -673,18 +699,18 @@ function QueueRow({ item, onLaunchGrowthRun }: { item: QueueItem; onLaunchGrowth
       </div>
       {item.error ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-          <p className="text-caption text-danger">{item.error}</p>
-          <button type="button" onClick={() => void copyDiagnosticInfo(item)} className="inline-flex items-center gap-1 text-caption font-medium text-sand-600 hover:text-pine-700">
-            <Clipboard size={12} />复制诊断信息
+          <p className="text-caption text-danger">{uiMessageText(item.error, t)}</p>
+          <button type="button" onClick={() => void copyDiagnosticInfo(item, t)} className="inline-flex items-center gap-1 text-caption font-medium text-sand-600 hover:text-pine-700">
+            <Clipboard size={12} />{t('products.copyDiagnostics')}
           </button>
         </div>
       ) : (
         <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-caption text-sand-500">
-          <span className="inline-flex items-center gap-1"><CloudUpload size={11} />{queueStageLabel(item)}</span>
-          {item.stage === 'parsing' && <span className="inline-flex items-center gap-1"><FileSearch size={11} />{parseStatusLabel(item.parseStatus)}</span>}
+          <span className="inline-flex items-center gap-1"><CloudUpload size={11} />{queueStageLabel(item, t)}</span>
+          {item.stage === 'parsing' && <span className="inline-flex items-center gap-1"><FileSearch size={11} />{parseStatusLabel(item.parseStatus, t)}</span>}
           {item.stage === 'parsing' && item.imageProgress && (
             <span className="inline-flex items-center gap-1" data-testid="image-progress">
-              <FileSearch size={11} />已读 {item.imageProgress.completed} 张 / 共 {item.imageProgress.total} 张图
+              <FileSearch size={11} />{t('products.imageReadProgress', { completed: item.imageProgress.completed, total: item.imageProgress.total })}
             </span>
           )}
         </div>
@@ -694,27 +720,30 @@ function QueueRow({ item, onLaunchGrowthRun }: { item: QueueItem; onLaunchGrowth
   )
 }
 
-function queueStageLabel(item: QueueItem): string {
-  if (item.stage === 'uploading') return '上传中'
-  if (item.stage === 'creating' || item.stage === 'attaching') return '已上传，正在归属'
+function queueStageLabel(item: QueueItem, t: Translator): string {
+  if (item.stage === 'uploading') return t('products.stageUploading')
+  if (item.stage === 'creating' || item.stage === 'attaching') return t('products.stageAssigning')
   if (item.stage === 'parsing') {
-    if (item.parseStatus === 'RUNNING') return '解析中'
-    return '已上传，排队中'
+    if (item.parseStatus === 'RUNNING') return t('products.stageParsing')
+    return t('products.stageWaiting')
   }
-  return item.stage === 'done' ? '完成' : '读取失败'
+  if (item.stage === 'done') return t('products.stageDone')
+  if (item.stage === 'failed') return t('products.stageReadFailed')
+  return String(item.stage)
 }
 
-async function copyDiagnosticInfo(item: QueueItem): Promise<void> {
+async function copyDiagnosticInfo(item: QueueItem, t: Translator): Promise<void> {
+  const unknown = t('products.unknown')
   const diagnostic = [
-    `uploadId: ${item.uploadId ?? '未知'}`,
-    `productId: ${item.productId ?? '未知'}`,
-    `productFileId: ${item.productFileId ?? '未知'}`,
-    `jobId: ${item.jobId ?? '未知'}`,
-    `errorCode: ${item.errorCode ?? '未知'}`,
-    `fileName: ${item.fileName || '未知'}`,
-    `fileSize: ${Number.isFinite(item.fileSize) ? `${item.fileSize} bytes` : '未知'}`,
-    `fileType: ${item.fileType || '未知'}`,
-    `occurredAt: ${item.occurredAt || '未知'}`,
+    `uploadId: ${item.uploadId ?? unknown}`,
+    `productId: ${item.productId ?? unknown}`,
+    `productFileId: ${item.productFileId ?? unknown}`,
+    `jobId: ${item.jobId ?? unknown}`,
+    `errorCode: ${item.errorCode ?? unknown}`,
+    `fileName: ${item.fileName || unknown}`,
+    `fileSize: ${Number.isFinite(item.fileSize) ? `${item.fileSize} bytes` : unknown}`,
+    `fileType: ${item.fileType || unknown}`,
+    `occurredAt: ${item.occurredAt || unknown}`,
   ].join('\n')
   try {
     if (navigator.clipboard?.writeText) {
@@ -730,31 +759,34 @@ async function copyDiagnosticInfo(item: QueueItem): Promise<void> {
       document.execCommand('copy')
       textarea.remove()
     }
-    toast.success('诊断信息已复制')
+    toast.success(t('products.diagnosticsCopied'))
   } catch {
-    toast.error('复制失败，请稍后重试')
+    toast.error(t('products.copyFailed'))
   }
 }
 
 function GrowthRunStatus({ item, onLaunch }: { item: QueueItem; onLaunch: () => void }) {
+  const { t } = useLanguage()
   const growthRun = item.growthRun
   if (!growthRun) return null
   const canLaunch = growthRun.status === 'idle' || growthRun.status === 'failed'
   const label = growthRun.status === 'starting'
-    ? '正在发起…'
+    ? t('products.growthStarting')
     : growthRun.status === 'running'
-      ? '进行中'
+      ? t('products.growthRunning')
       : growthRun.status === 'done'
-        ? '已完成'
+        ? t('products.growthDone')
         : growthRun.status === 'failed'
-          ? '启动失败'
-          : '待用户启动'
+          ? t('products.growthStartFailed')
+          : growthRun.status === 'idle'
+            ? t('products.growthAwaitingUser')
+            : String(growthRun.status)
   return (
     <div className="mt-3 border-t border-sand-200 pt-3" data-testid="growth-run-status">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-caption font-medium text-sand-700">
           {growthRun.status === 'failed' ? <AlertCircle size={13} className="text-danger" /> : growthRun.status === 'done' ? <CheckCircle2 size={13} className="text-success" /> : growthRun.status === 'running' || growthRun.status === 'starting' ? <Loader2 size={13} className="animate-spin text-amber-600" /> : <Play size={13} className="text-pine-700" />}
-          增长工作流 · {label}
+          {t('products.growthWorkflowStatus', { status: label })}
         </span>
         {canLaunch && (
           <button
@@ -762,24 +794,24 @@ function GrowthRunStatus({ item, onLaunch }: { item: QueueItem; onLaunch: () => 
             onClick={onLaunch}
             className="rounded-md border border-pine-200 bg-pine-50 px-2.5 py-1 text-caption font-medium text-pine-800 transition-colors hover:border-pine-300 hover:bg-pine-100"
           >
-            {growthRun.status === 'failed' ? '再次启动' : '启动增长工作流'}
+            {growthRun.status === 'failed' ? t('products.startAgain') : t('products.startGrowthWorkflow')}
           </button>
         )}
       </div>
-      {growthRun.status === 'idle' && <p className="mt-1 text-caption text-sand-500">资料已解析。该操作会调用增长工作流的外部服务，请确认后启动。</p>}
-      {growthRun.status === 'running' && <p className="mt-1 text-caption text-sand-500">工作流正在执行，重复启动已禁用。</p>}
-      {growthRun.error && <p className="mt-1 text-caption text-danger" role="alert">{growthRun.error}</p>}
+      {growthRun.status === 'idle' && <p className="mt-1 text-caption text-sand-500">{t('products.growthWorkflowConfirmation')}</p>}
+      {growthRun.status === 'running' && <p className="mt-1 text-caption text-sand-500">{t('products.growthWorkflowAlreadyRunning')}</p>}
+      {growthRun.error && <p className="mt-1 text-caption text-danger" role="alert">{uiMessageText(growthRun.error, t)}</p>}
     </div>
   )
 }
 
 function productName(fileName: string): string {
-  return fileName.replace(/\.[^.]+$/u, '').trim().slice(0, 160) || '未命名产品'
+  return fileName.replace(/\.[^.]+$/u, '').trim().slice(0, 160) || UNNAMED_PRODUCT
 }
 
 function suggestProductName(files: readonly File[]): string {
   const names = files.map(({ name }) => productName(name))
-  if (names.length === 0) return '未命名产品'
+  if (names.length === 0) return UNNAMED_PRODUCT
   if (names.length === 1) return names[0]!
   let prefix = names[0]!
   for (const name of names.slice(1)) {
@@ -828,27 +860,31 @@ function toGrowthRunProduct(
   }
 }
 
-function growthRunStartFailureMessage(value: unknown): string {
+function growthRunStartFailureMessage(value: unknown): UiMessage {
   if (value instanceof ProductsApiError && isRecord(value.body)) {
     const detail = isRecord(value.body.error) && typeof value.body.error.message === 'string'
       ? value.body.error.message
       : typeof value.body.message === 'string' ? value.body.message : undefined
-    if (detail) return detail
+    if (detail) return { text: detail }
   }
-  return '增长工作流未能启动，请稍后重试；本次没有报告为已启动。'
+  return { key: 'products.growthRunStartFallback' }
 }
 
-function growthRunFailureMessage(run: GrowthRunView): string {
+function growthRunFailureMessage(run: GrowthRunView): UiMessage {
   const detail = run.error?.message ?? run.agents.find((agent) => agent.status === 'failed')?.error
-  return detail || '增长工作流执行失败，请检查失败步骤后重试。'
+  return detail ? { text: detail } : { key: 'products.growthRunFailureFallback' }
 }
 
 function isParseJobStatus(value: string): value is ParseJobStatus {
   return value === 'ACCEPTED' || value === 'QUEUED' || value === 'RUNNING'
 }
 
-function parseStatusLabel(status: ParseJobStatus | undefined): string {
-  return status === 'ACCEPTED' ? '排队中' : status === 'QUEUED' ? '已入队' : '正在读取内容'
+function parseStatusLabel(status: ParseJobStatus | undefined, t: Translator): string {
+  if (status === undefined) return t('products.readingContent')
+  if (status === 'ACCEPTED') return t('products.fileStatusQueued')
+  if (status === 'QUEUED') return t('products.fileStatusEnqueued')
+  if (status === 'RUNNING') return t('products.readingContent')
+  return String(status)
 }
 
 type UploadPhase = 'upload' | 'create' | 'attach' | 'parse'
@@ -858,59 +894,61 @@ function errorCodeOf(value: unknown): string {
     ? value.body.code
     : undefined
   return responseCode ?? (value instanceof ProductUploadError ? value.code : undefined)
-    ?? (value instanceof ParseJobIntegrityError ? 'PARSE_JOB_INTEGRITY_FAILED' : undefined) ?? '未知'
+    ?? (value instanceof ParseJobIntegrityError ? 'PARSE_JOB_INTEGRITY_FAILED' : undefined) ?? ''
 }
 
-function friendlyError(value: unknown, phase: UploadPhase = 'parse'): string {
+function friendlyError(value: unknown, phase: UploadPhase = 'parse'): UiMessage {
   const code = errorCodeOf(value)
   const messages: Record<string, string> = {
-    UPLOAD_STORAGE_UNREACHABLE: '存储服务不可达，请联系管理员检查对象存储公网地址。',
-    UPLOAD_COMPLETE_FAILED: '文件上传确认失败，请重试；若持续失败，请联系管理员检查 CORS 与 ETag 配置。',
-    FILE_TOO_LARGE: '文件超过可上传上限，请压缩或拆分后再试。',
-    PRODUCT_PARSE_NOT_ENTITLED: '当前租户未开通产品资料解析额度，请联系管理员开通相关权限。',
-    PRODUCT_PARSE_QUEUE_STALLED: '资料已上传，但解析队列长时间未处理，请联系管理员检查 worker 进程。',
-    PRODUCT_PARSE_FAILED: '资料已上传，但解析失败，请重试；若持续失败，请联系管理员检查解析服务。',
-    PRODUCT_PARSE_TIMEOUT: '资料已上传，但解析超时，请重试；若持续失败，请联系管理员检查解析服务。',
-    PARSE_TIMEOUT: '资料已上传，但解析超时，请重试；若持续失败，请联系管理员检查解析服务。',
-    PARSE_NO_USABLE_CONTENT: '资料已上传，但解析完成后没有读到可用内容，请确认文件内容后重试。',
-    PARSE_CONTENT_EMPTY: '资料已上传，但解析完成后没有读到可用内容，请确认文件内容后重试。',
-    PARSE_INVALID_EVIDENCE: '资料已上传，但解析完成后没有读到可用内容，请确认文件内容后重试。',
-    FILE_TYPE_UNSUPPORTED: '该文件格式不受支持，请上传 DOC / DOCX / XLS / XLSX / PDF / ZIP 或常见图片。',
-    FILE_TYPE_MISMATCH: '文件扩展名与实际内容不一致。',
-    PARSE_DOCUMENT_ENCRYPTED: '文件已加密或受密码保护，无法读取。',
-    PARSE_INVALID_DOCUMENT: '文件为空、损坏或不是有效的 Office / PDF / 图片资料。',
-    PARSE_MIME_MISMATCH: '文件内容与声明格式不一致。',
+    UPLOAD_STORAGE_UNREACHABLE: 'products.errorUploadStorageUnreachable',
+    UPLOAD_COMPLETE_FAILED: 'products.errorUploadCompleteFailed',
+    FILE_TOO_LARGE: 'products.errorFileTooLarge',
+    PRODUCT_PARSE_NOT_ENTITLED: 'products.errorParseNotEntitled',
+    PRODUCT_PARSE_QUEUE_STALLED: 'products.errorParseQueueStalled',
+    PRODUCT_PARSE_FAILED: 'products.errorParseFailed',
+    PRODUCT_PARSE_TIMEOUT: 'products.errorParseTimeout',
+    PARSE_TIMEOUT: 'products.errorParseTimeout',
+    PARSE_NO_USABLE_CONTENT: 'products.errorNoUsableContent',
+    PARSE_CONTENT_EMPTY: 'products.errorNoUsableContent',
+    PARSE_INVALID_EVIDENCE: 'products.errorNoUsableContent',
+    FILE_TYPE_UNSUPPORTED: 'products.errorFileTypeUnsupported',
+    FILE_TYPE_MISMATCH: 'products.errorFileTypeMismatch',
+    PARSE_DOCUMENT_ENCRYPTED: 'products.errorDocumentEncrypted',
+    PARSE_INVALID_DOCUMENT: 'products.errorInvalidDocument',
+    PARSE_MIME_MISMATCH: 'products.errorMimeMismatch',
   }
   // 未收录的内部码不透传到界面，统一回落为通用文案。
   if (phase === 'attach' && value instanceof ProductsApiError && value.status >= 500) {
-    return '文件已上传，但未能绑定到目标产品，请稍后重试。'
+    return { key: 'products.errorAttachFailed' }
   }
   if (phase === 'parse' && code === 'PRODUCT_PARSE_SOURCE_INVALID') {
-    return '资料已上传，但解析时找不到原始文件，请重新上传。'
+    return { key: 'products.errorSourceInvalid' }
   }
-  return messages[code] ?? (value instanceof ParseJobIntegrityError ? value.message : UPLOAD_FAILURE_MESSAGE)
+  if (Object.prototype.hasOwnProperty.call(messages, code)) return { key: messages[code] }
+  return { key: value instanceof ParseJobIntegrityError ? 'products.errorParseIntegrity' : UPLOAD_FAILURE_MESSAGE_KEY }
 }
 
-function parseFailureMessage(code: string, reason: ProductParseFailureReason | undefined): string {
+function parseFailureMessage(code: string, reason: ProductParseFailureReason | undefined): UiMessage {
   if (code === 'PRODUCT_PARSE_QUEUE_STALLED') {
-    return '资料已上传，但解析队列长时间未处理，请联系管理员检查 worker 进程。'
+    return { key: 'products.errorParseQueueStalled' }
   }
   if (code === 'PRODUCT_PARSE_TIMEOUT' || code === 'PARSE_TIMEOUT') {
-    return '资料已上传，但解析超时，请重试；若持续失败，请联系管理员检查解析服务。'
+    return { key: 'products.errorParseTimeout' }
   }
   if (code === 'PARSE_NO_USABLE_CONTENT' || code === 'PARSE_CONTENT_EMPTY' || code === 'PARSE_INVALID_EVIDENCE') {
-    return '资料已上传，但解析完成后没有读到可用内容，请确认文件内容后重试。'
+    return { key: 'products.errorNoUsableContent' }
   }
   const messages: Partial<Record<ProductParseFailureReason, string>> = {
-    TIMEOUT: '资料已上传，但解析超时，请重试；若持续失败，请联系管理员检查解析 worker。',
-    INPUT_INVALID: '资料已上传，但内容无法解析，请确认文件未损坏或加密后重试。',
-    PROVIDER_UNAVAILABLE: '资料已上传，但解析服务暂时不可用，请稍后重试；若持续失败，请联系管理员。',
-    OUTPUT_INVALID: '资料已上传，但解析完成后没有读到可用内容，请确认文件内容后重试。',
-    WORKER_UNAVAILABLE: '资料已上传，但解析服务未正常处理任务，请联系管理员检查处理服务。',
-    CANCELLED: '资料已上传，但解析任务已取消，请重新上传或重试。',
-    UNKNOWN: '资料已上传，但解析失败，请重试；若持续失败，请联系管理员检查解析服务。',
+    TIMEOUT: 'products.errorParseWorkerTimeout',
+    INPUT_INVALID: 'products.errorInputInvalid',
+    PROVIDER_UNAVAILABLE: 'products.errorProviderUnavailable',
+    OUTPUT_INVALID: 'products.errorNoUsableContent',
+    WORKER_UNAVAILABLE: 'products.errorWorkerUnavailable',
+    CANCELLED: 'products.errorParseCancelled',
+    UNKNOWN: 'products.errorParseFailed',
   }
-  return (reason && messages[reason]) ?? '资料已上传，但解析失败，请重试；若持续失败，请联系管理员检查解析服务。'
+  const key = reason && Object.prototype.hasOwnProperty.call(messages, reason) ? messages[reason] : undefined
+  return { key: key ?? 'products.errorParseFailed' }
 }
 
 function isNotFoundError(value: unknown): boolean {

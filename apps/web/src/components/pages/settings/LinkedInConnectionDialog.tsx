@@ -12,6 +12,7 @@ import {
   testLinkedInAccount,
   type LinkedInStatusDto,
 } from '@/lib/linkedin/client'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 interface LinkedInConnectionDialogProps {
   open: boolean
@@ -42,6 +43,7 @@ interface LinkedInConnectionFormProps {
 }
 
 function LinkedInConnectionForm({ initialDraft, status, onOpenChange, onSaved }: LinkedInConnectionFormProps) {
+  const { t } = useLanguage()
   const [draft, setDraft] = useState<LinkedInDraft>(initialDraft)
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -55,11 +57,11 @@ function LinkedInConnectionForm({ initialDraft, status, onOpenChange, onSaved }:
     const result = await testLinkedInAccount({ email: draft.email, password: draft.password })
     setTesting(false)
     if (result.ok) {
-      toast.success('LinkedIn 连接测试通过', { description: draft.email })
+      toast.success(t('settings.linkedin.testPassed'), { description: draft.email })
     } else if (result.error.category === 'challenge_required') {
-      toast.error('需要安全验证', { description: result.error.message })
+      toast.error(t('settings.linkedin.verificationRequired'), { description: result.error.message })
     } else {
-      toast.error('LinkedIn 连接测试失败', { description: result.error.message })
+      toast.error(t('settings.linkedin.testFailed'), { description: result.error.message })
     }
   }
 
@@ -72,12 +74,14 @@ function LinkedInConnectionForm({ initialDraft, status, onOpenChange, onSaved }:
     })
     setSaving(false)
     if (result.ok) {
-      toast.success('LinkedIn 账号已连接', { description: `${result.account.email} 可用于真实 LinkedIn 触达。` })
+      toast.success(t('settings.linkedin.connected'), {
+        description: t('settings.linkedin.connectedDescription', { email: result.account.email }),
+      })
       onSaved()
     } else if (result.error.category === 'challenge_required') {
-      toast.error('需要安全验证', { description: result.error.message })
+      toast.error(t('settings.linkedin.verificationRequired'), { description: result.error.message })
     } else {
-      toast.error('保存失败', { description: result.error.message })
+      toast.error(t('settings.linkedin.saveFailed'), { description: result.error.message })
     }
   }
 
@@ -86,17 +90,17 @@ function LinkedInConnectionForm({ initialDraft, status, onOpenChange, onSaved }:
       <DialogHeader>
         <DialogTitle className="flex items-center gap-2">
           <Linkedin size={18} className="text-pine-700" />
-          连接 LinkedIn 账号
+          {t('settings.linkedin.dialogTitle')}
         </DialogTitle>
         <DialogDescription>
-          使用 LinkedIn 登录邮箱和密码连接触达通道。密码只保存在后端加密数据库中。
+          {t('settings.linkedin.dialogDescription')}
         </DialogDescription>
       </DialogHeader>
 
       <div className="grid gap-4 py-1">
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="grid gap-2">
-            <Label htmlFor="linkedin-email">登录邮箱</Label>
+            <Label htmlFor="linkedin-email">{t('settings.linkedin.loginEmail')}</Label>
             <Input
               id="linkedin-email"
               value={draft.email}
@@ -105,19 +109,19 @@ function LinkedInConnectionForm({ initialDraft, status, onOpenChange, onSaved }:
             />
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="linkedin-password">密码</Label>
+            <Label htmlFor="linkedin-password">{t('settings.linkedin.password')}</Label>
             <Input
               id="linkedin-password"
               type="password"
               value={draft.password}
               onChange={(event) => update('password', event.target.value)}
-              placeholder={status?.configured ? '重新输入后更新' : 'LinkedIn 登录密码'}
+              placeholder={status?.configured ? t('settings.linkedin.passwordUpdatePlaceholder') : t('settings.linkedin.passwordPlaceholder')}
             />
           </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="grid gap-2">
-            <Label htmlFor="linkedin-daily-limit">每日发送上限</Label>
+            <Label htmlFor="linkedin-daily-limit">{t('settings.linkedin.dailyLimit')}</Label>
             <Input
               id="linkedin-daily-limit"
               type="number"
@@ -131,14 +135,14 @@ function LinkedInConnectionForm({ initialDraft, status, onOpenChange, onSaved }:
       </div>
 
       <DialogFooter>
-        <Button variant="ghost" className="text-sand-600" onClick={() => onOpenChange(false)}>取消</Button>
+        <Button variant="ghost" className="text-sand-600" onClick={() => onOpenChange(false)}>{t('settings.linkedin.cancel')}</Button>
         <Button variant="outline" disabled={testing || saving} onClick={test}>
           {testing && <Loader2 size={14} className="animate-spin" />}
-          测试连接
+          {t('settings.linkedin.testConnection')}
         </Button>
         <Button className="bg-pine-800 text-white hover:bg-pine-700" disabled={testing || saving} onClick={save}>
           {saving && <Loader2 size={14} className="animate-spin" />}
-          保存
+          {t('settings.linkedin.save')}
         </Button>
       </DialogFooter>
     </>

@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 import { fmtNum } from '@/data/mock'
 import { useCountUp } from '@/components/shared'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 interface KpiCardProps {
   /** 指标名（caption sand-600） */
@@ -49,7 +50,7 @@ export function KpiCard({
   icon: Icon,
   delta,
   deltaText,
-  deltaLabel = '较上月',
+  deltaLabel,
   spark,
   format,
   decimals = 0,
@@ -61,6 +62,7 @@ export function KpiCard({
   loading = false,
   className,
 }: KpiCardProps) {
+  const { t } = useLanguage()
   const { ref, value: current } = useCountUp<HTMLDivElement>(unavailable ? 0 : value, { duration: 800, decimals })
   const display = unavailable
     ? '—'
@@ -117,7 +119,7 @@ export function KpiCard({
                       {deltaText ?? `${positive ? '↑' : '↓'} ${Math.abs(delta).toFixed(1)}%`}
                     </span>
                   )}
-                  <span className="text-caption text-sand-500">{deltaLabel}</span>
+                  <span className="text-caption text-sand-500">{deltaLabel ?? t('dashboard.comparedWithLastMonth')}</span>
                 </div>
                 {subline && <p className="truncate text-caption text-sand-500">{subline}</p>}
               </div>

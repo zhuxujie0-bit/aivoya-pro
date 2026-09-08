@@ -8,6 +8,7 @@ import { CHANNEL_MAP, type ChannelKey } from '@/data/mock'
 import { ChannelIcon } from '@/components/shared'
 import { cn } from '@/lib/utils'
 import type { RhythmStep } from './data'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 /** 可切换的外发渠道（着陆页不参与节奏编排）。 */
 const SWITCHABLE_CHANNELS: readonly Exclude<ChannelKey, 'landing'>[] = ['email', 'linkedin', 'whatsapp']
@@ -25,6 +26,7 @@ interface RhythmTimelineProps {
 }
 
 export function RhythmTimeline({ steps, editable = false, onWaitChange, onRemove, onAdd, onChannelChange, className }: RhythmTimelineProps) {
+  const { t } = useLanguage()
   return (
     <div className={cn('overflow-x-auto pb-1', className)}>
       <div className="flex min-w-[640px] items-start">
@@ -45,7 +47,7 @@ export function RhythmTimeline({ steps, editable = false, onWaitChange, onRemove
                     type="button"
                     onClick={() => onRemove(i)}
                     className="absolute -right-1 -top-1 z-10 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-sand-200 bg-white text-sand-400 shadow-card hover:text-danger"
-                    title="删除节点"
+                    title={t('campaigns.deleteNode')}
                   >
                     <Trash2 size={10} />
                   </button>
@@ -72,7 +74,7 @@ export function RhythmTimeline({ steps, editable = false, onWaitChange, onRemove
                           key={ch}
                           type="button"
                           onClick={() => onChannelChange(i, ch)}
-                          title={`切换为${CHANNEL_MAP[ch].label}`}
+                          title={t('campaigns.switchChannel', { channel: CHANNEL_MAP[ch].label })}
                           className={cn(
                             'flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-colors duration-fast',
                             active ? 'text-white' : 'text-sand-400 hover:bg-sand-100 hover:text-sand-600',
@@ -87,10 +89,10 @@ export function RhythmTimeline({ steps, editable = false, onWaitChange, onRemove
                 )}
                 {step.stat && <p className="mt-0.5 max-w-[132px] text-caption leading-4 text-sand-500">{step.stat}</p>}
                 {step.done && (
-                  <span className="mt-1 rounded-full bg-success-bg px-1.5 py-px text-[10px] font-medium text-success">已完成</span>
+                  <span className="mt-1 rounded-full bg-success-bg px-1.5 py-px text-[10px] font-medium text-success">{t('campaigns.completed')}</span>
                 )}
                 {!step.done && !editable && (
-                  <span className="mt-1 rounded-full bg-sand-100 px-1.5 py-px text-[10px] font-medium text-sand-500">待执行</span>
+                  <span className="mt-1 rounded-full bg-sand-100 px-1.5 py-px text-[10px] font-medium text-sand-500">{t('campaigns.pendingExecution')}</span>
                 )}
               </motion.div>
 
@@ -116,11 +118,11 @@ export function RhythmTimeline({ steps, editable = false, onWaitChange, onRemove
                           onChange={(e) => onWaitChange?.(i + 1, Math.max(1, Number(e.target.value) || 1))}
                           className="w-8 cursor-text bg-transparent text-center font-mono outline-none"
                         />
-                        天
+                        {t(steps[i + 1].waitDays === 1 ? 'campaigns.dayUnit' : 'campaigns.daysUnit')}
                       </label>
                     ) : (
                       <span className="rounded-full bg-sand-100 px-2 py-0.5 text-[10px] text-sand-500">
-                        等待 {steps[i + 1].waitDays} 天
+                        {t(steps[i + 1].waitDays === 1 ? 'campaigns.waitOneDay' : 'campaigns.waitDays', { count: steps[i + 1].waitDays })}
                       </span>
                     )}
                   </div>
@@ -134,7 +136,7 @@ export function RhythmTimeline({ steps, editable = false, onWaitChange, onRemove
                     type="button"
                     onClick={onAdd}
                     className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border border-dashed border-sand-300 text-sand-400 transition-colors duration-fast hover:border-pine-400 hover:text-pine-600"
-                    title="添加触达节点"
+                    title={t('campaigns.addOutreachNode')}
                   >
                     <Plus size={15} />
                   </button>
