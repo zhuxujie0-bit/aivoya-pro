@@ -104,6 +104,10 @@ function createCanonicalFetch() {
       return json(restored)
     }
     const assetMatch = /^\/api\/v1\/assets\/([^/]+)$/u.exec(url.pathname)
+    if (assetMatch && method === 'GET') {
+      const current = assets.find((asset) => asset.id === assetMatch[1])
+      return current ? json(current) : json({ code: 'ASSET_NOT_FOUND' }, 404)
+    }
     if (assetMatch && method === 'DELETE') {
       const current = assets.find(({ id }) => id === assetMatch[1])!
       const archived: AssetView = {
@@ -145,10 +149,10 @@ function Location() {
   return <div data-testid="location">{useLocation().pathname}</div>
 }
 
-async function renderContent(fetchImpl: typeof fetch, expectedTitle: string | null = '海报资产') {
+async function renderContent(fetchImpl: typeof fetch, expectedTitle: string | null = '海报资产', initialEntry = '/content') {
   vi.stubGlobal('fetch', fetchImpl)
   render(
-    <MemoryRouter initialEntries={['/content']}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
         <Route path="*" element={<><Location /><Content /></>} />
       </Routes>
@@ -209,6 +213,18 @@ describe('Content canonical asset library', () => {
     fireEvent.click(screen.getByRole('button', { name: /^视频\d+$/u }))
     expect(screen.getByText('工厂视频')).toBeTruthy()
     expect(screen.getByText('数字人视频')).toBeTruthy()
+  })
+
+  it('opens a listed asset from an assetId deep link and reports an unknown asset honestly', async () => {
+    const api = createCanonicalFetch()
+    await renderContent(api.fetchImpl, null, `/content?assetId=${assetIds.manual}`)
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy())
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: /手册资产/ })).toBeTruthy()
+
+    cleanup()
+    await renderContent(api.fetchImpl, null, '/content?assetId=99999999-9999-4999-8999-999999999999')
+    expect((await screen.findByRole('alert')).textContent).toContain('找不到该资产')
   })
 
   it('exposes the three real actions and routes generation to products', async () => {

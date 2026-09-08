@@ -3,7 +3,7 @@
  * 资产与文件夹均来自 canonical apps/api + PostgreSQL；不使用 legacy media 或本地假成功。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Archive, ChevronDown, FolderInput, FolderPlus, Pencil, SearchX, Sparkles, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -87,6 +87,7 @@ function assetErrorMessage(error: unknown, action: AssetAction, t: Translate): s
 export default function Content() {
   const { t } = useLanguage()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const assetClient = useMemo(() => createAssetClient(), [])
   const [tab, setTab] = useState<TabKey>('all')
   const [search, setSearch] = useState('')
@@ -116,6 +117,8 @@ export default function Content() {
   // 非 null = 弹窗处于「重命名」模式（复用同一个弹窗，避免另起一套 UI）。
   const [renamingFolder, setRenamingFolder] = useState<AssetFolderView | null>(null)
   const [savingFolder, setSavingFolder] = useState(false)
+  const assetDeepLinkId = searchParams.get('assetId')?.trim() ?? ''
+  const [assetDeepLinkState, setAssetDeepLinkState] = useState<'idle' | 'loading' | 'not_found' | 'forbidden' | 'error'>('idle')
 
   const loadAssets = useCallback(async () => {
     try {
@@ -198,6 +201,32 @@ export default function Content() {
   useEffect(() => {
     if (view === 'archived') void loadArchivedAssets()
   }, [loadArchivedAssets, view])
+
+  useEffect(() => {
+    if (!assetDeepLinkId || view === 'archived') return
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(assetDeepLinkId)) {
+      setAssetDeepLinkState('not_found')
+      return
+    }
+    const listed = assets.find((asset) => asset.id === assetDeepLinkId)
+    if (listed) {
+      setPreview(listed)
+      setAssetDeepLinkState('idle')
+      return
+    }
+    if (!assetsLoaded || assetsError) return
+    let active = true
+    setAssetDeepLinkState('loading')
+    void assetClient.getAsset(assetDeepLinkId).then((asset) => {
+      if (!active) return
+      setPreview(mapCanonicalAsset(asset))
+      setAssetDeepLinkState('idle')
+    }).catch((error: unknown) => {
+      if (!active) return
+      setAssetDeepLinkState(error instanceof AssetClientError && error.status === 403 ? 'forbidden' : error instanceof AssetClientError && error.status === 404 ? 'not_found' : 'error')
+    })
+    return () => { active = false }
+  }, [assetDeepLinkId, assetClient, assets, assetsError, assetsLoaded, view])
 
   const notify = useCallback((msg: string) => toast.success(msg), [])
 
@@ -505,6 +534,10 @@ export default function Content() {
           </>
         }
       />
+      {assetDeepLinkState === 'loading' && <p className="text-caption text-sand-500">{t('cx-observability.loadingAssetLink')}</p>}
+      {assetDeepLinkState === 'not_found' && <p role="alert" className="text-caption text-danger">{t('cx-observability.assetLinkNotFound')}</p>}
+      {assetDeepLinkState === 'forbidden' && <p role="alert" className="text-caption text-danger">{t('cx-observability.assetLinkForbidden')}</p>}
+      {assetDeepLinkState === 'error' && <p role="alert" className="text-caption text-danger">{t('cx-observability.assetLinkFailed')}</p>}
 
       {/* Section 1 — Tabs + FilterBar */}
       <motion.div

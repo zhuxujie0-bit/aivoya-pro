@@ -213,12 +213,13 @@ export class JobStore {
         id: true, type: true, status: true, progress: true, errorCode: true,
         createdAt: true, updatedAt: true, result: true,
         parseJob: { select: { productId: true, productFileId: true } },
-        generationRecord: { select: { assetVersion: { select: { assetId: true, asset: { select: { productId: true } } } } } },
+        generationRecord: { select: { requestSnapshot: true, assetVersion: { select: { assetId: true, asset: { select: { productId: true } } } } } },
       },
     })
     return jobListResponseSchema.parse({ items: rows.map((row) => {
       const result = jsonRecord(row.result)
       const generationAsset = row.generationRecord?.assetVersion
+      const generationRequest = jsonRecord(jsonRecord(row.generationRecord?.requestSnapshot).request)
       return {
         id: row.id,
         type: row.type,
@@ -227,7 +228,7 @@ export class JobStore {
         errorCode: row.errorCode,
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
-        productId: row.parseJob?.productId ?? generationAsset?.asset.productId ?? null,
+        productId: row.parseJob?.productId ?? generationAsset?.asset.productId ?? uuidValue(generationRequest.productId),
         productFileId: row.parseJob?.productFileId ?? null,
         assetId: generationAsset?.assetId ?? uuidValue(result.contentAssetId),
       }

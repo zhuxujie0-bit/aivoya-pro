@@ -24,6 +24,10 @@ export default defineMessages({
     'cx-observability.statusFailed': '失败',
     'cx-observability.statusCancelled': '已取消',
     'cx-observability.statusBlocked': '待处理',
+    'cx-observability.loadingAssetLink': '正在定位资产…',
+    'cx-observability.assetLinkNotFound': '找不到该资产，可能已归档或已删除。',
+    'cx-observability.assetLinkForbidden': '无权查看该资产，请联系工作区管理员。',
+    'cx-observability.assetLinkFailed': '资产定位失败，请稍后重试。',
   },
   en: {
     'cx-observability.relatedJobsTitle': 'Material and asset jobs',
@@ -48,5 +52,9 @@ export default defineMessages({
     'cx-observability.statusFailed': 'Failed',
     'cx-observability.statusCancelled': 'Cancelled',
     'cx-observability.statusBlocked': 'Blocked',
+    'cx-observability.loadingAssetLink': 'Locating asset…',
+    'cx-observability.assetLinkNotFound': 'This asset was not found. It may have been archived or deleted.',
+    'cx-observability.assetLinkForbidden': 'You do not have permission to view this asset. Contact a workspace admin.',
+    'cx-observability.assetLinkFailed': 'Could not locate the asset. Try again later.',
   },
 })

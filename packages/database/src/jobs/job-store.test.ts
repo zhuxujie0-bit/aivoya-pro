@@ -30,4 +30,28 @@ describe('JobStore.listView', () => {
       assetId: null,
     })
   })
+
+  it('recovers the frozen product association for a pending text generation', async () => {
+    const findMany = vi.fn(async () => [{
+      id: '55555555-5555-4555-8555-555555555555',
+      type: 'content.generate-text.v1',
+      status: 'RUNNING',
+      progress: 8,
+      errorCode: null,
+      createdAt: new Date('2026-09-08T10:00:00.000Z'),
+      updatedAt: new Date('2026-09-08T10:01:00.000Z'),
+      result: null,
+      parseJob: null,
+      generationRecord: {
+        requestSnapshot: { request: { productId: '66666666-6666-4666-8666-666666666666' } },
+        assetVersion: null,
+      },
+    }])
+    const store = new JobStore({} as never, {} as never)
+
+    const result = await store.listView({ backgroundJob: { findMany } } as never, '44444444-4444-4444-8444-444444444444', 20)
+
+    expect(result.items[0]?.productId).toBe('66666666-6666-4666-8666-666666666666')
+    expect(result.items[0]?.assetId).toBeNull()
+  })
 })
