@@ -2,6 +2,13 @@ import { defineMessages } from "../types"
 
 export default defineMessages({
   zh: {
+    "dashboard.timeOneMinuteAgo": "{count} 分钟前",
+    "dashboard.timeOneHourAgo": "{count} 小时前",
+    "dashboard.timeOneDayAgo": "{count} 天前",
+    "dashboard.oneActiveCampaign": "进行中活动 {count} 个",
+    "dashboard.oneOrderWithComparison": "{count} 笔订单{comparison}",
+    "dashboard.reportOneDealSummary": "{amount} · {count} 笔订单{comparison}",
+    "dashboard.reportOneMarket": "{count} 个国家/地区",
     "dashboard.title": "增长工作台",
     "dashboard.greeting": "早安，{name}",
     "dashboard.accountLoading": "正在读取当前账户…",
@@ -176,6 +183,13 @@ export default defineMessages({
     "dashboard.reportDownloaded": "周报已生成并下载",
   },
   en: {
+    "dashboard.timeOneMinuteAgo": "{count} minute ago",
+    "dashboard.timeOneHourAgo": "{count} hour ago",
+    "dashboard.timeOneDayAgo": "{count} day ago",
+    "dashboard.oneActiveCampaign": "{count} active campaign",
+    "dashboard.oneOrderWithComparison": "{count} order{comparison}",
+    "dashboard.reportOneDealSummary": "{amount} · {count} order{comparison}",
+    "dashboard.reportOneMarket": "{count} country/region",
     "dashboard.title": "Growth Workspace",
     "dashboard.greeting": "Good morning, {name}",
     "dashboard.accountLoading": "Loading your account…",

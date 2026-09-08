@@ -118,14 +118,14 @@ export default function Dashboard() {
         ? ''
         : t('dashboard.reportDealComparison', { value: `${deals.deltaPct >= 0 ? '+' : ''}${deals.deltaPct.toFixed(1)}` })
       const reportDeals = deals
-        ? t('dashboard.reportDealSummary', {
+        ? t(deals.count === 1 ? 'dashboard.reportOneDealSummary' : 'dashboard.reportDealSummary', {
             amount: deals.amount === null ? t('dashboard.reportAmountNoData') : formatMoney(deals.amount, deals.currency),
             count: fmtNum(deals.count),
             comparison: dealComparison,
           })
         : noData
       const reportMarkets = analytics && !dashboardAnalytics.error
-        ? t('dashboard.reportMarketCount', { count: reportNumber(analytics.markets.length, noData) })
+        ? t(analytics.markets.length === 1 ? 'dashboard.reportOneMarket' : 'dashboard.reportMarketCount', { count: reportNumber(analytics.markets.length, noData) })
         : noData
       const html = `<!DOCTYPE html><html lang="${locale === 'zh' ? 'zh-CN' : 'en'}"><head><meta charset="utf-8"><title>${t('dashboard.reportDocumentTitle', { date: dateStr })}</title>
 <style>body{font-family:-apple-system,"PingFang SC",sans-serif;max-width:720px;margin:40px auto;padding:0 24px;color:#1a1a1a;line-height:1.8}h1{font-size:22px;border-bottom:2px solid #265947;padding-bottom:10px}h2{font-size:16px;color:#265947;margin-top:28px}table{border-collapse:collapse;width:100%;font-size:14px}td{border:1px solid #ddd;padding:8px 10px}td:first-child{background:#f6f9f7;font-weight:600;width:40%}.meta{color:#888;font-size:12px}</style></head><body>
@@ -269,7 +269,7 @@ export default function Dashboard() {
               subline={
                 campaignsError
                   ? undefined
-                  : t('dashboard.activeCampaignCount', { count: kpis.activeCampaigns ?? 0 })
+                  : t(kpis.activeCampaigns === 1 ? 'dashboard.oneActiveCampaign' : 'dashboard.activeCampaignCount', { count: kpis.activeCampaigns ?? 0 })
               }
               tip={
                 campaignsError
@@ -322,7 +322,7 @@ export default function Dashboard() {
               loading={dashboardAnalytics.loading}
               unavailable={Boolean(dashboardAnalytics.error) || (deals !== null && deals.amount === null)}
               format={(v) => formatMoney(v, deals?.currency ?? 'USD')}
-              subline={deals ? t('dashboard.orderCountWithComparison', { count: fmtNum(deals.count), comparison: deals.deltaPct === null ? '' : t('dashboard.orderPreviousComparison', { value: `${deals.deltaPct >= 0 ? '+' : ''}${deals.deltaPct.toFixed(1)}` }) }) : undefined}
+              subline={deals ? t(deals.count === 1 ? 'dashboard.oneOrderWithComparison' : 'dashboard.orderCountWithComparison', { count: fmtNum(deals.count), comparison: deals.deltaPct === null ? '' : t('dashboard.orderPreviousComparison', { value: `${deals.deltaPct >= 0 ? '+' : ''}${deals.deltaPct.toFixed(1)}` }) }) : undefined}
               tip={dashboardAnalytics.error ? t('dashboard.dashboardDataUnavailable') : deals?.amount === null ? t('dashboard.dealAmountUnavailable') : t('dashboard.dealsTip')}
             />,
           ].map((card, i) => (

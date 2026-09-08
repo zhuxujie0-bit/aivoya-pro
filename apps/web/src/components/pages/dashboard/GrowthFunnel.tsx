@@ -6,26 +6,6 @@ import { cn } from '@/lib/utils'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { useLanguage } from '@/i18n/LanguageProvider'
 
-const FUNNEL_LABEL_KEYS: Record<string, string> = {
-  discovered: 'dashboard.funnelStageDiscovered',
-  verified: 'dashboard.funnelStageVerified',
-  reached: 'dashboard.funnelStageReached',
-  opened: 'dashboard.funnelStageOpened',
-  replied: 'dashboard.funnelStageReplied',
-  inquiry: 'dashboard.funnelStageInquiry',
-  deal: 'dashboard.funnelStageDeal',
-}
-
-const FUNNEL_DEFINITION_KEYS: Record<string, string> = {
-  discovered: 'dashboard.funnelDefinitionDiscovered',
-  verified: 'dashboard.funnelDefinitionVerified',
-  reached: 'dashboard.funnelDefinitionReached',
-  opened: 'dashboard.funnelDefinitionOpened',
-  replied: 'dashboard.funnelDefinitionReplied',
-  inquiry: 'dashboard.funnelDefinitionInquiry',
-  deal: 'dashboard.funnelDefinitionDeal',
-}
-
 /** 阶段色：pine-600 → amber-500 线性插值（阶段越深越金，design.md §7.6） */
 function stageColor(t: number): string {
   const a = [38, 89, 71] // pine-600
@@ -79,10 +59,6 @@ export function GrowthFunnel({ stages, previous = {}, compare, loading = false, 
           const prev = previous[stage.key]
           const prevPct = prev && prev > 0 ? Math.max((Math.log(prev) / logMax) * 100, 10) : 0
           const dark = progress < 0.55
-          const labelKey = FUNNEL_LABEL_KEYS[stage.key]
-          const definitionKey = FUNNEL_DEFINITION_KEYS[stage.key]
-          const stageLabel = labelKey ? t(labelKey) : stage.label
-          const stageDefinition = definitionKey ? t(definitionKey) : stage.definition
           return (
             <div key={stage.key}>
               {i > 0 && (
@@ -107,7 +83,7 @@ export function GrowthFunnel({ stages, previous = {}, compare, loading = false, 
                     transition={{ duration: 0.7, delay: i * 0.09, ease: [0.16, 1, 0.3, 1] }}
                   >
                     <span className={cn('whitespace-nowrap text-caption font-medium', dark ? 'text-white' : 'text-pine-950')}>
-                      {stageLabel}
+                      {stage.label}
                     </span>
                     <span className={cn('whitespace-nowrap font-mono text-body-sm font-medium', dark ? 'text-white' : 'text-pine-950')}>
                       {fmtNum(stage.value)}
@@ -116,11 +92,11 @@ export function GrowthFunnel({ stages, previous = {}, compare, loading = false, 
                 </TooltipTrigger>
                 <TooltipContent side="right" className="bg-pine-950 text-caption text-white">
                   <p className="font-medium">
-                    {stageLabel} · {fmtNum(stage.value)}
+                    {stage.label} · {fmtNum(stage.value)}
                   </p>
                   {stage.rateFromPrev !== null && <p>{t('dashboard.conversionRateValue', { value: stage.rateFromPrev.toFixed(1) })}</p>}
                   {prev !== undefined && <p>{t('dashboard.previousPeriodSameWindow', { value: fmtNum(prev) })}</p>}
-                  <p className="text-pine-300">{stageDefinition}</p>
+                  <p className="text-pine-300">{stage.definition}</p>
                 </TooltipContent>
               </Tooltip>
               {/* 上月幻影条（dashboard.md §2：虚线 sand-300） */}

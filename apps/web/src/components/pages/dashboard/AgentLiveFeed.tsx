@@ -1,11 +1,22 @@
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import type { AgentRunReadStatus } from '@aivoya/contracts/agent-runs'
-import { AGENT_MAP, type AgentKey } from '@/data/mock'
+import type { AgentKey } from '@/data/mock'
 import { AgentAvatar } from '@/components/shared'
 import type { AgentRecentRunItem } from '@/components/pages/agents/agent-run-helpers'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
+
+const AGENT_TEXT_KEYS: Record<AgentKey, { codename: string; name: string }> = {
+  xiwei: { codename: 'shared.agentXiwei', name: 'shared.agentProductAnalysis' },
+  guanlan: { codename: 'shared.agentGuanlan', name: 'shared.agentMarketResearch' },
+  lieying: { codename: 'shared.agentLieying', name: 'shared.agentCustomerSearch' },
+  zhiyin: { codename: 'shared.agentZhiyin', name: 'shared.agentValueMatching' },
+  zhibi: { codename: 'shared.agentZhibi', name: 'shared.agentContentCreation' },
+  shouheng: { codename: 'shared.agentShouheng', name: 'shared.agentComplianceReview' },
+  feishu: { codename: 'shared.agentShijie', name: 'shared.agentOutreachExecution' },
+  fupan: { codename: 'shared.agentFupan', name: 'shared.agentPerformanceOptimization' },
+}
 
 const STATUS_STYLES: Record<AgentRunReadStatus, string> = {
   RUNNING: 'bg-info-bg text-info',
@@ -57,7 +68,9 @@ export function AgentLiveFeed({ items, loading, error }: AgentLiveFeedProps) {
           <ul className="flex flex-col gap-0.5">
             {items.map((item, index) => {
               const agent = item.kind as AgentKey
-              const def = AGENT_MAP[agent]
+              const keys = Object.hasOwn(AGENT_TEXT_KEYS, agent) ? AGENT_TEXT_KEYS[agent] : undefined
+              const codename = keys ? t(keys.codename) : item.kind
+              const name = keys ? t(keys.name) : item.kind
               return (
                 <motion.li
                   key={item.id}
@@ -70,14 +83,14 @@ export function AgentLiveFeed({ items, loading, error }: AgentLiveFeedProps) {
                     type="button"
                     onClick={() => navigate('/agents')}
                     className="mt-0.5 shrink-0 cursor-pointer"
-                    aria-label={t('dashboard.viewAgent', { agent: def?.name ?? item.kind })}
+                    aria-label={t('dashboard.viewAgent', { agent: name })}
                   >
                     <AgentAvatar agent={agent} size={24} status={item.status === 'RUNNING' ? 'running' : 'idle'} />
                   </button>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="text-body-sm font-semibold text-sand-900">
-                        {def?.codename ?? item.kind} · {def?.name ?? item.kind}
+                        {codename} · {name}
                       </span>
                       <span className="shrink-0 font-mono text-caption text-sand-500">{formatTime(item.updatedAt, locale)}</span>
                     </div>

@@ -113,11 +113,11 @@ function formatLocalizedRelativeTime(
   if (diffMs < 0) return t('dashboard.timeJustNow')
   const min = Math.floor(diffMs / 60000)
   if (min < 1) return t('dashboard.timeJustNow')
-  if (min < 60) return t('dashboard.timeMinutesAgo', { count: min })
+  if (min < 60) return t(min === 1 ? 'dashboard.timeOneMinuteAgo' : 'dashboard.timeMinutesAgo', { count: min })
   const hours = Math.floor(min / 60)
-  if (hours < 24) return t('dashboard.timeHoursAgo', { count: hours })
+  if (hours < 24) return t(hours === 1 ? 'dashboard.timeOneHourAgo' : 'dashboard.timeHoursAgo', { count: hours })
   const days = Math.floor(hours / 24)
-  if (days <= 7) return t('dashboard.timeDaysAgo', { count: days })
+  if (days <= 7) return t(days === 1 ? 'dashboard.timeOneDayAgo' : 'dashboard.timeDaysAgo', { count: days })
   return date(then, { month: 'numeric', day: 'numeric' })
 }
 
