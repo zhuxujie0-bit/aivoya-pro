@@ -674,6 +674,10 @@ function task3ResultPresentations(
       primaryContactTitle: provenance?.missingContactTitle && !row?.whoToContact
         ? t('search.procurementOwnerFallback')
         : undefined,
+      roleLabel: provenance?.missingContactTitle
+        ? t('search.procurementOwnerFallback')
+        : customer.role,
+      roleHasConfirmedLocalFallback: provenance?.missingContactTitle === true,
     }]
   }))
 }

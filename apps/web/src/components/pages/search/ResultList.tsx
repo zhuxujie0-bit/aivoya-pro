@@ -63,7 +63,7 @@ function ResultRow({
   const contactKnown = customer.contact.name && !customer.contact.name.includes(originalText('待补全'))
   const contactLine = contactKnown
     ? `${customer.contact.name} · ${(presentation?.primaryContactTitle ?? customer.contact.title) || customer.role}`
-    : t('search.contactPendingWithRole', { role: customer.role })
+    : t('search.contactPendingWithRole', { role: presentation?.roleLabel ?? customer.role })
   const emailLine = primaryEmail?.verified && primaryEmail.value && !primaryEmail.value.includes(originalText('待补全'))
     ? t('search.emailValue', { email: primaryEmail.value })
     : t('search.noUsableEmail')
@@ -232,6 +232,8 @@ interface ResultListProps {
 export interface SearchResultPresentation {
   countryLabel?: string
   primaryContactTitle?: string
+  roleLabel?: string
+  roleHasConfirmedLocalFallback?: boolean
 }
 
 export function ResultList({
@@ -263,6 +265,18 @@ export function ResultList({
     }
   }), [countries, presentations, results])
   const roles = useMemo(() => [...new Set(results.map((c) => c.role))], [results])
+  const roleOptions = useMemo(() => roles.map((value) => {
+    const groupedResults = results.filter((result) => result.role === value)
+    const allUseLocalFallback = groupedResults.length > 0 && groupedResults.every(
+      (result) => presentations?.get(result.id)?.roleHasConfirmedLocalFallback === true,
+    )
+    return {
+      value,
+      label: allUseLocalFallback
+        ? presentations?.get(groupedResults[0].id)?.roleLabel ?? value
+        : value,
+    }
+  }), [presentations, results, roles])
 
   const filtered = useMemo(() => {
     let list = results.filter((c) => {
@@ -298,7 +312,13 @@ export function ResultList({
       }),
       onRemove: () => setCountry('all'),
     }] : []),
-    ...(role !== 'all' ? [{ key: 'role', label: t('search.filterRoleValue', { role }), onRemove: () => setRole('all') }] : []),
+    ...(role !== 'all' ? [{
+      key: 'role',
+      label: t('search.filterRoleValue', {
+        role: roleOptions.find((option) => option.value === role)?.label ?? role,
+      }),
+      onRemove: () => setRole('all'),
+    }] : []),
   ]
 
   const setBusyAction = (id: string, action: 'lead' | 'campaign' | undefined) => {
@@ -392,8 +412,8 @@ export function ResultList({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all" className="cursor-pointer">{t('search.allRoles')}</SelectItem>
-                {roles.map((r) => (
-                  <SelectItem key={r} value={r} className="cursor-pointer">{r}</SelectItem>
+                {roleOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value} className="cursor-pointer">{option.label}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
