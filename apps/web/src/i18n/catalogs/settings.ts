@@ -17,7 +17,7 @@ export default defineMessages({
     'settings.team.currentAccountDescription': '当前账户与功能权限',
     'settings.team.addAccount': '新增账号',
     'settings.team.retrySync': '重试同步',
-    'settings.team.mirrorPendingSuffix': '可以登录，但还没进入线索分配名单，暂时无法被指派为线索负责人。这一步不会自动完成，需要手动重试。',
+    'settings.team.mirrorPendingSuffix': '可以登录，但还没进入线索分配名单， 暂时无法被指派为线索负责人。这一步不会自动完成，需要手动重试。',
     'settings.team.empty': '暂无成员，点击「新增账号」创建第一个销售账号。',
     'settings.team.accountSuspended': '已停用该账号',
     'settings.team.accountEnabled': '已启用该账号',
