@@ -54,7 +54,15 @@ class ParseJobIntegrityError extends Error {
 }
 
 type QueueStage = 'uploading' | 'creating' | 'attaching' | 'parsing' | 'done' | 'failed'
-type AssignmentMode = 'merge' | 'separate' | 'append'
+/**
+ * 只有两种归属：建一个新产品，或挂到已有产品下。
+ *
+ * 曾经还有第三种「各自独立」——一次选中的 N 份资料建 N 个产品。它被拿掉了，
+ * 因为它和真实用法相反：用户手里通常是「某一个产品的一堆资料」，而不是
+ * 「一堆产品各一份资料」。想建多个产品就分多次上传，这比在上传时多一个
+ * 容易误选的分支更清楚。
+ */
+type AssignmentMode = 'new' | 'append'
 type ParseJobStatus = 'ACCEPTED' | 'QUEUED' | 'RUNNING'
 type GrowthRunQueueStatus = 'idle' | 'starting' | 'running' | 'done' | 'failed'
 
@@ -89,18 +97,21 @@ interface UploadPanelProps {
   onCanonicalProductChanged?: () => void
   clientOptions?: ProductsClientOptions
   products?: readonly ProductView[]
-  /** Product-detail uploads already have a destination and skip assignment confirmation. */
+  /** 产品详情页进来时归属已定：不再让人选，但仍然要确认一次才开传。 */
   targetProductId?: string
+  /** 确认条上显示的目标产品名；没传就退化成中性文案。 */
+  targetProductName?: string
   compact?: boolean
 }
 
 export function UploadPanel({
-  openPickerRef, onCanonicalProductChanged, clientOptions, products = [], targetProductId, compact = false,
+  openPickerRef, onCanonicalProductChanged, clientOptions, products = [],
+  targetProductId, targetProductName, compact = false,
 }: UploadPanelProps = {}) {
   const [queue, setQueue] = useState<readonly QueueItem[]>([])
   const [busy, setBusy] = useState(false)
   const [pendingFiles, setPendingFiles] = useState<readonly File[] | null>(null)
-  const [assignmentMode, setAssignmentMode] = useState<AssignmentMode>('merge')
+  const [assignmentMode, setAssignmentMode] = useState<AssignmentMode>('new')
   const [pendingProductName, setPendingProductName] = useState('')
   const [appendSearch, setAppendSearch] = useState('')
   const [appendProductId, setAppendProductId] = useState('')
@@ -250,9 +261,9 @@ export function UploadPanel({
 
     let sharedProductId = assignment.productId
     try {
-      if (assignment.mode === 'merge') {
+      if (assignment.mode === 'new') {
         const product = await retryTransientCommand(
-          () => createProduct({ name: assignment.productName || '未命名产品' }, clientOptions, `merge:${items[0]?.operationKey}:product`),
+          () => createProduct({ name: assignment.productName || '未命名产品' }, clientOptions, `new:${items[0]?.operationKey}:product`),
         )
         sharedProductId = product.id
         for (const { id } of items) patchItem(id, { productId: product.id, stage: 'uploading' })
@@ -269,14 +280,6 @@ export function UploadPanel({
             }, `${operationKey}:upload`),
           )
           patchItem(id, { uploadId, stage: 'attaching', progress: 48 })
-          if (!productId && assignment.mode === 'separate') {
-            phase = 'create'
-            const product = await retryTransientCommand(
-              () => createProduct({ name: productName(file.name) }, clientOptions, `${operationKey}:product`),
-            )
-            productId = product.id
-            patchItem(id, { productId, stage: 'attaching', progress: 48 })
-          }
           if (!productId) throw new Error('未选择目标产品')
           phase = 'attach'
           const productFile = await retryTransientCommand(
@@ -302,7 +305,7 @@ export function UploadPanel({
           })
         }
       })
-      if (assignment.mode === 'merge' && sharedProductId && boundCount === 0) {
+      if (assignment.mode === 'new' && sharedProductId && boundCount === 0) {
         try {
           await retryTransientCommand(() => archiveProduct(sharedProductId!, clientOptions))
         } catch {
@@ -323,13 +326,13 @@ export function UploadPanel({
   const confirmAssignment = () => {
     if (!pendingFiles || busy) return
     if (assignmentMode === 'append' && !appendProductId) return
-    if (assignmentMode === 'merge' && !pendingProductName.trim()) return
+    if (assignmentMode === 'new' && !pendingProductName.trim()) return
     const files = pendingFiles
     setPendingFiles(null)
     void processFiles(files, {
       mode: assignmentMode,
       productId: assignmentMode === 'append' ? appendProductId : undefined,
-      productName: assignmentMode === 'merge' ? pendingProductName.trim() : undefined,
+      productName: assignmentMode === 'new' ? pendingProductName.trim() : undefined,
     })
   }
 
@@ -344,12 +347,14 @@ export function UploadPanel({
     }
     if (rejected > 0) toast.warning('部分文件未上传', { description: '仅支持 DOC / DOCX / XLS / XLSX / PDF / PNG / JPEG / WebP / ZIP，且文件不能为空。' })
     if (accepted.length > 0) {
+      // 两个入口都要停在确认这一步：选完文件绝不自动开传。
+      // 产品详情页进来时归属已经定死（当前产品），所以不给选项，只让人确认一下。
+      setPendingFiles(accepted)
       if (targetProductId) {
-        void processFiles(accepted, { mode: 'append', productId: targetProductId })
+        setAssignmentMode('append')
+        setAppendProductId(targetProductId)
       } else {
-        setPendingFiles(accepted)
-        // 单文件下 merge 就是「新建一个产品」，和多文件合并走的是同一条路径。
-        setAssignmentMode('merge')
+        setAssignmentMode('new')
         setPendingProductName(suggestProductName(accepted))
         setAppendSearch('')
         setAppendProductId('')
@@ -374,7 +379,7 @@ export function UploadPanel({
   return (
     <SectionCard
       title={compact ? '添加资料' : '上传与解析'}
-      description={compact ? '资料会直接归入当前产品' : '先确认资料归属，再上传并构建产品知识档案'}
+      description={compact ? '选好资料后确认一次，再上传并解析' : '先确认资料归属，再上传并构建产品知识档案'}
       contentClassName="p-5"
     >
       {!compact && (
@@ -397,7 +402,7 @@ export function UploadPanel({
       )}
       {compact && <input ref={inputRef} type="file" multiple accept={FILE_ACCEPT} className="hidden" disabled={busy} onChange={onPick} />}
 
-      {pendingFiles && !targetProductId && (
+      {pendingFiles && (
         <AssignmentConfirmation
           files={pendingFiles}
           mode={assignmentMode}
@@ -410,7 +415,9 @@ export function UploadPanel({
           selectedProductId={appendProductId}
           onProductSelect={setAppendProductId}
           onConfirm={confirmAssignment}
+          onCancel={() => setPendingFiles(null)}
           busy={busy}
+          lockedTo={targetProductId ? targetProductName ?? '当前产品' : undefined}
         />
       )}
 
@@ -442,7 +449,7 @@ export function UploadPanel({
 
 function AssignmentConfirmation({
   files, mode, productName, onModeChange, onProductNameChange, search, onSearchChange,
-  products, selectedProductId, onProductSelect, onConfirm, busy,
+  products, selectedProductId, onProductSelect, onConfirm, onCancel, busy, lockedTo,
 }: {
   files: readonly File[]
   mode: AssignmentMode
@@ -455,42 +462,74 @@ function AssignmentConfirmation({
   selectedProductId: string
   onProductSelect: (id: string) => void
   onConfirm: () => void
+  onCancel: () => void
   busy: boolean
+  /** 有值表示归属已定（产品详情页入口），只确认不给选。 */
+  lockedTo?: string
 }) {
   const single = files.length === 1
+
+  if (lockedTo) {
+    return (
+      <section className="mt-5 rounded-lg border border-pine-200 bg-pine-50/60 p-4" data-testid="assignment-confirmation">
+        <h3 className="text-body-sm font-semibold text-sand-900">确认后开始上传</h3>
+        <p className="mt-1 text-body-sm text-sand-700">
+          {files.length} 份资料将添加到 <span className="font-medium text-pine-800">{lockedTo}</span>
+        </p>
+        <ul className="mt-2 space-y-0.5">
+          {files.slice(0, 4).map((file) => (
+            <li key={file.name} className="truncate text-caption text-sand-500">{file.name}</li>
+          ))}
+          {files.length > 4 && <li className="text-caption text-sand-400">还有 {files.length - 4} 份</li>}
+        </ul>
+        <div className="mt-4 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={busy}
+            className="rounded-md bg-pine-800 px-3 py-2 text-body-sm font-medium text-white transition-colors hover:bg-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            开始上传
+          </button>
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={busy}
+            className="rounded-md border border-sand-300 bg-white px-3 py-2 text-body-sm text-sand-700 transition-colors hover:border-sand-400 disabled:opacity-50"
+          >
+            取消
+          </button>
+        </div>
+      </section>
+    )
+  }
+
   return (
     <section className="mt-5 rounded-lg border border-pine-200 bg-pine-50/60 p-4" data-testid="assignment-confirmation">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h3 className="text-body-sm font-semibold text-sand-900">先确认资料归属</h3>
-          <p className="mt-1 text-caption text-sand-600">已选择 {files.length} 份资料，确认后才会开始上传。</p>
-        </div>
-        <span className="rounded-full bg-white px-2 py-1 text-caption text-pine-800">{single ? '新建产品' : '默认合并'}</span>
+      <div>
+        <h3 className="text-body-sm font-semibold text-sand-900">先确认资料归属</h3>
+        <p className="mt-1 text-caption text-sand-600">
+          已选择 {files.length} 份资料，确认后才会开始上传。
+          {!single && '这几份会归入同一个产品——要建多个产品请分多次上传。'}
+        </p>
       </div>
-      <div className="mt-4 grid gap-2 md:grid-cols-3">
+      <div className="mt-4 grid gap-2 md:grid-cols-2">
         <AssignmentOption
-          checked={mode === 'merge'}
-          value="merge"
-          label={single ? '新建一个产品' : '合并成一个产品'}
-          description={single ? '这份资料建立一个新产品' : `${files.length} 份资料归入同一产品`}
-          onChange={() => onModeChange('merge')}
-        />
-        <AssignmentOption
-          checked={mode === 'separate'}
-          value="separate"
-          label="各自独立"
-          description={single ? '与新建一个产品相同' : `建立 ${files.length} 个产品`}
-          onChange={() => onModeChange('separate')}
+          checked={mode === 'new'}
+          value="new"
+          label="新建产品"
+          description={single ? '这份资料建立一个新产品' : `${files.length} 份资料归入同一个新产品`}
+          onChange={() => onModeChange('new')}
         />
         <AssignmentOption
           checked={mode === 'append'}
           value="append"
-          label="追加到已有产品"
+          label="添加到已有产品"
           description="资料挂到已选产品下"
           onChange={() => onModeChange('append')}
         />
       </div>
-      {mode === 'merge' && (
+      {mode === 'new' && (
         <label className="mt-4 block text-caption font-medium text-sand-700">
           产品名称
           <input
@@ -534,15 +573,25 @@ function AssignmentConfirmation({
         </div>
       )}
       <div className="mt-4 flex items-center justify-between gap-3">
-        <p className="text-caption text-sand-500">{mode === 'append' && selectedProductId ? `将追加到：${products.find(({ id }) => id === selectedProductId)?.name ?? '已选产品'}` : '归属确认后可随时查看每份资料的进度。'}</p>
-        <button
-          type="button"
-          onClick={onConfirm}
-          disabled={busy || (mode === 'append' && !selectedProductId) || (mode === 'merge' && productName.trim().length === 0)}
-          className="shrink-0 rounded-md bg-pine-800 px-3 py-2 text-body-sm font-medium text-white transition-colors hover:bg-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          开始上传
-        </button>
+        <p className="text-caption text-sand-500">{mode === 'append' && selectedProductId ? `将添加到：${products.find(({ id }) => id === selectedProductId)?.name ?? '已选产品'}` : '归属确认后可随时查看每份资料的进度。'}</p>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={busy}
+            className="rounded-md border border-sand-300 bg-white px-3 py-2 text-body-sm text-sand-700 transition-colors hover:border-sand-400 disabled:opacity-50"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={busy || (mode === 'append' && !selectedProductId) || (mode === 'new' && productName.trim().length === 0)}
+            className="rounded-md bg-pine-800 px-3 py-2 text-body-sm font-medium text-white transition-colors hover:bg-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            开始上传
+          </button>
+        </div>
       </div>
     </section>
   )

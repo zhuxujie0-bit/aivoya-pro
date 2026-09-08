@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Boxes, File, LoaderCircle, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowLeft, Boxes, File, LoaderCircle, Pencil, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import type { KnowledgeEntryView, ProductFileView, ProductParseJobView, ProductView } from '@aivoya/contracts/products'
@@ -539,6 +539,17 @@ function CanonicalProductDetail({
               className="shrink-0"
             />
             <div className="flex flex-wrap items-center gap-2">
+              {/*
+                「添加资料」原本只在页面最底部，被资料列表和解析内容压住，等于没有。
+                它是这个页面最高频的动作，放在主操作区最前面。底部那个按钮保留——
+                在资料列表旁边就近操作也是合理的，两处指向同一个文件选择器。
+              */}
+              <Button
+                variant="outline"
+                onClick={() => addMaterialPicker.current()}
+              >
+                <Upload size={15} /> 添加资料
+              </Button>
               <Button
                 className="bg-pine-800 text-white hover:bg-pine-700"
                 disabled={parsedCount === 0}
@@ -665,6 +676,7 @@ function CanonicalProductDetail({
           compact
           openPickerRef={addMaterialPicker}
           targetProductId={product.id}
+          targetProductName={displayName}
           onCanonicalProductChanged={() => void refreshFiles()}
         />
       </div>

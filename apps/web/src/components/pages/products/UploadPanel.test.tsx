@@ -352,7 +352,7 @@ describe('UploadPanel canonical material ingestion', () => {
 
     expect(mocks.uploadProductMaterial).not.toHaveBeenCalled()
     expect(mocks.createProduct).not.toHaveBeenCalled()
-    expect(screen.getByRole('radio', { name: '合并成一个产品' })).toHaveProperty('checked', true)
+    expect(screen.getByRole('radio', { name: '新建产品' })).toHaveProperty('checked', true)
     expect(screen.getByRole('textbox', { name: '产品名称' })).toHaveProperty('value', 'Pump')
     fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
 
@@ -361,18 +361,22 @@ describe('UploadPanel canonical material ingestion', () => {
     expect(mocks.attachProductFile.mock.calls.every(([productId]) => productId === '11111111-1111-4111-8111-111111111111')).toBe(true)
   })
 
-  it('creates one product per file when each file is independent', async () => {
+  it('一次选中的多份资料只能归入同一个产品——没有「各自独立」这条路', async () => {
+    // 「各自独立」（N 份资料建 N 个产品）和真实用法相反：用户手里通常是
+    // 「某一个产品的一堆资料」。这条断言看住它不会被重新加回来。
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
     fireEvent.change(input, { target: { files: [
       new File(['one'], 'one.pdf', { type: 'application/pdf' }),
       new File(['two'], 'two.pdf', { type: 'application/pdf' }),
     ] } })
-    fireEvent.click(screen.getByRole('radio', { name: '各自独立' }))
+
+    expect(screen.getAllByRole('radio')).toHaveLength(2)
+    expect(screen.queryByRole('radio', { name: '各自独立' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
 
     await waitFor(() => expect(mocks.attachProductFile).toHaveBeenCalledTimes(2))
-    expect(mocks.createProduct).toHaveBeenCalledTimes(2)
+    expect(mocks.createProduct).toHaveBeenCalledTimes(1)
   })
 
   it('appends to the selected product without creating a product', async () => {
@@ -380,13 +384,32 @@ describe('UploadPanel canonical material ingestion', () => {
     render(<UploadPanel products={[existingProduct]} />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
     fireEvent.change(input, { target: { files: [new File(['pdf'], 'append.pdf', { type: 'application/pdf' })] } })
-    fireEvent.click(screen.getByRole('radio', { name: '追加到已有产品' }))
+    fireEvent.click(screen.getByRole('radio', { name: '添加到已有产品' }))
     fireEvent.click(screen.getByRole('button', { name: '已有产品' }))
     fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
 
     await waitFor(() => expect(mocks.attachProductFile).toHaveBeenCalledOnce())
     expect(mocks.createProduct).not.toHaveBeenCalled()
     expect(mocks.attachProductFile).toHaveBeenCalledWith(existingProduct.id, expect.any(String), undefined, expect.any(String))
+  })
+
+  it('产品详情页入口也要确认一次才上传，不再选完文件就自己跑起来', async () => {
+    // 两个入口的行为曾经不一致：产品库首页会弹归属确认，产品详情页的「添加资料」
+    // 选完文件直接开传。铭哥因此以为分类入库根本没实现。归属虽然已经定死，
+    // 也仍然要停一下——「选完文件永远还有一步确认」是这里要守住的心智。
+    const target = '99999999-9999-4999-8999-999999999999'
+    render(<UploadPanel compact targetProductId={target} targetProductName="灭蚊器" />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'add.pdf', { type: 'application/pdf' })] } })
+
+    expect(mocks.uploadProductMaterial).not.toHaveBeenCalled()
+    expect(screen.getByTestId('assignment-confirmation').textContent).toContain('灭蚊器')
+    expect(screen.queryAllByRole('radio')).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
+    await waitFor(() => expect(mocks.attachProductFile).toHaveBeenCalledOnce())
+    expect(mocks.createProduct).not.toHaveBeenCalled()
+    expect(mocks.attachProductFile).toHaveBeenCalledWith(target, expect.any(String), undefined, expect.any(String))
   })
 
   it('explains a file-too-large upload failure instead of using the fallback message', async () => {
