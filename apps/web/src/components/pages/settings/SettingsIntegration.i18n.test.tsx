@@ -73,20 +73,53 @@ describe('settings merge preserves current flows in both languages', () => {
   })
 
   it('keeps the administrator purchase action and catalog prices while translating checkout', async () => {
-    vi.stubGlobal('fetch', async () => json({
-      entitlements: [{ key: 'lead.search', kind: 'QUOTA', enabled: true, limit: '100', used: '95', reserved: '0' }],
-    }))
-    render(<LanguageProvider><BillingSection /></LanguageProvider>)
+    const pendingIntent = deferred<Response>()
+    const purchases: RequestInit[] = []
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      if (input === '/api/v1/me/billing-intent') { purchases.push(init!); return pendingIntent.promise }
+      return json({ entitlements: [{ key: 'lead.search', kind: 'QUOTA', enabled: true, limit: '100', used: '95', reserved: '0' }] })
+    })
+    render(<LanguageProvider><LanguageToggle /><BillingSection /></LanguageProvider>)
     fireEvent.click(await screen.findByRole('button', { name: 'Running low · Buy credits →' }))
     expect(screen.getByText('Buy · Search pack')).toBeTruthy()
     expect(screen.getByText('Overseas buyer search · 100 credits per pack · ¥149')).toBeTruthy()
     fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '2' } })
     expect(screen.getByText('¥298')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Purchase' }))
-    expect(toast.success).toHaveBeenCalledWith('Purchase request recorded', {
-      description: '2 × Search pack (200 credits · Total ¥298) — Your account manager will contact you',
+    expect(screen.getByRole('button', { name: 'Confirm Purchase' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveProperty('disabled', true)
+    fireEvent.click(screen.getByText('中文'))
+    expect(screen.getByRole('spinbutton')).toHaveProperty('value', '2')
+    await act(async () => { pendingIntent.resolve(json({})) })
+    expect(purchases).toHaveLength(1)
+    expect(purchases[0]).toMatchObject({ method: 'POST', credentials: 'include' })
+    expect(JSON.parse(String(purchases[0].body))).toEqual({ kind: 'topup', packId: 'pack.search.100', quantity: 2 })
+    expect(toast.success).toHaveBeenCalledWith('已提交加购申请', {
+      description: '客户经理会尽快为您开通额度',
     })
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it.each(['local', 'source'] as const)('preserves provenance and the current locale for a deferred %s purchase error', async (kind) => {
+    const pendingIntent = deferred<Response>()
+    vi.stubGlobal('fetch', async (input: string) => {
+      if (input === '/api/v1/me/billing-intent') return pendingIntent.promise
+      return json({ entitlements: [{ key: 'lead.search', kind: 'QUOTA', enabled: true, limit: '100', used: '95', reserved: '0' }] })
+    })
+    render(<LanguageProvider><LanguageToggle /><BillingSection /></LanguageProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Running low · Buy credits →' }))
+    fireEvent.click(screen.getByText('中文'))
+    fireEvent.click(screen.getByRole('button', { name: '确认购买' }))
+    fireEvent.click(screen.getByText('EN'))
+    await act(async () => {
+      if (kind === 'local') pendingIntent.resolve(json({}, 503))
+      else pendingIntent.reject(new Error('提交失败，请稍后重试或联系客户经理'))
+    })
+    expect(toast.error).toHaveBeenCalledWith(kind === 'local'
+      ? 'Submission failed. Please try again later or contact your account manager.'
+      : '提交失败，请稍后重试或联系客户经理')
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Confirm Purchase' })).toHaveProperty('disabled', false)
   })
 
   it('creates an invitation with unchanged names and permission IDs and copies its returned URL', async () => {

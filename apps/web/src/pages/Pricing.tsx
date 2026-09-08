@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   CREDIT_DISPLAY_ORDER,
@@ -10,6 +10,7 @@ import {
   type CreditKey,
   type PackDef,
   type PlanDef,
+  type PlanKey,
 } from '@aivoya/contracts/pricing/catalog'
 import { PageHeader } from '@/components/shared'
 import { Badge } from '@/components/ui/badge'
@@ -18,6 +19,7 @@ import { Toaster } from '@/components/ui/sonner'
 import { CreditPurchaseDialog } from '@/components/pages/settings/CreditPurchaseDialog'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { pricingCreditLabel, pricingPackLabel, pricingPlanName, pricingPlanSupport } from '@/lib/pricing/presentation'
+import { createBillingIntent, isBillingIntentSubmissionError } from '@/lib/billing/intents-client'
 
 type PricingLanguage = ReturnType<typeof useLanguage>
 
@@ -30,8 +32,8 @@ function qty(n: number, { t, number }: PricingLanguage): string {
   return n === UNLIMITED ? t('pricing.unlimited') : number(n)
 }
 
-/** Upgrade/CTA button per plan — records intent (客户经理 follows up); no payment yet. */
-function planCta(plan: PlanDef, currentPlan: string | null, { t, number }: PricingLanguage) {
+/** Upgrade/CTA button per plan — records a real intent (客户经理 follows up); no payment yet. */
+function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { t }: PricingLanguage, tRef: { current: PricingLanguage['t'] }) {
   const planName = pricingPlanName(plan.key, t, plan.name)
   const base = 'mt-auto w-full pt-5'
   if (currentPlan && currentPlan === plan.name) {
@@ -43,12 +45,20 @@ function planCta(plan: PlanDef, currentPlan: string | null, { t, number }: Prici
   if (plan.annualRmb === 0) {
     return <div className={base}><Button className="w-full" variant="outline" onClick={() => toast.success(t('pricing.freeAvailable'), { description: t('pricing.signInToStart') })}>{t('pricing.startFree')}</Button></div>
   }
+  const upgrade = async () => {
+    try {
+      await createBillingIntent({ kind: 'upgrade', targetPlanKey: planKey, quantity: 1 })
+      toast.success(tRef.current('pricing.upgradeSubmitted'), { description: tRef.current('pricing.upgradeFollowup') })
+    } catch (err) {
+      toast.error(isBillingIntentSubmissionError(err) ? tRef.current('pricing.billingSubmissionFailed') : err instanceof Error ? err.message : tRef.current('pricing.submissionFailed'))
+    }
+  }
   return (
     <div className={base}>
       <Button
         className="w-full"
         variant={plan.featured ? 'default' : 'outline'}
-        onClick={() => toast.success(t('pricing.upgradeRecorded'), { description: t('pricing.upgradeContact', { plan: planName, price: plan.annualRmb ? t('pricing.annualPrice', { price: number(plan.annualRmb) }) : '' }) })}
+        onClick={() => { void upgrade() }}
       >
         {t('pricing.upgradeTo', { plan: planName })}
       </Button>
@@ -60,6 +70,8 @@ function planCta(plan: PlanDef, currentPlan: string | null, { t, number }: Prici
 export default function Pricing() {
   const language = useLanguage()
   const { t, number } = language
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [currentPlan, setCurrentPlan] = useState<string | null>(null)
   const [buyPack, setBuyPack] = useState<PackDef | null>(null)
   useEffect(() => {
@@ -113,7 +125,7 @@ export default function Pricing() {
                   <div className="flex justify-between"><dt className="text-sand-600">{t('pricing.seats')}</dt><dd className="font-mono text-sand-800">{qty(plan.seats, language)}</dd></div>
                   <div className="flex justify-between"><dt className="text-sand-600">{t('pricing.support')}</dt><dd className="text-sand-800">{pricingPlanSupport(plan.key, t, plan.support)}</dd></div>
                 </dl>
-                {planCta(plan, currentPlan, language)}
+                {planCta(key, plan, currentPlan, language, tRef)}
               </div>
             )
           })}

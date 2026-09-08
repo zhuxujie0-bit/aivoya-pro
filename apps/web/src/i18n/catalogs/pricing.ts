@@ -79,6 +79,10 @@ export default defineMessages({
     "pricing.bankTransfers": "对公转账",
     "pricing.invoicesPrefix": "与开具",
     "pricing.vatInvoices": "增值税发票",
+    "pricing.upgradeSubmitted": "已提交升级申请",
+    "pricing.upgradeFollowup": "客户经理会尽快与您联系开通",
+    "pricing.submissionFailed": "提交失败，请稍后重试",
+    "pricing.billingSubmissionFailed": "提交失败，请稍后重试或联系客户经理",
   },
   en: {
     "pricing.credit.search": "Overseas buyer search",
@@ -158,5 +162,9 @@ export default defineMessages({
     "pricing.bankTransfers": "business bank transfers",
     "pricing.invoicesPrefix": " and issue ",
     "pricing.vatInvoices": "VAT invoices",
+    "pricing.upgradeSubmitted": "Upgrade request submitted",
+    "pricing.upgradeFollowup": "Your account manager will contact you soon to activate your plan.",
+    "pricing.submissionFailed": "Submission failed. Please try again later.",
+    "pricing.billingSubmissionFailed": "Submission failed. Please try again later or contact your account manager.",
   },
 })

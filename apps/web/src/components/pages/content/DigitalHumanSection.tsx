@@ -1,7 +1,7 @@
 /**
  * 数字人专区（content.md §3）：形象库横条卡 + 试听波形 + 训练新形象虚线卡。
  */
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Play, Plus, Square } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -91,18 +91,40 @@ function HumanCard({ human, index, onToast }: { human: (typeof DIGITAL_HUMANS)[n
 
 export function DigitalHumanSection({ onToast }: { onToast: (msg: string) => void }) {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [trainOpen, setTrainOpen] = useState(false)
   const [licenseFile, setLicenseFile] = useState<string | null>(null)
   const [videoFile, setVideoFile] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
 
-  const canSubmit = licenseFile !== null && videoFile !== null
+  const canSubmit = licenseFile !== null && videoFile !== null && !submitting
 
-  const submitTraining = () => {
+  const submitTraining = async () => {
     if (!canSubmit) return
-    setTrainOpen(false)
-    onToast(t('content.trainingSubmitted', { licenseFile, videoFile }))
-    setLicenseFile(null)
-    setVideoFile(null)
+    setSubmitting(true)
+    try {
+      const response = await fetch('/api/v1/digital-humans/train', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+      if (response.ok) {
+        setTrainOpen(false)
+        onToast(tRef.current('content.trainingSubmitted', { licenseFile, videoFile }))
+        setLicenseFile(null)
+        setVideoFile(null)
+      } else if (response.status === 402) {
+        onToast(tRef.current('content.trainingCreditsInsufficient'))
+      } else {
+        onToast(tRef.current('content.trainingSubmissionFailed'))
+      }
+    } catch {
+      onToast(tRef.current('content.trainingSubmissionFailed'))
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   return (
@@ -152,7 +174,7 @@ export function DigitalHumanSection({ onToast }: { onToast: (msg: string) => voi
 
             <div className="flex justify-end gap-2">
               <Button variant="outline" size="sm" className="cursor-pointer" onClick={() => setTrainOpen(false)}>{t('content.cancel')}</Button>
-              <Button size="sm" className="cursor-pointer" disabled={!canSubmit} onClick={submitTraining}>{t('content.submitTraining')}</Button>
+              <Button size="sm" className="cursor-pointer" disabled={!canSubmit} onClick={() => void submitTraining()}>{t(submitting ? 'content.trainingSubmitting' : 'content.submitTraining')}</Button>
             </div>
           </div>
         </div>

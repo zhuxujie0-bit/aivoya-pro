@@ -64,6 +64,8 @@ function canonicalClient(): DatabaseClient | null {
 
 const quota = new QuotaService()
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
+
 function monthPeriodKey(now: Date): string {
   return now.toISOString().slice(0, 7)
 }
@@ -95,6 +97,11 @@ export async function reserveCredit(input: {
 }): Promise<QuotaReservation> {
   const client = canonicalClient()
   if (!client) return NOOP_RESERVATION
+
+  // Fail open on a non-UUID tenant/actor: in dev the actor resolver uses a placeholder
+  // ("default"), and the canonical quota tables are keyed by uuid — casting would 500 the
+  // whole action. Real tenants (prod) always pass valid uuids and enforce normally.
+  if (!UUID_RE.test(input.tenantId) || !UUID_RE.test(input.actorId)) return NOOP_RESERVATION
 
   const amount = BigInt(Math.max(1, Math.trunc(input.amount ?? 1)))
   const now = input.now ?? new Date()

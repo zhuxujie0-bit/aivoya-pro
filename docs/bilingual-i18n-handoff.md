@@ -29,6 +29,8 @@ The completed area split is:
 | `auth.*` | `pages/Login.tsx`, `pages/Register.tsx`, `pages/PageStub.tsx` |
 
 `core.*` continues to own the app-shell copy in `AppLayout.tsx` and the language control.
+The latest-main integration also adds `pricing.*` for pricing and credit presentation,
+`admin.*` for the standalone operator console, and invitation acceptance under `auth.*`.
 
 ## Adding or changing interface copy
 
@@ -143,3 +145,76 @@ The root-script result remains the earlier unchanged-script snapshot: 339/340 pa
 A subsequent browser preview exposed five missed app-authored search prompts: the default query and four suggestion chips. They now use `search.query*` catalog entries. Explicit preset metadata controls their display; typing, choosing history, or restoring a server query clears that metadata. The original exported query/template values and search request values remain unchanged. Text supplied by a user stays raw even when it exactly matches a preset.
 
 Verification of this follow-up used Node 24: the interface-copy guard passed with **2,990 keys**, Web typecheck and scoped ESLint passed, and all 18 focused SearchHero/data/i18n tests passed. All five Chinese catalog entries were compared directly with the original exported values. Browser checks confirmed the English default and four chips, exact Chinese values, selected presets updating across both languages, and custom input remaining unchanged across toggles, including user text identical to a preset. These browser checks cover the search input interaction; they do not constitute a full application visual audit.
+
+### Screenshot fixes and latest-main integration (2026-09-08)
+
+The CSV template and dashboard unavailable-message screenshots exposed two further
+presentation boundaries. CSV headers and the built-in example now use the active
+locale in both the dialog and downloaded file. Example company/person/domain/email
+values remain unchanged; uploaded CSV contents are never translated. Four regression
+tests capture the generated CSV and exercise the real import parser/repository for
+both languages and raw uploaded Chinese data.
+
+The Dashboard API now adds the stable `dashboard_analytics_unavailable` error code
+while preserving its original status and Chinese message. The client records explicit
+local-message provenance and the hook translates it during rendering. Untagged API
+messages, including identical or empty strings, remain raw. Locale changes do not
+refetch analytics. The focused dashboard/API/client run passed 32 tests.
+
+Latest main was integrated first through `4736f9f6` (merge commit `4fa48e57`) and then
+through **`5c43d71af0b3ed18d7b1ff8888d47405c69f8f43`** after the billing-suite update
+landed during verification. The integration preserves the incoming product-overview
+collapse and upload-confirmation scrolling, session plan names and operator routing,
+read-only member billing, team invitations/reset/revocation, purchase/upgrade intent
+requests, operator approval/rejection, and digital-avatar credit checks.
+
+New upstream UI is bilingual: Pricing, AdminBilling, AdminLogin,
+AdminConsoleLayout, AcceptInvite, CreditPurchaseDialog, and the added team/billing
+controls. Standalone auth/admin surfaces include a language toggle. Fixed catalog
+IDs use guarded presentation helpers; API tenant/plan names, notes, passwords,
+permission IDs, prices, filenames, and request payloads retain their source values.
+The billing-intent client tags only its own fallback Error, preserving its public
+message and raw network errors. Async notices read the current translator after
+requests or clipboard operations complete.
+
+The final integration review closed one stale-locale team-notification issue; two
+deferred-operation regression cases reproduce and cover that correction. The new
+digital-avatar tests cover success, insufficient credits, server failure, and network
+failure while checking the unchanged POST contract, busy controls, raw filenames,
+and a language switch during the pending request.
+
+Verification of the integrated tree used Node 24.20.0 / npm 11.19.0 through the wrapper:
+
+- Shared workspace builds and Prisma client generation passed; all workspace
+  typechecks passed after both upstream integrations.
+- Interface-copy guard passed with **3,247 bilingual keys**.
+- Final combined frontend run (`src/i18n/`, `src/components/`, `src/pages/`, plus
+  the members-client provenance tests): **466 passed, 6 failed** across 75 files.
+  Failures are the established two AppLayout and three Search adapter cases plus
+  the latest-main BillingSection test that still expects `11 / 37` while upstream
+  renders `（11/37）`. The separately run billing-intent client tests passed 2/2.
+- Focused incoming-page probes passed: 5 invitation cases, 13 initial pricing/admin
+  cases, and 12 later billing-intent/operator cases. The four digital-avatar cases
+  passed after first failing on untranslated pending copy. All new settings and
+  client regression cases passed in the combined/focused runs.
+- Final production Web build passed: **3,168 modules**, 2,913.68 kB single-file
+  output (770.20 kB gzip). Browserslist data remains stale.
+- PR workflow, shared-build, and copy-guard contract tests passed **21/21**.
+- Final Web lint reports **11 errors / 10 warnings**, all existing or incoming-main
+  findings. The earlier root lint run additionally reported the established four
+  Worker errors and one Desktop error. Scoped integration-source lint passed.
+- Root script tests, taken before the final billing delta, passed **338/340**.
+  The known `SECURITY_BINARY_FILE` fixture failure remains. An approval-console
+  concurrency assertion also failed under the parallel check load and passed on a
+  focused rerun; its source is unchanged. Root workspace suites were not reached.
+  An Inbox timeout in the first parallel frontend run did not reproduce in either
+  subsequent combined run with four workers. No timeout or assertion was weakened.
+- `git diff --check` passed. Incoming API/database/schema files remain identical
+  to latest main; the sole additional web-server change is the Dashboard error code.
+  No database migration, billing action, production deployment, or auth bypass was
+  executed as part of this integration.
+
+The local browser preview verified the English CSV headers/example, all three
+Dashboard unavailable messages in English, their exact Chinese form after toggling,
+and translated pricing cards. Automated tests additionally cover the CSV download
+and import round trip. This is targeted browser verification, not a full visual audit.

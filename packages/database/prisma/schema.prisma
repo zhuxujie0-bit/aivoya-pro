@@ -2942,3 +2942,21 @@ model LeadImportItem {
   @@index([tenantId, matchLeadId])
   @@map("lead_import_items")
 }
+
+model BillingIntent {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String    @map("tenant_id") @db.Uuid
+  kind           String    @db.VarChar(16)
+  packId         String?   @map("pack_id") @db.VarChar(64)
+  targetPlanKey  String?   @map("target_plan_key") @db.VarChar(32)
+  quantity       Int       @default(1)
+  note           String?   @db.VarChar(500)
+  status         String    @default("pending") @db.VarChar(16)
+  createdById    String    @map("created_by_id") @db.Uuid
+  createdAt      DateTime  @default(dbgenerated("statement_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  resolvedById   String?   @map("resolved_by_id") @db.Uuid
+  resolvedAt     DateTime? @map("resolved_at") @db.Timestamptz(6)
+
+  @@index([tenantId, status])
+  @@map("billing_intents")
+}

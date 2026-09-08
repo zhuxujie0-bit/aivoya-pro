@@ -57,6 +57,9 @@ export default defineMessages({
     'settings.purchase.total': '合计',
     'settings.purchase.paymentNote': '支持对公转账 · 可开具增值税发票',
     'settings.purchase.confirm': '确认购买',
+    'settings.purchase.submitted': '已提交加购申请',
+    'settings.purchase.submittedDescription': '客户经理会尽快为您开通额度',
+    'settings.purchase.submitFailed': '提交失败，请稍后重试',
     'settings.page.title': '系统设置',
     'settings.page.description': '管理工作区、品牌资料、集成与账单',
 
@@ -435,6 +438,9 @@ export default defineMessages({
     'settings.purchase.total': 'Total',
     'settings.purchase.paymentNote': 'Bank transfer available · VAT invoices provided',
     'settings.purchase.confirm': 'Confirm Purchase',
+    'settings.purchase.submitted': 'Top-up request submitted',
+    'settings.purchase.submittedDescription': 'Your account manager will add the credits as soon as possible',
+    'settings.purchase.submitFailed': 'Submission failed. Please try again later.',
     'settings.page.title': 'Settings',
     'settings.page.description': 'Manage your workspace, brand profile, integrations, and billing',
 

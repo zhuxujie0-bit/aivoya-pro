@@ -3,18 +3,20 @@ import { toast } from 'sonner'
 import {
   CREDIT_DISPLAY_ORDER,
   CREDITS,
+  PACKS,
   PLAN_KEYS,
   PLANS,
   type CreditKey,
   type PlanKey,
 } from '@aivoya/contracts/pricing/catalog'
+import type { BillingIntentView } from '@aivoya/contracts/billing/intents'
 import { PageHeader } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText } from '@/i18n/types'
-import { pricingCreditLabel, pricingPlanName } from '@/lib/pricing/presentation'
+import { pricingCreditLabel, pricingPackLabel, pricingPlanName } from '@/lib/pricing/presentation'
 import {
   Dialog,
   DialogContent,
@@ -49,6 +51,19 @@ const TENANT_STATUS_KEYS: Readonly<Record<string, string>> = {
   CLOSED: 'admin.statusClosed',
 }
 
+/** Resolve local catalog labels for stable intent IDs while preserving source notes and names. */
+function intentLabel(intent: BillingIntentView, t: ReturnType<typeof useLanguage>['t']): string {
+  if (intent.kind === 'topup') {
+    const pack = PACKS.find((p) => p.id === intent.packId)
+    const name = pack ? pricingPackLabel(pack.id, t, pack.label) : t('admin.intentUnknownPack')
+    return `${name} × ${intent.quantity}`
+  }
+  const planName = intent.targetPlanKey && Object.hasOwn(PLANS, intent.targetPlanKey)
+    ? pricingPlanName(intent.targetPlanKey, t, PLANS[intent.targetPlanKey as PlanKey].name)
+    : t('admin.intentUnknownPlan')
+  return t('admin.intentUpgrade', { plan: planName })
+}
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`/api/v1${path}`, {
     credentials: 'include',
@@ -62,11 +77,15 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 /** 运营控制台 — 跨租户管理套餐与额度（system.admin 专属）。 */
 export default function AdminBilling() {
   const { t, date } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [tenants, setTenants] = useState<TenantRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [adjustFor, setAdjustFor] = useState<TenantRow | null>(null)
   const [planFor, setPlanFor] = useState<TenantRow | null>(null)
   const [creating, setCreating] = useState(false)
+  const [intents, setIntents] = useState<BillingIntentView[] | null>(null)
+  const [busyIntent, setBusyIntent] = useState<string | null>(null)
 
   const reload = useCallback(() => {
     setError(null)
@@ -75,7 +94,41 @@ export default function AdminBilling() {
       .catch(() => setError('admin.loadError'))
   }, [])
 
+  const reloadIntents = useCallback(() => {
+    api<{ intents: BillingIntentView[] }>('/admin/billing-intents')
+      .then((data) => setIntents(data.intents))
+      .catch(() => setIntents([]))
+  }, [])
+
   useEffect(reload, [reload])
+  useEffect(reloadIntents, [reloadIntents])
+
+  const approveIntent = async (id: string) => {
+    setBusyIntent(id)
+    try {
+      await api(`/admin/billing-intents/${id}/approve`, { method: 'POST' })
+      toast.success(tRef.current('admin.intentApproved'))
+      reloadIntents()
+      reload()
+    } catch {
+      toast.error(tRef.current('admin.intentApprovalFailed'))
+    } finally {
+      setBusyIntent(null)
+    }
+  }
+
+  const rejectIntent = async (id: string) => {
+    setBusyIntent(id)
+    try {
+      await api(`/admin/billing-intents/${id}/reject`, { method: 'POST' })
+      toast(tRef.current('admin.intentRejected'))
+      reloadIntents()
+    } catch {
+      toast.error(tRef.current('admin.intentRejectionFailed'))
+    } finally {
+      setBusyIntent(null)
+    }
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -86,6 +139,40 @@ export default function AdminBilling() {
       />
 
       {error && <p className="rounded-md border border-danger/30 bg-danger/5 p-4 text-body-sm text-danger">{t(error)}</p>}
+
+      <div className="rounded-xl border border-sand-200 bg-white p-5 shadow-card">
+        <h2 className="text-body font-semibold text-sand-900">
+          {t('admin.intentInbox')} <span className="text-caption font-normal text-sand-500">{t('admin.intentsPending', { count: intents?.length ?? 0 })}</span>
+        </h2>
+        {intents === null ? (
+          <p className="mt-3 text-body-sm text-sand-500">{t('admin.loadingIntents')}</p>
+        ) : intents.length === 0 ? (
+          <p className="mt-3 text-body-sm text-sand-500">{t('admin.noPendingIntents')}</p>
+        ) : (
+          <ul className="mt-3 flex flex-col divide-y divide-sand-100">
+            {intents.map((intent) => (
+              <li key={intent.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-body-sm font-semibold text-sand-900">{intent.tenantName}</span>
+                    <Badge variant="secondary">{intent.tenantSlug}</Badge>
+                    <Badge>{intentLabel(intent, t)}</Badge>
+                  </div>
+                  {intent.note && <p className="mt-0.5 text-caption text-sand-600">{t('admin.intentNote', { note: intent.note })}</p>}
+                  <p className="mt-0.5 text-caption text-sand-400">
+                    {date(new Date(intent.createdAt), { dateStyle: 'medium', timeStyle: 'short' })}
+                  </p>
+                </div>
+                <div className="flex shrink-0 gap-2">
+                  <Button size="sm" onClick={() => { void approveIntent(intent.id) }} disabled={busyIntent === intent.id}>{t('admin.approveIntent')}</Button>
+                  <Button size="sm" variant="outline" onClick={() => { void rejectIntent(intent.id) }} disabled={busyIntent === intent.id}>{t('admin.rejectIntent')}</Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
       {!tenants && !error && <p className="text-body-sm text-sand-500">{t('admin.loadingTenants')}</p>}
 
       {tenants?.map((tenant) => (

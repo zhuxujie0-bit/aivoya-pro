@@ -3,12 +3,14 @@ import {
   AuthHumanVerificationRequestSchema,
   AuthLoginIntentRequestSchema,
   AuthLoginRequestSchema,
+  createBillingIntentRequestSchema,
   type AuthLoginIntentResponse,
   type AuthHumanVerificationResponse,
   type MeResponse,
 } from '@aivoya/contracts'
 import { requestContextStore } from '@aivoya/observability'
 import type { Request, Response } from 'express'
+import { BillingIntentService } from './billing-intent.service.js'
 import { CurrentPrincipal } from './current-principal.decorator.js'
 import { MeService } from './me.service.js'
 import { extractSessionToken } from './session-cookie.extractor.js'
@@ -31,6 +33,7 @@ export class AuthController {
   constructor(
     @Inject(SessionService) private readonly sessions: SessionService,
     @Inject(MeService) private readonly me: MeService,
+    @Inject(BillingIntentService) private readonly billingIntent: BillingIntentService,
     @Inject(PasswordLoginService) private readonly passwordLogin: PasswordLoginService,
     @Inject(AuthLoginAbuseService) private readonly abuse: AuthLoginAbuseService,
     @Inject(AuthHumanVerificationService) private readonly humanVerification: AuthHumanVerificationService,
@@ -111,5 +114,17 @@ export class AuthController {
   @UseGuards(SessionAuthGuard)
   meResponse(@CurrentPrincipal() principal: SessionPrincipal): Promise<MeResponse> {
     return this.me.getCurrentUser(principal)
+  }
+
+  @Post('me/billing-intent')
+  @UseGuards(SessionAuthGuard)
+  async createBillingIntent(
+    @CurrentPrincipal() principal: SessionPrincipal,
+    @Body() body: unknown,
+  ): Promise<{ ok: true; id: string }> {
+    const parsed = createBillingIntentRequestSchema.safeParse(body)
+    if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+    const { id } = await this.billingIntent.create(principal, parsed.data)
+    return { ok: true, id }
   }
 }

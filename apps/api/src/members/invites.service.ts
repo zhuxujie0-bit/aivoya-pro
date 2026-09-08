@@ -17,6 +17,7 @@ import { type Prisma, withTenantTransaction } from '@aivoya/database'
 import { createOpaqueSessionToken, digestSessionToken } from '../auth/session-token.js'
 import { MEMBER_PROVISIONER } from './members.service.js'
 import { MemberProvisioner } from './member-provisioner.js'
+import { assertSeatAvailable } from './seat-enforcement.js'
 
 /** Default invite lifetime. */
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -55,6 +56,37 @@ export class InvitesService {
     const created = await provisioner.withPrivilegedTransaction(
       { tenantId: params.tenantId, actorId: params.actorId, requestId: params.requestId },
       async (tx) => {
+        // Only a NEW email consumes a net-new seat. Skip the cap when this email already
+        // occupies a seat here (a live pending invite, or an active membership) — re-inviting
+        // must never be blocked by the cap since it doesn't add a seat.
+        const existingInvite = await tx.invite.findFirst({
+          where: {
+            tenantId: params.tenantId,
+            email: params.input.email,
+            acceptedAt: null,
+            revokedAt: null,
+            expiresAt: { gt: now },
+          },
+          select: { id: true },
+        })
+        let occupiesSeatAlready = existingInvite !== null
+        if (!occupiesSeatAlready) {
+          const user = await tx.user.findUnique({
+            where: { emailNormalized: params.input.email },
+            select: { id: true },
+          })
+          if (user) {
+            const membershipHere = await tx.membership.findFirst({
+              where: { tenantId: params.tenantId, userId: user.id, status: { not: 'REMOVED' } },
+              select: { id: true },
+            })
+            occupiesSeatAlready = membershipHere !== null
+          }
+        }
+        if (!occupiesSeatAlready) {
+          await assertSeatAvailable(tx, params.tenantId)
+        }
+
         return tx.invite.create({
           data: {
             tenantId: params.tenantId,
