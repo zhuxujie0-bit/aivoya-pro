@@ -2,6 +2,7 @@ import { type DynamicModule, Module } from '@nestjs/common'
 import type { NodeConfig } from '@aivoya/config'
 
 import { AuthModule } from '../auth/auth.module.js'
+import { MembersModule } from '../members/members.module.js'
 import { BillingAdminController } from './billing-admin.controller.js'
 import { BILLING_ADMIN_DATABASE_URL, BillingAdminService } from './billing-admin.service.js'
 
@@ -10,7 +11,7 @@ export class BillingAdminModule {
   static register(config: NodeConfig): DynamicModule {
     return {
       module: BillingAdminModule,
-      imports: [AuthModule],
+      imports: [AuthModule, MembersModule.register(config)],
       controllers: [BillingAdminController],
       providers: [
         BillingAdminService,

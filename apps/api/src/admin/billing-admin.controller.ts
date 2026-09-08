@@ -1,12 +1,16 @@
-import { BadRequestException, Body, Controller, Get, Inject, Param, Post, UseGuards } from '@nestjs/common'
+import { BadRequestException, Body, Controller, Get, Inject, Param, Post, Req, UseGuards } from '@nestjs/common'
 import { z } from 'zod'
+import type { Request } from 'express'
 
+import type { AuthContext } from '../auth/auth-context.js'
 import { AuthenticatedRequestContextGuard } from '../auth/authenticated-request-context.guard.js'
 import { PermissionGuard } from '../auth/permission.guard.js'
 import { requirePermission } from '../auth/require-permission.js'
 import { SessionAuthGuard } from '../auth/session-auth.guard.js'
 import { TenantGuard } from '../auth/tenant.guard.js'
 import { BillingAdminService } from './billing-admin.service.js'
+
+type AuthRequest = Request & { auth: AuthContext; requestId: string }
 
 const adjustSchema = z.object({
   entitlementKey: z.string().min(1),
@@ -17,6 +21,14 @@ const adjustSchema = z.object({
 
 const changePlanSchema = z.object({
   planKey: z.enum(['free', 'pro', 'team', 'enterprise']),
+}).strict()
+
+const createTenantSchema = z.object({
+  tenantName: z.string().min(1).max(160),
+  tenantSlug: z.string().regex(/^[a-z0-9-]{2,63}$/u),
+  planKey: z.enum(['free', 'pro', 'team', 'enterprise']),
+  adminEmail: z.string().email(),
+  adminDisplayName: z.string().min(1),
 }).strict()
 
 /** Internal operator console API. Cross-tenant billing administration, gated to staff. */
@@ -43,5 +55,16 @@ export class BillingAdminController {
     const parsed = changePlanSchema.safeParse(body)
     if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
     return this.service.changePlan(tenantId, parsed.data.planKey)
+  }
+
+  @Post('tenants')
+  async createTenant(@Req() req: AuthRequest, @Body() body: unknown) {
+    const parsed = createTenantSchema.safeParse(body)
+    if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+    return this.service.createTenant({
+      actorId: req.auth.actorId,
+      requestId: req.requestId,
+      ...parsed.data,
+    })
   }
 }
