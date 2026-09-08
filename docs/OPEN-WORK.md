@@ -160,6 +160,38 @@ CompanyDrawer 的「AI 建议」下面挂着两条写死的证据来源。
   幂等标识，同一个 reasonCode 只会命中旧 job。且非 `INITIAL_UPLOAD` 时
   `automaticProfiles` 为空，必须显式传 `supplementalProfiles`。
 
+### J · 上传体验 / 封面图时机 / 六维视觉三块已上线并生产验收（2026-09-08 上午）
+
+`a99b8c2a` `956c951d` `52e94ce2`，生产 run 34179255688 成功。四条全部真实点击验过：
+
+| 验的东西 | 结果 |
+|---|---|
+| 首页拖 3 个文件 | 不自动上传，弹确认面板，**恰好 2 个选项**，「新建产品」默认选中，解析队列仍 0 |
+| 详情页选文件 | 出「确认后开始上传 · 1 份资料将添加到 大华 PTZ 网络摄像机」，**0 个选项**（归属锁定） |
+| 封面图时机 | 02:30:55 点上传 → 解析完成 → **02:31:45 出图**。追加第二份资料并解析完成后，`updatedAt` 仍是 02:31:45，字节数不变 |
+| 卡片视觉 | 雷达图 238×164、6 个 11px 标签无裁切、卡片内 `<ul>` 为 0、无任何百分比数字 |
+
+生产 bundle grep：「各自独立」「默认合并」已下线。残留的「待补充」是资料来源
+组件的「来源文件信息待补充」，`separate` 是 framer-motion 报错文案和 Tailwind
+的 `border-collapse: separate`——都与本次改动无关。
+
+**遗留一件事：生产上多了一个测试产品**「验收-母排组件」
+（`9fd7c929-fe9d-4194-9f5f-823ef2fd5e9f`，2 份资料 14 条知识点）。
+它是上面第三条验收的产物，删了就没有封面图时机的现场证据了，所以留着等铭哥定。
+详情页有「删除产品」按钮。产品总数因此从 13 变 14。
+
+两条方法上的记录：
+
+- **详情页的 UploadPanel 没有可见拖拽框**，只有「添加资料」按钮触发的隐藏 input。
+  自动化测试往 `input.parentElement` 派 `drop` 事件不会命中——那个 parent 是
+  「解析队列」容器，不带 drop handler。要用 `input.files = dt.files` +
+  `dispatchEvent(new Event('change'))`，走的是同一条 React onChange。
+- **不需要本地文件也能测上传**：站点 `public/` 下的产品图在生产可直接访问
+  （`/system/product-busbar.png` 等），在页面里 `fetch` 回来构造 `File` 即可。
+- WebBridge 的 `evaluate` 用的键是 **`code`** 不是 `expression`；顶层 `const`
+  会跨次留在同一个执行上下文里，第二次声明同名变量直接报
+  `Identifier 's' has already been declared`，所以每段都要 IIFE 包起来。
+
 ### I · 本地 web 全量测试有 165 条红，全部同一个根因（2026-09-07 收尾时量出来）
 
 **先纠正一个我一直用错的基线认识**：以为本地只剩 search 那 3 条红。实际跑一次
