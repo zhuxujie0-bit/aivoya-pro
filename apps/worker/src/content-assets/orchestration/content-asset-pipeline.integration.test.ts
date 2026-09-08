@@ -167,7 +167,7 @@ describe('content asset pipeline against real Postgres (cross-run provider-reque
       { submit: async ({ request }) => ({ status: 'SUCCEEDED', output: stageOneReviewFromRequest(request) }) },
     )
     const image = paidProvider<ContentAssetImageGenerationRequest, { bytes: Uint8Array, mimeType: 'image/png' }>(
-      identity('aivo-internal', 'gpt-image-2', 'r9/1', 'c'),
+      identity('aivo-internal', 'gpt-image-2', 'r11/1', 'c'),
       {
         // A real provider issues a fresh operation id per submission; this fake must too, or two
         // independent IMAGE_GENERATION submissions (one per run — this step is not reuse-eligible,
@@ -240,7 +240,8 @@ describe('content asset pipeline against real Postgres (cross-run provider-reque
       }
     })
     return {
-      schemaVersion: 'content-asset-workflow-runtime-input/1',
+      schemaVersion: 'content-asset-workflow-runtime-input/2',
+      inputMode: 'VISUAL_REFERENCE',
       tenantId: context.tenantId,
       jobId: run.jobId,
       workflowRunId: run.jobId,
@@ -250,7 +251,7 @@ describe('content asset pipeline against real Postgres (cross-run provider-reque
       inputFingerprint: run.inputFingerprint,
       uploads: ordered,
       imageGeneration: {
-        prompt: 'reuse-fixture prompt', promptProfileVersion: 'r9/1', providerProfileVersion: 'r9/1',
+        prompt: 'reuse-fixture prompt', promptProfileVersion: 'visual-reference-image/2', providerProfileVersion: 'r11/1',
       },
       regionalCopy: {
         promptProfileVersion: 'copy-prompt/1', modelProfileVersion: 'copy/1',

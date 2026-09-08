@@ -4,6 +4,8 @@ import type {
   ContentAssetRegionalCopyInput,
   ContentAssetRegionalCopyLocale,
   ContentAssetStageOneReview,
+  ContentAssetTextGroundedReview,
+  ContentAssetWorkflowInputMode,
   ContentAssetWorkflowArtifact,
   ContentAssetWorkflowCheckpointStep,
   ContentAssetWorkflowJobResult,
@@ -37,7 +39,8 @@ export type ContentAssetUploadCandidate = Readonly<{
 }>
 
 export type ContentAssetPipelineInput = Readonly<{
-  schemaVersion: 'content-asset-workflow-runtime-input/1'
+  schemaVersion: 'content-asset-workflow-runtime-input/2'
+  inputMode: ContentAssetWorkflowInputMode
   tenantId: string
   jobId: string
   workflowRunId: string
@@ -46,6 +49,7 @@ export type ContentAssetPipelineInput = Readonly<{
   workflowVersion: string
   inputFingerprint: string
   uploads: readonly ContentAssetUploadCandidate[]
+  textGrounding?: ContentAssetTextGroundedReview
   imageGeneration: Readonly<{
     prompt: string
     promptProfileVersion: string
@@ -94,6 +98,7 @@ export interface ContentAssetVisionProviderPort
 }
 
 export type ContentAssetImageGenerationRequest = Readonly<{
+  inputMode: ContentAssetWorkflowInputMode
   sourceProfileFingerprint: string
   prompt: string
   promptProfileVersion: string

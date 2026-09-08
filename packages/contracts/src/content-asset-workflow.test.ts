@@ -81,16 +81,20 @@ describe('content asset workflow request', () => {
       (_, index) => `60000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
     )
 
-    expect(contentAssetWorkflowRequestSchema.parse({ sourceUploadIds })).toEqual({ sourceUploadIds })
+    expect(contentAssetWorkflowRequestSchema.parse({ inputMode: 'VISUAL_REFERENCE', sourceUploadIds }))
+      .toEqual({ inputMode: 'VISUAL_REFERENCE', sourceUploadIds })
   })
 
   it('accepts up to eight derived evidence images when no image upload exists', () => {
     const evidenceAssetSha256s = Array.from({ length: 8 }, (_, index) => sha(String(index)))
-    expect(contentAssetWorkflowRequestSchema.parse({ sourceUploadIds: [], evidenceAssetSha256s }))
-      .toEqual({ sourceUploadIds: [], evidenceAssetSha256s })
-    expect(contentAssetWorkflowRequestSchema.safeParse({ sourceUploadIds: [] }).success).toBe(false)
+    expect(contentAssetWorkflowRequestSchema.parse({
+      inputMode: 'VISUAL_REFERENCE', sourceUploadIds: [], evidenceAssetSha256s,
+    })).toEqual({ inputMode: 'VISUAL_REFERENCE', sourceUploadIds: [], evidenceAssetSha256s })
     expect(contentAssetWorkflowRequestSchema.safeParse({
-      sourceUploadIds: [], evidenceAssetSha256s: [...evidenceAssetSha256s, sha('a')],
+      inputMode: 'VISUAL_REFERENCE', sourceUploadIds: [],
+    }).success).toBe(false)
+    expect(contentAssetWorkflowRequestSchema.safeParse({
+      inputMode: 'VISUAL_REFERENCE', sourceUploadIds: [], evidenceAssetSha256s: [...evidenceAssetSha256s, sha('a')],
     }).success).toBe(false)
   })
 
@@ -399,6 +403,19 @@ describe('content asset workflow artifacts and manifest', () => {
     })
   })
 
+  it('accepts a generated-only topology only when its evidence root is explicitly text-grounded', () => {
+    const fixture = topologyFixture(0, undefined, true)
+    expect(validateContentAssetWorkflowTopology(fixture)).toEqual({
+      admittedInputArtifactIds: [],
+      selectedInputArtifactIds: [],
+    })
+    const visualEvidence = fixture.artifacts.map((entry) => entry.kind === 'EVIDENCE_BUNDLE'
+      ? { ...entry, schemaVersion: 'content-asset-stage-one/1' }
+      : entry)
+    expect(() => validateContentAssetWorkflowTopology({ ...fixture, artifacts: visualEvidence }))
+      .toThrow()
+  })
+
   it('rejects worker-shaped HTML that omits the generated image source', () => {
     const fixture = topologyFixture(5)
     const artifacts = fixture.artifacts.map((entry) => entry.kind === 'HTML' && entry.locale === 'zh-CN'
@@ -425,7 +442,7 @@ describe('content asset workflow artifacts and manifest', () => {
     })).toThrow(/CONTENT_ASSET_WORKFLOW_PROVENANCE_INVALID/u)
   })
 
-  function topologyFixture(inputCount: number, admittedIndexes?: readonly number[]) {
+  function topologyFixture(inputCount: number, admittedIndexes?: readonly number[], textGrounded = false) {
     let serial = 100
     const nextId = () => `80000000-0000-4000-8000-${String(serial++).padStart(12, '0')}`
     const fingerprint = (index: number) => index.toString(16).padStart(64, '0')
@@ -442,6 +459,7 @@ describe('content asset workflow artifacts and manifest', () => {
       uploadId?: string | null
       artifactKey: string
       contentFingerprint?: string
+      schemaVersion?: string
     }) => contentAssetWorkflowArtifactSchema.parse({
       artifactId: nextId(),
       jobId,
@@ -449,7 +467,7 @@ describe('content asset workflow artifacts and manifest', () => {
       kind: input.kind,
       locale: input.locale,
       checkpointStep: input.checkpointStep,
-      schemaVersion: `content-asset-${input.kind.toLowerCase()}/1`,
+      schemaVersion: input.schemaVersion ?? `content-asset-${input.kind.toLowerCase()}/1`,
       artifactVersion: '1',
       contentFingerprint: input.contentFingerprint ?? fingerprint(serial),
       sha256: fingerprint(serial + 100),
@@ -490,7 +508,9 @@ describe('content asset workflow artifacts and manifest', () => {
     }
     const evidence = create({
       kind: 'EVIDENCE_BUNDLE', locale: null, checkpointStep: 'EVIDENCE', artifactKey: 'evidence',
-      provenance: modelProvenance, sources: admitted.map((entry) => source(entry, 'INPUT')),
+      schemaVersion: textGrounded ? 'content-asset-text-grounded-review/1' : undefined,
+      provenance: textGrounded ? {} : modelProvenance,
+      sources: admitted.map((entry) => source(entry, 'INPUT')),
     })
     const profile = create({
       kind: 'PRODUCT_PROFILE', locale: null, checkpointStep: 'EVIDENCE', artifactKey: 'profile',

@@ -169,14 +169,6 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
           ? await this.resolveEvidenceAssets(tx, context.tenantId, input.productId, sourceFileIds, options.signal)
           : []
         const evidenceAssetSha256s = evidenceAssets.map(({ assetSha256 }) => assetSha256)
-        if (sourceUploadIds.length === 0 && evidenceAssetSha256s.length === 0) {
-          throw new ContentAssetWorkflowError('CONTENT_ASSET_REFERENCE_IMAGE_REQUIRED', 400)
-        }
-        const resolvedInput = {
-          ...input,
-          sourceFileIds,
-          ...(evidenceAssetSha256s.length === 0 ? {} : { evidenceAssetSha256s }),
-        }
         const evidenceRows = await tx.knowledgeEvidence.findMany({
           where: { tenantId: context.tenantId, productFileId: { in: sourceFileIds } },
           select: {
@@ -207,6 +199,17 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
         if (knowledgeVersionIds.length === 0) {
           throw new ContentAssetWorkflowError('CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED', 400)
         }
+        const hasReferenceImage = sourceUploadIds.length > 0 || evidenceAssetSha256s.length > 0
+        if (!hasReferenceImage && input.generationType !== 'PRODUCT_MANUAL') {
+          throw new ContentAssetWorkflowError('CONTENT_ASSET_REFERENCE_IMAGE_REQUIRED', 400)
+        }
+        const inputMode = hasReferenceImage ? 'VISUAL_REFERENCE' as const : 'TEXT_GROUNDED' as const
+        const resolvedInput = {
+          ...input,
+          sourceFileIds,
+          inputMode,
+          ...(evidenceAssetSha256s.length === 0 ? {} : { evidenceAssetSha256s }),
+        }
         const result = await this.store.createOrReplay(tx, {
           jobId,
           tenantId: context.tenantId,
@@ -214,6 +217,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
           requestId: context.requestId,
           correlationId: context.requestId,
           idempotencyKey: options.idempotencyKey,
+          inputMode,
           sourceUploadIds,
           evidenceAssets,
           generationRequest: resolvedInput,
@@ -240,12 +244,13 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
             purpose: 'PRODUCT_INTRODUCTION',
             status: 'PENDING',
             promptTemplateKey: `content-asset/${input.generationType.toLowerCase()}`,
-            promptTemplateVersion: 'fixed-generation/1',
+            promptTemplateVersion: inputMode === 'TEXT_GROUNDED' ? 'text-grounded/1' : 'visual-reference/1',
             requestHash: result.inputFingerprint,
             requestSnapshot: {
               schemaVersion: 'content-asset-generation-request/1',
               sourceSelection: automatic ? 'AUTO_ALL_PARSED' : 'EXPLICIT',
               resolvedSourceCount: sourceFileIds.length,
+              inputMode,
               request: resolvedInput,
               sourceFiles,
               knowledgeVersionIds,
@@ -750,8 +755,15 @@ function automaticRequestMatchesSnapshot(
     return false
   }
   const storedIntent = { ...request }
+  const storedInputMode = storedIntent.inputMode
+  if (storedInputMode !== undefined
+    && ((storedInputMode !== 'VISUAL_REFERENCE' && storedInputMode !== 'TEXT_GROUNDED')
+      || snapshot.inputMode !== storedInputMode)) {
+    return false
+  }
   delete storedIntent.sourceFileIds
   delete storedIntent.evidenceAssetSha256s
+  delete storedIntent.inputMode
   const parsedStoredIntent = contentAssetGenerationRequestSchema.safeParse(storedIntent)
   if (!parsedStoredIntent.success) return false
   const currentIntent = {

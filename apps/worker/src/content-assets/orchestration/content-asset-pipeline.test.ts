@@ -23,6 +23,7 @@ import {
   type ContentAssetProviderIdentity,
   type ContentAssetRegionalCopyInput,
 } from './index.js'
+import { buildTextGroundedImagePrompt, buildTextGroundedReview } from '../modules/product-manual/text-grounded.js'
 
 const sha = (letter: string) => letter.repeat(64)
 const evidenceId = `visual:${sha('a')}`
@@ -220,7 +221,7 @@ function setup(options: {
     },
   })
   const image = paidProvider<ContentAssetImageGenerationRequest, { bytes: Uint8Array; mimeType: 'image/png' }>(
-    identity('aivo-internal', 'gpt-image-2', 'r9/1', 'c'),
+    identity('aivo-internal', 'gpt-image-2', 'r11/1', 'c'),
     {
       submit: async ({ request }) => {
         calls.image += 1
@@ -278,6 +279,28 @@ function setup(options: {
 }
 
 describe('canonical content asset pipeline', () => {
+  test('skips vision and produces generated-only conceptual manuals for TEXT_GROUNDED', async () => {
+    const fixture = setupTextGrounded()
+
+    const result = await createContentAssetPipeline(fixture.dependencies).run(fixture.input)
+
+    expect(result.status, JSON.stringify(result)).toBe('SUCCEEDED')
+    expect(fixture.calls).toMatchObject({ vision: 0, image: 1 })
+    expect(fixture.imageRequests).toEqual([expect.objectContaining({ inputMode: 'TEXT_GROUNDED', references: [], angles: [] })])
+    const evidence = fixture.persistence.artifacts.find(({ kind }) => kind === 'EVIDENCE_BUNDLE')!
+    const profile = fixture.persistence.artifacts.find(({ kind }) => kind === 'PRODUCT_PROFILE')!
+    const generated = fixture.persistence.artifacts.find(({ artifactKey }) => artifactKey === 'generated-image')!
+    expect(evidence).toMatchObject({ schemaVersion: 'content-asset-text-grounded-review/1', sources: [] })
+    expect(generated.sources).toEqual([expect.objectContaining({ sourceArtifactId: profile.artifactId, role: 'EVIDENCE' })])
+    const specArtifact = fixture.persistence.artifacts.find(({ artifactKey }) => artifactKey === 'brochure-spec:en-US')!
+    const spec = JSON.parse(Buffer.from(fixture.objects.values.get(specArtifact.objectKey)!).toString('utf8')) as {
+      pages: { blocks: { blockId: string }[]; imageSlots: { candidates: { role: string }[] }[] }[]
+    }
+    expect(spec.pages.flatMap(({ imageSlots }) => imageSlots)
+      .every(({ candidates }) => candidates.every(({ role }) => role === 'GENERATED'))).toBe(true)
+    expect(spec.pages.flatMap(({ blocks }) => blocks).some(({ blockId }) => blockId === 'conceptual-visual-label')).toBe(true)
+  })
+
   test('classifies controlled object read transient before provider submission', async () => {
     const fixture = setup({ failObjectReadOnce: true })
 
@@ -385,7 +408,7 @@ describe('canonical content asset pipeline', () => {
     expect(byKind('GENERATED_IMAGE', null)).toMatchObject({
       provenance: {
         providerId: 'aivo-internal', modelId: 'gpt-image-2', modelVersion: '2026-08-24',
-        profileVersion: 'r9/1', promptFingerprint: hashText(fixture.input.imageGeneration.prompt),
+        profileVersion: 'r11/1', promptFingerprint: hashText(fixture.input.imageGeneration.prompt),
       },
       sources: expect.arrayContaining([
         expect.objectContaining({ role: 'INPUT' }),
@@ -404,7 +427,7 @@ describe('canonical content asset pipeline', () => {
       providerId: 'aivo-internal',
       modelId: 'gpt-image-2',
       modelVersion: '2026-08-24',
-      profileVersion: 'r9/1',
+      profileVersion: 'r11/1',
       promptFingerprint: hashText(fixture.input.imageGeneration.prompt),
       providerRequestKeyHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
       providerOperationId: 'aivo-operation-1',
@@ -495,7 +518,8 @@ function pipelineInput(uploadCount = 5): ContentAssetPipelineInput {
     }
   })
   return {
-    schemaVersion: 'content-asset-workflow-runtime-input/1',
+    schemaVersion: 'content-asset-workflow-runtime-input/2',
+    inputMode: 'VISUAL_REFERENCE',
     tenantId,
     jobId,
     workflowRunId: jobId,
@@ -505,13 +529,68 @@ function pipelineInput(uploadCount = 5): ContentAssetPipelineInput {
     inputFingerprint: sha('9'),
     uploads: ordered,
     imageGeneration: {
-      prompt: 'runtime-only prompt', promptProfileVersion: 'r9/1', providerProfileVersion: 'r9/1',
+      prompt: 'runtime-only prompt', promptProfileVersion: 'visual-reference-image/2', providerProfileVersion: 'r11/1',
     },
     regionalCopy: {
       promptProfileVersion: 'copy-prompt/1', modelProfileVersion: 'copy/1',
       regionProfileVersions: { 'zh-CN': 'zh/1', 'en-US': 'en/1' },
     },
   }
+}
+
+function setupTextGrounded() {
+  const review = buildTextGroundedReview({
+    inputFingerprint: sha('9'),
+    productId: '11111111-1111-4111-8111-111111111111',
+    knowledge: [{
+      entryId: '22222222-2222-4222-8222-222222222222',
+      versionId: '33333333-3333-4333-8333-333333333333',
+      versionNumber: 1,
+      dimension: 'FACTS',
+      title: '产品型号',
+      body: '产品型号为 BX-240。',
+      confidence: 99,
+      origin: 'AI_EXTRACTED',
+      evidenceIds: ['44444444-4444-4444-8444-444444444444'],
+      contentSha256: sha('a'),
+    }],
+  })
+  const input: ContentAssetPipelineInput = {
+    ...pipelineInput(0),
+    inputMode: 'TEXT_GROUNDED',
+    uploads: [],
+    textGrounding: review,
+    imageGeneration: {
+      prompt: buildTextGroundedImagePrompt(review),
+      promptProfileVersion: 'text-grounded-image/1',
+      providerProfileVersion: 'r11/1',
+    },
+  }
+  const persistence = new MemoryPersistence([])
+  const objects = new MemoryObjects()
+  const calls = { vision: 0, image: 0, copy: 0, pdf: 0, poster: 0 }
+  const imageRequests: ContentAssetImageGenerationRequest[] = []
+  const dependencies: ContentAssetPipelineDependencies = {
+    admission: createExistingUploadAdmissionPort(() => ({ accepted: [], rejected: [] })),
+    vision: paidProvider(identity('vision', 'vision-model', 'vision/1', 'b'), {
+      submit: async () => { calls.vision += 1; throw new Error('vision must be skipped') },
+    }),
+    imageGeneration: paidProvider(identity('aivo-internal', 'gpt-image-2', 'r11/1', 'c'), {
+      submit: async ({ request }) => {
+        calls.image += 1
+        imageRequests.push(request)
+        return { status: 'SUCCEEDED', output: { bytes: Uint8Array.of(137, 80, 78, 71), mimeType: 'image/png' as const } }
+      },
+    }),
+    regionalCopy: paidProvider(identity('deepseek', 'deepseek-v4-flash', 'copy/1', 'd'), {
+      submit: async ({ request }) => { calls.copy += 1; return { status: 'SUCCEEDED', output: localizedCopy(request, false) } },
+    }),
+    persistence,
+    objects,
+    pdfRenderer: { async render() { calls.pdf += 1; return Uint8Array.from(Buffer.from('%PDF-1.7\nfixture')) } },
+    posterComposer: { async compose({ locale }) { calls.poster += 1; return Uint8Array.from(Buffer.from(`PNG:${locale}`)) } },
+  }
+  return { input, dependencies, persistence, objects, calls, imageRequests }
 }
 
 function inputArtifact(uploadId: string, letter: string): ContentAssetWorkflowArtifact {
@@ -582,15 +661,21 @@ function localizedCopy(input: ContentAssetRegionalCopyInput, driftEn: boolean): 
   const drift = driftEn && input.locale === 'en-US'
   return {
     schemaVersion: 'content-asset-regional-copy/1', locale: input.locale,
+    inputMode: input.inputMode,
     profileReviewStatus: input.profileReviewStatus, inputFingerprint: sha(input.locale === 'zh-CN' ? '3' : '4'),
     semanticOutputFingerprint: sha(input.locale === 'zh-CN' ? '5' : '6'),
     sourceProfileFingerprint: input.sourceProfileFingerprint, regionProfileVersion: input.regionProfileVersion,
     promptProfileVersion: input.promptProfileVersion, modelProfileVersion: input.modelProfileVersion,
     immutableFacts: input.immutableFacts.map((fact, index) =>
       drift && index === 0 ? { ...fact, value: 'Different Product' } : fact),
-    title: { claimStrength: 'HARD', text: 'Fixture Product', evidenceBlockIds: [evidenceId] },
+    title: { claimStrength: 'SOFT', text: 'Fixture Product', evidenceBlockIds: [] },
     summary: { claimStrength: 'SOFT', text: 'Visible facts.', evidenceBlockIds: [] },
-    visibleFeatures: [{ claimStrength: 'HARD', text: 'Visible feature.', evidenceBlockIds: [evidenceId] }],
+    visibleFeatures: input.inputMode === 'TEXT_GROUNDED' ? [] : [{
+      claimStrength: 'HARD', text: 'Visible feature.', evidenceBlockIds: [evidenceId],
+    }],
+    ...(input.inputMode === 'TEXT_GROUNDED' ? { groundedFacts: input.immutableFacts.map((fact) => ({
+      claimStrength: 'HARD' as const, text: fact.value, evidenceBlockIds: [...fact.evidenceBlockIds],
+    })) } : {}),
     disclaimer: { claimStrength: 'SOFT', text: 'Image evidence only.', evidenceBlockIds: [] },
     cta: { claimStrength: 'SOFT', text: 'Contact us.', evidenceBlockIds: [] },
   }

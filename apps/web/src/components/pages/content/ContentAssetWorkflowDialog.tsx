@@ -149,6 +149,8 @@ export function ContentAssetWorkflowDialog({
     () => productFiles.filter(({ status }) => status === 'PARSED'),
     [productFiles],
   )
+  const hasParsedImage = parsedFiles.some(({ mimeType }) =>
+    mimeType === 'image/jpeg' || mimeType === 'image/png' || mimeType === 'image/webp')
 
   useEffect(() => () => {
     mountedRef.current = false
@@ -479,9 +481,16 @@ export function ContentAssetWorkflowDialog({
                   <p className="text-body-sm text-sand-500">{t('content.noParsedProductFiles')}</p>
                 )}
                 {!filesLoading && parsedFiles.length > 0 && (
-                  <p className="text-body-sm text-sand-600">
-                    {t(parsedFiles.length === 1 ? 'content.autoUseParsedFileOne' : 'content.autoUseParsedFileMany', { count: parsedFiles.length })}
-                  </p>
+                  <div className="space-y-1.5">
+                    <p className="text-body-sm text-sand-600">
+                      {t(parsedFiles.length === 1 ? 'content.autoUseParsedFileOne' : 'content.autoUseParsedFileMany', { count: parsedFiles.length })}
+                    </p>
+                    {generationType === 'PRODUCT_MANUAL' && !hasParsedImage && (
+                      <p className="rounded-md bg-amber-50 px-2.5 py-2 text-caption text-amber-800">
+                        {t('cx-assets.textGroundedModeNotice')}
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -662,6 +671,11 @@ export function ContentAssetWorkflowDialog({
 
             {presentation === 'COMPLETED' && generationType !== 'POSTER' && (
               <div className="space-y-5">
+                {generationType === 'PRODUCT_MANUAL' && (
+                  <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-body-sm text-amber-800">
+                    {t('cx-assets.generatedVisualDisclaimer')}
+                  </p>
+                )}
                 {missingPdf && (
                   <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-body-sm text-amber-800">
                     {t('content.missingEnglishPdf')}

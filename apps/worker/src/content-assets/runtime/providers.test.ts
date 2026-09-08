@@ -77,15 +77,26 @@ function visionRequest(sourceCount = 1): ContentAssetVisionRequest {
 
 function imageRequest(referenceBytes: Uint8Array, referenceCount = 1): ContentAssetImageGenerationRequest {
   return {
+    inputMode: 'VISUAL_REFERENCE',
     sourceProfileFingerprint: 'b'.repeat(64),
     prompt: 'a studio product photo',
-    promptProfileVersion: 'r10/1',
+    promptProfileVersion: 'visual-reference-image/2',
     references: Array.from({ length: referenceCount }, (_, index) => ({
       artifactId: `artifact-ref-${index + 1}`,
       mimeType: 'image/png',
       sha256: (index + 1).toString(16).repeat(64),
       bytes: referenceBytes,
     })),
+  }
+}
+
+function textImageRequest(): ContentAssetImageGenerationRequest {
+  return {
+    inputMode: 'TEXT_GROUNDED',
+    sourceProfileFingerprint: 'b'.repeat(64),
+    prompt: 'a conceptual product visual grounded in frozen product facts',
+    promptProfileVersion: 'text-grounded-image/1',
+    references: [],
   }
 }
 
@@ -392,6 +403,28 @@ describe('createContentAssetImageGenerationPort', () => {
     expect((form as FormData).get('model')).toBe('gpt-image-2')
     expect(port.identity.modelId).toBe('gpt-image-2')
     expect((form as FormData).get('model')).toBe(port.identity.modelId)
+  })
+
+  it('uses text-to-image generations with no reference field for TEXT_GROUNDED', async () => {
+    process.env.OPENAI_API_KEY = 'test-key'
+    const generated = fakePng(0x77)
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      data: [{ b64_json: toBase64(generated) }],
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const port = createContentAssetImageGenerationPort()
+    const submitted = await port.submit({
+      request: textImageRequest(), requestKeyHash: 'k'.repeat(10),
+      idempotencyKey: 'k'.repeat(10), signal: abortSignal(),
+    })
+
+    expect(submitted.status).toBe('SUCCEEDED')
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://api.openai.com/v1/images/generations')
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as Record<string, unknown>
+    expect(body).toMatchObject({ model: 'gpt-image-2', prompt: textImageRequest().prompt, n: 1 })
+    expect(body).not.toHaveProperty('references')
+    expect(port.identity.profileVersion).toBe('r11/1')
   })
 
   it('rejects an explicitly configured image model other than gpt-image-2 before creating a port', () => {

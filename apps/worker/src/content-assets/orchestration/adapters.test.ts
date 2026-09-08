@@ -10,9 +10,10 @@ import {
 } from './paid-provider-stage.js'
 
 const request = {
+  inputMode: 'VISUAL_REFERENCE' as const,
   sourceProfileFingerprint: '1'.repeat(64),
   prompt: 'runtime-only R9 prompt',
-  promptProfileVersion: 'r9/1',
+  promptProfileVersion: 'visual-reference-image/2',
   references: Array.from({ length: 9 }, (_, index) => ({
     artifactId: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
     mimeType: 'image/png' as const,

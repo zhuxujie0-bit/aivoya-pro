@@ -71,6 +71,7 @@ export type CreateContentAssetWorkflowInput = Readonly<{
   requestId: string
   correlationId: string
   idempotencyKey: string
+  inputMode?: 'VISUAL_REFERENCE' | 'TEXT_GROUNDED'
   sourceUploadIds: readonly string[]
   evidenceAssets?: readonly Readonly<{
     parseJobId: string
@@ -216,6 +217,7 @@ export class ContentAssetWorkflowStore {
     validateCreateInput(input)
     const evidenceAssets = input.evidenceAssets ?? []
     const request = contentAssetWorkflowRequestSchema.parse({
+      inputMode: input.inputMode ?? 'VISUAL_REFERENCE',
       sourceUploadIds: input.sourceUploadIds,
       ...(evidenceAssets.length === 0 ? {} : { evidenceAssetSha256s: evidenceAssets.map(({ assetSha256 }) => assetSha256) }),
     })
@@ -1327,7 +1329,10 @@ function validateRequiredArtifacts(artifacts: readonly ContentAssetWorkflowArtif
     ['PDF', 'en-US'],
     ['MANIFEST', null],
   ]
-  if (!artifacts.some(({ kind }) => kind === 'INPUT_IMAGE')) fail('CONTENT_ASSET_WORKFLOW_INCOMPLETE')
+  const evidence = artifacts.find(({ kind }) => kind === 'EVIDENCE_BUNDLE')
+  const textGrounded = evidence?.schemaVersion === 'content-asset-text-grounded-review/1'
+  const inputCount = artifacts.filter(({ kind }) => kind === 'INPUT_IMAGE').length
+  if (textGrounded ? inputCount !== 0 : inputCount < 1) fail('CONTENT_ASSET_WORKFLOW_INCOMPLETE')
   for (const [kind, locale] of required) requiredArtifact(artifacts, kind, locale)
 }
 

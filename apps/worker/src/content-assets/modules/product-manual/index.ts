@@ -43,3 +43,4 @@ export const productManualModule: ContentAssetPipelineModule = {
     }
   },
 }
+export * from './text-grounded.js'

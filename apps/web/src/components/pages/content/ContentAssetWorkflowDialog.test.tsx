@@ -61,6 +61,7 @@ describe('ContentAssetWorkflowDialog', () => {
     await screen.findByRole('option', { name: '智能传感器' })
     await user.selectOptions(productSelect, productId)
     expect(await screen.findByText('将自动使用该产品已解析的 3 份资料')).toBeTruthy()
+    expect(screen.getByText('纯文字资料模式（TEXT_GROUNDED）：将根据已解析知识生成概念视觉，不代表产品实拍或认证外观。')).toBeTruthy()
     expect(screen.queryByText('front.pdf')).toBeNull()
     expect(screen.queryByText('side.pdf')).toBeNull()
     expect(screen.queryByText('unparsed.pdf')).toBeNull()
@@ -74,6 +75,7 @@ describe('ContentAssetWorkflowDialog', () => {
     })
     expect(localStorage.getItem(activeJobKey)).toBe(jobId)
     expect(await screen.findByText('内容资产已生成')).toBeTruthy()
+    expect(screen.getByText('手册中的生成图片均为 AI 概念视觉，不代表产品实拍、认证或已核验外观。')).toBeTruthy()
 
     expect(screen.getByRole('img', { name: 'hero.png' }).getAttribute('src')).toBe(
       'https://api.test/api/v1/content-assets/artifacts/70000000-0000-4000-8000-000000000001/content',

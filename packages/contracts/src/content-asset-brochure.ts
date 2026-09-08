@@ -18,7 +18,7 @@ export const CONTENT_ASSET_BROCHURE_TEMPLATE_LIGHT_VERSION = 'content-asset-broc
 export const CONTENT_ASSET_BROCHURE_TEMPLATE_TOLERANCE_FIELD_VERSION = 'content-asset-brochure-template-tolerance-field/2' as const
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u)
-const evidenceBlockIdSchema = z.string().regex(/^visual:[a-f0-9]{64}$/u)
+const evidenceBlockIdSchema = z.string().regex(/^(?:visual|text):[a-f0-9]{64}$/u)
 const versionSchema = z.string().trim().min(1).max(128)
 const copyTextSchema = z.string().trim().min(1).max(4_000)
 const stableIdSchema = z.string().trim().min(1).max(128).regex(/^[a-z0-9][a-z0-9._:-]*$/iu)
@@ -319,6 +319,7 @@ export function validateContentAssetBrochurePair(input: {
       copy.title,
       copy.summary,
       ...copy.visibleFeatures,
+      ...(copy.groundedFacts ?? []),
       copy.disclaimer,
       copy.cta,
     ].flatMap((block) => block.evidenceBlockIds))

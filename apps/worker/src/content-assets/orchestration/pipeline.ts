@@ -5,12 +5,14 @@ import {
   contentAssetRegionalCopyInputSchema,
   contentAssetRegionalCopySchema,
   contentAssetStageOneReviewSchema,
+  contentAssetTextGroundedReviewSchema,
   type ContentAssetBrochurePair,
   type ContentAssetBrochureSpec,
   type ContentAssetRegionalCopy,
   type ContentAssetRegionalCopyInput,
   type ContentAssetRegionalCopyLocale,
   type ContentAssetStageOneReview,
+  type ContentAssetTextGroundedReview,
   type ContentAssetWorkflowArtifact,
   type ContentAssetWorkflowArtifactProvenance,
   type ContentAssetWorkflowArtifactSource,
@@ -70,15 +72,20 @@ export function createContentAssetPipeline(dependencies: ContentAssetPipelineDep
       const signal = options.signal ?? new AbortController().signal
       const execution = executionFrom(input)
       const admitted = canonicalAdmission(await dependencies.admission.admit(input.uploads))
-      if (admitted.accepted.length < 1) return failure('EVIDENCE', 'CONTENT_ASSET_ADMISSION_EMPTY', false)
+      if (input.inputMode === 'VISUAL_REFERENCE' && admitted.accepted.length < 1) {
+        return failure('EVIDENCE', 'CONTENT_ASSET_ADMISSION_EMPTY', false)
+      }
 
       try {
-        const reviewResult = await stageBoundary('EVIDENCE', async () =>
-          await runEvidenceStage(dependencies, input, execution, admitted.accepted, signal))
+        const reviewResult = await stageBoundary<ContentAssetStageOneReview | ContentAssetTextGroundedReview>('EVIDENCE', async () =>
+          input.inputMode === 'TEXT_GROUNDED'
+            ? await runTextEvidenceStage(dependencies, input, execution, signal)
+            : await runEvidenceStage(dependencies, input, execution, admitted.accepted, signal))
         if (reviewResult.status === 'FAILED') return { ...reviewResult, failedStage: 'EVIDENCE' }
         const review = reviewResult.value
-        if (review.productProfile.productName.state !== 'OBSERVED'
-          || review.productProfile.category.state !== 'OBSERVED') {
+        if (input.inputMode === 'VISUAL_REFERENCE'
+          && (review.productProfile.productName.state !== 'OBSERVED'
+            || review.productProfile.category.state !== 'OBSERVED')) {
           return {
             status: 'REVIEW_REQUIRED',
             failedStage: 'EVIDENCE',
@@ -96,7 +103,7 @@ export function createContentAssetPipeline(dependencies: ContentAssetPipelineDep
         // failure); the fixed key set makes this a deterministic lookup on both fresh and
         // replayed runs.
         const angleImageArtifacts: ContentAssetWorkflowArtifact[] = []
-        for (const { key } of GENERATED_ANGLE_SPECS) {
+        for (const { key } of input.inputMode === 'VISUAL_REFERENCE' ? GENERATED_ANGLE_SPECS : []) {
           const found = await findArtifact(dependencies, execution, generatedAngleArtifactKey(key))
           if (found) angleImageArtifacts.push(found)
         }
@@ -119,8 +126,9 @@ export function createContentAssetPipeline(dependencies: ContentAssetPipelineDep
         try {
           pair = composeContentAssetBrochurePair({
             copies: [copies['zh-CN'], copies['en-US']],
+            inputMode: input.inputMode,
             generatedImage,
-            uploadedFallback: admitted.accepted[0]!.artifact,
+            ...(admitted.accepted[0] ? { uploadedFallback: admitted.accepted[0].artifact } : {}),
             additionalImages: additionalImageArtifacts,
             angleImages: angleImageArtifacts,
           })
@@ -271,6 +279,50 @@ export function createContentAssetPipeline(dependencies: ContentAssetPipelineDep
   }
 }
 
+async function runTextEvidenceStage(
+  dependencies: ContentAssetPipelineDependencies,
+  input: ContentAssetPipelineInput,
+  execution: ContentAssetWorkflowExecution,
+  signal: AbortSignal,
+) {
+  const review = contentAssetTextGroundedReviewSchema.parse(input.textGrounding)
+  const result = await runDeterministicArtifactStage(dependencies, execution, {
+    step: 'EVIDENCE',
+    inputFingerprint: review.semanticOutputFingerprint,
+    artifactKey: 'evidence-bundle',
+    signal,
+    retryableOnFailure: true,
+    produce: async () => {
+      const evidence = await writeJsonArtifact(dependencies, execution, {
+        artifactKey: 'evidence-bundle',
+        kind: 'EVIDENCE_BUNDLE',
+        locale: null,
+        checkpointStep: 'EVIDENCE',
+        schemaVersion: review.schemaVersion,
+        contentFingerprint: hashCanonical(review.evidenceBundle),
+        filename: 'text-grounded-evidence-bundle.json',
+        value: review,
+        provenance: emptyProvenance(),
+        sources: [],
+      })
+      await writeJsonArtifact(dependencies, execution, {
+        artifactKey: 'product-profile',
+        kind: 'PRODUCT_PROFILE',
+        locale: null,
+        checkpointStep: 'EVIDENCE',
+        schemaVersion: review.productProfile.schemaVersion,
+        contentFingerprint: hashCanonical({ productProfile: review.productProfile, readiness: review.readiness }),
+        filename: 'text-grounded-product-profile.json',
+        value: { productProfile: review.productProfile, readiness: review.readiness },
+        provenance: emptyProvenance(),
+        sources: [sourceLink(evidence, 'EVIDENCE')],
+      })
+      return evidence
+    },
+  })
+  return result.status === 'FAILED' ? result : { status: 'SUCCEEDED' as const, value: review }
+}
+
 async function runEvidenceStage(
   dependencies: ContentAssetPipelineDependencies,
   _input: ContentAssetPipelineInput,
@@ -391,7 +443,7 @@ async function runImageStage(
   input: ContentAssetPipelineInput,
   execution: ContentAssetWorkflowExecution,
   uploads: readonly AdmittedContentAssetUpload[],
-  review: ContentAssetStageOneReview,
+  review: ContentAssetStageOneReview | ContentAssetTextGroundedReview,
   signal: AbortSignal,
 ) {
   if (input.imageGeneration.providerProfileVersion !== dependencies.imageGeneration.identity.profileVersion) {
@@ -404,8 +456,11 @@ async function runImageStage(
     sha256: source.sha256,
     bytes: await readObject(dependencies, artifact, signal),
   })))
-  const angles = generatedAngleRequests(review)
+  const angles = input.inputMode === 'VISUAL_REFERENCE'
+    ? generatedAngleRequests(review as ContentAssetStageOneReview)
+    : []
   const request = {
+    inputMode: input.inputMode,
     sourceProfileFingerprint: review.semanticOutputFingerprint,
     prompt: input.imageGeneration.prompt,
     promptProfileVersion: input.imageGeneration.promptProfileVersion,
@@ -417,6 +472,7 @@ async function runImageStage(
     promptFingerprint: sha256Hex(input.imageGeneration.prompt),
   }
   const stageInputFingerprint = hashCanonical({
+    inputMode: input.inputMode,
     sourceProfileFingerprint: review.semanticOutputFingerprint,
     promptFingerprint: sha256Hex(input.imageGeneration.prompt),
     promptProfileVersion: input.imageGeneration.promptProfileVersion,
@@ -448,10 +504,9 @@ async function runImageStage(
         await findArtifact(dependencies, execution, 'product-profile'),
         'product profile',
       )
-      const generatedSources = [
-        ...selected.map(({ artifact }) => sourceLink(artifact, 'INPUT')),
-        sourceLink(profile, 'EVIDENCE'),
-      ]
+      const generatedSources = input.inputMode === 'TEXT_GROUNDED'
+        ? [sourceLink(profile, 'EVIDENCE')]
+        : [...selected.map(({ artifact }) => sourceLink(artifact, 'INPUT')), sourceLink(profile, 'EVIDENCE')]
       const artifact = await writeBinaryArtifact(dependencies, execution, {
         artifactKey: 'generated-image',
         kind: 'GENERATED_IMAGE',
@@ -488,7 +543,7 @@ async function runCopyStage(
   input: ContentAssetPipelineInput,
   execution: ContentAssetWorkflowExecution,
   locale: ContentAssetRegionalCopyLocale,
-  review: ContentAssetStageOneReview,
+  review: ContentAssetStageOneReview | ContentAssetTextGroundedReview,
   signal: AbortSignal,
 ) {
   if (input.regionalCopy.modelProfileVersion !== dependencies.regionalCopy.identity.profileVersion) {
@@ -1021,11 +1076,12 @@ function dataUriToBytes(dataUri: string): Uint8Array {
 
 function regionalCopyInput(
   input: ContentAssetPipelineInput,
-  review: ContentAssetStageOneReview,
+  review: ContentAssetStageOneReview | ContentAssetTextGroundedReview,
   locale: ContentAssetRegionalCopyLocale,
 ): ContentAssetRegionalCopyInput {
   return contentAssetRegionalCopyInputSchema.parse({
     schemaVersion: 'content-asset-regional-copy-input/1',
+    inputMode: input.inputMode,
     locale,
     profileReviewStatus: 'PENDING_REVIEW',
     sourceProfileFingerprint: review.semanticOutputFingerprint,
@@ -1043,7 +1099,7 @@ function regionalCopyInput(
   })
 }
 
-function observedFacts(review: ContentAssetStageOneReview) {
+function observedFacts(review: ContentAssetStageOneReview | ContentAssetTextGroundedReview) {
   const facts: Array<{ factId: string; value: string; evidenceBlockIds: string[] }> = []
   if (review.productProfile.productName.state === 'OBSERVED') {
     facts.push({ factId: 'product-name', value: review.productProfile.productName.value,
@@ -1053,7 +1109,10 @@ function observedFacts(review: ContentAssetStageOneReview) {
     facts.push({ factId: 'product-category', value: review.productProfile.category.value,
       evidenceBlockIds: [...review.productProfile.category.evidenceBlockIds] })
   }
-  for (const feature of review.productProfile.visibleFeatures) {
+  const factsFromProfile = review.productProfile.schemaVersion === 'content-asset-text-product-profile/1'
+    ? review.productProfile.groundedFacts
+    : review.productProfile.visibleFeatures
+  for (const feature of factsFromProfile) {
     facts.push({
       factId: `visible-feature-${hashCanonical({ value: feature.value,
         evidenceBlockIds: [...feature.evidenceBlockIds].sort() }).slice(0, 12)}`,
@@ -1192,9 +1251,11 @@ function deterministicUuid(value: string): string {
 }
 
 function validateInput(input: ContentAssetPipelineInput): void {
-  if (input.schemaVersion !== 'content-asset-workflow-runtime-input/1'
+  if (input.schemaVersion !== 'content-asset-workflow-runtime-input/2'
+    || (input.inputMode !== 'VISUAL_REFERENCE' && input.inputMode !== 'TEXT_GROUNDED')
     || input.workflowRunId !== input.jobId
-    || input.uploads.length < 1
+    || (input.inputMode === 'VISUAL_REFERENCE' && input.uploads.length < 1)
+    || (input.inputMode === 'TEXT_GROUNDED' && (input.uploads.length !== 0 || !input.textGrounding))
     || !hashPattern.test(input.inputFingerprint)
     || !input.imageGeneration.prompt.trim()
     || input.uploads.some(({ inputArtifact }) =>
