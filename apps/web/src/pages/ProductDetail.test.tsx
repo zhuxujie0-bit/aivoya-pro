@@ -24,6 +24,26 @@ const FILE_ID = '22222222-2222-4222-8222-222222222222'
 const JOB_ID = '33333333-3333-4333-8333-333333333333'
 const NOW = '2026-09-02T08:00:00.000Z'
 
+/** 真实产品上这一段有 134 条；用可数的条数把折叠行为钉死。 */
+function mockOverviewItems(count: number): void {
+  vi.mocked(getProductDimensionScores).mockResolvedValue({
+    ok: true,
+    productId: PRODUCT_ID,
+    calculatedAt: NOW,
+    overview: {
+      label: '产品简介 / 产品定位',
+      hasData: true,
+      items: Array.from({ length: count }, (_unused, index) => ({
+        title: `简介条目 ${index + 1}`,
+        content: `第 ${index + 1} 条可追溯事实。`,
+        sources: [{ fileName: 'manual.pdf', location: '整份文件' }],
+      })),
+    },
+    materialSummary: { total: 1, parsed: 1 },
+    dimensions: [],
+  } as never)
+}
+
 beforeEach(() => {
   vi.mocked(getProduct).mockResolvedValue({
     id: PRODUCT_ID,
@@ -150,6 +170,68 @@ describe('ProductDetail canonical product evidence', () => {
     expect(screen.getByRole('img', { name: '精密齿板封面图' })).toBeTruthy()
     const radar = screen.getByRole('img', { name: '六维评分雷达图' })
     expect(radar.querySelectorAll('line')).toHaveLength(5)
+  })
+
+  it('产品简介默认只铺开 6 条，其余收在「展开全部 N 条」后面', async () => {
+    // 生产实测：这一个 section 全量渲染 134 条，占整页 86% 的高度，把「产品资料」
+    // 和上传确认条推到 20 屏之外。默认必须是收起的。
+    mockOverviewItems(20)
+
+    render(
+      <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+        <Routes>
+          <Route path="/products/:id" element={<ProductDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('简介条目 1')).toBeTruthy()
+    expect(screen.getAllByRole('heading', { name: /^简介条目 \d+$/u })).toHaveLength(6)
+    expect(screen.queryByText('简介条目 7')).toBeNull()
+    expect(screen.getByRole('button', { name: '展开全部 20 条' })).toBeTruthy()
+    // 「来源」这个标签行重复 20 遍不传递信息，来源本身还在。
+    expect(screen.queryByText('来源')).toBeNull()
+    expect(screen.getAllByText('manual.pdf').length).toBeGreaterThan(0)
+  })
+
+  it('展开后 20 条全在，按钮变「收起」，且列表被钉在固定高度里', async () => {
+    const user = userEvent.setup()
+    mockOverviewItems(20)
+
+    render(
+      <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+        <Routes>
+          <Route path="/products/:id" element={<ProductDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await user.click(await screen.findByRole('button', { name: '展开全部 20 条' }))
+
+    expect(screen.getAllByRole('heading', { name: /^简介条目 \d+$/u })).toHaveLength(20)
+    expect(screen.getByText('简介条目 20')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '收起' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /展开全部/u })).toBeNull()
+    // 展开态绝不能把页面再撑长：列表自己滚。
+    const list = screen.getByRole('heading', { name: '简介条目 1' }).closest('article')!.parentElement!
+    expect(list.className).toContain('max-h-[560px]')
+    expect(list.className).toContain('overflow-y-auto')
+  })
+
+  it('条数不超过 6 条时不出现展开按钮', async () => {
+    mockOverviewItems(6)
+
+    render(
+      <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+        <Routes>
+          <Route path="/products/:id" element={<ProductDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('简介条目 6')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /展开全部/u })).toBeNull()
+    expect(screen.queryByRole('button', { name: '收起' })).toBeNull()
   })
 
   it('renames the canonical product and updates the displayed name', async () => {

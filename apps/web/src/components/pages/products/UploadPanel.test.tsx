@@ -46,6 +46,10 @@ describe('UploadPanel canonical material ingestion', () => {
   afterEach(() => cleanup())
   beforeEach(() => {
     vi.clearAllMocks()
+    // jsdom 没有实现 scrollIntoView，而确认条一出现就会调它。
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true, writable: true, value: vi.fn(),
+    })
     mocks.uploadProductMaterial.mockResolvedValue('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')
     mocks.createProduct.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', name: 'manual', description: null })
     mocks.archiveProduct.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', status: 'ARCHIVED' })
@@ -440,6 +444,40 @@ describe('UploadPanel canonical material ingestion', () => {
     await waitFor(() => expect(mocks.attachProductFile).toHaveBeenCalledOnce())
     expect(mocks.createProduct).not.toHaveBeenCalled()
     expect(mocks.attachProductFile).toHaveBeenCalledWith(target, expect.any(String), undefined, expect.any(String))
+  })
+
+  it('确认条一出现就把自己滚进视线——它可能在首屏往下 20 屏的位置', async () => {
+    // 生产实测：「添加资料」按钮在 y=235，确认条渲染在 y=19,979。用户点了按钮、
+    // 选完文件，从他的视角看什么都没发生。
+    const scrollIntoView = vi.fn()
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true, writable: true, value: scrollIntoView,
+    })
+    render(<UploadPanel compact targetProductId="99999999-9999-4999-8999-999999999999" targetProductName="灭蚊器" />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+
+    expect(scrollIntoView).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'add.pdf', { type: 'application/pdf' })] } })
+
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1))
+    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' })
+    expect(scrollIntoView.mock.contexts[0]).toBe(screen.getByTestId('assignment-confirmation'))
+  })
+
+  it('产品库首页的归属确认条同样会滚进视线', async () => {
+    const scrollIntoView = vi.fn()
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true, writable: true, value: scrollIntoView,
+    })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'first.pdf', { type: 'application/pdf' })] } })
+
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalledTimes(1))
+    expect(scrollIntoView.mock.contexts[0]).toBe(screen.getByTestId('assignment-confirmation'))
+    // 确认条还在的时候不该反复滚——依赖是"是否可见"，不是每次 render。
+    fireEvent.change(screen.getByRole('textbox', { name: '产品名称' }), { target: { value: '灭蚊器' } })
+    expect(scrollIntoView).toHaveBeenCalledTimes(1)
   })
 
   it('explains a file-too-large upload failure instead of using the fallback message', async () => {

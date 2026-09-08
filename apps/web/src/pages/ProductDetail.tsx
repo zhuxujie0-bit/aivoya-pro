@@ -44,6 +44,9 @@ function fileKindTint(kind: ProductFileView['kind'] | undefined): string {
   return (kind && PRODUCT_FILE_KIND_TINT[kind]) || 'bg-sand-100 text-sand-600'
 }
 
+/** 产品简介默认展开的条数：够看出这个产品是什么，又不把下面的区块推出屏幕。 */
+const OVERVIEW_COLLAPSED_COUNT = 6
+
 function radarScoresFromProjection(projection: ProductDimensionScores): ProductRadarScores {
   return Object.fromEntries(projection.dimensions.map(({ key, score, hasData }) => [key, hasData ? score : null])) as ProductRadarScores
 }
@@ -307,6 +310,7 @@ function CanonicalProductDetail({
   onBack: () => void
 }) {
   const [generationOpen, setGenerationOpen] = useState(false)
+  const [overviewExpanded, setOverviewExpanded] = useState(false)
   const [displayName, setDisplayName] = useState(product.name)
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameName, setRenameName] = useState(product.name)
@@ -590,30 +594,48 @@ function CanonicalProductDetail({
           <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">暂无已解析的产品简介或定位证据。</p>
         )}
         {dimensionScores?.overview.hasData && (
-          <div className="mt-4 space-y-3">
-            {dimensionScores.overview.items.map((item, index) => (
-              <article key={`${item.title}-${index}`} className="rounded-md border border-sand-200 bg-sand-50/50 p-4">
-                <h3 className="text-body-sm font-semibold text-sand-900">{item.title}</h3>
-                <p className="mt-2 whitespace-pre-wrap text-body-sm leading-6 text-sand-700">{item.content}</p>
-                <div className="mt-3 border-t border-sand-200 pt-2.5">
-                  <p className="text-caption font-medium text-sand-500">来源</p>
-                  {item.sources.length > 0 ? (
-                    <ul className="mt-1 space-y-1">
-                      {item.sources.map((source) => (
-                        <li key={`${source.fileName}-${source.location}`} className="text-caption text-sand-600">
-                          <span className="font-medium text-sand-700">{source.fileName}</span>
+          <>
+            {/*
+              这一段会把资料里的每一条事实都渲染出来，真实产品上是 134 条。全量铺开
+              时它单独占了整页 86% 的高度，把「产品资料」和上传确认条推到 20 屏之外，
+              等于把页面其余部分埋了。默认只给前 6 条，展开也钉死在一个滚动容器里。
+            */}
+            <div className={cn('mt-4 space-y-1.5', overviewExpanded && 'max-h-[560px] overflow-y-auto pr-1')}>
+              {(overviewExpanded
+                ? dimensionScores.overview.items
+                : dimensionScores.overview.items.slice(0, OVERVIEW_COLLAPSED_COUNT)
+              ).map((item, index) => (
+                <article key={`${item.title}-${index}`} className="rounded-md border border-sand-200 bg-sand-50/50 px-3 py-1.5">
+                  <h3 className="text-body-sm font-semibold text-sand-900">{item.title}</h3>
+                  <p className="mt-0.5 whitespace-pre-wrap text-body-sm text-sand-700">{item.content}</p>
+                  {/* 「来源」这两个字重复 134 遍不传递任何信息，来源本身压成内容下方一行小字。 */}
+                  <p className="text-caption text-sand-500">
+                    {item.sources.length > 0
+                      ? item.sources.map((source, sourceIndex) => (
+                        <span key={`${source.fileName}-${source.location}`}>
+                          {sourceIndex > 0 && <span className="px-1 text-sand-300">·</span>}
+                          <span className="text-sand-600">{source.fileName}</span>
                           <span className="px-1 text-sand-400">·</span>
-                          {source.location}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="mt-1 text-caption text-sand-400">该条内容暂未定位到具体来源。</p>
-                  )}
-                </div>
-              </article>
-            ))}
-          </div>
+                          <span>{source.location}</span>
+                        </span>
+                      ))
+                      : <span className="text-sand-400">该条内容暂未定位到具体来源。</span>}
+                  </p>
+                </article>
+              ))}
+            </div>
+            {dimensionScores.overview.items.length > OVERVIEW_COLLAPSED_COUNT && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-3"
+                onClick={() => setOverviewExpanded((expanded) => !expanded)}
+              >
+                {overviewExpanded ? '收起' : `展开全部 ${dimensionScores.overview.items.length} 条`}
+              </Button>
+            )}
+          </>
         )}
       </section>
       <section className="mt-4 rounded-lg border border-sand-200 bg-white p-5 shadow-card">
