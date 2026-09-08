@@ -11,7 +11,7 @@ import {
   toCampaignMetricsDto,
   campaignExecutionReadiness,
 } from "./campaign-api"
-import type { CampaignMetricsCounts, CampaignRepository, CampaignRow, ReviewSendContext } from "./campaign-prisma-repository"
+import type { CampaignMetricsCounts, CampaignRepository, CampaignRow } from "./campaign-prisma-repository"
 import { CampaignAudienceValidationError } from "./campaign-prisma-repository"
 import type { RequestActor } from "./request-actor"
 
@@ -114,6 +114,7 @@ describe("isCampaignApiPath", () => {
     expect(isCampaignApiPath("/api/v1/campaigns")).toBe(true)
     expect(isCampaignApiPath("/api/v1/campaigns/abc")).toBe(true)
     expect(isCampaignApiPath("/api/v1/campaigns/abc/status")).toBe(true)
+    expect(isCampaignApiPath("/api/v1/campaigns/abc/start")).toBe(true)
     expect(isCampaignApiPath("/api/v1/campaigns/abc/reviews")).toBe(true)
     expect(isCampaignApiPath("/api/v1/campaigns/reviews/msg-1/approve")).toBe(true)
     expect(isCampaignApiPath("/api/v1/campaigns/reviews/msg-1/reject")).toBe(true)
@@ -153,104 +154,67 @@ describe("campaignExecutionReadiness", () => {
   })
 })
 
-describe("handleApproveReview → promote campaign draft→running", () => {
+describe("campaign approval and explicit start contract", () => {
   const actor: RequestActor = { tenantId: "default" } as RequestActor
-  const sendContext: ReviewSendContext = {
-    messageId: "msg-1",
-    conversationId: "conv-1",
-    campaignId: "campaign-1",
-    leadId: "lead-1",
-    channel: "email",
-    email: "", // no email → approve without send
-    fullName: "Stefan Wagner",
-    company: "Bayern GmbH",
-    subject: "Re:",
-    body: "hello",
-  }
+  it("approve is pure approval: it does not call transport or start the campaign", async () => {
+    const approveReview = vi.fn(async () => true)
+    const emailSender = vi.fn()
+    const repository = {
+      approveReview,
+      getReviewSendContext: async () => ({ campaignId: "campaign-1" }),
+      findCampaign: async () => ({ id: "campaign-1" }),
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/reviews/msg-1/approve", { method: "POST" }),
+      { actor, repository, emailSender },
+    )
+    expect(await response.json()).toEqual({ ok: true, approved: true, sent: false })
+    expect(approveReview).toHaveBeenCalledOnce()
+    expect(emailSender).not.toHaveBeenCalled()
+  })
 
-  function fakeRepository(overrides: Partial<CampaignRepository> = {}): {
-    repository: CampaignRepository
-    promoted: string[]
-  } {
-    const promoted: string[] = []
-    const base: Partial<CampaignRepository> = {
-      approveReview: async () => true,
-      getReviewSendContext: async () => sendContext,
-      promoteToRunningIfDraft: async (_tenantId, campaignId) => {
-        promoted.push(campaignId)
-      },
-      markReviewSent: async () => undefined,
-      ...overrides,
-    }
-    return { repository: base as CampaignRepository, promoted }
-  }
-
-  it("flips the owning campaign to running on the first authorization", async () => {
-    const { repository, promoted } = fakeRepository()
+  it("repeated approve is idempotent", async () => {
+    const repository = { approveReview: async () => true } as unknown as CampaignRepository
     const response = await handleCampaignApiRequest(
       new Request("http://localhost/api/v1/campaigns/reviews/msg-1/approve", { method: "POST" }),
       { actor, repository },
     )
-    const body = (await response.json()) as { ok: boolean }
-    expect(body.ok).toBe(true)
-    expect(promoted).toEqual(["campaign-1"])
-  })
-
-  it("does not promote when the review message no longer exists", async () => {
-    const { repository, promoted } = fakeRepository({ approveReview: async () => false })
-    const response = await handleCampaignApiRequest(
-      new Request("http://localhost/api/v1/campaigns/reviews/msg-x/approve", { method: "POST" }),
-      { actor, repository },
-    )
-    expect(response.status).toBe(404)
-    expect(promoted).toEqual([])
-  })
-
-  it("sends an approved review only through the actor's tenant", async () => {
-    const { repository } = fakeRepository({
-      getReviewSendContext: async () => ({ ...sendContext, email: "buyer@example.com" }),
-    })
-    const sentTenants: string[] = []
-    const response = await handleCampaignApiRequest(
-      new Request("http://localhost/api/v1/campaigns/reviews/msg-1/approve", { method: "POST" }),
-      {
-        actor: { ...actor, tenantId: "tenant-a" },
-        repository,
-        emailSender: async (input) => {
-          sentTenants.push(input.tenantId)
-          return { ok: true, duplicate: false }
-        },
-      },
-    )
-
     expect(response.status).toBe(200)
-    expect(sentTenants).toEqual(["tenant-a"])
+    expect(await response.json()).toMatchObject({ approved: true, sent: false })
   })
 
-  it.each(["linkedin", "whatsapp"])(
-    "refuses a %s review before mutation and never calls the SMTP sender",
-    async (channel) => {
-      const approveReview = vi.fn(async () => true)
-      const emailSender = vi.fn()
-      const { repository } = fakeRepository({
-        getReviewSendContext: async () => ({ ...sendContext, channel }),
-        approveReview,
-      })
+  it("start returns readiness blockers without reporting success", async () => {
+    const repository = {
+      startCampaign: async () => ({
+        kind: "blocked",
+        blockers: [{ code: "pending_reviews", message: "仍有 1 条内容待审核。" }],
+      }),
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/campaign-1/start", { method: "POST" }),
+      { actor, repository },
+    )
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ ok: false, blockers: [{ code: "pending_reviews" }] })
+  })
 
-      const response = await handleCampaignApiRequest(
-        new Request("http://localhost/api/v1/campaigns/reviews/msg-1/approve", { method: "POST" }),
-        { actor, repository, emailSender },
-      )
-
-      expect(response.status).toBe(409)
-      expect(await response.json()).toMatchObject({
-        ok: false,
-        error: { category: "campaign_channel_not_executable" },
-      })
-      expect(approveReview).not.toHaveBeenCalled()
-      expect(emailSender).not.toHaveBeenCalled()
-    },
-  )
+  it("start succeeds once and exposes the persisted start anchor", async () => {
+    const campaign = {
+      id: "campaign-1", tenantId: "default", name: "Ready", channel: "email", status: "running",
+      pauseReason: null, startedAt: new Date("2026-09-08T10:00:00.000Z"),
+      createdAt: new Date("2026-08-01T00:00:00.000Z"), updatedAt: new Date("2026-09-08T10:00:00.000Z"),
+    } as CampaignRow
+    const repository = {
+      startCampaign: async () => ({ kind: "started", campaign, scheduled: 2, alreadyDone: 0 }),
+      computeMetrics: async () => ({ sent: 0, replied: 0, bounced: 0, unsubscribed: 0, opened: 0, audienceCount: 1 }),
+      listPendingReviews: async () => [],
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/campaign-1/start", { method: "POST" }),
+      { actor, repository },
+    )
+    expect(await response.json()).toMatchObject({ ok: true, scheduled: 2, campaign: { status: "running", startedAt: "2026-09-08T10:00:00.000Z" } })
+  })
 })
 
 describe("member scoping (创建人隔离) and function gates", () => {
@@ -621,6 +585,21 @@ describe("Campaign step channel API contract", () => {
       error: { category: "campaign_not_executable" },
       execution: { executable: false },
     })
+    expect(updateStatus).not.toHaveBeenCalled()
+  })
+
+  it("does not let the generic status route bypass explicit start for a draft", async () => {
+    const updateStatus = vi.fn()
+    const repository = {
+      getCampaign: async () => ({ campaign: { ...campaign, status: "draft" }, steps: [steps[0]], audience: [] }),
+      updateStatus,
+    } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(
+      new Request("http://localhost/api/v1/campaigns/campaign-1/status", { method: "PATCH", body: JSON.stringify({ status: "running" }) }),
+      { actor, repository },
+    )
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ error: { category: "explicit_start_required" } })
     expect(updateStatus).not.toHaveBeenCalled()
   })
 })

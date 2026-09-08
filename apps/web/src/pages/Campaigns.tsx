@@ -100,7 +100,7 @@ function toCampaignItem(dto: CampaignDto, t: (key: TranslationKey, vars?: Record
       bounce: dto.metrics.bounceRate ?? undefined,
     },
     rhythm: [],
-    ...(cardStatus === 'review' ? { reviewCount: dto.audienceCount } : {}),
+    ...(cardStatus === 'review' ? { reviewCount: dto.pendingReviewCount ?? 0 } : {}),
   }
 }
 
@@ -152,7 +152,7 @@ export default function Campaigns() {
 
   const items = campaigns.map((campaign) => toCampaignItem(campaign, t))
   const activeCount = campaigns.filter((c) => c.status === 'running').length
-  const reviewCount = campaigns.filter((c) => c.status === 'draft').length
+  const reviewCount = campaigns.reduce((total, campaign) => total + (campaign.pendingReviewCount ?? 0), 0)
   // Real aggregates from each campaign's server-computed metrics. Open-rate is intentionally NOT a
   // headline number — open tracking (pixel/webhook) isn't implemented, so a fabricated rate would
   // be dishonest; sent/replied come from real message rows.
@@ -398,9 +398,9 @@ export default function Campaigns() {
             setPreselectLeads([])
           }
         }}
-        onCreated={() => {
-          toast.success(t('campaigns.createdToast'), { description: t('campaigns.createdToastDescription') })
-          void loadCampaigns()
+        onCreated={(campaignId) => {
+          toast.success(t('cx-campaigns.createdReviewThenStart'), { description: t('cx-campaigns.approvalDoesNotSend') })
+          navigate(`/campaigns/${campaignId}`)
         }}
       />
 

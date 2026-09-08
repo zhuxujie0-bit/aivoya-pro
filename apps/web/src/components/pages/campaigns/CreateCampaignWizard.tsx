@@ -75,7 +75,7 @@ const CAMPAIGN_ROLE_LABELS = roleLabelsFor(CAMPAIGN_ROLE_KEYS)
 interface CreateCampaignWizardProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onCreated: () => void
+  onCreated: (campaignId: string) => void
   /** 「模板库」选中的预设：打开向导时带入渠道 + 节奏 + 角色 + 语气。 */
   preset?: OutreachTemplate | null
   /** 线索页「发内容」带入的线索：打开向导时预勾选进受众（不在加载窗口内也会合并显示）。 */
@@ -475,7 +475,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       }
 
       onOpenChange(false)
-      onCreated()
+      onCreated(result.campaign.id)
       // 复位到首步，便于下次新建
       window.setTimeout(() => setStep(0), 300)
     } catch {

@@ -124,9 +124,7 @@ describe('authenticated application shell', () => {
   })
 
   it('names the review badge after what it actually counts and lands where those live', async () => {
-    // pendingReviewCount 数的是草稿活动，不是待审内容项。它曾经写成「N 条内容待人工审核」
-    // 并跳到 /agents，而 /agents 的「待人工审核」数的是内容项——生产上出现过
-    // 侧栏 11、点进去 0。两个数不同源，就不能共用一个词，也不能指向同一个页面。
+    // pendingReviewCount 来自真实 pending-approval Message，与 Agent 审核队列同源。
     setSession(WORKSPACE_ADMIN)
     vi.mocked(useNotifications).mockReturnValue({
       loading: false, items: [], unreadCount: 0, inboxUnreadCount: 0, pendingReviewCount: 11, error: false,
@@ -135,13 +133,11 @@ describe('authenticated application shell', () => {
     renderLayout()
 
     // 桌面与移动端各渲染一份侧栏，所以这里是复数。
-    const badges = screen.getAllByRole('button', { name: /11\s*个活动待审核/ })
+    const badges = screen.getAllByRole('button', { name: /11\s*条内容待审核/ })
     expect(badges.length).toBeGreaterThan(0)
-    expect(screen.queryByText(/条内容待人工审核/)).toBeNull()
-
     await user.click(badges[0]!)
-    expect(screen.getByText('Campaigns body')).toBeTruthy()
-    expect(screen.queryByText('Agents body')).toBeNull()
+    expect(screen.getByText('Agents body')).toBeTruthy()
+    expect(screen.queryByText('Campaigns body')).toBeNull()
   })
 
   it('shows the running Agent count from growth-run stats', async () => {
@@ -153,7 +149,7 @@ describe('authenticated application shell', () => {
     })
     renderLayout()
 
-    expect(await screen.findByRole('button', { name: '1 Agent 运行中' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: '1 个 Agent 运行中' })).toBeTruthy()
     expect(getGrowthRunAgentStats).toHaveBeenCalledTimes(1)
   })
 
@@ -162,8 +158,8 @@ describe('authenticated application shell', () => {
     vi.mocked(getGrowthRunAgentStats).mockRejectedValue(new Error('stats unavailable'))
     renderLayout()
 
-    expect(await screen.findByText('— Agent 运行中')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '0 Agent 运行中' })).toBeNull()
+    expect(await screen.findByText('— 个 Agent 运行中')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '0 个 Agent 运行中' })).toBeNull()
   })
 
   it('revokes the server session, clears the workspace session, and enters login', async () => {

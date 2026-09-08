@@ -28,6 +28,7 @@ export function CampaignCard({ campaign, index, onToast }: CampaignCardProps) {
   const { t } = useLanguage()
   const pct = campaign.total > 0 ? Math.round((campaign.reached / campaign.total) * 100) : 0
   const isReview = campaign.status === 'review'
+  const reviewCount = campaign.reviewCount ?? 0
 
   const goDetail = () => navigate(`/campaigns/${campaign.id}`)
 
@@ -95,7 +96,7 @@ export function CampaignCard({ campaign, index, onToast }: CampaignCardProps) {
             {isReview && (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-caption font-medium text-amber-600">
                 <ShieldCheck size={11} />
-                {t('campaigns.contentAwaitingAuthorization', { count: campaign.reviewCount ?? 0 })}
+                {reviewCount > 0 ? t('cx-campaigns.pendingContentReview', { count: reviewCount }) : t('cx-campaigns.approvedAwaitingStart')}
               </span>
             )}
           </div>
@@ -124,11 +125,11 @@ export function CampaignCard({ campaign, index, onToast }: CampaignCardProps) {
                   className="h-8 cursor-pointer text-amber-600 hover:bg-amber-50 hover:text-amber-600"
                   onClick={(e) => {
                     e.stopPropagation()
-                    navigate('/agents')
+                    navigate(reviewCount > 0 ? '/agents' : `/campaigns/${campaign.id}`)
                   }}
                 >
                   <ShieldCheck size={14} className="mr-1.5" />
-                  {t('campaigns.goReview')}
+                  {t(reviewCount > 0 ? 'campaigns.goReview' : 'cx-campaigns.goStart')}
                 </Button>
               </div>
             )}
@@ -139,9 +140,9 @@ export function CampaignCard({ campaign, index, onToast }: CampaignCardProps) {
         <div className="border-sand-200 lg:col-span-5 lg:border-l lg:pl-5">
           {isReview ? (
             <div className="flex h-full min-h-[96px] flex-col items-start justify-center rounded-md bg-amber-50 px-4 py-3">
-              <p className="text-body-sm font-medium text-amber-600">{t('campaigns.waitingForAuthorization')}</p>
+              <p className="text-body-sm font-medium text-amber-600">{t(reviewCount > 0 ? 'cx-campaigns.awaitingHumanReview' : 'cx-campaigns.approvedAwaitingExplicitStart')}</p>
               <p className="mt-1 text-caption text-sand-600">
-                {t('campaigns.precheckPassed', { count: campaign.reviewCount ?? 0 })}
+                {reviewCount > 0 ? t('cx-campaigns.firstTouchPending', { count: reviewCount }) : t('cx-campaigns.openDetailSchedulesSend')}
               </p>
             </div>
           ) : (

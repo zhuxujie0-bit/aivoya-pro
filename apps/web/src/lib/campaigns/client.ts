@@ -24,6 +24,8 @@ export interface CampaignDto {
   reached: number
   metrics: CampaignMetricsSummary
   createdAt: string
+  startedAt?: string | null
+  pendingReviewCount?: number
 }
 
 export interface CampaignStepDto {
@@ -61,6 +63,9 @@ export interface ReviewItemDto {
   campaignId: string
   campaignName: string
   leadCompany: string
+  recipient: string
+  channel: string
+  status: string
   subject: string
   body: string
   submittedBy: "zhibi"
@@ -75,6 +80,11 @@ export interface CreateCampaignInput {
 }
 
 export type CampaignStatus = "draft" | "running" | "paused" | "done"
+export const CAMPAIGN_REVIEWS_CHANGED_EVENT = "aivoya:campaign-reviews-changed"
+
+function notifyCampaignReviewsChanged() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(CAMPAIGN_REVIEWS_CHANGED_EVENT))
+}
 
 export interface CampaignExecutionBlockerDto {
   code: "unsupported_step_channel"
@@ -128,6 +138,8 @@ export async function getCampaign(
   metrics: CampaignMetricsDto
   trend: CampaignTrendPointDto[]
   execution: CampaignExecutionDto
+  reviews?: ReviewItemDto[]
+  sender?: { id: string; email: string } | null
 }>> {
   return requestCampaignsApi(`/api/v1/campaigns/${encodeURIComponent(id)}`, { method: "GET" }, config)
 }
@@ -188,27 +200,49 @@ export async function materializeCampaign(
   id: string,
   config: CampaignsClientConfig = {},
 ): Promise<CampaignsApiResponse<{ created: number; alreadyDone: number; skipped: number }>> {
-  return requestCampaignsApi(`/api/v1/campaigns/${encodeURIComponent(id)}/materialize`, {
+  const response = await requestCampaignsApi<{ created: number; alreadyDone: number; skipped: number }>(`/api/v1/campaigns/${encodeURIComponent(id)}/materialize`, {
     method: "POST",
   }, config)
+  if (response.ok) notifyCampaignReviewsChanged()
+  return response
 }
 
 export async function approveCampaignReview(
   messageId: string,
   config: CampaignsClientConfig = {},
-): Promise<CampaignsApiResponse<Record<string, never>>> {
-  return requestCampaignsApi(`/api/v1/campaigns/reviews/${encodeURIComponent(messageId)}/approve`, {
+): Promise<CampaignsApiResponse<{ approved: boolean; sent: false }>> {
+  const response = await requestCampaignsApi<{ approved: boolean; sent: false }>(`/api/v1/campaigns/reviews/${encodeURIComponent(messageId)}/approve`, {
     method: "POST",
   }, config)
+  if (response.ok) notifyCampaignReviewsChanged()
+  return response
+}
+
+export interface CampaignStartBlockerDto {
+  code: string
+  message: string
+  leadIds?: string[]
+  stepIds?: string[]
+}
+
+export async function startCampaign(
+  id: string,
+  config: CampaignsClientConfig = {},
+): Promise<CampaignsApiResponse<{ campaign: CampaignDto; scheduled: number; alreadyDone: number; blockers?: CampaignStartBlockerDto[] }>> {
+  const response = await requestCampaignsApi<{ campaign: CampaignDto; scheduled: number; alreadyDone: number; blockers?: CampaignStartBlockerDto[] }>(`/api/v1/campaigns/${encodeURIComponent(id)}/start`, { method: "POST" }, config)
+  if (response.ok) notifyCampaignReviewsChanged()
+  return response
 }
 
 export async function rejectCampaignReview(
   messageId: string,
   config: CampaignsClientConfig = {},
 ): Promise<CampaignsApiResponse<Record<string, never>>> {
-  return requestCampaignsApi(`/api/v1/campaigns/reviews/${encodeURIComponent(messageId)}/reject`, {
+  const response = await requestCampaignsApi<Record<string, never>>(`/api/v1/campaigns/reviews/${encodeURIComponent(messageId)}/reject`, {
     method: "POST",
   }, config)
+  if (response.ok) notifyCampaignReviewsChanged()
+  return response
 }
 
 async function requestCampaignsApi<T extends Record<string, unknown>>(

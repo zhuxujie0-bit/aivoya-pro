@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { createCampaign, updateCampaignSteps, type CampaignStepDto } from './client'
+import { createCampaign, startCampaign, updateCampaignSteps, type CampaignStepDto } from './client'
 
 function okFetch() {
   return vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ ok: true }), {
@@ -39,5 +39,11 @@ describe('campaign client step channel contract', () => {
     expect(JSON.parse(String(init.body))).toEqual({
       steps: [{ id: 'step-1', dayOffset: 0, channel: 'whatsapp', subject: '', body: 'Hello' }],
     })
+  })
+
+  it('uses the dedicated explicit start route', async () => {
+    const fetch = okFetch()
+    await startCampaign('campaign-1', { apiBaseUrl: 'https://aivoya.test', fetch })
+    expect(fetch).toHaveBeenCalledWith('https://aivoya.test/api/v1/campaigns/campaign-1/start', expect.objectContaining({ method: 'POST' }))
   })
 })

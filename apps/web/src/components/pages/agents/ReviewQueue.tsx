@@ -66,7 +66,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
         setProcessing((p) => ({ ...p, [item.id]: null }))
         if (ok) {
           onResolve(item.id, 'approved')
-          toast.success(t('agents.authorized'), { description: t('agents.feishuExecutesNextWindow') })
+          toast.success(t('cx-campaigns.approvedNotSent'), { description: t('cx-campaigns.openDetailToStart') })
         } else {
           toast.error(t('agents.authorizationFailed'), { description: t('agents.backendNotConfirmed') })
         }
@@ -143,7 +143,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
     })
     setConfirmAllOpen(false)
     setConfirmAllText('')
-    toast.success(t(targets.length === 1 ? 'agents.bulkAuthorizedOne' : 'agents.bulkAuthorized', { count: targets.length }), { description: t('agents.bulkExecutionDescription') })
+    toast.success(t('cx-campaigns.bulkApprovedNotSent', { count: targets.length }), { description: t('cx-campaigns.openDetailsToStart') })
   }
 
   const TABS: { key: ReviewType; label: string }[] = [
@@ -375,7 +375,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                         ) : (
                           <Check size={14} />
                         )}
-                        {t(item.type === 'content' ? 'agents.authorizeSend' : item.type === 'strategy' ? 'agents.approveStrategy' : 'agents.authorizeExport')}
+                        {t(item.type === 'content' ? 'cx-campaigns.approveContent' : item.type === 'strategy' ? 'agents.approveStrategy' : 'agents.authorizeExport')}
                       </Button>
                       {item.type === 'content' && item.preview && editingId !== item.id && (
                         <Button
@@ -525,8 +525,8 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
       <Dialog open={confirmAllOpen} onOpenChange={setConfirmAllOpen}>
         <DialogContent className="rounded-xl sm:max-w-[480px]">
           <DialogHeader>
-            <DialogTitle>{t(pending.length === 1 ? 'agents.bulkAuthorizeTitleOne' : 'agents.bulkAuthorizeTitle', { count: pending.length })}</DialogTitle>
-            <DialogDescription>{t('agents.bulkAuthorizeDescription')}</DialogDescription>
+            <DialogTitle>{t('cx-campaigns.bulkApproveTitle', { count: pending.length })}</DialogTitle>
+            <DialogDescription>{t('cx-campaigns.bulkApproveDescription')}</DialogDescription>
           </DialogHeader>
           <div data-lenis-prevent className="max-h-[220px] overflow-y-auto rounded-md border border-sand-200 bg-sand-50 p-3">
             {pending.map((item) => (
@@ -548,7 +548,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
             <Button variant="ghost" onClick={() => setConfirmAllOpen(false)}>{t('agents.cancel')}</Button>
             <Button className="bg-pine-800 text-white hover:bg-pine-700" onClick={approveAll}>
               <Check size={14} />
-              {t('agents.confirmAllAuthorization')}
+              {t('cx-campaigns.confirmAllApproval')}
             </Button>
           </DialogFooter>
         </DialogContent>

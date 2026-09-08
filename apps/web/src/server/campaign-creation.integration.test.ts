@@ -36,10 +36,26 @@ suite('campaign creation persistence (isolated PostgreSQL schema)', () => {
     await client.campaignStep.deleteMany()
     await client.campaign.deleteMany()
     await client.lead.deleteMany()
+    await client.contact.deleteMany()
+    await client.company.deleteMany()
+    await client.channelAccount.deleteMany()
+    await client.company.createMany({ data: [
+      { id: 'company-a', tenantId: 'tenant-a', dedupKey: 'company-a', name: 'Company A', normalizedName: 'company a', sourceIds: [] },
+      { id: 'company-c', tenantId: 'tenant-a', dedupKey: 'company-c', name: 'Company C', normalizedName: 'company c', sourceIds: [] },
+      { id: 'company-b', tenantId: 'tenant-b', dedupKey: 'company-b', name: 'Company B', normalizedName: 'company b', sourceIds: [] },
+    ] })
+    await client.contact.createMany({ data: [
+      { id: 'contact-a', tenantId: 'tenant-a', dedupKey: 'contact-a', companyId: 'company-a', fullName: 'Ada Buyer', email: 'ada@example.com', sourceIds: [] },
+      { id: 'contact-c', tenantId: 'tenant-a', dedupKey: 'contact-c', companyId: 'company-c', fullName: 'Cora Buyer', email: 'cora@example.com', sourceIds: [] },
+    ] })
     await client.lead.createMany({ data: [
-      { id: 'lead-a', tenantId: 'tenant-a', dedupKey: 'a', companyId: 'company-a', sourceIds: [], evidenceIds: [], scores: {} },
+      { id: 'lead-a', tenantId: 'tenant-a', dedupKey: 'a', companyId: 'company-a', contactId: 'contact-a', sourceIds: [], evidenceIds: [], scores: {} },
+      { id: 'lead-c', tenantId: 'tenant-a', dedupKey: 'c', companyId: 'company-c', contactId: 'contact-c', sourceIds: [], evidenceIds: [], scores: {} },
       { id: 'lead-b', tenantId: 'tenant-b', dedupKey: 'b', companyId: 'company-b', sourceIds: [], evidenceIds: [], scores: {} },
     ] })
+    await client.channelAccount.create({ data: {
+      id: 'sender-a', tenantId: 'tenant-a', provider: 'custom-smtp', email: 'sender@example.com', status: 'connected',
+    } })
   })
 
   afterAll(async () => { await client?.$disconnect() })
@@ -101,18 +117,103 @@ suite('campaign creation persistence (isolated PostgreSQL schema)', () => {
     await expect(repository.getReviewSendContext('tenant-a', message!.id)).resolves.toMatchObject({ channel: 'whatsapp' })
   })
 
-  it('hydrates a due job with its persisted step channel', async () => {
-    const campaign = await repository.createCampaign('tenant-a', input)
-    const detail = await repository.getCampaign('tenant-a', campaign.id)
-    const followup = detail!.steps[1]!
-    await client.sendJob.create({
-      data: {
-        id: 'job-linkedin', tenantId: 'tenant-a', campaignId: campaign.id,
-        leadId: 'lead-a', stepId: followup.id, scheduledAt: new Date('2026-09-08T00:00:00.000Z'),
-      },
+  it('starts only after approval, anchors jobs at startedAt, and is idempotent', async () => {
+    const campaign = await repository.createCampaign('tenant-a', {
+      ...input,
+      steps: [
+        { position: 0, dayOffset: 0, channel: 'email', subject: 'Hello', body: 'First' },
+        { position: 1, dayOffset: 3, channel: 'email', subject: 'Follow up', body: 'Second' },
+      ],
     })
+    await repository.materializeReviews('tenant-a', campaign.id)
+    await expect(repository.startCampaign('tenant-a', campaign.id, new Date('2026-09-08T10:00:00.000Z')))
+      .resolves.toMatchObject({ kind: 'blocked', blockers: expect.arrayContaining([expect.objectContaining({ code: 'pending_reviews' })]) })
+    const review = await client.message.findFirstOrThrow({ where: { tenantId: 'tenant-a' } })
+    await repository.approveReview('tenant-a', review.id)
+    const startedAt = new Date('2026-09-08T10:00:00.000Z')
+    await expect(repository.startCampaign('tenant-a', campaign.id, startedAt)).resolves.toMatchObject({ kind: 'started', scheduled: 2 })
+    const jobs = await client.sendJob.findMany({ where: { campaignId: campaign.id }, orderBy: { scheduledAt: 'asc' } })
+    expect(jobs.map((job) => job.scheduledAt.toISOString())).toEqual([
+      '2026-09-08T10:00:00.000Z',
+      '2026-09-11T10:00:00.000Z',
+    ])
+    await expect(repository.startCampaign('tenant-a', campaign.id, new Date('2026-09-09T00:00:00.000Z')))
+      .resolves.toMatchObject({ kind: 'started', scheduled: 0, alreadyDone: 2 })
+    expect(await client.sendJob.count({ where: { campaignId: campaign.id } })).toBe(2)
+    await expect(repository.listCampaignReviews('tenant-a', campaign.id)).resolves.toMatchObject([{ status: 'pending' }])
+    await repository.markSendJobSent('tenant-a', jobs[0]!.id, new Date('2026-09-08T10:01:00.000Z'))
+    await expect(repository.listCampaignReviews('tenant-a', campaign.id)).resolves.toMatchObject([{ status: 'sent' }])
+  })
 
-    await expect(repository.listDueSendJobs('tenant-a', new Date('2026-09-09T00:00:00.000Z'), 10))
-      .resolves.toMatchObject([{ id: 'job-linkedin', channel: 'linkedin' }])
+  it('returns complete readiness blockers without mutating a legacy empty draft', async () => {
+    await client.campaign.create({ data: { id: 'legacy-empty', tenantId: 'tenant-a', name: 'Legacy empty', status: 'draft' } })
+    await expect(repository.startCampaign('tenant-a', 'legacy-empty', new Date('2026-09-08T10:00:00.000Z')))
+      .resolves.toMatchObject({
+        kind: 'blocked',
+        blockers: expect.arrayContaining([
+          expect.objectContaining({ code: 'empty_audience' }),
+          expect.objectContaining({ code: 'empty_steps' }),
+        ]),
+      })
+    expect(await client.campaign.findUniqueOrThrow({ where: { id: 'legacy-empty' } })).toMatchObject({ status: 'draft', startedAt: null })
+    expect(await client.sendJob.count({ where: { campaignId: 'legacy-empty' } })).toBe(0)
+  })
+
+  it('does not let one approved recipient release another recipient', async () => {
+    const campaign = await repository.createCampaign('tenant-a', {
+      ...input,
+      leadIds: ['lead-a', 'lead-c'],
+      steps: [{ position: 0, dayOffset: 0, channel: 'email', body: 'First' }],
+    })
+    await repository.materializeReviews('tenant-a', campaign.id)
+    const leadAConversation = await client.conversation.findFirstOrThrow({ where: { tenantId: 'tenant-a', campaignId: campaign.id, leadId: 'lead-a' } })
+    const leadAReview = await client.message.findFirstOrThrow({ where: { tenantId: 'tenant-a', conversationId: leadAConversation.id } })
+    await repository.approveReview('tenant-a', leadAReview.id)
+
+    await expect(repository.startCampaign('tenant-a', campaign.id, new Date('2026-09-08T10:00:00.000Z')))
+      .resolves.toMatchObject({
+        kind: 'blocked',
+        blockers: expect.arrayContaining([
+          expect.objectContaining({ code: 'pending_reviews' }),
+          expect.objectContaining({ code: 'unapproved_audience', leadIds: expect.arrayContaining(['lead-c']) }),
+        ]),
+      })
+    expect(await client.sendJob.count({ where: { campaignId: campaign.id } })).toBe(0)
+  })
+
+  it('blocks unsupported channels, invalid recipients, and missing sender after approval', async () => {
+    const campaign = await repository.createCampaign('tenant-a', {
+      ...input,
+      steps: [{ position: 0, dayOffset: 0, channel: 'linkedin', body: 'Connect' }],
+    })
+    await repository.materializeReviews('tenant-a', campaign.id)
+    const review = await client.message.findFirstOrThrow({ where: { tenantId: 'tenant-a' } })
+    await repository.approveReview('tenant-a', review.id)
+    await client.contact.update({ where: { id: 'contact-a' }, data: { email: null } })
+    await client.channelAccount.deleteMany({ where: { tenantId: 'tenant-a' } })
+
+    await expect(repository.startCampaign('tenant-a', campaign.id, new Date('2026-09-08T10:00:00.000Z')))
+      .resolves.toMatchObject({
+        kind: 'blocked',
+        blockers: expect.arrayContaining([
+          expect.objectContaining({ code: 'unsupported_step_channel' }),
+          expect.objectContaining({ code: 'invalid_recipient' }),
+          expect.objectContaining({ code: 'sender_not_connected' }),
+        ]),
+      })
+    expect(await client.sendJob.count({ where: { campaignId: campaign.id } })).toBe(0)
+  })
+
+  it('does not drain pending jobs after the campaign is paused', async () => {
+    const campaign = await repository.createCampaign('tenant-a', {
+      ...input,
+      steps: [{ position: 0, dayOffset: 0, channel: 'email', body: 'First' }],
+    })
+    await repository.materializeReviews('tenant-a', campaign.id)
+    const review = await client.message.findFirstOrThrow({ where: { tenantId: 'tenant-a' } })
+    await repository.approveReview('tenant-a', review.id)
+    await repository.startCampaign('tenant-a', campaign.id, new Date('2026-09-08T10:00:00.000Z'))
+    await repository.updateStatus('tenant-a', campaign.id, 'paused')
+    await expect(repository.listDueSendJobs('tenant-a', new Date('2026-09-09T00:00:00.000Z'), 10)).resolves.toEqual([])
   })
 })

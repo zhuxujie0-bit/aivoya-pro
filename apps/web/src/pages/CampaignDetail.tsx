@@ -7,7 +7,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowRight, CalendarClock, ChevronRight, Loader2, MailOpen, Pause, Pencil, Play, Reply, ShieldCheck, X } from 'lucide-react'
+import { ArrowRight, CalendarClock, Check, ChevronRight, Loader2, MailOpen, Pause, Pencil, Play, Reply, ShieldCheck, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -26,6 +26,8 @@ import { useLanguage } from '@/i18n/LanguageProvider'
 import type { TranslationKey } from '@/i18n/types'
 import {
   getCampaign,
+  approveCampaignReview,
+  startCampaign,
   updateCampaignSteps,
   updateCampaignStatus,
   type AudienceMemberDto,
@@ -35,6 +37,8 @@ import {
   type CampaignTrendPointDto,
   type CampaignStatus,
   type CampaignStepDto,
+  type ReviewItemDto,
+  type CampaignStartBlockerDto,
 } from '@/lib/campaigns/client'
 
 /* DTO status(draft|running|paused|done) → 徽章样式枚举(active|review|done|paused) */
@@ -110,6 +114,11 @@ export default function CampaignDetail() {
   const [metrics, setMetrics] = useState<CampaignMetricsDto | null>(null)
   const [trend, setTrend] = useState<CampaignTrendPointDto[]>([])
   const [execution, setExecution] = useState<CampaignExecutionDto | null>(null)
+  const [reviews, setReviews] = useState<ReviewItemDto[]>([])
+  const [startBlockers, setStartBlockers] = useState<CampaignStartBlockerDto[]>([])
+  const [reviewPending, setReviewPending] = useState<string | null>(null)
+  const [startPending, setStartPending] = useState(false)
+  const [senderEmail, setSenderEmail] = useState('')
   const [statusPending, setStatusPending] = useState(false)
   // 发送节奏编辑态：editingSteps 为草稿副本，保存/取消前不写回 steps。
   const [editingRhythm, setEditingRhythm] = useState(false)
@@ -137,6 +146,8 @@ export default function CampaignDetail() {
         setMetrics(res.metrics ?? null)
         setTrend(res.trend ?? [])
         setExecution(res.execution ?? null)
+        setReviews(res.reviews ?? [])
+        setSenderEmail(res.sender?.email ?? '')
       })
       .finally(() => {
         if (alive) setLoading(false)
@@ -158,6 +169,38 @@ export default function CampaignDetail() {
     }
     setCampaign(res.campaign)
     notify(t(next === 'paused' ? 'campaigns.pausedNotification' : 'campaigns.resumedNotification'))
+  }
+
+  async function approveReview(messageId: string) {
+    if (reviewPending) return
+    setReviewPending(messageId)
+    const res = await approveCampaignReview(messageId)
+    setReviewPending(null)
+    if (!res.ok) {
+      toast.error(res.error?.message ?? t('cx-campaigns.approvalFailed'))
+      return
+    }
+    setReviews((current) => current.map((item) => item.messageId === messageId ? { ...item, status: 'approved' } : item))
+    setCampaign((current) => current ? { ...current, pendingReviewCount: Math.max(0, (current.pendingReviewCount ?? 0) - 1) } : current)
+    toast.success(t('cx-campaigns.approvedNotSent'), { description: t('cx-campaigns.approvedThenStart') })
+  }
+
+  async function startDraftCampaign() {
+    if (!id || startPending) return
+    if (!window.confirm(t('cx-campaigns.startConfirmation', { sender: senderEmail || t('cx-campaigns.connectedSender'), count: audience.length }))) return
+    setStartPending(true)
+    const res = await startCampaign(id)
+    setStartPending(false)
+    if (!res.ok || !res.campaign) {
+      const blockers = res.blockers ?? []
+      setStartBlockers(blockers)
+      toast.error(res.error?.message ?? t('cx-campaigns.notReadyToStart'))
+      return
+    }
+    setCampaign(res.campaign)
+    setReviews((current) => current.map((item) => item.status === 'approved' ? { ...item, status: 'scheduled' } : item))
+    setStartBlockers([])
+    toast.success(t('cx-campaigns.campaignStarted'), { description: t('cx-campaigns.jobsScheduled', { count: res.scheduled }) })
   }
 
   function startEditRhythm() {
@@ -277,10 +320,17 @@ export default function CampaignDetail() {
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Button
+            {draft ? <Button
+              className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
+              disabled={startPending || reviews.length === 0 || reviews.some((item) => item.status !== 'approved') || execution?.executable === false}
+              onClick={startDraftCampaign}
+            >
+              {startPending ? <Loader2 size={14} className="mr-1.5 animate-spin" /> : <Play size={14} className="mr-1.5" />}
+              {t('cx-campaigns.startAndSchedule')}
+            </Button> : <Button
               variant="outline"
               className="cursor-pointer"
-              disabled={statusPending || draft || (paused && execution?.executable === false)}
+              disabled={statusPending || (paused && execution?.executable === false)}
               onClick={() => changeStatus(paused ? 'running' : 'paused')}
             >
               {statusPending
@@ -288,8 +338,8 @@ export default function CampaignDetail() {
                 : paused
                   ? <Play size={14} className="mr-1.5" />
                   : <Pause size={14} className="mr-1.5" />}
-              {draft ? t('cx-campaigns.waitingAuthorization') : t(paused ? 'campaigns.resumeCampaign' : 'campaigns.pauseCampaign')}
-            </Button>
+              {t(paused ? 'campaigns.resumeCampaign' : 'campaigns.pauseCampaign')}
+            </Button>}
           </div>
         </div>
       </div>
@@ -300,6 +350,40 @@ export default function CampaignDetail() {
           {execution.blockers.map((blocker) => <p key={blocker.code} className="mt-1 text-caption">{blocker.message}</p>)}
         </div>
       ) : null}
+
+      {startBlockers.length > 0 ? (
+        <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-body-sm text-amber-900">
+          <p className="font-medium">{t('cx-campaigns.notReadyToStart')}</p>
+          {startBlockers.map((blocker) => <p key={blocker.code} className="mt-1 text-caption">{blocker.message}</p>)}
+        </div>
+      ) : null}
+
+      <SectionCard title={t('cx-campaigns.reviewSectionTitle', { count: reviews.length })} description={t('cx-campaigns.reviewSectionDescription')}>
+        <p className="mb-3 text-caption text-sand-600">{t('cx-campaigns.senderLabel', { sender: senderEmail || t('cx-campaigns.senderMissing') })}</p>
+        {reviews.length === 0 ? <p className="text-caption text-sand-500">{t('cx-campaigns.noReviewContent')}</p> : (
+          <div className="space-y-3">
+            {reviews.map((item) => (
+              <div key={item.messageId} className="rounded-lg border border-sand-200 bg-white p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-body-sm font-semibold text-sand-900">{item.leadCompany || item.recipient || t('cx-campaigns.unknownRecipient')}</p>
+                    <p className="mt-1 font-mono text-caption text-sand-600">{item.recipient || t('cx-campaigns.missingRecipientEmail')} · {CHANNEL_MAP[toChannelKey(item.channel)].label}</p>
+                  </div>
+                  <span className="rounded-full bg-sand-100 px-2 py-1 text-caption text-sand-700">
+                    {item.status === 'pending-approval' ? t('cx-campaigns.statusPendingReview') : item.status === 'approved' ? t('cx-campaigns.approvedNotSent') : item.status === 'pending' || item.status === 'scheduled' ? t('cx-campaigns.statusScheduled') : item.status === 'sent' ? t('cx-campaigns.statusSent') : item.status === 'failed' ? t('cx-campaigns.statusFailed') : item.status}
+                  </span>
+                </div>
+                <p className="mt-3 text-body-sm font-medium text-sand-900">{item.subject || t('cx-campaigns.noSubject')}</p>
+                <p className="mt-1 whitespace-pre-wrap text-body-sm leading-6 text-sand-700">{item.body}</p>
+                {item.status === 'pending-approval' ? <Button size="sm" className="mt-3 cursor-pointer bg-pine-800 text-white hover:bg-pine-700" disabled={reviewPending === item.messageId} onClick={() => approveReview(item.messageId)}>
+                  {reviewPending === item.messageId ? <Loader2 size={13} className="mr-1.5 animate-spin" /> : <Check size={13} className="mr-1.5" />}
+                  {t('cx-campaigns.approveContent')}
+                </Button> : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </SectionCard>
 
       {/* B1 — 效果指标行 */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4">

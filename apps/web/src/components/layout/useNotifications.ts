@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { listLiveConversations } from "@/lib/email/inbox-client"
-import { listCampaigns } from "@/lib/campaigns/client"
+import { CAMPAIGN_REVIEWS_CHANGED_EVENT, listCampaigns } from "@/lib/campaigns/client"
 import { listTask3Leads } from "@/lib/search-leads/client"
 import { buildNotifications, type NotificationItem } from "@/lib/notifications/build"
 
@@ -14,10 +14,14 @@ export interface NotificationsState {
   unreadCount: number
   /** Unibox 全量未读消息数；请求失败或响应缺少 counts 时为 null。 */
   inboxUnreadCount: number | null
-  /** 待人工审核的活动数（= 草稿活动，与触达活动页「待审核」同源）。 */
+  /** 真实 pending-approval Message 数。 */
   pendingReviewCount: number
   /** 三源是否全部失败（用于展示轻错误提示）。 */
   error: boolean
+}
+
+export function countPendingCampaignReviews(campaigns: Array<{ pendingReviewCount?: number }>): number {
+  return campaigns.reduce((total, campaign) => total + (campaign.pendingReviewCount ?? 0), 0)
 }
 
 export function useNotifications(): NotificationsState {
@@ -60,13 +64,23 @@ export function useNotifications(): NotificationsState {
         ? conversations.counts.unreadCount
         : null
       const resolvedUnreadCount = inboxUnreadCount ?? unreadCount
-      // 待审核 = 草稿状态的活动数；接口已按 actor 归属隔离,成员只统计自己的。
-      const pendingReviewCount = campaigns.data.filter((campaign) => campaign.status === "draft").length
+      const pendingReviewCount = countPendingCampaignReviews(campaigns.data)
       setState({ loading: false, items, unreadCount: resolvedUnreadCount, inboxUnreadCount, pendingReviewCount, error: allFailed })
     })()
     return () => {
       mountedRef.current = false
     }
+  }, [])
+
+  useEffect(() => {
+    const refreshReviewCount = () => {
+      void listCampaigns().then((result) => {
+        if (!mountedRef.current || !result.ok) return
+        setState((current) => ({ ...current, pendingReviewCount: countPendingCampaignReviews(result.campaigns) }))
+      }).catch(() => undefined)
+    }
+    window.addEventListener(CAMPAIGN_REVIEWS_CHANGED_EVENT, refreshReviewCount)
+    return () => window.removeEventListener(CAMPAIGN_REVIEWS_CHANGED_EVENT, refreshReviewCount)
   }, [])
 
   return state

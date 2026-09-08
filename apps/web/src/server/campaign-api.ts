@@ -14,13 +14,7 @@ import type {
 } from "./campaign-prisma-repository"
 import { runCampaignTick } from "./campaign-scheduler"
 
-/**
- * Sends one approved campaign review email. Injected from the composition root
- * (vite.config.ts) where the email runtime's SMTP transport + repository live,
- * so the campaign runtime reuses the exact send path without re-implementing
- * SMTP. A missing connected channel account or invalid recipient surfaces as
- * `{ ok: false, reason }` rather than throwing.
- */
+/** Legacy composition-root sender injection; review approval no longer calls it. */
 export interface CampaignEmailSender {
   (input: {
     tenantId: string
@@ -59,6 +53,8 @@ export interface CampaignDto {
     unsubscribed: number
   }
   createdAt: string
+  startedAt: string | null
+  pendingReviewCount: number
 }
 
 export interface CampaignStepDto {
@@ -88,6 +84,9 @@ export interface ReviewItemDto {
   campaignId: string
   campaignName: string
   leadCompany: string
+  recipient: string
+  channel: string
+  status: string
   subject: string
   body: string
   submittedBy: "zhibi"
@@ -136,7 +135,7 @@ export function toCampaignMetrics(counts: CampaignMetricsCounts): CampaignDto["m
   }
 }
 
-export function toCampaignDto(campaign: CampaignRow, counts: CampaignMetricsCounts): CampaignDto {
+export function toCampaignDto(campaign: CampaignRow, counts: CampaignMetricsCounts, pendingReviewCount = 0): CampaignDto {
   return {
     id: campaign.id,
     name: campaign.name,
@@ -147,6 +146,8 @@ export function toCampaignDto(campaign: CampaignRow, counts: CampaignMetricsCoun
     reached: counts.sent,
     metrics: toCampaignMetrics(counts),
     createdAt: campaign.createdAt.toISOString(),
+    startedAt: campaign.startedAt?.toISOString() ?? null,
+    pendingReviewCount,
   }
 }
 
@@ -222,6 +223,9 @@ function toReviewItemDto(review: PendingReviewRecord): ReviewItemDto {
     campaignId: review.campaignId,
     campaignName: review.campaignName,
     leadCompany: review.leadCompany,
+    recipient: review.recipient,
+    channel: review.channel,
+    status: review.status,
     subject: review.subject,
     body: review.body,
     submittedBy: "zhibi",
@@ -241,6 +245,7 @@ export function isCampaignApiPath(pathname: string): boolean {
   if (/^\/api\/v1\/campaigns\/reviews\/[^/]+\/(approve|reject)$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/status$/.test(pathname)) return true
+  if (/^\/api\/v1\/campaigns\/[^/]+\/start$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/steps$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/reviews$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/materialize$/.test(pathname)) return true
@@ -304,6 +309,12 @@ export async function handleCampaignApiRequest(
     return handleUpdateStatus(decodeURIComponent(statusMatch[1]!), request, context)
   }
 
+  const startMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)\/start$/)
+  if (startMatch) {
+    if (request.method !== "POST") return methodNotAllowed(["POST"])
+    return handleStartCampaign(decodeURIComponent(startMatch[1]!), context)
+  }
+
   const stepsMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)\/steps$/)
   if (stepsMatch) {
     if (request.method !== "PATCH") return methodNotAllowed(["PATCH"])
@@ -348,7 +359,8 @@ async function handleListCampaigns(context: CampaignServerContext): Promise<Resp
   const dtos: CampaignDto[] = []
   for (const campaign of campaigns) {
     const counts = await repository.computeMetrics(actor.tenantId, campaign.id)
-    dtos.push(toCampaignDto(campaign, counts))
+    const pendingReviewCount = await countPendingReviews(repository, actor.tenantId, campaign.id)
+    dtos.push(toCampaignDto(campaign, counts, pendingReviewCount))
   }
   return jsonResponse({ ok: true, campaigns: dtos })
 }
@@ -391,15 +403,26 @@ async function handleGetCampaign(
   const result = await repository.getCampaign(actor.tenantId, id, campaignScope(actor))
   if (!result) return notFound(`Campaign ${id} was not found.`)
   const counts = await repository.computeMetrics(actor.tenantId, id)
+  const pendingReviewCount = await countPendingReviews(repository, actor.tenantId, id)
   const trend = await repository.computeDailyTrend(actor.tenantId, id)
+  const reviews = typeof repository.listCampaignReviews === "function"
+    ? await repository.listCampaignReviews(actor.tenantId, id)
+    : typeof repository.listPendingReviews === "function"
+      ? await repository.listPendingReviews(actor.tenantId, id)
+      : []
+  const sender = typeof repository.findConnectedEmailSender === "function"
+    ? await repository.findConnectedEmailSender(actor.tenantId)
+    : null
   return jsonResponse({
     ok: true,
-    campaign: toCampaignDto(result.campaign, counts),
+    campaign: toCampaignDto(result.campaign, counts, pendingReviewCount),
     steps: result.steps.map(toCampaignStepDto),
     audience: result.audience.map(toAudienceMemberDto),
     metrics: toCampaignMetricsDto(counts),
     trend,
     execution: campaignExecutionReadiness(result.steps),
+    reviews: reviews.map(toReviewItemDto),
+    sender,
   })
 }
 
@@ -418,6 +441,9 @@ async function handleUpdateStatus(
   if (status === "running") {
     const detail = await repository.getCampaign(actor.tenantId, id, campaignScope(actor))
     if (!detail) return notFound(`Campaign ${id} was not found.`)
+    if (detail.campaign.status === "draft") {
+      return errorResponse("explicit_start_required", "草稿活动必须完成审批并通过启动检查后显式启动。", false, 409)
+    }
     const execution = campaignExecutionReadiness(detail.steps)
     if (!execution.executable) {
       return jsonResponse({
@@ -511,18 +537,14 @@ async function handleMaterializeReviews(
 }
 
 /**
- * Approves a pending-approval review and, when the lead has a contact email and
- * a connected email channel account exists, actually SENDS the outreach through
- * the shared SMTP path. Idempotent on re-approve: the email path's idempotency
- * key guards the transport, so a re-approve reports `sent: true` (duplicate)
- * without re-delivering.
+ * Pure approval. Transport is reachable only after the separate explicit start.
  */
 async function handleApproveReview(
   messageId: string,
-  request: Request,
+  _request: Request,
   context: CampaignServerContext,
 ): Promise<Response> {
-  const { actor, repository, emailSender } = context
+  const { actor, repository } = context
   const tenantId = actor.tenantId
 
   // Ownership gate BEFORE the mutation: a member may only authorize reviews of
@@ -531,58 +553,36 @@ async function handleApproveReview(
     return notFound("待审批消息不存在或状态已变更。")
   }
 
-  const send = await repository.getReviewSendContext(tenantId, messageId)
-  if (send && send.channel !== "email") {
-    const label = channelLabel(send.channel)
-    return errorResponse(
-      "campaign_channel_not_executable",
-      `当前 Campaign 执行器不支持 ${label}，该内容未批准也未发送。`,
-      false,
-      409,
-    )
-  }
-
   const ok = await repository.approveReview(tenantId, messageId)
   if (!ok) return notFound("待审批消息不存在或状态已变更。")
+  return jsonResponse({ ok: true, approved: true, sent: false })
+}
 
-  // Resolve the owning campaign + recipient once. The send context carries the
-  // campaignId, which we also use to flip the campaign draft→running on the
-  // first authorization so it leaves the 待审核 state.
-  if (send?.campaignId) {
-    await repository.promoteToRunningIfDraft(tenantId, send.campaignId)
+async function handleStartCampaign(id: string, context: CampaignServerContext): Promise<Response> {
+  const { actor, repository } = context
+  const result = await repository.startCampaign(actor.tenantId, id, new Date(), campaignScope(actor))
+  if (result.kind === "not_found") return notFound(`Campaign ${id} was not found.`)
+  if (result.kind === "blocked") {
+    return jsonResponse({
+      ok: false,
+      error: { category: "campaign_not_ready", message: result.blockers[0]?.message ?? "活动尚未满足启动条件。", retryable: false },
+      blockers: result.blockers,
+    }, 409)
   }
-
-  // Approved. Now try to actually send it.
-  if (!emailSender) {
-    return jsonResponse({ ok: true, sent: false, reason: "邮件发送通道未启用。" })
-  }
-
-  if (!send) {
-    return jsonResponse({ ok: true, sent: false, reason: "无法解析发送收件人。" })
-  }
-  if (!send.email) {
-    return jsonResponse({ ok: true, sent: false, reason: "该线索没有可发送邮箱。" })
-  }
-
-  const result = await emailSender({
-    tenantId,
-    campaignId: send.campaignId,
-    leadId: send.leadId,
-    email: send.email,
-    fullName: send.fullName,
-    company: send.company,
-    subject: send.subject || "Re:",
-    body: send.body,
-    origin: new URL(request.url).origin,
+  const counts = await repository.computeMetrics(actor.tenantId, id)
+  const pendingReviewCount = await countPendingReviews(repository, actor.tenantId, id)
+  return jsonResponse({
+    ok: true,
+    campaign: toCampaignDto(result.campaign, counts, pendingReviewCount),
+    scheduled: result.scheduled,
+    alreadyDone: result.alreadyDone,
   })
+}
 
-  if (!result.ok) {
-    // Leave the message approved (status "pending") so it can be retried; report why.
-    return jsonResponse({ ok: true, sent: false, reason: result.reason })
-  }
-
-  await repository.markReviewSent(tenantId, messageId)
-  return jsonResponse({ ok: true, sent: true })
+async function countPendingReviews(repository: CampaignRepository, tenantId: string, campaignId: string): Promise<number> {
+  return typeof repository.countPendingReviews === "function"
+    ? repository.countPendingReviews(tenantId, campaignId)
+    : 0
 }
 
 /**

@@ -29,6 +29,7 @@ export interface CampaignRow {
   pauseReason: string | null
   /** Canonical User.id of the creator; null on pre-RBAC rows. */
   createdByUserId?: string | null
+  startedAt?: Date | null
   createdAt: Date
   updatedAt: Date
 }
@@ -153,17 +154,29 @@ export interface PendingReviewRecord {
   campaignId: string
   campaignName: string
   leadCompany: string
+  recipient: string
+  channel: string
+  status: string
   subject: string
   body: string
   createdAt: Date
 }
 
+export interface CampaignStartBlocker {
+  code: "empty_audience" | "empty_steps" | "empty_step_content" | "unsupported_step_channel" | "pending_reviews" | "unapproved_audience" | "invalid_recipient" | "sender_not_connected" | "invalid_status"
+  message: string
+  leadIds?: string[]
+  stepIds?: string[]
+}
+
+export type StartCampaignResult =
+  | { kind: "not_found" }
+  | { kind: "blocked"; blockers: CampaignStartBlocker[] }
+  | { kind: "started"; campaign: CampaignRow; scheduled: number; alreadyDone: number }
+
 /**
- * Everything the approve step needs to send one review's email: the resolved
- * recipient (from the lead's Contact, or the Message toHandle when it already
- * holds an email), the outreach subject/body, and the owning campaign/lead so
- * sends stay attributable. `email` is empty when the lead has no contact email
- * — the review is then approved but non-sendable.
+ * Resolves one review to its campaign and recipient context for scoped access
+ * checks and detail display. Approval itself never sends.
  */
 export interface ReviewSendContext {
   messageId: string
@@ -186,7 +199,7 @@ export interface DueSendJobPlan {
   campaignId: string
   leadId: string
   stepId: string
-  /** campaign anchor (createdAt) + dayOffset days */
+  /** campaign startedAt anchor + dayOffset days */
   scheduledAt: Date
 }
 
@@ -270,28 +283,16 @@ export interface CampaignRepository {
   computeMetrics(tenantId: string, campaignId: string): Promise<CampaignMetricsCounts>
   computeDailyTrend(tenantId: string, campaignId: string, days?: number): Promise<CampaignTrendPoint[]>
   listPendingReviews(tenantId: string, campaignId: string): Promise<PendingReviewRecord[]>
+  listCampaignReviews(tenantId: string, campaignId: string): Promise<PendingReviewRecord[]>
+  countPendingReviews(tenantId: string, campaignId: string): Promise<number>
+  findConnectedEmailSender(tenantId: string): Promise<{ id: string; email: string } | null>
   approveReview(tenantId: string, messageId: string): Promise<boolean>
   rejectReview(tenantId: string, messageId: string): Promise<boolean>
   /**
-   * Transitions a campaign from "draft" to "running" the first time any of its
-   * review content is authorized, so the card leaves the "等待人工授权" state and
-   * drops out of the 待审核 count. Idempotent + status-guarded: a campaign already
-   * running/paused/done is left untouched (updateMany matches nothing).
-   */
-  promoteToRunningIfDraft(tenantId: string, campaignId: string): Promise<void>
-  /**
-   * Resolves the recipient + content for a review message so the approve step
-   * can send it. Returns null only when the message does not exist for this
-   * tenant. `email` is empty (but the record still returned) when the lead has
-   * no contact email, so the caller can approve-without-send and report why.
+   * Resolves the recipient + content for scoped review access and readiness.
    */
   getReviewSendContext(tenantId: string, messageId: string): Promise<ReviewSendContext | null>
-  /**
-   * Transitions an approved review message from "pending" to "sent" (stamping
-   * sentAt). Idempotent: a message already "sent" is left untouched and this
-   * returns false, so a double-approve never double-counts a send.
-   */
-  markReviewSent(tenantId: string, messageId: string): Promise<boolean>
+  startCampaign(tenantId: string, campaignId: string, now: Date, scope?: CampaignScope | null): Promise<StartCampaignResult>
   /**
    * For every 'running' campaign, returns the (lead x step) SendJob rows that
    * should exist because their dayOffset window has elapsed by `now` but which
@@ -344,9 +345,8 @@ export function stepScheduledAt(anchor: Date, dayOffset: number): Date {
 /**
  * The id of a campaign's initial-outreach step: the lowest-position step with a
  * non-empty body — the SAME step `materializeReviews` sends through the human
- * approval queue. SendJobs (the auto-send follow-up plan) intentionally EXCLUDE
- * this step so the opening email is never delivered twice (once on approve, once
- * by the worker). Returns null when no step has content yet.
+ * review queue. Explicit start creates its SendJob; later scheduler ticks exclude
+ * it so the opening email cannot be materialized twice.
  */
 export function firstOutreachStepId(steps: { id: string; body: string }[]): string | null {
   return steps.find((step) => step.body.trim().length > 0)?.id ?? null
@@ -365,6 +365,7 @@ function toCampaignRow(row: {
   status: string
   pauseReason: string | null
   createdByUserId?: string | null
+  startedAt?: Date | null
   createdAt: Date
   updatedAt: Date
 }): CampaignRow {
@@ -376,6 +377,7 @@ function toCampaignRow(row: {
     status: row.status,
     pauseReason: row.pauseReason,
     createdByUserId: row.createdByUserId ?? null,
+    startedAt: row.startedAt ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   }
@@ -655,12 +657,13 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
     async listPendingReviews(tenantId, campaignId) {
       const conversations = await client.conversation.findMany({
         where: { tenantId, campaignId },
-        select: { id: true, customerCompany: true },
+        select: { id: true, leadId: true, customerCompany: true, subject: true },
       })
       if (conversations.length === 0) return []
       const conversationCompany = new Map(
         conversations.map((row) => [row.id, row.customerCompany] as const),
       )
+      const conversationSubject = new Map(conversations.map((row) => [row.id, row.subject] as const))
       const campaign = await client.campaign.findFirst({
         where: { tenantId, id: campaignId },
         select: { name: true },
@@ -676,6 +679,9 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
           id: true,
           conversationId: true,
           originalText: true,
+          toHandle: true,
+          channel: true,
+          status: true,
           createdAt: true,
         },
       })
@@ -684,20 +690,75 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         campaignId,
         campaignName: campaign?.name ?? "",
         leadCompany: conversationCompany.get(message.conversationId) ?? "",
-        subject: "",
+        recipient: message.toHandle,
+        channel: message.channel,
+        status: message.status,
+        subject: conversationSubject.get(message.conversationId) ?? "",
+        body: message.originalText,
+        createdAt: message.createdAt,
+      }))
+    },
+
+    async countPendingReviews(tenantId, campaignId) {
+      const conversations = await client.conversation.findMany({
+        where: { tenantId, campaignId },
+        select: { id: true },
+      })
+      if (conversations.length === 0) return 0
+      return client.message.count({
+        where: { tenantId, status: "pending-approval", conversationId: { in: conversations.map((row) => row.id) } },
+      })
+    },
+
+    async findConnectedEmailSender(tenantId) {
+      return client.channelAccount.findFirst({
+        where: { tenantId, provider: { not: "linkedin" }, status: { in: ["connected", "warming"] } },
+        orderBy: { createdAt: "asc" },
+        select: { id: true, email: true },
+      })
+    },
+
+    async listCampaignReviews(tenantId, campaignId) {
+      const conversations = await client.conversation.findMany({
+        where: { tenantId, campaignId },
+        select: { id: true, leadId: true, customerCompany: true, subject: true },
+      })
+      if (conversations.length === 0) return []
+      const campaign = await client.campaign.findFirst({ where: { tenantId, id: campaignId }, select: { name: true } })
+      const byId = new Map(conversations.map((row) => [row.id, row] as const))
+      const steps = await client.campaignStep.findMany({
+        where: { tenantId, campaignId }, orderBy: { position: "asc" }, select: { id: true, body: true },
+      })
+      const firstStepId = firstOutreachStepId(steps)
+      const firstJobs = firstStepId ? await client.sendJob.findMany({
+        where: { tenantId, campaignId, stepId: firstStepId }, select: { leadId: true, status: true },
+      }) : []
+      const firstJobStatus = new Map(firstJobs.map((job) => [job.leadId, job.status] as const))
+      const messages = await client.message.findMany({
+        where: { tenantId, direction: "outgoing", conversationId: { in: conversations.map((row) => row.id) } },
+        orderBy: { createdAt: "asc" },
+        select: { id: true, conversationId: true, originalText: true, toHandle: true, channel: true, status: true, createdAt: true },
+      })
+      return messages.map((message) => ({
+        messageId: message.id,
+        campaignId,
+        campaignName: campaign?.name ?? "",
+        leadCompany: byId.get(message.conversationId)?.customerCompany ?? "",
+        recipient: message.toHandle,
+        channel: message.channel,
+        status: firstJobStatus.get(byId.get(message.conversationId)?.leadId ?? "") ?? message.status,
+        subject: byId.get(message.conversationId)?.subject ?? "",
         body: message.originalText,
         createdAt: message.createdAt,
       }))
     },
 
     async approveReview(tenantId, messageId) {
-      // Match "pending-approval" (first approve) and "pending" (a prior approve
-      // whose send failed / had no channel account) so approve can retry the
-      // send. Never matches "sent", so an already-delivered review is left
-      // alone and its send is not repeated.
+      const existing = await client.message.findFirst({ where: { tenantId, id: messageId }, select: { status: true } })
+      if (existing?.status === "approved") return true
       const result = await client.message.updateMany({
-        where: { tenantId, id: messageId, status: { in: ["pending-approval", "pending"] } },
-        data: { status: "pending" },
+        where: { tenantId, id: messageId, status: "pending-approval" },
+        data: { status: "approved" },
       })
       return result.count > 0
     },
@@ -708,16 +769,6 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         data: { status: "manual-review" },
       })
       return result.count > 0
-    },
-
-    async promoteToRunningIfDraft(tenantId, campaignId) {
-      if (!campaignId) return
-      // Status-guarded: only a draft moves to running, so re-approvals and
-      // already-live campaigns are no-ops.
-      await client.campaign.updateMany({
-        where: { tenantId, id: campaignId, status: "draft" },
-        data: { status: "running" },
-      })
     },
 
     async getReviewSendContext(tenantId, messageId) {
@@ -782,18 +833,73 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       }
     },
 
-    async markReviewSent(tenantId, messageId) {
-      const result = await client.message.updateMany({
-        where: { tenantId, id: messageId, status: { in: ["pending-approval", "pending"] } },
-        data: { status: "sent", sentAt: new Date() },
+    async startCampaign(tenantId, campaignId, now, scope) {
+      return client.$transaction(async (transaction) => {
+        const campaign = await transaction.campaign.findFirst({ where: { tenantId, id: campaignId, ...scopeWhere(scope) } })
+        if (!campaign) return { kind: "not_found" } as const
+        const existingJobs = await transaction.sendJob.count({ where: { tenantId, campaignId } })
+        if (campaign.status === "running" && campaign.startedAt) {
+          return { kind: "started", campaign: toCampaignRow(campaign), scheduled: 0, alreadyDone: existingJobs } as const
+        }
+        const blockers: CampaignStartBlocker[] = []
+        if (campaign.status !== "draft") blockers.push({ code: "invalid_status", message: "只有草稿活动可以启动。" })
+        const [steps, audience, conversations, sender] = await Promise.all([
+          transaction.campaignStep.findMany({ where: { tenantId, campaignId }, orderBy: { position: "asc" } }),
+          transaction.campaignAudience.findMany({ where: { tenantId, campaignId }, select: { leadId: true } }),
+          transaction.conversation.findMany({ where: { tenantId, campaignId }, select: { id: true, leadId: true } }),
+          transaction.channelAccount.findFirst({
+            where: { tenantId, provider: { not: "linkedin" }, status: { in: ["connected", "warming"] } },
+            orderBy: { createdAt: "asc" },
+          }),
+        ])
+        if (audience.length === 0) blockers.push({ code: "empty_audience", message: "活动没有可发送受众。" })
+        if (steps.length === 0) blockers.push({ code: "empty_steps", message: "活动没有触达节点。" })
+        const emptyStepIds = steps.filter((step) => !step.body.trim()).map((step) => step.id)
+        if (emptyStepIds.length) blockers.push({ code: "empty_step_content", message: "部分触达节点正文为空。", stepIds: emptyStepIds })
+        const unsupported = steps.filter((step) => step.channel !== "email").map((step) => step.id)
+        if (unsupported.length) blockers.push({ code: "unsupported_step_channel", message: "当前 Campaign 执行器仅支持 Email。", stepIds: unsupported })
+        if (!sender) blockers.push({ code: "sender_not_connected", message: "请先在系统设置中连接可用发件账号。" })
+        const conversationIds = conversations.map((row) => row.id)
+        const reviewMessages = conversationIds.length ? await transaction.message.findMany({
+          where: { tenantId, conversationId: { in: conversationIds }, direction: "outgoing" },
+          select: { conversationId: true, status: true },
+        }) : []
+        const pending = reviewMessages.filter((row) => row.status === "pending-approval").length
+        if (pending) blockers.push({ code: "pending_reviews", message: `仍有 ${pending} 条内容待审核。` })
+        const approvedConversationIds = new Set(reviewMessages.filter((row) => row.status === "approved").map((row) => row.conversationId))
+        const approvedLeadIds = new Set(conversations.filter((row) => approvedConversationIds.has(row.id)).map((row) => row.leadId).filter(Boolean))
+        const unapprovedLeadIds = audience.map((row) => row.leadId).filter((leadId) => !approvedLeadIds.has(leadId))
+        if (unapprovedLeadIds.length) blockers.push({ code: "unapproved_audience", message: "每位受众的首轮内容都必须先批准。", leadIds: unapprovedLeadIds })
+        const invalidLeadIds: string[] = []
+        for (const member of audience) {
+          const lead = await transaction.lead.findFirst({ where: { tenantId, id: member.leadId }, select: { contactId: true } })
+          const contact = lead?.contactId ? await transaction.contact.findFirst({ where: { tenantId, id: lead.contactId }, select: { email: true } }) : null
+          if (!contact?.email || !isEmailHandle(contact.email)) invalidLeadIds.push(member.leadId)
+        }
+        if (invalidLeadIds.length) blockers.push({ code: "invalid_recipient", message: "部分受众没有有效 Email 联系方式。", leadIds: invalidLeadIds })
+        if (blockers.length) return { kind: "blocked", blockers } as const
+
+        const rows = audience.flatMap((member) => steps.map((step) => ({
+          id: `send-job-${randomUUID()}`, tenantId, campaignId, leadId: member.leadId, stepId: step.id,
+          status: "pending", scheduledAt: stepScheduledAt(now, step.dayOffset),
+        })))
+        if (rows.length) await transaction.sendJob.createMany({ data: rows, skipDuplicates: true })
+        await transaction.message.updateMany({
+          where: { tenantId, conversationId: { in: conversationIds }, status: "approved" },
+          data: { status: "scheduled", channelAccountId: sender!.id },
+        })
+        const updated = await transaction.campaign.update({
+          where: { id: campaignId },
+          data: { status: "running", startedAt: now, channelAccountId: sender!.id, pauseReason: null },
+        })
+        return { kind: "started", campaign: toCampaignRow(updated), scheduled: rows.length, alreadyDone: 0 } as const
       })
-      return result.count > 0
     },
 
     async dueSendJobs(tenantId, now) {
       const campaigns = await client.campaign.findMany({
-        where: { tenantId, status: "running" },
-        select: { id: true, createdAt: true },
+        where: { tenantId, status: "running", startedAt: { not: null } },
+        select: { id: true, startedAt: true },
       })
       const plans: DueSendJobPlan[] = []
       for (const campaign of campaigns) {
@@ -813,8 +919,8 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
           }),
         ])
         if (steps.length === 0 || audience.length === 0) continue
-        // The opening email is handled by the approval queue, not the auto-send
-        // plan — skip it so it never delivers twice.
+        // Explicit start already creates the opening job; scheduler ticks only
+        // backfill follow-up jobs.
         const firstStepId = firstOutreachStepId(steps)
         const existingKeys = new Set(existing.map((row) => `${row.leadId}::${row.stepId}`))
         for (const member of audience) {
@@ -822,7 +928,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
             if (step.id === firstStepId) continue
             const key = `${member.leadId}::${step.id}`
             if (existingKeys.has(key)) continue
-            const scheduledAt = stepScheduledAt(campaign.createdAt, step.dayOffset)
+            const scheduledAt = stepScheduledAt(campaign.startedAt!, step.dayOffset)
             // Only "due" once the dayOffset window has elapsed relative to now.
             if (scheduledAt.getTime() > now.getTime()) continue
             plans.push({
@@ -839,8 +945,8 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
 
     async materializeCampaignJobs(tenantId, campaignId, now) {
       const campaign = await client.campaign.findFirst({
-        where: { tenantId, id: campaignId },
-        select: { id: true, createdAt: true },
+        where: { tenantId, id: campaignId, status: "running", startedAt: { not: null } },
+        select: { id: true, startedAt: true },
       })
       if (!campaign) return { scheduled: 0, alreadyDone: 0 }
 
@@ -859,8 +965,8 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
           select: { leadId: true, stepId: true },
         }),
       ])
-      // The opening email is delivered by the approval queue — the auto-send plan
-      // owns only the follow-up steps, so skip the first outreach step here.
+      // Explicit start owns the opening job; later scheduler ticks only backfill
+      // follow-up jobs.
       const firstStepId = firstOutreachStepId(steps)
       const existingKeys = new Set(existing.map((row) => `${row.leadId}::${row.stepId}`))
       let alreadyDone = 0
@@ -881,7 +987,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
             alreadyDone += 1
             continue
           }
-          const scheduledAt = stepScheduledAt(campaign.createdAt, step.dayOffset)
+          const scheduledAt = stepScheduledAt(campaign.startedAt!, step.dayOffset)
           // Only schedule steps whose window has elapsed; future steps wait for
           // a later tick so the plan stays idempotent and time-driven.
           if (scheduledAt.getTime() > now.getTime()) continue
@@ -908,7 +1014,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
 
     async listRunningCampaignTenantIds() {
       const rows = await client.campaign.findMany({
-        where: { status: "running" },
+        where: { status: "running", startedAt: { not: null } },
         select: { tenantId: true },
         distinct: ["tenantId"],
         orderBy: { tenantId: "asc" },
@@ -945,6 +1051,20 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
 
       const due: DueSendJob[] = []
       for (const job of jobs) {
+        const campaign = await client.campaign.findFirst({
+          where: { tenantId, id: job.campaignId, status: "running", startedAt: { not: null } },
+          select: { id: true },
+        })
+        if (!campaign) continue
+        const reviewConversation = await client.conversation.findFirst({
+          where: { tenantId, campaignId: job.campaignId, leadId: job.leadId },
+          select: { id: true },
+        })
+        const approved = reviewConversation ? await client.message.findFirst({
+          where: { tenantId, conversationId: reviewConversation.id, direction: "outgoing", status: { in: ["scheduled", "sending", "provider-accepted", "sent"] } },
+          select: { id: true },
+        }) : null
+        if (!approved) continue
         const step = await loadStep(job.stepId)
         if (!step) continue // step was deleted; skip — nothing to send
         // Same lead+contact resolution the review/audience paths use.
@@ -988,10 +1108,21 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
     },
 
     async markSendJobSent(tenantId, jobId, now) {
+      const job = await client.sendJob.findFirst({ where: { tenantId, id: jobId }, select: { campaignId: true, leadId: true, stepId: true } })
       await client.sendJob.updateMany({
         where: { tenantId, id: jobId, status: "pending" },
         data: { status: "sent", lastError: null, retryScheduledAt: null, updatedAt: now },
       })
+      if (job) {
+        const steps = await client.campaignStep.findMany({ where: { tenantId, campaignId: job.campaignId }, orderBy: { position: "asc" }, select: { id: true, body: true } })
+        if (firstOutreachStepId(steps) === job.stepId) {
+          const conversation = await client.conversation.findFirst({ where: { tenantId, campaignId: job.campaignId, leadId: job.leadId }, select: { id: true } })
+          if (conversation) await client.message.updateMany({
+            where: { tenantId, conversationId: conversation.id, direction: "outgoing", status: { in: ["scheduled", "sending", "provider-accepted"] } },
+            data: { status: "sent", sentAt: now },
+          })
+        }
+      }
     },
 
     async markSendJobFailed(tenantId, jobId, update) {
@@ -1112,9 +1243,8 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
             channel,
             direction: "outgoing",
             fromName: "执笔 Agent",
-            // Recipient handle: prefer the contact EMAIL so the approve step can
-            // send. Fall back to the company name when no email is on file (the
-            // review row still surfaces in the queue but is non-sendable).
+            // Prefer contact Email for readiness. The row remains reviewable
+            // without one, but explicit start will block.
             toHandle: contactEmail || company,
             originalText: firstStep.body,
             status: "pending-approval",
