@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { motion } from 'framer-motion'
 import { cn } from '@/lib/utils'
 import { computeRadarAxes, selectKnownPoints } from './productRadarGeometry'
 
@@ -22,8 +23,8 @@ export type ProductRadarDimensionKey = typeof PRODUCT_RADAR_DIMENSIONS[number]['
 
 /**
  * 六维评分数据。0-100 是真实分数；null 表示该维度暂无数据。
- * 调用方绝不能用 0 代替 null——0 会被当成"这一项测出来很差"渲染，
- * 而 null 会被渲染成"待补充"的中性占位。
+ * 调用方绝不能用 0 代替 null——0 会被当成"这一项测出来很差"画到轮廓里，
+ * 而 null 会被画成一根灰色虚线引导轴，不参与连线也不参与填充。
  */
 export type ProductRadarScores = Partial<Record<ProductRadarDimensionKey, number | null>>
 
@@ -33,22 +34,40 @@ export interface ProductRadarChartProps {
    * 传对象后，六个维度键各自可以是分数或显式 null；未出现在对象里的键按 null 处理。
    */
   scores?: ProductRadarScores
-  /** 边长（px）。列表卡用小尺寸 + 不显示标签，详情页可以更大并显示标签。 */
+  /**
+   * 雷达图本体的边长（px）——网格外圈就画在这个方框里。
+   * showLabels 时 SVG 会在方框四周额外留出标签栏位，实际占位比 size 宽，
+   * 标签因此不再被 SVG 视口裁掉；不显示标签时占位就等于 size。
+   */
   size?: number
-  /** 是否显示六个维度的中文标签（+ 缺失维度的"待补充"提示）。 */
+  /** 是否显示六个维度的中文标签。 */
   showLabels?: boolean
   className?: string
 }
 
 const RING_FRACTIONS = [0.25, 0.5, 0.75, 1] as const
 const KEYS = PRODUCT_RADAR_DIMENSIONS.map((d) => d.key)
+/** 标签字号（px）。改这里要同步下面 text-[11px] 的 Tailwind 类名——类名必须是字面量，没法从常量拼。 */
+const LABEL_FONT_PX = 11
+/**
+ * 标签向外撑开的留白：SVG 里量不到文本宽度，只能按"最长标签 × 中文字宽（≈ 字号）"保守估。
+ * 左右两侧的标签是 start/end 对齐的，整段文字都朝外伸，所以横向要留满一整个标签宽。
+ */
+const LABEL_MARGIN_X = Math.max(...PRODUCT_RADAR_DIMENSIONS.map((d) => d.label.length)) * LABEL_FONT_PX
+/** 上下两个标签只有一行字，纵向留一行行高即可。 */
+const LABEL_MARGIN_Y = LABEL_FONT_PX + 7
 
-/** 六维评分雷达图：已知维度实线连接、pine-600 填充；缺失维度画灰色虚线引导轴 + "待补充"标签，不臆造分数。 */
+/** 六维评分雷达图：已知维度实线连接、pine-600 填充；缺失维度画灰色虚线引导轴 + 灰色标签，不臆造分数。 */
 export function ProductRadarChart({ scores, size = 96, showLabels = false, className }: ProductRadarChartProps) {
   const axes = useMemo(() => computeRadarAxes(KEYS, scores ?? {}), [scores])
   const hasAnyValue = axes.some((axis) => axis.value !== null)
   const center = size / 2
-  const labelPad = showLabels ? Math.max(30, size * 0.28) : 6
+  const marginX = showLabels ? LABEL_MARGIN_X : 0
+  const marginY = showLabels ? LABEL_MARGIN_Y : 0
+  const svgWidth = size + marginX * 2
+  const svgHeight = size + marginY * 2
+  const viewBox = `${-marginX} ${-marginY} ${svgWidth} ${svgHeight}`
+  const labelPad = showLabels ? Math.max(12, size * 0.1) : 6
   const radius = Math.max(8, center - labelPad)
   const toPoint = (nx: number, ny: number) => ({ x: center + nx * radius, y: center + ny * radius })
   const ringPoints = (fraction: number) => axes.map((axis) => {
@@ -60,8 +79,8 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
 
   if (!scores || !hasAnyValue) {
     return (
-      <div className={cn('inline-flex flex-col items-center gap-1', className)} style={{ width: size }}>
-        <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label="六维评分暂无数据">
+      <div className={cn('inline-flex flex-col items-center gap-1', className)} style={{ width: svgWidth }}>
+        <svg width={svgWidth} height={svgHeight} viewBox={viewBox} role="img" aria-label="六维评分暂无数据">
           {RING_FRACTIONS.map((fraction) => (
             <polygon key={fraction} points={ringPoints(fraction)} className="fill-none stroke-sand-200" strokeDasharray="2 3" />
           ))}
@@ -74,7 +93,7 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
                 y={p.y}
                 textAnchor={labelAnchor(axis.outerX)}
                 dominantBaseline={labelBaseline(axis.outerY)}
-                className="fill-sand-400 text-[9px]"
+                className="fill-sand-400 text-[11px]"
               >
                 {PRODUCT_RADAR_DIMENSIONS[index].label}
               </text>
@@ -96,8 +115,8 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
     : null
 
   return (
-    <div className={cn('inline-flex flex-col items-center gap-1', className)} style={{ width: size }}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label="六维评分雷达图">
+    <div className={cn('inline-flex flex-col items-center gap-1', className)} style={{ width: svgWidth }}>
+      <svg width={svgWidth} height={svgHeight} viewBox={viewBox} role="img" aria-label="六维评分雷达图">
         {RING_FRACTIONS.map((fraction) => (
           <polygon key={fraction} points={ringPoints(fraction)} className="fill-none stroke-chart-grid" />
         ))}
@@ -116,18 +135,37 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
             />
           )
         })}
+        {/*
+          入场动画：pathLength 0→1 把轮廓顺着轴序描出来，填充跟着淡入。数据是异步到的
+          （scores 从 undefined 变成对象时组件会从空态分支切到这里重新挂载），所以动画正好
+          在评分落地那一刻播一次，而不是页面一打开就空转。
+        */}
         {knownPath && (
-          <path
+          <motion.path
             d={knownPath}
-            className={known?.closed ? 'fill-pine-600/20 stroke-pine-600' : 'fill-none stroke-pine-600'}
+            className={known?.closed ? 'fill-pine-600/30 stroke-pine-600' : 'fill-none stroke-pine-600'}
             strokeWidth={showLabels ? 2 : 1.5}
             strokeLinejoin="round"
             strokeLinecap="round"
+            initial={{ pathLength: 0, opacity: 0 }}
+            animate={{ pathLength: 1, opacity: 1 }}
+            transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
           />
         )}
-        {axes.filter((axis) => axis.value !== null).map((axis) => {
+        {axes.filter((axis) => axis.value !== null).map((axis, index) => {
           const p = toPoint(axis.x!, axis.y!)
-          return <circle key={axis.key} cx={p.x} cy={p.y} r={showLabels ? 2.5 : 2} className="fill-pine-600" />
+          return (
+            <motion.circle
+              key={axis.key}
+              cx={p.x}
+              cy={p.y}
+              r={showLabels ? 2.5 : 2}
+              className="fill-pine-600"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.3, delay: 0.35 + index * 0.05 }}
+            />
+          )
         })}
         {showLabels && axes.map((axis, index) => {
           const missing = axis.value === null
@@ -139,10 +177,13 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
               y={p.y}
               textAnchor={labelAnchor(axis.outerX)}
               dominantBaseline={labelBaseline(axis.outerY)}
-              className={missing ? 'fill-sand-400 text-[9px]' : 'fill-sand-700 text-[9px] font-medium'}
+              className={missing ? 'fill-sand-400 text-[11px]' : 'fill-sand-700 text-[11px] font-medium'}
             >
+              {/*
+                缺失维度只靠灰色标签 + 灰色虚线引导轴表达，不再缀"（待补充）"：
+                大部分产品六维里只有一两维有数据，四个"待补充"排在图周围只是把残缺喊得更响。
+              */}
               {PRODUCT_RADAR_DIMENSIONS[index].label}
-              {missing ? '（待补充）' : ''}
             </text>
           )
         })}

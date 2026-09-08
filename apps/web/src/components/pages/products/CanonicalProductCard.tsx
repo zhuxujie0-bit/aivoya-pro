@@ -11,24 +11,11 @@ import {
 } from '@/lib/products/client'
 import { ProductFilesPreview } from './ProductFilesPreview'
 import { ProductGeneratedImage, type GeneratedImageState } from './ProductGeneratedImage'
-import { PRODUCT_RADAR_DIMENSIONS, ProductRadarChart, type ProductRadarDimensionKey, type ProductRadarScores } from './ProductRadarChart'
+import { ProductRadarChart, type ProductRadarScores } from './ProductRadarChart'
 
 // react-router 的 Link 转发 ref 到底层 <a>，可以直接喂给 motion() 做入场动画 + hover 位移，
 // 和内容资产卡（AssetCard）保持同一套动效语言。
 const MotionLink = motion.create(Link)
-
-/**
- * 六维评分在卡片内的紧凑列表用的是缩短版标签（2 字），和雷达图/详情页的 4 字全称
- * （PRODUCT_RADAR_DIMENSIONS 里定义）指向同一个维度 key，只是卡片够窄，放不下全称。
- */
-const DIMENSION_SHORT_LABEL: Record<ProductRadarDimensionKey, string> = {
-  advantages: '优势',
-  benefits: '收益',
-  roles: '角色',
-  scenarios: '场景',
-  limits: '限制',
-  credibility: '依据',
-}
 
 interface CanonicalProductCardProps {
   product: ProductView
@@ -191,37 +178,13 @@ export function CanonicalProductCard({
         </div>
 
         {/*
-          六维评分：雷达图给形状直觉，右侧逐维小进度条给具体读数。后端没有数据的维度显式映射为
-          null——绝不当作 0——渲染成灰色虚线轨道，和雷达图缺失轴的视觉语汇（灰色虚线）保持一致，
-          残缺状态本身就是设计目标，不是要掩盖的异常。
+          六维评分：一张卡上同一份数据只给一种表达——雷达图。这里原来是「小雷达图 + 右侧六条
+          进度条」，同一份分数画两遍，雷达图小到看不出是雷达图，进度条又大多是空轨道。
+          现在把雷达图放大到占满整行并打开标签，读数交给详情页。后端没有数据的维度仍然显式映射
+          为 null——绝不当作 0——由雷达图画成灰色虚线引导轴，残缺状态本身就是设计目标。
         */}
-        <div className="mt-3 flex items-center gap-3">
-          <ProductRadarChart scores={loadedRadarScores} size={64} className="shrink-0" />
-          <ul className="grid min-w-0 flex-1 grid-cols-2 gap-x-3 gap-y-1.5">
-            {PRODUCT_RADAR_DIMENSIONS.map((dimension) => {
-              const raw = loadedRadarScores?.[dimension.key]
-              const known = typeof raw === 'number'
-              return (
-                <li key={dimension.key} className="flex min-w-0 items-center gap-1.5">
-                  <span className={cn('w-6 shrink-0 text-[10px]', known ? 'text-sand-600' : 'text-sand-400')}>
-                    {DIMENSION_SHORT_LABEL[dimension.key]}
-                  </span>
-                  <span className="h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-sand-200">
-                    {known ? (
-                      <motion.span
-                        className="block h-full rounded-full bg-pine-600"
-                        initial={{ width: 0 }}
-                        animate={{ width: `${raw}%` }}
-                        transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
-                      />
-                    ) : (
-                      <span className="block h-full w-full rounded-full border border-dashed border-sand-300" aria-hidden="true" />
-                    )}
-                  </span>
-                </li>
-              )
-            })}
-          </ul>
+        <div className="mt-3 flex justify-center">
+          <ProductRadarChart scores={loadedRadarScores} size={128} showLabels className="shrink-0" />
         </div>
 
         <div className="mt-3 flex items-center justify-between gap-2 border-t border-sand-200 pt-3 text-caption text-sand-600">
