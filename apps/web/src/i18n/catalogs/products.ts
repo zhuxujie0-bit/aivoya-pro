@@ -427,7 +427,7 @@ export default defineMessages({
     "products.evidenceTypeImage": "Image",
     "products.evidenceTypeImageText": "Image text",
     "products.evidenceTypeImageContent": "Image content",
-    "products.evidenceTypeCount": "{type} {count}",
+    "products.evidenceTypeCount": "{type} × {count}",
     "products.evidenceQualityPartial": "Content may be incomplete",
     "products.evidenceQualityInferredHeader": "Table header inferred automatically",
     "products.evidenceQualityNoText": "No text detected",
