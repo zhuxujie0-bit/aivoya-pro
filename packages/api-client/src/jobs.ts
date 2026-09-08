@@ -1,4 +1,5 @@
-import { jobListResponseSchema, jobViewSchema, type JobListQuery, type JobListResponse } from '@aivoya/contracts/jobs'
+import { jobListResponseSchema, type JobListQuery, type JobListResponse } from '@aivoya/contracts/job-reads'
+import { jobViewSchema } from '@aivoya/contracts/jobs'
 import type { z } from 'zod'
 
 import { appendQuery, type ApiClient, type RequestControlOptions } from './client.js'
