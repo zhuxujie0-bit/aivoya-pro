@@ -30,7 +30,7 @@ const SOURCE_PULSE: readonly { icon: LucideIcon; labelKey: TranslationKey }[] = 
   { icon: Linkedin, labelKey: 'search.sourceLinkedIn' },
 ]
 
-const LIVE_PHASE_LABEL_KEYS: Record<string, TranslationKey> = {
+const LIVE_PHASE_LABEL_KEYS = new Map<string, TranslationKey>(Object.entries({
   analyzing: 'search.livePhaseAnalyzing',
   planning: 'search.livePhasePlanning',
   discovering: 'search.livePhaseDiscovering',
@@ -39,9 +39,9 @@ const LIVE_PHASE_LABEL_KEYS: Record<string, TranslationKey> = {
   scoring: 'search.livePhaseScoring',
   completed: 'search.livePhaseCompleted',
   failed: 'search.livePhaseFailed',
-}
+}))
 
-const LIVE_PHASE_ACTIVE_STEPS: Record<string, number> = {
+const LIVE_PHASE_ACTIVE_STEPS = new Map<string, number>(Object.entries({
   analyzing: 0,
   planning: 1,
   discovering: 2,
@@ -50,13 +50,13 @@ const LIVE_PHASE_ACTIVE_STEPS: Record<string, number> = {
   scoring: 4,
   completed: 4,
   failed: 4,
-}
+}))
 
-const LIVE_PROVIDER_LABEL_KEYS: Record<string, TranslationKey> = {
+const LIVE_PROVIDER_LABEL_KEYS = new Map<string, TranslationKey>(Object.entries({
   outscraper: 'search.providerCompanyData',
   apollo: 'search.providerContactData',
   importyeti: 'search.providerCustomsTradeData',
-}
+}))
 
 interface SearchProgressProps {
   onComplete: () => void
@@ -121,7 +121,7 @@ export function SearchProgress({ onComplete, onCancel, liveMode = false, statusM
   }, [liveMode])
 
   const visibleActiveStep = liveMode && liveProgress
-    ? LIVE_PHASE_ACTIVE_STEPS[liveProgress.phase] ?? activeStep
+    ? LIVE_PHASE_ACTIVE_STEPS.get(liveProgress.phase) ?? activeStep
     : activeStep
   const localizedLiveView = liveMode && liveProgress ? localizedLiveProgress(liveProgress, now, t) : undefined
   const counterCopy = localizedLiveView ?? (liveMode
@@ -233,12 +233,12 @@ function localizedLiveProgress(
   now: Date,
   t: ReturnType<typeof useLanguage>['t'],
 ): { primary: string; secondary: string; detail: string } {
-  const phaseKey = LIVE_PHASE_LABEL_KEYS[progress.phase]
+  const phaseKey = LIVE_PHASE_LABEL_KEYS.get(progress.phase)
   const phaseLabel = phaseKey ? t(phaseKey) : progress.phase
   const providerSummary = progress.providers
     .filter((provider) => provider.raw > 0 || provider.status === 'running')
     .map((provider) => {
-      const providerKey = LIVE_PROVIDER_LABEL_KEYS[provider.providerId]
+      const providerKey = LIVE_PROVIDER_LABEL_KEYS.get(provider.providerId)
       const providerName = providerKey ? t(providerKey) : provider.providerId
       if (provider.status === 'running') return t('search.providerSearching', { provider: providerName })
       if (provider.status === 'failed') return t('search.providerNoResponse', { provider: providerName })
@@ -247,7 +247,7 @@ function localizedLiveProgress(
     .join(' · ')
   const detail = providerSummary ? t('search.phaseWithProviderSummary', { phase: phaseLabel, providers: providerSummary }) : phaseLabel
   const waitingProvider = progress.providers.find((provider) => provider.status === 'running')
-  const waitingProviderKey = waitingProvider ? LIVE_PROVIDER_LABEL_KEYS[waitingProvider.providerId] : undefined
+  const waitingProviderKey = waitingProvider ? LIVE_PROVIDER_LABEL_KEYS.get(waitingProvider.providerId) : undefined
   const waitingProviderName = waitingProvider
     ? waitingProviderKey ? t(waitingProviderKey) : waitingProvider.providerId
     : t('search.currentDataSource')

@@ -47,17 +47,13 @@ function hasSocialLink(links: CompanySocialLinksDto | undefined | null): boolean
   })
 }
 
-const TREND_META: Record<'increasing' | 'declining' | 'steady', { labelKey: TranslationKey; Icon: LucideIcon; className: string }> = {
+const TREND_META = new Map<string, { labelKey: TranslationKey; Icon: LucideIcon; className: string }>(Object.entries({
   increasing: { labelKey: 'search.importTrendIncreasing', Icon: ArrowUpRight, className: 'bg-success-bg text-success' },
   declining: { labelKey: 'search.importTrendDeclining', Icon: ArrowDownRight, className: 'bg-amber-100 text-amber-700' },
   steady: { labelKey: 'search.importTrendSteady', Icon: Minus, className: 'bg-sand-100 text-sand-600' },
-}
+}))
 
-const LOCALIZED_DRAWER_ERROR_KEYS = new Set<TranslationKey>([
-  'search.socialEnrichmentFailed',
-  'search.contactRefreshFailed',
-  'search.contactReadFailed',
-])
+const LOCAL_SEARCH_ERROR_TAG = 'aivoya.search.localized-error'
 
 type Translate = ReturnType<typeof useLanguage>['t']
 
@@ -109,6 +105,8 @@ const sectionVariants = {
 
 interface CompanyDrawerProps {
   customer: Customer | null
+  presentations?: ReadonlyMap<string, SearchResultPresentation>
+  dossierPresentations?: ReadonlyMap<string, BuyerDossierPresentation>
   open: boolean
   onOpenChange: (open: boolean) => void
   profiles?: Record<string, ResultProfile>
@@ -125,9 +123,24 @@ interface CompanyDrawerProps {
   footer?: (id: string) => ReactNode
 }
 
+export interface SearchResultPresentation {
+  countryLabel?: string
+  primaryContactTitle?: string
+}
+
+export interface BuyerDossierPresentation {
+  sourceBadge: string
+  confidenceLabel: string
+  freshnessLabel: string
+  tradeMetrics: ReadonlyArray<{ label: string; value?: string; note?: string }>
+  googleGroups: ReadonlyMap<string, { label: string; purposes: readonly string[] }>
+}
+
 /** 公司详情 Drawer（search.md Section 5：画像 / 联系人 / 信号时间线 / AI 建议） */
 export function CompanyDrawer({
   customer,
+  presentations,
+  dossierPresentations,
   open,
   onOpenChange,
   profiles = RESULT_PROFILES,
@@ -170,6 +183,8 @@ export function CompanyDrawer({
   const [contactsReadState, setContactsReadState] = useState<'idle' | 'loading' | 'error'>('idle')
   const profile = customer ? profiles[customer.id] : null
   const dossier = customer ? dossiers?.[customer.id] : undefined
+  const presentation = customer ? presentations?.get(customer.id) : undefined
+  const dossierPresentation = customer ? dossierPresentations?.get(customer.id) : undefined
   const tradeContacts = tradeDetail?.detail?.profile.contacts
   const displayWebsite = firstUsableValue(
     profile?.website,
@@ -189,6 +204,7 @@ export function CompanyDrawer({
   const visibleContacts = (refreshedContacts ?? profile?.contacts ?? []).slice(0, 3)
   const hiddenContactCount = Math.max(0, (refreshedContacts ? totalContacts : profile?.contacts.length ?? 0) - visibleContacts.length)
   const resolvedTradeSlug = tradeDetail?.detail?.slug || tradeSlug
+  const tradeTrendMeta = tradeDetail?.trend ? TREND_META.get(tradeDetail.trend) : undefined
   const resolverCompanyName = customer?.company
   const resolverCountry = customer?.countryIso || customer?.country
   // Newly-enriched links override the profile's; DB socials (authoritative) sit in between.
@@ -550,7 +566,7 @@ export function CompanyDrawer({
               <SheetTitle className="flex items-center gap-2 text-h2 text-sand-900">
                 {customer.company}
                 <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption font-normal text-sand-600">
-                  {customer.countryIso} · {customer.country}
+                  {customer.countryIso} · {presentation?.countryLabel ?? customer.country}
                 </span>
               </SheetTitle>
               <div className="flex items-center gap-2">
@@ -603,10 +619,14 @@ export function CompanyDrawer({
                   </div>
                 ) : (
                 <div className="grid gap-3 sm:grid-cols-2">
-                  {visibleContacts.map((ct) => (
+                  {visibleContacts.map((ct, index) => (
                     <div key={ct.name} className="rounded-lg border border-sand-200 p-3">
                       <p className="text-body-sm font-semibold text-sand-900">{ct.name}</p>
-                      <p className="mt-0.5 text-caption text-sand-500">{ct.title || t('search.procurementOwnerFallback')}</p>
+                      <p className="mt-0.5 text-caption text-sand-500">
+                        {refreshedContacts === null && index === 0 && presentation?.primaryContactTitle
+                          ? presentation.primaryContactTitle
+                          : ct.title || t('search.procurementOwnerFallback')}
+                      </p>
                       <div className="mt-2 flex flex-wrap items-center gap-1.5">
                         {ct.channel === 'email' ? (
                           <>
@@ -860,10 +880,10 @@ export function CompanyDrawer({
                           <div className="flex items-center gap-1.5 text-caption text-sand-500">
                             <Ship size={13} className="text-pine-600" /> {t('search.importTrend')}
                           </div>
-                          {tradeDetail.trend && TREND_META[tradeDetail.trend] ? (
-                            <span className={cn('mt-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption', TREND_META[tradeDetail.trend].className)}>
-                              {(() => { const I = TREND_META[tradeDetail.trend].Icon; return <I size={12} /> })()}
-                              {t(TREND_META[tradeDetail.trend].labelKey)}
+                          {tradeTrendMeta ? (
+                            <span className={cn('mt-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption', tradeTrendMeta.className)}>
+                              {(() => { const TrendIcon = tradeTrendMeta.Icon; return <TrendIcon size={12} /> })()}
+                              {t(tradeTrendMeta.labelKey)}
                             </span>
                           ) : tradeDetail.trend ? (
                             <p className="mt-1 text-body-sm text-sand-500">{tradeDetail.trend}</p>
@@ -944,7 +964,7 @@ export function CompanyDrawer({
               <motion.div custom={3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
                 <SectionCard
                   title={t('search.buyerIntelligencePackage')}
-                  description={`${dossier.sourceBadge} · ${dossier.confidenceLabel} · ${dossier.freshnessLabel}`}
+                  description={`${dossierPresentation?.sourceBadge ?? dossier.sourceBadge} · ${dossierPresentation?.confidenceLabel ?? dossier.confidenceLabel} · ${dossierPresentation?.freshnessLabel ?? dossier.freshnessLabel}`}
                   actions={
                     <button
                       type="button"
@@ -958,11 +978,11 @@ export function CompanyDrawer({
                   contentClassName="p-4"
                 >
                   <div className="grid gap-2 sm:grid-cols-4">
-                    {dossier.tradeMetrics.map((metric) => (
+                    {dossier.tradeMetrics.map((metric, index) => (
                       <div key={metric.label} className="rounded-lg border border-sand-200 bg-white p-3">
-                        <p className="text-caption text-sand-500">{metric.label}</p>
-                        <p className="mt-1 font-display text-[20px] font-bold leading-none text-sand-900">{metric.value}</p>
-                        <p className="mt-1 text-[11px] text-sand-500">{metric.note}</p>
+                        <p className="text-caption text-sand-500">{dossierPresentation?.tradeMetrics[index]?.label ?? metric.label}</p>
+                        <p className="mt-1 font-display text-[20px] font-bold leading-none text-sand-900">{dossierPresentation?.tradeMetrics[index]?.value ?? metric.value}</p>
+                        <p className="mt-1 text-[11px] text-sand-500">{dossierPresentation?.tradeMetrics[index]?.note ?? metric.note}</p>
                       </div>
                     ))}
                   </div>
@@ -1035,22 +1055,26 @@ export function CompanyDrawer({
                       {t('search.publicWebVerificationQueries')}
                     </div>
                     <div className="grid gap-2">
-                      {dossier.googleGroups.map((group) => (
+                      {dossier.googleGroups.map((group) => {
+                        const groupPresentation = dossierPresentation?.googleGroups.get(group.key)
+                        const groupLabel = groupPresentation?.label ?? group.label
+                        return (
                         <div key={group.key} className="rounded-md bg-white p-2">
-                          <p className="mb-1 text-caption font-medium text-sand-700">{group.label}</p>
-                          {group.queries.map((query) => (
+                          <p className="mb-1 text-caption font-medium text-sand-700">{groupLabel}</p>
+                          {group.queries.map((query, index) => (
                             <button
                               key={query.query}
                               type="button"
-                              onClick={() => copyText(group.label, query.query)}
+                              onClick={() => copyText(groupLabel, query.query)}
                               className="block w-full cursor-pointer truncate rounded px-1.5 py-1 text-left font-mono text-[11px] text-sand-600 transition-colors duration-fast hover:bg-pine-50 hover:text-pine-700"
-                              title={query.purpose}
+                              title={groupPresentation?.purposes[index] ?? query.purpose}
                             >
                               {query.query}
                             </button>
                           ))}
                         </div>
-                      ))}
+                        )
+                      })}
                     </div>
                   </div>
 
@@ -1306,8 +1330,13 @@ export function CompanyDrawer({
 }
 
 function localizedDrawerError(error: unknown, t: Translate, fallbackKey: TranslationKey): string {
+  if (error && typeof error === 'object') {
+    const descriptor = error as { searchErrorKind?: unknown; translationKey?: unknown }
+    if (descriptor.searchErrorKind === LOCAL_SEARCH_ERROR_TAG && typeof descriptor.translationKey === 'string') {
+      return t(descriptor.translationKey)
+    }
+  }
   const message = error instanceof Error ? error.message : ''
-  if (LOCALIZED_DRAWER_ERROR_KEYS.has(message)) return t(message)
   return message || t(fallbackKey)
 }
 

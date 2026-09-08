@@ -21,11 +21,11 @@ import {
 } from '@/lib/search-history'
 import { DEFAULT_QUERY, buildStrategy, buildTask3SearchInput, type SearchStrategy } from '@/components/pages/search/data'
 import { SearchHero } from '@/components/pages/search/SearchHero'
-import { StrategyCard } from '@/components/pages/search/StrategyCard'
+import { StrategyCard, type SearchStrategyPresentation } from '@/components/pages/search/StrategyCard'
 import { SearchProgress } from '@/components/pages/search/SearchProgress'
 import { ResultMap } from '@/components/pages/search/ResultMap'
-import { ResultList } from '@/components/pages/search/ResultList'
-import { CompanyDrawer } from '@/components/pages/search/CompanyDrawer'
+import { ResultList, type SearchResultPresentation } from '@/components/pages/search/ResultList'
+import { CompanyDrawer, type BuyerDossierPresentation } from '@/components/pages/search/CompanyDrawer'
 import {
   resolveConnectedBuyerApiBaseUrl,
 } from '@/components/pages/search/buyer-connected-workflow'
@@ -43,18 +43,50 @@ import {
   task3DisplayResultsToSearchStrategy,
   task3DisplayResultToLeadInput,
   task3SearchResultToDisplayResult,
+  hasTradeStats,
   type Task3DisplayResult,
 } from '@/components/pages/search/task3-real-data-workflow'
 import { useLanguage } from '@/i18n/LanguageProvider'
-import type { TranslationKey, TranslationVars } from '@/i18n/types'
+import { originalText, type TranslationKey, type TranslationVars } from '@/i18n/types'
 
 type Phase = 'idle' | 'strategy' | 'searching' | 'done'
 
-const LOCALIZED_SEARCH_ERROR_KEYS = new Set<TranslationKey>([
-  'search.resultsUnavailable',
-  'search.realDataSearchIncomplete',
-  'search.addToLeadPoolFailed',
+const LOCAL_SEARCH_ERROR_TAG = 'aivoya.search.localized-error'
+
+const COUNTRY_LABEL_KEYS = new Map<string, TranslationKey>([
+  ['US', 'search.countryName.US'], ['CA', 'search.countryName.CA'], ['MX', 'search.countryName.MX'],
+  ['CN', 'search.countryName.CN'], ['HK', 'search.countryName.HK'], ['TW', 'search.countryName.TW'],
+  ['JP', 'search.countryName.JP'], ['KR', 'search.countryName.KR'], ['DE', 'search.countryName.DE'],
+  ['GB', 'search.countryName.GB'], ['FR', 'search.countryName.FR'], ['IT', 'search.countryName.IT'],
+  ['ES', 'search.countryName.ES'], ['NL', 'search.countryName.NL'], ['PL', 'search.countryName.PL'],
+  ['BE', 'search.countryName.BE'], ['CH', 'search.countryName.CH'], ['SE', 'search.countryName.SE'],
+  ['AT', 'search.countryName.AT'], ['CZ', 'search.countryName.CZ'], ['PT', 'search.countryName.PT'],
+  ['GR', 'search.countryName.GR'], ['RU', 'search.countryName.RU'], ['TR', 'search.countryName.TR'],
+  ['AE', 'search.countryName.AE'], ['SA', 'search.countryName.SA'], ['EG', 'search.countryName.EG'],
+  ['ZA', 'search.countryName.ZA'], ['NG', 'search.countryName.NG'], ['IN', 'search.countryName.IN'],
+  ['PK', 'search.countryName.PK'], ['BD', 'search.countryName.BD'], ['VN', 'search.countryName.VN'],
+  ['TH', 'search.countryName.TH'], ['ID', 'search.countryName.ID'], ['MY', 'search.countryName.MY'],
+  ['SG', 'search.countryName.SG'], ['PH', 'search.countryName.PH'], ['AU', 'search.countryName.AU'],
+  ['NZ', 'search.countryName.NZ'], ['BR', 'search.countryName.BR'], ['AR', 'search.countryName.AR'],
+  ['CL', 'search.countryName.CL'], ['CO', 'search.countryName.CO'],
 ])
+
+const PUBLIC_SOURCE_LABEL_KEYS = new Map<string, TranslationKey>([
+  ['importyeti', 'search.sourceBuyerSignals'],
+  ['outscraper', 'search.providerCompanyVerification'],
+  ['apollo', 'search.sourceContactEnrichment'],
+  ['zerobounce', 'search.providerEmailVerification'],
+  ['openai', 'search.providerAiAnalysis'],
+  ['google', 'search.sourcePublicVerification'],
+  ['linkedin', 'search.providerLinkedInSearch'],
+  ['mock', 'search.providerDemoData'],
+  ['manual', 'search.providerManualMode'],
+])
+
+interface Task3ResultSourceProvenance {
+  missingContactName: boolean
+  missingContactTitle: boolean
+}
 
 /** Result rows with a persisted `lead` were auto-materialized by the search API. */
 // eslint-disable-next-line react-refresh/only-export-components -- exported for focused search-result tests.
@@ -66,10 +98,10 @@ export function autoSavedSearchResultIds(rawResults: readonly unknown[], rows: r
 }
 type Task3SearchMessage = { message?: string; messageKey?: TranslationKey; messageVars?: TranslationVars }
 type Task3SearchState = (
-  | { status: 'idle'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; searchedCountry?: string }
-  | { status: 'running'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; searchedCountry?: string }
-  | { status: 'done'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; searchedCountry?: string }
-  | { status: 'error'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message: string; jobId?: string; searchedCountry?: string }
+  | { status: 'idle'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; sourceProvenance?: ReadonlyMap<string, Task3ResultSourceProvenance>; message?: string; jobId?: string; searchedCountry?: string }
+  | { status: 'running'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; sourceProvenance?: ReadonlyMap<string, Task3ResultSourceProvenance>; message?: string; jobId?: string; searchedCountry?: string }
+  | { status: 'done'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; sourceProvenance?: ReadonlyMap<string, Task3ResultSourceProvenance>; message?: string; jobId?: string; searchedCountry?: string }
+  | { status: 'error'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; sourceProvenance?: ReadonlyMap<string, Task3ResultSourceProvenance>; message: string; jobId?: string; searchedCountry?: string }
   ) & Task3SearchMessage
 
 /** 客户搜索（search.md：自然语言 → 策略 → 进度 → 可解释结果 → 详情抽屉） */
@@ -79,6 +111,7 @@ export default function Search() {
   const [phase, setPhase] = useState<Phase>('idle')
   const [query, setQuery] = useState(DEFAULT_QUERY)
   const [strategy, setStrategy] = useState<SearchStrategy | null>(null)
+  const [strategyOrigin, setStrategyOrigin] = useState<'local' | 'task3' | null>(null)
   const [campaignDraftBuyerIds, setCampaignDraftBuyerIds] = useState<ReadonlySet<string>>(new Set())
   const [drawerId, setDrawerId] = useState<string | null>(null)
   const [isGenerating, setIsGenerating] = useState(false)
@@ -103,7 +136,7 @@ export default function Search() {
     setTask3Search({ status: 'running', results: [], savedIds: new Set(), jobId, messageKey: 'search.restoringPreviousResults' })
     void getSearchLeadJobResults(jobId, task3ApiConfig).then((result) => {
       if (task3RunRef.current !== runId) return
-      if (!result.ok) throw new Error(result.error?.message || 'search.resultsUnavailable')
+      if (!result.ok) throw sourceMessageOrLocalizedError(result.error?.message, 'search.resultsUnavailable')
       const rawResults = Array.isArray(result.results) ? result.results : []
       const rows = rawResults.map(task3SearchResultToDisplayResult)
       const job = result.job && typeof result.job === 'object'
@@ -114,6 +147,7 @@ export default function Search() {
       setTask3Search({
         status: 'done',
         results: rows,
+        sourceProvenance: task3SourceProvenance(rawResults, rows),
         savedIds: autoSavedSearchResultIds(rawResults, rows),
         jobId: job.id ?? jobId,
         searchedCountry: job.query?.country,
@@ -121,14 +155,17 @@ export default function Search() {
         messageVars: { count: rows.length },
       })
       setStrategy(task3DisplayResultsToSearchStrategy({ query: restoredQuery || query, results: rows }))
+      setStrategyOrigin('task3')
       setCampaignDraftBuyerIds(new Set())
       setPhase(rows.length > 0 ? 'done' : 'strategy')
     }).catch((error) => {
       if (task3RunRef.current !== runId) return
-      const message = error instanceof Error && error.message ? redactProviderNames(error.message) : ''
-      setTask3Search({ status: 'error', results: [], savedIds: new Set(), jobId, message })
+      const failure = task3FailureMessage(error, 'search.restoreSearchFailed')
+      setTask3Search({ status: 'error', results: [], savedIds: new Set(), jobId, ...failure })
       setPhase('strategy')
-      toast.error(t('search.unableToRestoreSearch'), { description: localizedErrorMessage(message, t, 'search.restoreSearchFailed') })
+      toast.error(t('search.unableToRestoreSearch'), {
+        description: failure.message || t(failure.messageKey ?? 'search.restoreSearchFailed'),
+      })
     })
   // Only a URL job change starts restoration; query is intentionally recovered from the server.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -171,18 +208,18 @@ export default function Search() {
 
   const enrichSocials = useCallback(async (input: { domain: string; name?: string; force?: boolean }): Promise<CompanySocialLinksDto | null> => {
     const result = await enrichTask3CompanySocials(input, task3ApiConfig, { force: input.force })
-    if (!result.ok) throw new Error(result.error?.message || 'search.socialEnrichmentFailed')
+    if (!result.ok) throw sourceMessageOrLocalizedError(result.error?.message, 'search.socialEnrichmentFailed')
     return result.socials ?? null
   }, [task3ApiConfig])
 
   const refreshContacts = useCallback(async (leadId: string, options?: { force?: boolean }) => {
     const result = await refreshTask3LeadContacts(leadId, task3ApiConfig, options)
-    if (!result.ok) throw new Error(result.error?.message || 'search.contactRefreshFailed')
+    if (!result.ok) throw sourceMessageOrLocalizedError(result.error?.message, 'search.contactRefreshFailed')
     return { contacts: result.contacts ?? [], totalContacts: result.totalContacts ?? result.contacts?.length ?? 0, skipped: result.skipped, charged: result.charged }
   }, [task3ApiConfig])
   const loadContacts = useCallback(async (leadId: string) => {
     const result = await getTask3LeadDetail(leadId, task3ApiConfig)
-    if (!result.ok) throw new Error(result.error?.message || 'search.contactReadFailed')
+    if (!result.ok) throw sourceMessageOrLocalizedError(result.error?.message, 'search.contactReadFailed')
     const contacts = contactsFromTask3Lead(result.lead)
     return { contacts, totalContacts: contacts.length }
   }, [task3ApiConfig])
@@ -206,9 +243,35 @@ export default function Search() {
     },
     [task3Primary, task3Search.results],
   )
+  const resultPresentations = useMemo(
+    () => task3ResultPresentations(results, task3Search.results, task3Search.sourceProvenance, t),
+    [results, task3Search.results, task3Search.sourceProvenance, t],
+  )
+  const dossierPresentations = useMemo(
+    () => task3DossierPresentations(task3Search.results, task3Search.sourceProvenance, t),
+    [task3Search.results, task3Search.sourceProvenance, t],
+  )
+  const resultCountryLabels = useMemo(
+    () => new Map(results.map((customer) => [
+      customer.countryIso,
+      resultPresentations.get(customer.id)?.countryLabel ?? customer.country,
+    ])),
+    [resultPresentations, results],
+  )
   const activeStrategy = task3Primary
     ? task3DisplayResultsToSearchStrategy({ query, results: task3Search.results })
     : strategy
+  const activeStrategyPresentation = activeStrategy
+    ? searchStrategyPresentation({
+      strategy: activeStrategy,
+      task3: task3Primary || strategyOrigin === 'task3',
+      firstResult: task3Search.results[0],
+      firstResultProvenance: task3Search.results[0]
+        ? task3Search.sourceProvenance?.get(task3Search.results[0].id)
+        : undefined,
+      t,
+    })
+    : undefined
 
   const drawerCustomer = useMemo(
     () => results.find((c) => c.id === drawerId) ?? null,
@@ -222,6 +285,7 @@ export default function Search() {
     setTask3Search((current) => ({ ...current, status: 'idle', results: [], message: undefined, messageKey: undefined, messageVars: undefined }))
     window.setTimeout(() => {
       setStrategy(buildStrategy(query))
+      setStrategyOrigin('local')
       setCampaignDraftBuyerIds(new Set())
       setPhase('strategy')
       setIsGenerating(false)
@@ -235,6 +299,7 @@ export default function Search() {
     if (!clean || isGenerating) return
     setQuery(clean)
     setStrategy(buildStrategy(clean))
+    setStrategyOrigin('local')
     setCampaignDraftBuyerIds(new Set())
     setPhase('searching')
     void runTask3RealDataSearch({ makePrimary: true, query: clean })
@@ -270,6 +335,7 @@ export default function Search() {
     setSearchParams({}, { replace: true })
     setPhase('idle')
     setStrategy(null)
+    setStrategyOrigin(null)
     setCampaignDraftBuyerIds(new Set())
     task3RunRef.current += 1
     setTask3Search({ status: 'idle', results: [], savedIds: new Set() })
@@ -294,7 +360,7 @@ export default function Search() {
         ...searchInput,
       }, task3ApiConfig)
       if (!result.ok) {
-        throw new Error(result.error?.message || 'search.realDataSearchIncomplete')
+        throw sourceMessageOrLocalizedError(result.error?.message, 'search.realDataSearchIncomplete')
       }
       const rawResults = Array.isArray(result.results) ? result.results : []
       const rows = rawResults.map(task3SearchResultToDisplayResult)
@@ -311,6 +377,7 @@ export default function Search() {
       setTask3Search((current) => ({
         status: 'done',
         results: rows,
+        sourceProvenance: task3SourceProvenance(rawResults, rows),
         savedIds: new Set([...current.savedIds, ...autoSavedIds]),
         jobId: job.id,
         searchedCountry: searchInput.country,
@@ -320,6 +387,7 @@ export default function Search() {
       setSearchHistory(recordSearch({ query: cleanQuery, count: rows.length }))
       if (options.makePrimary && rows.length > 0) {
         setStrategy(task3DisplayResultsToSearchStrategy({ query: cleanQuery, results: rows }))
+        setStrategyOrigin('task3')
         setCampaignDraftBuyerIds(new Set())
         setPhase('done')
       }
@@ -332,16 +400,16 @@ export default function Search() {
       return rows.length > 0
     } catch (error) {
       if (task3RunRef.current !== runId) return false
-      const message = error instanceof Error && error.message ? redactProviderNames(error.message) : ''
+      const failure = task3FailureMessage(error, 'search.realDataSearchFailed')
       setTask3Search((current) => ({
         ...current,
         status: 'error',
-        message,
+        ...failure,
       }))
       if (options.makePrimary) {
         setPhase('strategy')
         toast.error(t('search.searchDidNotComplete'), {
-          description: localizedErrorMessage(message, t, 'search.realDataSearchFailed'),
+          description: failure.message || t(failure.messageKey ?? 'search.realDataSearchFailed'),
         })
       }
       return false
@@ -353,7 +421,7 @@ export default function Search() {
     setTask3SavingIds((current) => new Set([...current, row.id]))
     try {
       const result = await createTask3Lead(task3DisplayResultToLeadInput(row), task3ApiConfig)
-      if (!result.ok) throw new Error(result.error?.message || 'search.addToLeadPoolFailed')
+      if (!result.ok) throw sourceMessageOrLocalizedError(result.error?.message, 'search.addToLeadPoolFailed')
       setTask3Search((current) => ({
         ...current,
         savedIds: new Set([...current.savedIds, row.id]),
@@ -484,6 +552,7 @@ export default function Search() {
           <div className="mt-4" key="strategy">
             <StrategyCard
               strategy={activeStrategy}
+              presentation={activeStrategyPresentation}
               onStart={startSearch}
               onAdjust={() => setPhase('idle')}
             />
@@ -518,10 +587,13 @@ export default function Search() {
             <SectionCard
               className="xl:col-span-5"
               title={t('search.resultDistribution')}
-              description={t('search.resultDistributionDescription', { region: activeStrategy.region, count: results.length })}
+              description={t('search.resultDistributionDescription', {
+                region: activeStrategyPresentation?.region ?? activeStrategy.region,
+                count: results.length,
+              })}
               contentClassName="p-4"
             >
-              <ResultMap results={results} />
+              <ResultMap results={results} countryLabels={resultCountryLabels} />
             </SectionCard>
             <SectionCard
               className="xl:col-span-7"
@@ -531,6 +603,7 @@ export default function Search() {
             >
               <ResultList
                 results={results}
+                presentations={resultPresentations}
                 profiles={resultProfiles}
                 onDetail={setDrawerId}
                 savedBuyerIds={task3Search.savedIds}
@@ -546,6 +619,8 @@ export default function Search() {
       {/* Section 5 — 公司详情 Drawer */}
       <CompanyDrawer
         customer={drawerCustomer}
+        presentations={resultPresentations}
+        dossierPresentations={dossierPresentations}
         profiles={resultProfiles}
         dossiers={buyerDossiers}
         onAddLead={addResultToLeadPool}
@@ -563,13 +638,207 @@ export default function Search() {
   )
 }
 
+function task3SourceProvenance(
+  rawResults: readonly unknown[],
+  rows: readonly Task3DisplayResult[],
+): ReadonlyMap<string, Task3ResultSourceProvenance> {
+  return new Map(rows.map((row, index) => {
+    const raw = rawResults[index]
+    const rawRecord = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
+    const contactValue = rawRecord.contact
+    const contact = contactValue && typeof contactValue === 'object' && !Array.isArray(contactValue)
+      ? contactValue as Record<string, unknown>
+      : {}
+    return [row.id, {
+      missingContactName: typeof contact.fullName !== 'string' || contact.fullName.trim().length === 0,
+      missingContactTitle: typeof contact.title !== 'string' || contact.title.trim().length === 0,
+    }]
+  }))
+}
+
+function task3ResultPresentations(
+  customers: readonly ReturnType<typeof task3DisplayResultsToCustomers>[number][],
+  rows: readonly Task3DisplayResult[],
+  sourceProvenance: ReadonlyMap<string, Task3ResultSourceProvenance> | undefined,
+  t: ReturnType<typeof useLanguage>['t'],
+): ReadonlyMap<string, SearchResultPresentation> {
+  const rowsById = new Map(rows.map((row) => [row.id, row]))
+  return new Map(customers.map((customer) => {
+    const row = rowsById.get(customer.id)
+    const provenance = sourceProvenance?.get(customer.id)
+    const countryKey = COUNTRY_LABEL_KEYS.get(customer.countryIso)
+    return [customer.id, {
+      countryLabel: countryKey
+        ? t(countryKey)
+        : row && !row.country ? t('search.pendingConfirmation') : customer.country,
+      primaryContactTitle: provenance?.missingContactTitle && !row?.whoToContact
+        ? t('search.procurementOwnerFallback')
+        : undefined,
+    }]
+  }))
+}
+
+function searchStrategyPresentation(input: {
+  strategy: SearchStrategy
+  task3: boolean
+  firstResult?: Task3DisplayResult
+  firstResultProvenance?: Task3ResultSourceProvenance
+  t: ReturnType<typeof useLanguage>['t']
+}): SearchStrategyPresentation {
+  const { strategy, task3, firstResult, firstResultProvenance, t } = input
+  if (task3) {
+    return {
+      role: !firstResult || firstResultProvenance?.missingContactTitle
+        ? t('search.procurementOwnerFallback')
+        : undefined,
+      scale: t('search.strategyTask3Scale'),
+      region: firstResult?.country ? undefined : t('search.strategyTargetMarket'),
+      qualifier: t('search.strategyTask3Qualifier'),
+    }
+  }
+  return {
+    scale: strategy.scale === originalText('按用户描述筛选') ? t('search.strategyScaleUserDescription') : undefined,
+    region: strategy.region === originalText('目标市场') ? t('search.strategyTargetMarket') : undefined,
+    qualifier: strategy.qualifier === originalText('联系人优先 · LinkedIn 可复核')
+      ? t('search.strategyLinkedInQualifier')
+      : undefined,
+  }
+}
+
+function task3DossierPresentations(
+  rows: readonly Task3DisplayResult[],
+  sourceProvenance: ReadonlyMap<string, Task3ResultSourceProvenance> | undefined,
+  t: ReturnType<typeof useLanguage>['t'],
+): ReadonlyMap<string, BuyerDossierPresentation> {
+  return new Map(rows.map((row) => {
+    const provenance = sourceProvenance?.get(row.id)
+    const sourceLabels = localizedPublicSourceLabels(row.dataSources, t)
+    const contactFound = provenance ? !provenance.missingContactName : undefined
+    const contactRole = row.whoToContact || (!provenance?.missingContactTitle ? row.title : '')
+    const metrics: BuyerDossierPresentation['tradeMetrics'] = hasTradeStats(row.tradeStats)
+      ? [
+        {
+          label: t('search.dossierImportRecords'),
+          value: row.tradeStats.shipments
+            ? t(row.tradeStats.shipments === 1 ? 'search.shipmentCountOne' : 'search.shipmentCount', {
+              count: row.tradeStats.shipments.toLocaleString('en-US'),
+            })
+            : t('search.dossierHasRecords'),
+          note: t('search.dossierUsCustomsBills'),
+        },
+        {
+          label: t('search.dossierMatchedCategory'),
+          value: row.tradeStats.matchedShipments
+            ? t(row.tradeStats.matchedShipments === 1 ? 'search.shipmentCountOne' : 'search.shipmentCount', { count: row.tradeStats.matchedShipments })
+            : row.tradeStats.products?.length ? t('search.dossierHasMatch') : undefined,
+          note: row.tradeStats.products?.length ? undefined : t('search.dossierMatchesSearchCategory'),
+        },
+        {
+          label: t('search.dossierMainOriginPort'),
+          value: row.tradeStats.originPorts?.[0] ? undefined : t('search.pendingConfirmation'),
+          note: row.tradeStats.originPorts && row.tradeStats.originPorts.length > 1
+            ? undefined
+            : t('search.dossierOverseasShippingPort'),
+        },
+        {
+          label: t('search.purchaseLikelihood'),
+          note: contactFound === undefined
+            ? undefined
+            : contactFound
+              ? contactRole || t('search.dossierContactFound')
+              : t('search.dossierContactPending'),
+        },
+      ]
+      : [
+        { label: t('search.matchScore'), note: t('search.dossierClosedLoopScore') },
+        {
+          label: t('search.purchaseLikelihood'),
+          value: row.buyingLikelihood ? undefined : t('search.pendingConfirmation'),
+          note: row.outreachAngle ? undefined : t('search.dossierWaitingOutreachAngle'),
+        },
+        {
+          label: t('search.dossierContact'),
+          value: contactFound === undefined
+            ? undefined
+            : t(contactFound ? 'search.dossierContactFoundValue' : 'search.dossierContactPendingValue'),
+          note: contactFound === undefined
+            ? undefined
+            : contactRole || t('search.dossierContinueContactDetails'),
+        },
+        {
+          label: t('search.dossierDataCapability'),
+          value: t(row.dataSources.length === 1 ? 'search.dossierSourceCountOne' : 'search.dossierSourceCount', { count: row.dataSources.length }),
+          note: sourceLabels.length > 0 ? sourceLabels.join(' / ') : t('search.pendingConfirmation'),
+        },
+      ]
+    return [row.id, {
+      sourceBadge: t('search.dossierRealDataLoop'),
+      confidenceLabel: row.buyingLikelihood
+        ? t('search.dossierPurchaseLikelihoodValue', { value: row.buyingLikelihood })
+        : t('search.dossierPurchaseLikelihoodPending'),
+      freshnessLabel: sourceLabels.length > 0
+        ? t('search.dossierCapabilitiesValue', { sources: sourceLabels.join(' / ') })
+        : t('search.dossierCapabilitiesPending'),
+      tradeMetrics: metrics,
+      googleGroups: new Map([
+        ['identity', {
+          label: t('search.dossierGoogleIdentity'),
+          purposes: [t('search.dossierGoogleConfirmCompany'), t('search.dossierGoogleVerifyWebsite')],
+        }],
+        ['procurement', {
+          label: t('search.dossierGoogleProcurement'),
+          purposes: [t('search.dossierGoogleFindSupplierEntry'), t('search.dossierGoogleVerifyContact')],
+        }],
+        ['timing', {
+          label: t('search.dossierGoogleRecentSignals'),
+          purposes: [t('search.dossierGoogleFindRecentSignals')],
+        }],
+      ]),
+    }]
+  }))
+}
+
+function localizedPublicSourceLabels(
+  sourceIds: readonly string[],
+  t: ReturnType<typeof useLanguage>['t'],
+): string[] {
+  return Array.from(new Set(sourceIds.map((sourceId) => {
+    const labelKey = PUBLIC_SOURCE_LABEL_KEYS.get(sourceId.trim().toLowerCase())
+    return t(labelKey ?? 'search.dossierDataCapability')
+  })))
+}
+
+function sourceMessageOrLocalizedError(message: string | undefined, fallbackKey: TranslationKey): Error {
+  if (message) return new Error(message)
+  return Object.assign(new Error(), {
+    searchErrorKind: LOCAL_SEARCH_ERROR_TAG,
+    translationKey: fallbackKey,
+  })
+}
+
+function localizedSearchErrorKey(error: unknown): TranslationKey | undefined {
+  if (!error || typeof error !== 'object') return undefined
+  const descriptor = error as { searchErrorKind?: unknown; translationKey?: unknown }
+  return descriptor.searchErrorKind === LOCAL_SEARCH_ERROR_TAG && typeof descriptor.translationKey === 'string'
+    ? descriptor.translationKey
+    : undefined
+}
+
+function task3FailureMessage(error: unknown, fallbackKey: TranslationKey): Required<Pick<Task3SearchMessage, 'message'>> & Pick<Task3SearchMessage, 'messageKey'> {
+  const messageKey = localizedSearchErrorKey(error)
+  if (messageKey) return { message: '', messageKey }
+  const message = error instanceof Error && error.message ? redactProviderNames(error.message) : ''
+  return message ? { message, messageKey: undefined } : { message: '', messageKey: fallbackKey }
+}
+
 function localizedErrorMessage(
   error: unknown,
   t: ReturnType<typeof useLanguage>['t'],
   fallbackKey?: TranslationKey,
 ): string {
+  const messageKey = localizedSearchErrorKey(error)
+  if (messageKey) return t(messageKey)
   const message = typeof error === 'string' ? error : error instanceof Error ? error.message : ''
-  if (LOCALIZED_SEARCH_ERROR_KEYS.has(message)) return t(message)
   if (message) return message
   return fallbackKey ? t(fallbackKey) : ''
 }

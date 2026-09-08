@@ -27,6 +27,7 @@ function MatchNumber({ value }: { value: number }) {
 interface ResultRowProps {
   customer: Customer
   profile: ResultProfile | undefined
+  presentation?: SearchResultPresentation
   index: number
   added: boolean
   campaignDrafted: boolean
@@ -39,6 +40,7 @@ interface ResultRowProps {
 function ResultRow({
   customer,
   profile,
+  presentation,
   index,
   added,
   campaignDrafted,
@@ -60,7 +62,7 @@ function ResultRow({
   const primaryEmail = profile.contacts.find((contact) => contact.channel === 'email')
   const contactKnown = customer.contact.name && !customer.contact.name.includes(originalText('待补全'))
   const contactLine = contactKnown
-    ? `${customer.contact.name} · ${customer.contact.title || customer.role}`
+    ? `${customer.contact.name} · ${(presentation?.primaryContactTitle ?? customer.contact.title) || customer.role}`
     : t('search.contactPendingWithRole', { role: customer.role })
   const emailLine = primaryEmail?.verified && primaryEmail.value && !primaryEmail.value.includes(originalText('待补全'))
     ? t('search.emailValue', { email: primaryEmail.value })
@@ -88,7 +90,7 @@ function ResultRow({
               {customer.company}
             </button>
             <span className="shrink-0 rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">
-              {customer.countryIso} · {customer.country}
+              {customer.countryIso} · {presentation?.countryLabel ?? customer.country}
             </span>
             {profile.discoveryTier === 'expanded' && (
               <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-caption text-amber-700">
@@ -218,6 +220,7 @@ function ResultRow({
 
 interface ResultListProps {
   results: readonly Customer[]
+  presentations?: ReadonlyMap<string, SearchResultPresentation>
   onDetail: (id: string) => void
   profiles?: Record<string, ResultProfile>
   savedBuyerIds?: ReadonlySet<string>
@@ -226,8 +229,14 @@ interface ResultListProps {
   onCreateCampaignDraft?: (id: string) => void | Promise<void>
 }
 
+export interface SearchResultPresentation {
+  countryLabel?: string
+  primaryContactTitle?: string
+}
+
 export function ResultList({
   results,
+  presentations,
   onDetail,
   profiles = RESULT_PROFILES,
   savedBuyerIds,
@@ -246,6 +255,13 @@ export function ResultList({
   const [page, setPage] = useState(1)
 
   const countries = useMemo(() => [...new Set(results.map((c) => c.country))], [results])
+  const countryOptions = useMemo(() => countries.map((value) => {
+    const customer = results.find((result) => result.country === value)
+    return {
+      value,
+      label: customer ? presentations?.get(customer.id)?.countryLabel ?? value : value,
+    }
+  }), [countries, presentations, results])
   const roles = useMemo(() => [...new Set(results.map((c) => c.role))], [results])
 
   const filtered = useMemo(() => {
@@ -275,7 +291,13 @@ export function ResultList({
   }, [page, paginated.currentPage])
 
   const chips = [
-    ...(country !== 'all' ? [{ key: 'country', label: t('search.filterCountryValue', { country }), onRemove: () => setCountry('all') }] : []),
+    ...(country !== 'all' ? [{
+      key: 'country',
+      label: t('search.filterCountryValue', {
+        country: countryOptions.find((option) => option.value === country)?.label ?? country,
+      }),
+      onRemove: () => setCountry('all'),
+    }] : []),
     ...(role !== 'all' ? [{ key: 'role', label: t('search.filterRoleValue', { role }), onRemove: () => setRole('all') }] : []),
   ]
 
@@ -357,8 +379,10 @@ export function ResultList({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all" className="cursor-pointer">{t('search.allCountries')}</SelectItem>
-                {countries.map((c) => (
-                  <SelectItem key={c} value={c} className="cursor-pointer">{c}</SelectItem>
+                {countryOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value} className="cursor-pointer">
+                    {option.label}
+                  </SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -403,6 +427,7 @@ export function ResultList({
             key={c.id}
             customer={c}
             profile={profiles[c.id]}
+            presentation={presentations?.get(c.id)}
             index={i}
             added={added}
             campaignDrafted={campaignDrafted}

@@ -17,11 +17,11 @@ export interface ImportYetiCompanyProfileProps {
   requestCost?: number
 }
 
-const CACHE_LABEL_KEYS: Record<string, TranslationKey> = {
+const CACHE_LABEL_KEYS = new Map<string, TranslationKey>(Object.entries({
   miss: "search.cacheMiss",
   durable_hit: "search.cacheDurableHit",
   idempotency_hit: "search.cacheIdempotencyHit",
-}
+}))
 
 const numberFormatter = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 20 })
 
@@ -36,6 +36,7 @@ export function ImportYetiCompanyProfile({
   const summary = profile.shipmentSummary
   const activeYears = detail.activeYears ?? summary.activeYears
   const monthsSinceLatestShipment = detail.monthsSinceLastShipment ?? summary.monthsSinceLastShipment
+  const cacheLabelKey = cacheState ? CACHE_LABEL_KEYS.get(cacheState) : undefined
 
   return (
     <article className="space-y-4" aria-label={t('search.customsCompanyProfile')}>
@@ -140,7 +141,7 @@ export function ImportYetiCompanyProfile({
 
       <section aria-label={t('search.cacheAndRequestSource')} className="text-xs text-sand-600">
         <h2 className="text-sm font-semibold text-pine-900">{t('search.cacheAndRequestSource')}</h2>
-        {cacheState && <p>{t('search.cacheStatus', { status: CACHE_LABEL_KEYS[cacheState] ? t(CACHE_LABEL_KEYS[cacheState]) : cacheState })}</p>}
+        {cacheState && <p>{t('search.cacheStatus', { status: cacheLabelKey ? t(cacheLabelKey) : cacheState })}</p>}
         {cacheState === "durable_hit" || cacheState === "idempotency_hit" ? (
           <p>{t('search.cacheReadNoCredits')}</p>
         ) : requestCost !== undefined ? (

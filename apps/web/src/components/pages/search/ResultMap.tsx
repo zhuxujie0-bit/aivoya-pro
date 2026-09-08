@@ -23,6 +23,7 @@ const ZOOM_LEVELS = [1, 1.45, 2.05, 2.75] as const
 interface ResultMapProps {
   results: readonly Customer[]
   marketLabel?: string
+  countryLabels?: ReadonlyMap<string, string>
 }
 
 interface MapViewState {
@@ -32,7 +33,7 @@ interface MapViewState {
 }
 
 /** 结果区小地图：世界点阵 + 目标客户分布 + 可缩放视窗 */
-export function ResultMap({ results, marketLabel }: ResultMapProps) {
+export function ResultMap({ results, marketLabel, countryLabels }: ResultMapProps) {
   const { t } = useLanguage()
   const [hover, setHover] = useState<string | null>(null)
   const [mapView, setMapView] = useState<MapViewState>({ marketKey: '', zoomIndex: 0, globalOverview: false })
@@ -121,7 +122,12 @@ export function ResultMap({ results, marketLabel }: ResultMapProps) {
               transform: 'translate(-50%, -120%)',
             }}
           >
-            <p className="truncate font-medium">{focusedMarket && marketLabel ? marketLabel : results.find((result) => result.countryIso === hoveredCluster.countryIso)?.country}</p>
+            <p className="truncate font-medium">
+              {focusedMarket && marketLabel
+                ? marketLabel
+                : countryLabels?.get(hoveredCluster.countryIso)
+                  ?? results.find((result) => result.countryIso === hoveredCluster.countryIso)?.country}
+            </p>
             <p className="whitespace-nowrap text-pine-300">
               {t(hoveredCluster.count === 1 ? 'search.uniqueCompanyCountOne' : 'search.uniqueCompanyCountMany', {
                 country: hoveredCluster.countryIso,

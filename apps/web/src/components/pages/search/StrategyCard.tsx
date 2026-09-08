@@ -21,21 +21,21 @@ const SOURCE_ICONS: Record<string, LucideIcon> = {
   apollo: Database,
 }
 
-const SOURCE_LABEL_KEYS: Record<string, TranslationKey> = {
+const SOURCE_LABEL_KEYS = new Map<string, TranslationKey>(Object.entries({
   importyeti: 'search.sourceBuyerSignals',
   google: 'search.sourcePublicWeb',
   apollo: 'search.sourceContacts',
   linkedin: 'search.sourceLinkedIn',
-}
+}))
 
-const SOURCE_MODE_KEYS: Record<string, TranslationKey> = {
+const SOURCE_MODE_KEYS = new Map<string, TranslationKey>(Object.entries({
   importyeti: 'search.sourceConnected',
   google: 'search.sourceVerifiable',
   apollo: 'search.sourceEnrichable',
   linkedin: 'search.sourceReviewable',
-}
+}))
 
-const PROVIDER_LABEL_KEYS: Record<string, TranslationKey> = {
+const PROVIDER_LABEL_KEYS = new Map<string, TranslationKey>(Object.entries({
   importyeti: 'search.sourceBuyerSignals',
   outscraper: 'search.providerCompanyVerification',
   apollo: 'search.sourceContactEnrichment',
@@ -45,7 +45,7 @@ const PROVIDER_LABEL_KEYS: Record<string, TranslationKey> = {
   linkedin: 'search.providerLinkedInSearch',
   mock: 'search.providerDemoData',
   manual: 'search.providerManualMode',
-}
+}))
 
 const colVariants = {
   hidden: { opacity: 0, y: 10 },
@@ -58,19 +58,30 @@ const colVariants = {
 
 interface StrategyCardProps {
   strategy: SearchStrategy
+  presentation?: SearchStrategyPresentation
   usageEstimate?: BuyerSearchUsageEstimateResult | null
   onStart: () => void
   onAdjust: () => void
 }
 
+export interface SearchStrategyPresentation {
+  role?: string
+  scale?: string
+  region?: string
+  qualifier?: string
+}
+
 /** 搜索策略卡（search.md Section 2：目标画像 / 搜索源 / 关键词矩阵 / 预估） */
-export function StrategyCard({ strategy, usageEstimate, onStart, onAdjust }: StrategyCardProps) {
+export function StrategyCard({ strategy, presentation, usageEstimate, onStart, onAdjust }: StrategyCardProps) {
   const { t } = useLanguage()
+  const estimateProviderKey = usageEstimate
+    ? PROVIDER_LABEL_KEYS.get(usageEstimate.estimate.providerId)
+    : undefined
   const profileRows = [
     { icon: Building2, label: t('search.industry'), value: strategy.industry },
-    { icon: User, label: t('search.role'), value: strategy.role },
-    { icon: Euro, label: t('search.scale'), value: strategy.scale },
-    { icon: MapPin, label: t('search.region'), value: strategy.region },
+    { icon: User, label: t('search.role'), value: presentation?.role ?? strategy.role },
+    { icon: Euro, label: t('search.scale'), value: presentation?.scale ?? strategy.scale },
+    { icon: MapPin, label: t('search.region'), value: presentation?.region ?? strategy.region },
   ] as const
 
   return (
@@ -122,8 +133,8 @@ export function StrategyCard({ strategy, usageEstimate, onStart, onAdjust }: Str
             <div className="grid grid-cols-2 gap-2">
               {SEARCH_SOURCES.map((s, i) => {
                 const Icon = SOURCE_ICONS[s.key]
-                const labelKey = SOURCE_LABEL_KEYS[s.key]
-                const modeKey = SOURCE_MODE_KEYS[s.key]
+                const labelKey = SOURCE_LABEL_KEYS.get(s.key)
+                const modeKey = SOURCE_MODE_KEYS.get(s.key)
                 const sourceLabel = labelKey ? t(labelKey) : s.label
                 const sourceMode = modeKey ? t(modeKey) : t('search.sourceAvailable')
                 return (
@@ -173,7 +184,7 @@ export function StrategyCard({ strategy, usageEstimate, onStart, onAdjust }: Str
                 </motion.span>
               ))}
             </div>
-            <p className="mt-2 font-mono text-[11px] text-sand-500">{strategy.qualifier}</p>
+            <p className="mt-2 font-mono text-[11px] text-sand-500">{presentation?.qualifier ?? strategy.qualifier}</p>
           </motion.div>
 
           {/* 预估 */}
@@ -204,8 +215,8 @@ export function StrategyCard({ strategy, usageEstimate, onStart, onAdjust }: Str
             {usageEstimate && (
               <p className="mt-2 rounded-md bg-pine-50 px-2 py-1 text-caption text-pine-700">
                 {t('search.providerEstimateStatus', {
-                  provider: PROVIDER_LABEL_KEYS[usageEstimate.estimate.providerId]
-                    ? t(PROVIDER_LABEL_KEYS[usageEstimate.estimate.providerId])
+                  provider: estimateProviderKey
+                    ? t(estimateProviderKey)
                     : publicProviderLabel(usageEstimate.estimate.providerId),
                   status: usageEstimate.policy.canExecute ? t('search.executable') : t('search.blockedByUsagePolicy'),
                 })}
