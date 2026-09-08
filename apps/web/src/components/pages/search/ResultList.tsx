@@ -7,6 +7,8 @@ import { FilterBar, useCountUp, scoreColor } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { originalText } from '@/i18n/types'
 import { RESULT_PROFILES, type ResultProfile } from './data'
 import { resolveResultListNextAction } from './result-list-actions'
 import { paginateSearchResults, searchResultPageWindow } from './result-list-pagination'
@@ -45,6 +47,7 @@ function ResultRow({
   onDetail,
   onCampaignDraft,
 }: ResultRowProps) {
+  const { t } = useLanguage()
   if (!profile) return null
   const match = customer.scores.credibility
   const likelihood = customer.scores.maturity
@@ -55,13 +58,15 @@ function ResultRow({
     canCreateCampaignDraft: Boolean(onCampaignDraft),
   })
   const primaryEmail = profile.contacts.find((contact) => contact.channel === 'email')
-  const contactKnown = customer.contact.name && !customer.contact.name.includes('待补全')
+  const contactKnown = customer.contact.name && !customer.contact.name.includes(originalText('待补全'))
   const contactLine = contactKnown
     ? `${customer.contact.name} · ${customer.contact.title || customer.role}`
-    : `联系人待补全 · ${customer.role}`
-  const emailLine = primaryEmail?.verified && primaryEmail.value && !primaryEmail.value.includes('待补全')
-    ? `邮箱 ${primaryEmail.value}`
-    : '暂未返回可用邮箱'
+    : t('search.contactPendingWithRole', { role: customer.role })
+  const emailLine = primaryEmail?.verified && primaryEmail.value && !primaryEmail.value.includes(originalText('待补全'))
+    ? t('search.emailValue', { email: primaryEmail.value })
+    : t('search.noUsableEmail')
+  const nextActionLabel = t(`search.nextAction.${nextAction.kind}.label`)
+  const nextActionAria = t(`search.nextAction.${nextAction.kind}.aria`, { company: customer.company })
 
   return (
     <motion.li
@@ -87,7 +92,7 @@ function ResultRow({
             </span>
             {profile.discoveryTier === 'expanded' && (
               <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-caption text-amber-700">
-                待人工核验
+                {t('search.manualReviewRequired')}
               </span>
             )}
           </div>
@@ -95,12 +100,12 @@ function ResultRow({
             {contactLine} · {emailLine}
           </p>
           <p className="mt-0.5 text-caption text-sand-400">
-            {profile.city} · 员工 {profile.employees}
+            {t('search.cityAndEmployees', { city: profile.city, employees: profile.employees })}
           </p>
         </div>
         <div className="flex shrink-0 flex-col items-center">
           <MatchNumber value={match} />
-          <span className="mt-0.5 text-[10px] text-sand-500">匹配度</span>
+          <span className="mt-0.5 text-[10px] text-sand-500">{t('search.matchScore')}</span>
         </div>
       </div>
 
@@ -123,7 +128,7 @@ function ResultRow({
       {/* 第三行：采购可能性 + 切入点 + 操作 */}
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-sand-200 pt-3">
         <span className="flex items-center gap-2">
-          <span className="text-caption text-sand-500">采购可能性</span>
+          <span className="text-caption text-sand-500">{t('search.purchaseLikelihood')}</span>
           <span className="h-1.5 w-[120px] overflow-hidden rounded-full bg-sand-200">
             <motion.span
               className="block h-full rounded-full"
@@ -151,33 +156,33 @@ function ResultRow({
           >
             {busyAction === 'lead' ? (
               <>
-                <Loader2 size={13} className="animate-spin" /> 入池中...
+                <Loader2 size={13} className="animate-spin" /> {t('search.addingToPool')}
               </>
             ) : added ? (
               <>
-                <Check size={13} /> 已在我的线索
+                <Check size={13} /> {t('search.alreadyInMyLeads')}
               </>
             ) : (
               <>
-                <Plus size={13} /> 加入线索池
+                <Plus size={13} /> {t('search.addToLeadPool')}
               </>
             )}
           </Button>
           {nextAction.kind === 'open_details' ? (
             <button
               type="button"
-              aria-label={nextAction.ariaLabel}
+              aria-label={nextActionAria}
               onClick={() => onDetail(customer.id)}
               className="cursor-pointer rounded-md px-2 py-1 text-body-sm text-sand-500 transition-colors duration-fast hover:bg-sand-100 hover:text-sand-800"
             >
-              {nextAction.label}
+              {nextActionLabel}
             </button>
           ) : (
             <Button
               type="button"
               size="sm"
               variant="outline"
-              aria-label={nextAction.ariaLabel}
+              aria-label={nextActionAria}
               disabled={nextAction.disabled || busyAction === 'campaign'}
               onClick={() => void onCampaignDraft?.(customer.id)}
               className={cn(
@@ -190,15 +195,15 @@ function ResultRow({
             >
               {busyAction === 'campaign' ? (
                 <>
-                  <Loader2 size={13} className="animate-spin" /> 生成中...
+                  <Loader2 size={13} className="animate-spin" /> {t('search.generating')}
                 </>
               ) : nextAction.kind === 'campaign_draft_created' ? (
                 <>
-                  <Check size={13} /> {nextAction.label}
+                  <Check size={13} /> {nextActionLabel}
                 </>
               ) : (
                 <>
-                  <Megaphone size={13} /> {nextAction.label}
+                  <Megaphone size={13} /> {nextActionLabel}
                 </>
               )}
             </Button>
@@ -230,6 +235,7 @@ export function ResultList({
   onAddLead,
   onCreateCampaignDraft,
 }: ResultListProps) {
+  const { t } = useLanguage()
   const [searchText, setSearchText] = useState('')
   const [country, setCountry] = useState('all')
   const [role, setRole] = useState('all')
@@ -269,8 +275,8 @@ export function ResultList({
   }, [page, paginated.currentPage])
 
   const chips = [
-    ...(country !== 'all' ? [{ key: 'country', label: `国家：${country}`, onRemove: () => setCountry('all') }] : []),
-    ...(role !== 'all' ? [{ key: 'role', label: `角色：${role}`, onRemove: () => setRole('all') }] : []),
+    ...(country !== 'all' ? [{ key: 'country', label: t('search.filterCountryValue', { country }), onRemove: () => setCountry('all') }] : []),
+    ...(role !== 'all' ? [{ key: 'role', label: t('search.filterRoleValue', { role }), onRemove: () => setRole('all') }] : []),
   ]
 
   const setBusyAction = (id: string, action: 'lead' | 'campaign' | undefined) => {
@@ -293,14 +299,14 @@ export function ResultList({
       await onAddLead?.(id)
       setAddedIds((prev) => ({ ...prev, [id]: true }))
       if (showToast) {
-        toast.success('已加入线索池', {
-          description: `${c?.company ?? ''} 已保存。下一步点击「生成活动」打开情报包。`,
+        toast.success(t('search.addedToLeadPoolToast'), {
+          description: t('search.addedToLeadPoolDescription', { company: c?.company ?? '' }),
         })
       }
     } catch (error) {
       if (showToast) {
-        toast.error('加入失败', {
-          description: error instanceof Error ? error.message : '请重新尝试',
+        toast.error(t('search.addFailed'), {
+          description: error instanceof Error ? error.message : t('search.tryAgain'),
         })
       }
       throw error
@@ -316,12 +322,12 @@ export function ResultList({
       await onCreateCampaignDraft?.(id)
       setAddedIds((prev) => ({ ...prev, [id]: true }))
       setDraftedIds((prev) => ({ ...prev, [id]: true }))
-      toast.success('活动草稿已生成', {
-        description: `${c?.company ?? ''} 已带入买家证据和触达角度。可到活动页审核。`,
+      toast.success(t('search.campaignDraftGenerated'), {
+        description: t('search.campaignDraftGeneratedDescription', { company: c?.company ?? '' }),
       })
     } catch (error) {
-      toast.error('生成活动失败', {
-        description: error instanceof Error ? error.message : '请重新尝试',
+      toast.error(t('search.campaignGenerationFailed'), {
+        description: error instanceof Error ? error.message : t('search.tryAgain'),
       })
     } finally {
       setBusyAction(id, undefined)
@@ -337,7 +343,7 @@ export function ResultList({
   return (
     <div className="flex h-full flex-col">
       <FilterBar
-        searchPlaceholder="搜索公司名…"
+        searchPlaceholder={t('search.searchCompanyPlaceholder')}
         searchValue={searchText}
         onSearchChange={setSearchText}
         chips={chips}
@@ -347,10 +353,10 @@ export function ResultList({
           <>
             <Select value={country} onValueChange={setCountry}>
               <SelectTrigger className="h-9 w-[120px] border-sand-300 text-body-sm">
-                <SelectValue placeholder="国家" />
+                <SelectValue placeholder={t('search.country')} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all" className="cursor-pointer">全部国家</SelectItem>
+                <SelectItem value="all" className="cursor-pointer">{t('search.allCountries')}</SelectItem>
                 {countries.map((c) => (
                   <SelectItem key={c} value={c} className="cursor-pointer">{c}</SelectItem>
                 ))}
@@ -358,10 +364,10 @@ export function ResultList({
             </Select>
             <Select value={role} onValueChange={setRole}>
               <SelectTrigger className="h-9 w-[140px] border-sand-300 text-body-sm">
-                <SelectValue placeholder="渠道角色" />
+                <SelectValue placeholder={t('search.channelRole')} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all" className="cursor-pointer">全部角色</SelectItem>
+                <SelectItem value="all" className="cursor-pointer">{t('search.allRoles')}</SelectItem>
                 {roles.map((r) => (
                   <SelectItem key={r} value={r} className="cursor-pointer">{r}</SelectItem>
                 ))}
@@ -369,11 +375,11 @@ export function ResultList({
             </Select>
             <Select value={sort} onValueChange={setSort}>
               <SelectTrigger className="h-9 w-[130px] border-sand-300 text-body-sm">
-                <SelectValue placeholder="排序" />
+                <SelectValue placeholder={t('search.sort')} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="match" className="cursor-pointer">匹配度 ↓</SelectItem>
-                <SelectItem value="likelihood" className="cursor-pointer">采购可能性 ↓</SelectItem>
+                <SelectItem value="match" className="cursor-pointer">{t('search.sortMatchDescending')}</SelectItem>
+                <SelectItem value="likelihood" className="cursor-pointer">{t('search.sortLikelihoodDescending')}</SelectItem>
               </SelectContent>
             </Select>
           </>
@@ -382,9 +388,9 @@ export function ResultList({
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-caption text-sand-500">
         <span>
-          每页最多 10 条 · 当前 {paginated.startItem}-{paginated.endItem} / 共 {paginated.totalItems} 条
+          {t('search.paginationSummary', { start: paginated.startItem, end: paginated.endItem, total: paginated.totalItems })}
         </span>
-        <span>搜索命中已自动加入「我的线索」</span>
+        <span>{t('search.autoAddedToMyLeads')}</span>
       </div>
 
       <ul className="mt-3 flex flex-col gap-3">
@@ -409,7 +415,7 @@ export function ResultList({
         })}
         {filtered.length === 0 && (
           <li className="rounded-lg border border-dashed border-sand-300 p-8 text-center text-caption text-sand-500">
-            当前筛选无结果，试试放宽国家或角色条件。
+            {t('search.noFilteredResults')}
           </li>
         )}
       </ul>
@@ -425,7 +431,7 @@ export function ResultList({
             className="h-8 border-sand-300 bg-white text-sand-700 hover:bg-sand-100"
           >
             <ChevronLeft size={13} />
-            上一页
+            {t('search.previousPage')}
           </Button>
           {pageNumbers.map((pageNumber, index) => pageNumber === 'ellipsis' ? (
             <span key={`ellipsis-${index}`} aria-hidden="true" className="flex h-8 min-w-5 items-center justify-center text-caption text-sand-400">…</span>
@@ -453,7 +459,7 @@ export function ResultList({
             onClick={() => setPage((current) => Math.min(paginated.totalPages, current + 1))}
             className="h-8 border-sand-300 bg-white text-sand-700 hover:bg-sand-100"
           >
-            下一页
+            {t('search.nextPage')}
             <ChevronRight size={13} />
           </Button>
         </div>

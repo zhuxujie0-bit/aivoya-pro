@@ -15,7 +15,6 @@ import {
 } from '@/components/ui/dropdown-menu'
 import {
   clearSearchHistory as clearStoredSearchHistory,
-  formatRelativeTime,
   getSearchHistory,
   recordSearch,
   type SearchHistoryEntry,
@@ -46,8 +45,16 @@ import {
   task3SearchResultToDisplayResult,
   type Task3DisplayResult,
 } from '@/components/pages/search/task3-real-data-workflow'
+import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey, TranslationVars } from '@/i18n/types'
 
 type Phase = 'idle' | 'strategy' | 'searching' | 'done'
+
+const LOCALIZED_SEARCH_ERROR_KEYS = new Set<TranslationKey>([
+  'search.resultsUnavailable',
+  'search.realDataSearchIncomplete',
+  'search.addToLeadPoolFailed',
+])
 
 /** Result rows with a persisted `lead` were auto-materialized by the search API. */
 // eslint-disable-next-line react-refresh/only-export-components -- exported for focused search-result tests.
@@ -57,14 +64,17 @@ export function autoSavedSearchResultIds(rawResults: readonly unknown[], rows: r
     return Boolean(raw && typeof raw === 'object' && 'lead' in raw && (raw as { lead?: unknown }).lead)
   }).map((row) => row.id))
 }
-type Task3SearchState =
+type Task3SearchMessage = { message?: string; messageKey?: TranslationKey; messageVars?: TranslationVars }
+type Task3SearchState = (
   | { status: 'idle'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; searchedCountry?: string }
   | { status: 'running'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; searchedCountry?: string }
   | { status: 'done'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message?: string; jobId?: string; searchedCountry?: string }
   | { status: 'error'; results: Task3DisplayResult[]; savedIds: ReadonlySet<string>; message: string; jobId?: string; searchedCountry?: string }
+  ) & Task3SearchMessage
 
 /** 客户搜索（search.md：自然语言 → 策略 → 进度 → 可解释结果 → 详情抽屉） */
 export default function Search() {
+  const { t } = useLanguage()
   const [searchParams, setSearchParams] = useSearchParams()
   const [phase, setPhase] = useState<Phase>('idle')
   const [query, setQuery] = useState(DEFAULT_QUERY)
@@ -90,10 +100,10 @@ export default function Search() {
     const runId = task3RunRef.current + 1
     task3RunRef.current = runId
     setPhase('searching')
-    setTask3Search({ status: 'running', results: [], savedIds: new Set(), jobId, message: '正在恢复上次搜索结果…' })
+    setTask3Search({ status: 'running', results: [], savedIds: new Set(), jobId, messageKey: 'search.restoringPreviousResults' })
     void getSearchLeadJobResults(jobId, task3ApiConfig).then((result) => {
       if (task3RunRef.current !== runId) return
-      if (!result.ok) throw new Error(result.error?.message || '搜索结果已不可用')
+      if (!result.ok) throw new Error(result.error?.message || 'search.resultsUnavailable')
       const rawResults = Array.isArray(result.results) ? result.results : []
       const rows = rawResults.map(task3SearchResultToDisplayResult)
       const job = result.job && typeof result.job === 'object'
@@ -107,17 +117,18 @@ export default function Search() {
         savedIds: autoSavedSearchResultIds(rawResults, rows),
         jobId: job.id ?? jobId,
         searchedCountry: job.query?.country,
-        message: `${rows.length} 条结果 · 已从搜索记录恢复`,
+        messageKey: 'search.resultsRestored',
+        messageVars: { count: rows.length },
       })
       setStrategy(task3DisplayResultsToSearchStrategy({ query: restoredQuery || query, results: rows }))
       setCampaignDraftBuyerIds(new Set())
       setPhase(rows.length > 0 ? 'done' : 'strategy')
     }).catch((error) => {
       if (task3RunRef.current !== runId) return
-      const message = error instanceof Error ? redactProviderNames(error.message) : '搜索结果恢复失败'
+      const message = error instanceof Error && error.message ? redactProviderNames(error.message) : ''
       setTask3Search({ status: 'error', results: [], savedIds: new Set(), jobId, message })
       setPhase('strategy')
-      toast.error('无法恢复搜索', { description: message })
+      toast.error(t('search.unableToRestoreSearch'), { description: localizedErrorMessage(message, t, 'search.restoreSearchFailed') })
     })
   // Only a URL job change starts restoration; query is intentionally recovered from the server.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -160,18 +171,18 @@ export default function Search() {
 
   const enrichSocials = useCallback(async (input: { domain: string; name?: string; force?: boolean }): Promise<CompanySocialLinksDto | null> => {
     const result = await enrichTask3CompanySocials(input, task3ApiConfig, { force: input.force })
-    if (!result.ok) throw new Error(result.error?.message || '社媒补全失败')
+    if (!result.ok) throw new Error(result.error?.message || 'search.socialEnrichmentFailed')
     return result.socials ?? null
   }, [task3ApiConfig])
 
   const refreshContacts = useCallback(async (leadId: string, options?: { force?: boolean }) => {
     const result = await refreshTask3LeadContacts(leadId, task3ApiConfig, options)
-    if (!result.ok) throw new Error(result.error?.message || '联系人数据刷新失败')
+    if (!result.ok) throw new Error(result.error?.message || 'search.contactRefreshFailed')
     return { contacts: result.contacts ?? [], totalContacts: result.totalContacts ?? result.contacts?.length ?? 0, skipped: result.skipped, charged: result.charged }
   }, [task3ApiConfig])
   const loadContacts = useCallback(async (leadId: string) => {
     const result = await getTask3LeadDetail(leadId, task3ApiConfig)
-    if (!result.ok) throw new Error(result.error?.message || '联系人数据读取失败')
+    if (!result.ok) throw new Error(result.error?.message || 'search.contactReadFailed')
     const contacts = contactsFromTask3Lead(result.lead)
     return { contacts, totalContacts: contacts.length }
   }, [task3ApiConfig])
@@ -208,7 +219,7 @@ export default function Search() {
     if (query.trim().length === 0 || isGenerating) return
     setIsGenerating(true)
     task3RunRef.current += 1
-    setTask3Search((current) => ({ ...current, status: 'idle', results: [], message: undefined }))
+    setTask3Search((current) => ({ ...current, status: 'idle', results: [], message: undefined, messageKey: undefined, messageVars: undefined }))
     window.setTimeout(() => {
       setStrategy(buildStrategy(query))
       setCampaignDraftBuyerIds(new Set())
@@ -231,7 +242,7 @@ export default function Search() {
 
   const clearHistory = () => {
     setSearchHistory(clearStoredSearchHistory())
-    toast.info('已清空搜索记录')
+    toast.info(t('search.historyCleared'))
   }
 
   const startSearch = () => {
@@ -248,7 +259,7 @@ export default function Search() {
         results: current.results,
         savedIds: current.savedIds,
         jobId: current.jobId,
-        message: '已取消本次搜索',
+        messageKey: 'search.searchCancelled',
       }
       : current)
     setPhase('strategy')
@@ -270,14 +281,20 @@ export default function Search() {
     if (!cleanQuery) return false
     const runId = task3RunRef.current + 1
     task3RunRef.current = runId
-    setTask3Search((current) => ({ ...current, status: 'running', message: '正在查找真实买家 → 核验公司资料 → 去重评分（联系人可在客户详情中补全）' }))
+    setTask3Search((current) => ({
+      ...current,
+      status: 'running',
+      message: undefined,
+      messageKey: 'search.realBuyerSearchProgress',
+      messageVars: undefined,
+    }))
     const searchInput = buildTask3SearchInput(cleanQuery)
     try {
       const result = await createSearchLeadJob({
         ...searchInput,
       }, task3ApiConfig)
       if (!result.ok) {
-        throw new Error(result.error?.message || '真实数据搜索未完成')
+        throw new Error(result.error?.message || 'search.realDataSearchIncomplete')
       }
       const rawResults = Array.isArray(result.results) ? result.results : []
       const rows = rawResults.map(task3SearchResultToDisplayResult)
@@ -297,7 +314,8 @@ export default function Search() {
         savedIds: new Set([...current.savedIds, ...autoSavedIds]),
         jobId: job.id,
         searchedCountry: searchInput.country,
-        message: `${rows.length} 条结果 · ${job.cacheState === 'search_cache_hit' ? '命中缓存，未重复消耗外部调用' : '已完成数据检索与去重'}`,
+        messageKey: job.cacheState === 'search_cache_hit' ? 'search.cachedResultsReady' : 'search.dataSearchAndDedupComplete',
+        messageVars: { count: rows.length },
       }))
       setSearchHistory(recordSearch({ query: cleanQuery, count: rows.length }))
       if (options.makePrimary && rows.length > 0) {
@@ -307,14 +325,14 @@ export default function Search() {
       }
       if (options.makePrimary && rows.length === 0) {
         setPhase('strategy')
-        toast.info('暂未找到匹配客户', {
-          description: '可以扩大地区、降低角色限制，或换一个更宽的产品描述后重新搜索。',
+        toast.info(t('search.noMatchingCustomers'), {
+          description: t('search.noMatchingCustomersDescription'),
         })
       }
       return rows.length > 0
     } catch (error) {
       if (task3RunRef.current !== runId) return false
-      const message = error instanceof Error ? redactProviderNames(error.message) : '真实数据搜索失败，请检查数据连接配置'
+      const message = error instanceof Error && error.message ? redactProviderNames(error.message) : ''
       setTask3Search((current) => ({
         ...current,
         status: 'error',
@@ -322,7 +340,9 @@ export default function Search() {
       }))
       if (options.makePrimary) {
         setPhase('strategy')
-        toast.error('搜索没有完成', { description: message })
+        toast.error(t('search.searchDidNotComplete'), {
+          description: localizedErrorMessage(message, t, 'search.realDataSearchFailed'),
+        })
       }
       return false
     }
@@ -333,15 +353,15 @@ export default function Search() {
     setTask3SavingIds((current) => new Set([...current, row.id]))
     try {
       const result = await createTask3Lead(task3DisplayResultToLeadInput(row), task3ApiConfig)
-      if (!result.ok) throw new Error(result.error?.message || '加入线索池失败')
+      if (!result.ok) throw new Error(result.error?.message || 'search.addToLeadPoolFailed')
       setTask3Search((current) => ({
         ...current,
         savedIds: new Set([...current.savedIds, row.id]),
       }))
-      toast.success('已加入线索池', { description: `${row.company} 已保存，可在「线索池」继续验证和触达。` })
+      toast.success(t('search.addedToLeadPoolToast'), { description: t('search.savedForVerificationAndOutreach', { company: row.company }) })
     } catch (error) {
-      toast.error('加入线索池失败', {
-        description: error instanceof Error ? error.message : '请检查后端连接',
+      toast.error(t('search.addToLeadPoolFailed'), {
+        description: localizedErrorMessage(error, t, 'search.checkBackendConnection'),
       })
     } finally {
       setTask3SavingIds((current) => {
@@ -362,7 +382,7 @@ export default function Search() {
     if (!row) return
     await addTask3ResultToLeadPool(row)
     setCampaignDraftBuyerIds((current) => new Set([...current, id]))
-    toast.success('已准备活动草稿', { description: `${row.company} 已保存，可从线索池继续进入活动。` })
+    toast.success(t('search.campaignDraftPrepared'), { description: t('search.savedContinueToCampaign', { company: row.company }) })
   }
 
   return (
@@ -375,23 +395,23 @@ export default function Search() {
 
       {/* Section 0 — PageHeader */}
       <PageHeader
-        title="客户搜索"
-        description="猎影 Agent 调度买家信号、企业核验、联系人补全与触达建议"
+        title={t('search.pageTitle')}
+        description={t('search.pageDescription')}
         actions={
           <>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" className="border-sand-300 text-sand-700 hover:bg-sand-100">
                   <History size={15} />
-                  历史搜索（{searchHistory.length}）
+                  {t('search.searchHistoryCount', { count: searchHistory.length })}
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-80">
-                <DropdownMenuLabel>历史搜索</DropdownMenuLabel>
+                <DropdownMenuLabel>{t('search.searchHistory')}</DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 {searchHistory.length === 0 ? (
                   <div className="px-2 py-6 text-center text-sm text-sand-500">
-                    暂无搜索记录，完成一次搜索后会出现在这里。
+                    {t('search.noSearchHistory')}
                   </div>
                 ) : (
                   <>
@@ -403,7 +423,10 @@ export default function Search() {
                       >
                         <span className="w-full truncate font-medium text-sand-800">{entry.query}</span>
                         <span className="text-xs text-sand-500">
-                          {entry.count} 条结果 · {formatRelativeTime(entry.at)}
+                          {t('search.historyResultAndTime', {
+                            count: entry.count,
+                            time: localizedRelativeTime(entry.at, t),
+                          })}
                         </span>
                       </DropdownMenuItem>
                     ))}
@@ -413,7 +436,7 @@ export default function Search() {
                       onClick={clearHistory}
                     >
                       <Trash2 size={14} />
-                      清空搜索记录
+                      {t('search.clearSearchHistory')}
                     </DropdownMenuItem>
                   </>
                 )}
@@ -421,7 +444,7 @@ export default function Search() {
             </DropdownMenu>
             <Button className="bg-pine-800 text-white hover:bg-pine-700" onClick={newSearch}>
               <Plus size={15} />
-              新建搜索
+              {t('search.newSearch')}
             </Button>
           </>
         }
@@ -448,8 +471,8 @@ export default function Search() {
           <SectionCard noPadding>
             <EmptyState
               icon={Radar}
-              title="发现下一个成交客户"
-              description="描述你的理想客户，AI 将在 5 分钟内给出可解释的客户机会：匹配理由、采购可能性与推荐切入点。"
+              title={t('search.discoverNextCustomer')}
+              description={t('search.discoverNextCustomerDescription')}
             />
           </SectionCard>
         </motion.div>
@@ -474,7 +497,9 @@ export default function Search() {
           <SearchProgress
             key="progress"
             liveMode={task3Search.status === 'running'}
-            statusMessage={task3Search.message}
+            statusMessage={task3Search.messageKey
+              ? t(task3Search.messageKey, task3Search.messageVars)
+              : localizedErrorMessage(task3Search.message, t)}
             onComplete={() => setPhase('done')}
             onCancel={cancelSearch}
           />
@@ -492,16 +517,16 @@ export default function Search() {
           >
             <SectionCard
               className="xl:col-span-5"
-              title="结果分布"
-              description={`${activeStrategy.region} · 真实数据闭环 · 命中 ${results.length} 家高匹配`}
+              title={t('search.resultDistribution')}
+              description={t('search.resultDistributionDescription', { region: activeStrategy.region, count: results.length })}
               contentClassName="p-4"
             >
               <ResultMap results={results} />
             </SectionCard>
             <SectionCard
               className="xl:col-span-7"
-              title="可解释结果"
-              description="每条结论均可查看匹配理由与证据"
+              title={t('search.explainableResults')}
+              description={t('search.explainableResultsDescription')}
               contentClassName="p-4"
             >
               <ResultList
@@ -536,4 +561,31 @@ export default function Search() {
       />
     </motion.div>
   )
+}
+
+function localizedErrorMessage(
+  error: unknown,
+  t: ReturnType<typeof useLanguage>['t'],
+  fallbackKey?: TranslationKey,
+): string {
+  const message = typeof error === 'string' ? error : error instanceof Error ? error.message : ''
+  if (LOCALIZED_SEARCH_ERROR_KEYS.has(message)) return t(message)
+  if (message) return message
+  return fallbackKey ? t(fallbackKey) : ''
+}
+
+function localizedRelativeTime(iso: string, t: ReturnType<typeof useLanguage>['t'], now = new Date()): string {
+  const then = new Date(iso).getTime()
+  if (Number.isNaN(then)) return ''
+  const minutes = Math.floor((now.getTime() - then) / 60_000)
+  if (minutes < 1) return t('search.timeJustNow')
+  if (minutes < 60) return t(minutes === 1 ? 'search.timeMinuteAgo' : 'search.timeMinutesAgo', { count: minutes })
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return t(hours === 1 ? 'search.timeHourAgo' : 'search.timeHoursAgo', { count: hours })
+  const days = Math.floor(hours / 24)
+  if (days < 30) return t(days === 1 ? 'search.timeDayAgo' : 'search.timeDaysAgo', { count: days })
+  const months = Math.floor(days / 30)
+  if (months < 12) return t(months === 1 ? 'search.timeMonthAgo' : 'search.timeMonthsAgo', { count: months })
+  const years = Math.floor(months / 12)
+  return t(years === 1 ? 'search.timeYearAgo' : 'search.timeYearsAgo', { count: years })
 }

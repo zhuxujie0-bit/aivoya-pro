@@ -5,6 +5,7 @@ import type { Customer } from '@/data/mock'
 import { WORLD_DOTS } from '@/data/worldDots'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { useLanguage } from '@/i18n/LanguageProvider'
 import {
   centroid,
   clusterCustomersByMarket,
@@ -32,6 +33,7 @@ interface MapViewState {
 
 /** 结果区小地图：世界点阵 + 目标客户分布 + 可缩放视窗 */
 export function ResultMap({ results, marketLabel }: ResultMapProps) {
+  const { t } = useLanguage()
   const [hover, setHover] = useState<string | null>(null)
   const [mapView, setMapView] = useState<MapViewState>({ marketKey: '', zoomIndex: 0, globalOverview: false })
   const clusters = useMemo(() => clusterCustomersByMarket(results), [results])
@@ -74,7 +76,7 @@ export function ResultMap({ results, marketLabel }: ResultMapProps) {
           preserveAspectRatio="xMidYMid meet"
           className="h-full w-full transition-all duration-300 ease-out"
           role="img"
-          aria-label="世界地图客户分布"
+          aria-label={t('search.worldMapCustomerDistribution')}
         >
           <rect x="0" y="0" width={WORLD_MAP_WIDTH} height={WORLD_MAP_HEIGHT} fill="#fff" />
 
@@ -121,14 +123,17 @@ export function ResultMap({ results, marketLabel }: ResultMapProps) {
           >
             <p className="truncate font-medium">{focusedMarket && marketLabel ? marketLabel : results.find((result) => result.countryIso === hoveredCluster.countryIso)?.country}</p>
             <p className="whitespace-nowrap text-pine-300">
-              {hoveredCluster.countryIso} · {hoveredCluster.count} 家唯一公司
+              {t(hoveredCluster.count === 1 ? 'search.uniqueCompanyCountOne' : 'search.uniqueCompanyCountMany', {
+                country: hoveredCluster.countryIso,
+                count: hoveredCluster.count,
+              })}
             </p>
           </div>
         )}
 
         <div className="absolute right-3 top-3 flex items-center gap-1 rounded-full border border-sand-200 bg-white/90 p-1 shadow-card backdrop-blur">
           <MapControl
-            label="缩小地图"
+            label={t('search.zoomOutMap')}
             disabled={effectiveZoomIndex === 0}
             onClick={() => {
               if (focusedMarket) updateMapView((current) => ({ ...current, globalOverview: true }))
@@ -141,7 +146,7 @@ export function ResultMap({ results, marketLabel }: ResultMapProps) {
             {Math.round(zoom * 100)}%
           </span>
           <MapControl
-            label="放大地图"
+            label={t('search.zoomInMap')}
             disabled={effectiveZoomIndex === ZOOM_LEVELS.length - 1}
             onClick={() => {
               updateMapView((current) => ({
@@ -153,27 +158,29 @@ export function ResultMap({ results, marketLabel }: ResultMapProps) {
           >
             <Plus size={14} />
           </MapControl>
-          <MapControl label="重置地图" disabled={focusedMarket && effectiveZoomIndex === defaultZoomIndex} onClick={showMarketFocus}>
+          <MapControl label={t('search.resetMap')} disabled={focusedMarket && effectiveZoomIndex === defaultZoomIndex} onClick={showMarketFocus}>
             <RotateCcw size={14} />
           </MapControl>
         </div>
 
         <div className="absolute bottom-3 left-3 flex flex-wrap items-center gap-3 rounded-full border border-sand-200 bg-white/90 px-3 py-1.5 text-caption text-sand-500 shadow-card backdrop-blur">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-sand-300" /> 陆地
+            <span className="h-1.5 w-1.5 rounded-full bg-sand-300" /> {t('search.land')}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> 命中买家
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" /> {t('search.matchedBuyers')}
           </span>
           {defaultZoomIndex > 0 && <button type="button" onClick={() => globalOverview ? showMarketFocus() : updateMapView((current) => ({ ...current, globalOverview: true }))} className="inline-flex cursor-pointer items-center gap-1 text-pine-700 hover:text-pine-900">
-            <Globe2 size={12} /> {globalOverview ? '聚焦目标市场' : '查看全球覆盖'}
+            <Globe2 size={12} /> {globalOverview ? t('search.focusTargetMarket') : t('search.viewGlobalCoverage')}
           </button>}
         </div>
       </div>
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-sand-200 pt-3 text-caption text-sand-600">
-        <span>{marketLabel && focusedMarket ? `${marketLabel} · ${results.length} 家唯一公司` : `地图命中 ${results.length} 家 · 覆盖 ${activeCountries.length || 0} 个目标市场`}</span>
-        <span className="font-mono text-[10px] text-sand-500">{focusedMarket ? '已聚焦目标市场' : '+ / - 可缩放查看区域'}</span>
+        <span>{marketLabel && focusedMarket
+          ? t(results.length === 1 ? 'search.marketUniqueCompanyOne' : 'search.marketUniqueCompanyMany', { market: marketLabel, count: results.length })
+          : t('search.mapCoverage', { companies: results.length, markets: activeCountries.length || 0 })}</span>
+        <span className="font-mono text-[10px] text-sand-500">{focusedMarket ? t('search.targetMarketFocused') : t('search.mapZoomHint')}</span>
       </div>
     </div>
   )
