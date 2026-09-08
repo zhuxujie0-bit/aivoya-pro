@@ -46,6 +46,8 @@ export interface WorkspaceSession {
   functions: WorkspaceFunctionId[]
   authMethod?: AuthMethod
   tenantName?: string
+  /** Current plan display name (e.g. 团队版), derived from /me subscription. */
+  planName?: string
 }
 
 /** Session for a self-registered account — admin of its own workspace. */
@@ -121,6 +123,9 @@ export function getSession(storage: TeamStorage | null = getBrowserStorage()): W
     const tenantName = typeof parsed.tenantName === "string" && parsed.tenantName.trim()
       ? parsed.tenantName.trim()
       : undefined
+    const planName = typeof parsed.planName === "string" && parsed.planName.trim()
+      ? parsed.planName.trim()
+      : undefined
     return {
       userId: parsed.userId,
       email: parsed.email,
@@ -132,6 +137,7 @@ export function getSession(storage: TeamStorage | null = getBrowserStorage()): W
           : sanitizeGrantedFunctions(parsed.functions as WorkspaceFunctionId[]),
       ...(authMethod ? { authMethod } : {}),
       ...(tenantName ? { tenantName } : {}),
+      ...(planName ? { planName } : {}),
     }
   } catch {
     return null

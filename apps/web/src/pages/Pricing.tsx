@@ -68,7 +68,7 @@ export default function Pricing() {
 
   return (
     <div className="flex flex-col gap-8">
-      <PageHeader title="价格与计费" subtitle="按额度计费 · 人民币 · 支持对公转账与增值税发票" />
+      <PageHeader title="价格与计费" description="按额度计费 · 人民币 · 支持对公转账与增值税发票" />
 
       {/* 套餐 */}
       <section>
@@ -85,7 +85,9 @@ export default function Pricing() {
               >
                 <div className="flex items-center gap-2">
                   <span className="text-body font-semibold text-sand-900">{plan.name}</span>
-                  {plan.featured && <Badge>最受欢迎</Badge>}
+                  {currentPlan === plan.name
+                    ? <Badge className="bg-pine-700 text-white hover:bg-pine-700">当前套餐</Badge>
+                    : plan.featured && <Badge>最受欢迎</Badge>}
                 </div>
                 <div className="mt-2">
                   <span className="text-h2 text-sand-900">{money(plan.annualRmb)}</span>
