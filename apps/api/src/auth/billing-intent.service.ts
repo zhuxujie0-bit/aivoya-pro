@@ -1,39 +1,41 @@
-import { Inject, Injectable } from '@nestjs/common'
-import type { NodeConfig } from '@aivoya/config'
+import { Injectable } from '@nestjs/common'
 import type { CreateBillingIntentRequest } from '@aivoya/contracts'
-import { createBillingIntent } from '@aivoya/database'
+import { withTenantTransaction } from '@aivoya/database'
 import { requestContextStore } from '@aivoya/observability'
 
-import { AUTH_LOGIN_ABUSE_CONFIG } from './auth-login-abuse.service.js'
 import type { SessionPrincipal } from './session-principal.js'
 
 /**
  * Customer-facing billing-intent creation.
  *
- * Reuses the globally-provided NodeConfig (AUTH_LOGIN_ABUSE_CONFIG is exported by the
- * @Global() AuthLoginAbuseModule) to reach config.databaseUrl — the app connects as
- * aivoya_app, which has INSERT + RLS on billing_intents. No extra module wiring needed.
+ * Uses `withTenantTransaction` (the runtime aivoya_app connection with app.tenant_id set) +
+ * Prisma to insert the intent — the same pattern as MeService. This needs NO NodeConfig
+ * injection, so it doesn't depend on any token outside AuthModule's own scope.
  */
 @Injectable()
 export class BillingIntentService {
-  constructor(@Inject(AUTH_LOGIN_ABUSE_CONFIG) private readonly config: NodeConfig) {}
-
   async create(
     principal: SessionPrincipal,
     input: CreateBillingIntentRequest,
   ): Promise<{ id: string }> {
     const requestId = requestContextStore.require().requestId
-    const result = await createBillingIntent(this.config.databaseUrl, {
-      tenantId: principal.tenantId,
-      actorId: principal.userId,
-      kind: input.kind,
-      packId: input.packId ?? null,
-      targetPlanKey: input.targetPlanKey ?? null,
-      quantity: input.quantity,
-      note: input.note ?? null,
-      now: new Date().toISOString(),
-      requestId,
-    })
-    return { id: result.id }
+    const row = await withTenantTransaction(
+      { tenantId: principal.tenantId, actorId: principal.userId, requestId },
+      (tx) =>
+        tx.billingIntent.create({
+          data: {
+            tenantId: principal.tenantId,
+            kind: input.kind,
+            packId: input.packId ?? null,
+            targetPlanKey: input.targetPlanKey ?? null,
+            quantity: input.quantity,
+            note: input.note ?? null,
+            status: 'pending',
+            createdById: principal.userId,
+          },
+          select: { id: true },
+        }),
+    )
+    return { id: row.id }
   }
 }
