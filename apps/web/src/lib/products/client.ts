@@ -552,27 +552,36 @@ export async function createProduct(
     },
     body: JSON.stringify(body),
   }, productViewSchema.parse, options)
-  // Product creation is the one-time archive boundary. The request is deliberately best-effort:
-  // image generation/storage failure must never turn a successful product archive into a failed UI action.
-  void requestProductProfileImagesInitial(product, input.description)
   return product
 }
 
-async function requestProductProfileImagesInitial(
-  product: ProductView,
-  description: string | undefined,
+/**
+ * 触发产品头像与封面的生成。
+ *
+ * 这个调用曾经挂在 `createProduct` 的副作用里，产品一建出来就跑——那时还没有任何
+ * 解析结果，服务端只能拿产品名去猜，生成的图和产品对不上。现在改由调用方在
+ * **首份资料解析完成之后**触发，服务端的 factsProvider 才取得到真实事实。
+ *
+ * `mode: "initial"` 在服务端是幂等的（`claimInitial` 抢不到就直接返回），所以
+ * 追加资料重复调用不会重跑，也不会覆盖已有的图。
+ *
+ * 故意 best-effort：出图失败绝不能把一次成功的上传变成失败的操作。
+ */
+export async function requestProductProfileImages(
+  product: { id: string; name: string },
+  mode: "initial" | "manual" = "initial",
 ): Promise<void> {
   try {
-    // Keep this enrichment call on the browser transport rather than a test/injected product API
-    // transport: callers' request mocks must remain scoped to the canonical product API.
+    // 走浏览器原生 transport 而不是注入的产品 API transport：调用方的请求 mock
+    // 应该只覆盖 canonical 产品接口，不该连带拦下这个视觉增强调用。
     await fetch(`/api/v1/product-profile-images/${encodeURIComponent(product.id)}/generate`, {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ productName: product.name, ...(description ? { description } : {}), mode: "initial" }),
+      body: JSON.stringify({ productName: product.name, mode }),
     })
   } catch {
-    // The product record is the source-of-truth user action; visual enrichment is optional.
+    // 产品记录本身才是用户动作的真源，视觉增强是可选的。
   }
 }
 

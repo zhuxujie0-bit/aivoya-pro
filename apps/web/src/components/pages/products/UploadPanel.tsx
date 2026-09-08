@@ -13,11 +13,13 @@ import {
   createProduct,
   getGrowthRun,
   getProduct,
+  getProductDimensionScores,
   getProductJob,
   listProductKnowledge,
   parseProductFile,
   ProductsApiError,
   ProductUploadError,
+  requestProductProfileImages,
   startGrowthRun,
   type GrowthRunProductInput,
   type GrowthRunView,
@@ -135,6 +137,29 @@ export function UploadPanel({
     window.dispatchEvent(new Event(PRODUCT_CREATED_EVENT))
   }
 
+  /**
+   * 首份资料解析完成后再生成产品头像与封面。
+   *
+   * 顺序不能反：服务端的 factsProvider 是从**已落库的评分投影**里取事实的，而评分
+   * 是读接口时才算并写库。所以先读一次评分把它算出来，服务端才有事实可用；直接调
+   * 生成只会拿到空事实，退化成拿产品名猜图——那正是改这一处之前的样子。
+   *
+   * 服务端 `mode:"initial"` 幂等（claimInitial 抢不到就返回），所以这里多调几次
+   * 也不会重复生成；本地这把锁只是省掉没必要的往返。
+   */
+  const profileImageLocks = useRef(new Set<string>())
+  const ensureProfileImages = async (productId: string) => {
+    if (profileImageLocks.current.has(productId)) return
+    profileImageLocks.current.add(productId)
+    try {
+      const product = await getProduct(productId, clientOptions)
+      await getProductDimensionScores(productId, clientOptions).catch(() => undefined)
+      await requestProductProfileImages({ id: productId, name: product.name })
+    } catch {
+      // 出图是增强，失败绝不能影响这次上传的结果。
+    }
+  }
+
   const poll = async (
     itemId: string, productId: string, productFileId: string, jobId: string, fileName: string, transientFailures = 0,
   ): Promise<void> => {
@@ -161,6 +186,7 @@ export function UploadPanel({
           error: undefined,
         })
         notifyProductChanged()
+        void ensureProfileImages(productId)
         toast.success('资料已读取', { description: fileName })
         return
       }

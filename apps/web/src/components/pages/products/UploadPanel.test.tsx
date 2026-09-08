@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => {
     uploadProductMaterial: vi.fn(), createProduct: vi.fn(), archiveProduct: vi.fn(), attachProductFile: vi.fn(),
     parseProductFile: vi.fn(), getProductJob: vi.fn(), getProduct: vi.fn(),
     listProductKnowledge: vi.fn(), startGrowthRun: vi.fn(), getGrowthRun: vi.fn(),
+    getProductDimensionScores: vi.fn(), requestProductProfileImages: vi.fn(),
     ProductsApiError: TestProductsApiError,
     ProductUploadError: TestProductUploadError,
   }
@@ -55,6 +56,8 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.listProductKnowledge.mockResolvedValue({ items: [] })
     mocks.startGrowthRun.mockResolvedValue({ runId: 'growth-run-1' })
     mocks.getGrowthRun.mockResolvedValue({ status: 'done', agents: [] })
+    mocks.getProductDimensionScores.mockResolvedValue({ dimensions: [], overview: { items: [] }, materialSummary: { total: 1, parsed: 1 } })
+    mocks.requestProductProfileImages.mockResolvedValue(undefined)
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 'LEGACY_PATH_USED' }), {
       status: 500, headers: { 'Content-Type': 'application/json' },
     })))
@@ -107,6 +110,33 @@ describe('UploadPanel canonical material ingestion', () => {
       productName: '真实产品', summary: '产品描述',
     }), undefined, expect.stringContaining(':growth-run'))
     expect(await screen.findByText('增长工作流 · 进行中')).toBeTruthy()
+  })
+
+  it('产品头像与封面在首份资料解析完成之后才生成，且先把评分算出来', async () => {
+    // 这个调用原来挂在 createProduct 的副作用里，产品一建出来就跑——那时没有任何
+    // 解析结果，服务端只能拿产品名猜图。顺序也不能反：服务端的 factsProvider 从
+    // 已落库的评分投影取事实，而评分是读接口时才算并写库，所以必须先读一次评分。
+    mocks.getProductJob.mockResolvedValueOnce({
+      id: '33333333-3333-4333-8333-333333333333', type: 'product.prepare-evidence.v2', status: 'SUCCEEDED', progress: 100,
+      result: {
+        productId: '11111111-1111-4111-8111-111111111111', productFileId: '22222222-2222-4222-8222-222222222222',
+        businessOutcome: 'COMPLETE', blocks: [],
+      },
+    })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })] } })
+
+    // 归属确认阶段：产品还没建，更不该出图。
+    expect(mocks.requestProductProfileImages).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
+
+    await waitFor(() => expect(mocks.requestProductProfileImages).toHaveBeenCalledOnce())
+    expect(mocks.requestProductProfileImages).toHaveBeenCalledWith({
+      id: '11111111-1111-4111-8111-111111111111', name: '真实产品',
+    })
+    expect(mocks.getProductDimensionScores.mock.invocationCallOrder[0]!)
+      .toBeLessThan(mocks.requestProductProfileImages.mock.invocationCallOrder[0]!)
   })
 
   it('shows the start failure reason inline and never reports a success', async () => {
