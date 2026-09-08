@@ -28,8 +28,16 @@ import { InfoTip } from '@/components/pages/dashboard/InfoTip'
 import { useDashboardKpis } from '@/components/pages/dashboard/useDashboardKpis'
 import { useDashboardAnalytics } from '@/components/pages/dashboard/useDashboardAnalytics'
 import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
+import { useLanguage } from '@/i18n/LanguageProvider'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
+
+const RANGE_LABEL_KEYS: Record<string, string> = {
+  today: 'dashboard.rangeToday',
+  '7d': 'dashboard.range7Days',
+  '30d': 'dashboard.range30Days',
+  '90d': 'dashboard.range90Days',
+}
 
 type FunnelStage = NonNullable<ReturnType<typeof useDashboardAnalytics>['analytics']>['funnel'][number]
 
@@ -46,12 +54,12 @@ function formatMoney(amount: number, currency: string | null): string {
   return code === 'USD' ? `$${fmtNum(Math.round(amount))}` : `${code} ${fmtNum(Math.round(amount))}`
 }
 
-function reportNumber(value: number | null | undefined): string {
-  return value === null || value === undefined ? '暂无数据' : fmtNum(value)
+function reportNumber(value: number | null | undefined, noData: string): string {
+  return value === null || value === undefined ? noData : fmtNum(value)
 }
 
-function reportPercent(value: number | null | undefined): string {
-  return value === null || value === undefined ? '暂无数据' : `${value.toFixed(1)}%`
+function reportPercent(value: number | null | undefined, noData: string): string {
+  return value === null || value === undefined ? noData : `${value.toFixed(1)}%`
 }
 
 /** 区块入场（500ms ease-out-expo，stagger 80ms，进入视口触发一次） */
@@ -71,6 +79,7 @@ function Section({ i, className, children }: { i: number; className?: string; ch
 
 export default function Dashboard() {
   const navigate = useNavigate()
+  const { locale, t } = useLanguage()
   const session = useWorkspaceSession()
   const currentUserName = session?.displayName
   const [range, setRange] = useState('30d')
@@ -99,44 +108,63 @@ export default function Dashboard() {
     try {
       const now = new Date()
       const dateStr = now.toISOString().slice(0, 10)
-      const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>Aivoya 增长周报 ${dateStr}</title>
+      const noData = t('dashboard.reportNoData')
+      const reportFileName = t('dashboard.reportFileName', { date: dateStr })
+      const reportRange = t(RANGE_LABEL_KEYS[range] ?? 'dashboard.range90Days')
+      const tenantSuffix = session?.tenantName ? t('dashboard.reportTenantSuffix', { tenant: session.tenantName }) : ''
+      const reportVerified = `${reportNumber(dashboardAnalytics.error ? null : verifiedStage?.value, noData)}${verifiedStage?.rateFromPrev !== null && verifiedStage?.rateFromPrev !== undefined ? t('dashboard.reportPassRateSuffix', { rate: reportPercent(verifiedStage.rateFromPrev, noData) }) : ''}`
+      const reportInquiries = `${reportNumber(dashboardAnalytics.error ? null : inquiryStage?.value, noData)}${analytics ? t('dashboard.reportPreviousComparison', { value: signedCount(analytics.summary.inquiries.delta) }) : ''}`
+      const dealComparison = deals?.deltaPct === null || deals?.deltaPct === undefined
+        ? ''
+        : t('dashboard.reportDealComparison', { value: `${deals.deltaPct >= 0 ? '+' : ''}${deals.deltaPct.toFixed(1)}` })
+      const reportDeals = deals
+        ? t('dashboard.reportDealSummary', {
+            amount: deals.amount === null ? t('dashboard.reportAmountNoData') : formatMoney(deals.amount, deals.currency),
+            count: fmtNum(deals.count),
+            comparison: dealComparison,
+          })
+        : noData
+      const reportMarkets = analytics && !dashboardAnalytics.error
+        ? t('dashboard.reportMarketCount', { count: reportNumber(analytics.markets.length, noData) })
+        : noData
+      const html = `<!DOCTYPE html><html lang="${locale === 'zh' ? 'zh-CN' : 'en'}"><head><meta charset="utf-8"><title>${t('dashboard.reportDocumentTitle', { date: dateStr })}</title>
 <style>body{font-family:-apple-system,"PingFang SC",sans-serif;max-width:720px;margin:40px auto;padding:0 24px;color:#1a1a1a;line-height:1.8}h1{font-size:22px;border-bottom:2px solid #265947;padding-bottom:10px}h2{font-size:16px;color:#265947;margin-top:28px}table{border-collapse:collapse;width:100%;font-size:14px}td{border:1px solid #ddd;padding:8px 10px}td:first-child{background:#f6f9f7;font-weight:600;width:40%}.meta{color:#888;font-size:12px}</style></head><body>
-<h1>Aivoya 增长周报</h1>
-<p class="meta">生成时间:${now.toLocaleString('zh-CN')} · 统计范围:${range === 'today' ? '今天' : range === '7d' ? '近 7 天' : range === '30d' ? '近 30 天' : '近 90 天'}${session?.tenantName ? ` · ${session.tenantName}` : ''}</p>
-<h2>核心指标</h2>
+<h1>${t('dashboard.reportTitle')}</h1>
+<p class="meta">${t('dashboard.reportMeta', { generatedAt: now.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US'), range: reportRange, tenant: tenantSuffix })}</p>
+<h2>${t('dashboard.reportCoreMetrics')}</h2>
 <table>
-<tr><td>累计发现客户</td><td>${reportNumber(leadsError ? null : kpis.leadCount)}</td></tr>
-<tr><td>已验证线索</td><td>${reportNumber(dashboardAnalytics.error ? null : verifiedStage?.value)}${verifiedStage?.rateFromPrev !== null && verifiedStage?.rateFromPrev !== undefined ? `(通过率 ${reportPercent(verifiedStage.rateFromPrev)})` : ''}</td></tr>
-<tr><td>本月触达</td><td>${reportNumber(campaignsError ? null : kpis.totalSent)}</td></tr>
-<tr><td>打开率</td><td>暂无数据</td></tr>
-<tr><td>综合回复率</td><td>${reportPercent(campaignsError ? null : kpis.replyRate)}</td></tr>
-<tr><td>活跃询盘</td><td>${reportNumber(dashboardAnalytics.error ? null : inquiryStage?.value)}${analytics ? `（较上期 ${signedCount(analytics.summary.inquiries.delta)}）` : ''}</td></tr>
-<tr><td>本月成交</td><td>${deals ? `${deals.amount === null ? '金额暂无数据' : formatMoney(deals.amount, deals.currency)} · ${fmtNum(deals.count)} 笔订单${deals.deltaPct === null ? '' : `（较上期 ${deals.deltaPct >= 0 ? '+' : ''}${deals.deltaPct.toFixed(1)}%）`}` : '暂无数据'}</td></tr>
-<tr><td>覆盖市场</td><td>${analytics && !dashboardAnalytics.error ? `${reportNumber(analytics.markets.length)} 个国家/地区` : '暂无数据'}</td></tr>
+<tr><td>${t('dashboard.reportCustomersDiscovered')}</td><td>${reportNumber(leadsError ? null : kpis.leadCount, noData)}</td></tr>
+<tr><td>${t('dashboard.verifiedLeads')}</td><td>${reportVerified}</td></tr>
+<tr><td>${t('dashboard.reportOutreachThisMonth')}</td><td>${reportNumber(campaignsError ? null : kpis.totalSent, noData)}</td></tr>
+<tr><td>${t('dashboard.reportOpenRate')}</td><td>${noData}</td></tr>
+<tr><td>${t('dashboard.overallReplyRate')}</td><td>${reportPercent(campaignsError ? null : kpis.replyRate, noData)}</td></tr>
+<tr><td>${t('dashboard.activeInquiries')}</td><td>${reportInquiries}</td></tr>
+<tr><td>${t('dashboard.dealsThisMonth')}</td><td>${reportDeals}</td></tr>
+<tr><td>${t('dashboard.reportMarketsCovered')}</td><td>${reportMarkets}</td></tr>
 </table>
-<h2>AI Agent 执行</h2>
+<h2>${t('dashboard.reportAgentExecution')}</h2>
 <table>
-<tr><td>今日执行任务</td><td>—</td></tr>
-<tr><td>任务成功率</td><td>—</td></tr>
-<tr><td>平均耗时</td><td>—</td></tr>
-<tr><td>待人工审核</td><td>—</td></tr>
+<tr><td>${t('dashboard.tasksExecutedToday')}</td><td>—</td></tr>
+<tr><td>${t('dashboard.taskSuccessRate')}</td><td>—</td></tr>
+<tr><td>${t('dashboard.reportAverageDuration')}</td><td>—</td></tr>
+<tr><td>${t('dashboard.pendingManualReview')}</td><td>—</td></tr>
 </table>
-<h2>内容资产</h2>
+<h2>${t('dashboard.reportContentAssets')}</h2>
 <table>
-<tr><td>总量</td><td>暂无数据</td></tr>
+<tr><td>${t('dashboard.reportTotal')}</td><td>${noData}</td></tr>
 </table>
-<p class="meta">本报告由 Aivoya GROWTH OS 自动生成</p>
+<p class="meta">${t('dashboard.reportGeneratedBy')}</p>
 </body></html>`
       const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `Aivoya增长周报_${dateStr}.html`
+      a.download = reportFileName
       document.body.appendChild(a)
       a.click()
       document.body.removeChild(a)
       URL.revokeObjectURL(url)
-      toast.success('周报已生成并下载', { description: `Aivoya增长周报_${dateStr}.html` })
+      toast.success(t('dashboard.reportDownloaded'), { description: reportFileName })
     } finally {
       setExporting(false)
     }
@@ -153,8 +181,8 @@ export default function Dashboard() {
         transition={{ duration: 0.5, ease: EASE }}
       >
         <PageHeader
-          title="增长工作台"
-          description={currentUserName ? `早安，${currentUserName}` : '正在读取当前账户…'}
+          title={t('dashboard.title')}
+          description={currentUserName ? t('dashboard.greeting', { name: currentUserName }) : t('dashboard.accountLoading')}
           actions={
             <>
               <Select value={range} onValueChange={onRangeChange}>
@@ -162,35 +190,35 @@ export default function Dashboard() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="today">今天</SelectItem>
-                  <SelectItem value="7d">近 7 天</SelectItem>
-                  <SelectItem value="30d">近 30 天</SelectItem>
-                  <SelectItem value="90d">近 90 天</SelectItem>
+                  <SelectItem value="today">{t('dashboard.rangeToday')}</SelectItem>
+                  <SelectItem value="7d">{t('dashboard.range7Days')}</SelectItem>
+                  <SelectItem value="30d">{t('dashboard.range30Days')}</SelectItem>
+                  <SelectItem value="90d">{t('dashboard.range90Days')}</SelectItem>
                 </SelectContent>
               </Select>
               <Button variant="outline" className="border-sand-300 bg-white" onClick={exportReport} disabled={exporting}>
                 {exporting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
-                导出周报
+                {t('dashboard.exportWeeklyReport')}
               </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button className="bg-pine-800 text-white hover:bg-pine-700">
                     <Plus size={15} />
-                    新建增长任务
+                    {t('dashboard.newGrowthTask')}
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-44 rounded-lg">
                   <DropdownMenuItem className="cursor-pointer" onSelect={() => navigate('/search')}>
-                    <Radar size={14} className="text-agent-lieying" /> 发起客户搜索
+                    <Radar size={14} className="text-agent-lieying" /> {t('dashboard.startCustomerSearch')}
                   </DropdownMenuItem>
                   <DropdownMenuItem className="cursor-pointer" onSelect={() => navigate('/products')}>
-                    <Boxes size={14} className="text-agent-xiwei" /> 上传产品资料
+                    <Boxes size={14} className="text-agent-xiwei" /> {t('dashboard.uploadProductMaterials')}
                   </DropdownMenuItem>
                   <DropdownMenuItem className="cursor-pointer" onSelect={() => navigate('/campaigns')}>
-                    <Send size={14} className="text-agent-feishu" /> 创建触达活动
+                    <Send size={14} className="text-agent-feishu" /> {t('dashboard.createOutreachCampaign')}
                   </DropdownMenuItem>
                   <DropdownMenuItem className="cursor-pointer" onSelect={() => navigate('/content')}>
-                    <FolderOpen size={14} className="text-agent-zhibi" /> 生成内容
+                    <FolderOpen size={14} className="text-agent-zhibi" /> {t('dashboard.generateContent')}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -207,33 +235,33 @@ export default function Dashboard() {
             // 累计发现客户 —— 实时：线索池累计线索数（listTask3Leads）
             <KpiCard
               key="discovered"
-              label="线索池客户"
+              label={t('dashboard.leadPoolCustomers')}
               value={kpis.leadCount ?? 0}
               icon={Radar}
               loading={kpiLoading}
               unavailable={leadsError}
-              subline={leadsError ? undefined : '线索池累计客户数'}
+              subline={leadsError ? undefined : t('dashboard.leadPoolCustomerCount')}
               tip={
                 leadsError
-                  ? '线索服务暂不可用'
-                  : '线索池当前累计客户数（实时来自线索接口）'
+                  ? t('dashboard.leadServiceUnavailable')
+                  : t('dashboard.leadPoolCustomerTip')
               }
             />,
             // 已验证线索 —— analytics 漏斗中的验证级
             <KpiCard
               key="verified"
-              label="已验证线索"
+              label={t('dashboard.verifiedLeads')}
               value={verifiedStage?.value ?? 0}
               icon={ShieldCheck}
               loading={dashboardAnalytics.loading}
               unavailable={Boolean(dashboardAnalytics.error)}
-              subline={verifiedStage?.rateFromPrev === null || verifiedStage?.rateFromPrev === undefined ? undefined : `验证通过率 ${verifiedStage.rateFromPrev.toFixed(1)}%`}
-              tip={dashboardAnalytics.error ? '仪表盘数据暂不可用' : '验证级线索数及通过率（实时来自仪表盘聚合）'}
+              subline={verifiedStage?.rateFromPrev === null || verifiedStage?.rateFromPrev === undefined ? undefined : t('dashboard.verificationPassRate', { value: verifiedStage.rateFromPrev.toFixed(1) })}
+              tip={dashboardAnalytics.error ? t('dashboard.dashboardDataUnavailable') : t('dashboard.verifiedLeadsTip')}
             />,
             // 本月触达 —— 实时：全部活动发送总量（listCampaigns metrics.sent 求和）
             <KpiCard
               key="reached"
-              label="触达发送总量"
+              label={t('dashboard.totalOutreachSent')}
               value={kpis.totalSent ?? 0}
               icon={Send}
               loading={kpiLoading}
@@ -241,18 +269,18 @@ export default function Dashboard() {
               subline={
                 campaignsError
                   ? undefined
-                  : `进行中活动 ${kpis.activeCampaigns ?? 0} 个`
+                  : t('dashboard.activeCampaignCount', { count: kpis.activeCampaigns ?? 0 })
               }
               tip={
                 campaignsError
-                  ? '活动服务暂不可用'
-                  : '全部触达活动已发送量合计（实时来自活动接口）'
+                  ? t('dashboard.campaignServiceUnavailable')
+                  : t('dashboard.totalOutreachSentTip')
               }
             />,
             // 综合回复率 —— 实时：回复数 ÷ 发送数（listCampaigns 聚合）
             <KpiCard
               key="replyRate"
-              label="综合回复率"
+              label={t('dashboard.overallReplyRate')}
               value={kpis.replyRate ?? 0}
               icon={Reply}
               loading={kpiLoading}
@@ -264,38 +292,38 @@ export default function Dashboard() {
               subline={
                 campaignsError
                   ? undefined
-                  : `回复 ${fmtNum(kpis.totalReplied ?? 0)} · 发送 ${fmtNum(kpis.totalSent ?? 0)}`
+                  : t('dashboard.repliedAndSent', { replied: fmtNum(kpis.totalReplied ?? 0), sent: fmtNum(kpis.totalSent ?? 0) })
               }
               tip={
                 campaignsError
-                  ? '活动服务暂不可用'
+                  ? t('dashboard.campaignServiceUnavailable')
                   : kpis.replyRate === null
-                    ? '尚未发送任何触达，无法计算回复率'
-                    : '回复率 = 回复数 ÷ 发送数（实时来自活动接口）'
+                    ? t('dashboard.replyRateUnavailableNoOutreach')
+                    : t('dashboard.replyRateTip')
               }
             />,
             // 活跃询盘 —— analytics 漏斗中的询盘级
             <KpiCard
               key="inquiries"
-              label="活跃询盘"
+              label={t('dashboard.activeInquiries')}
               value={inquiryStage?.value ?? 0}
               icon={Inbox}
               loading={dashboardAnalytics.loading}
               unavailable={Boolean(dashboardAnalytics.error)}
-              subline={analytics ? `较上期 ${signedCount(analytics.summary.inquiries.delta)}` : undefined}
-              tip={dashboardAnalytics.error ? '仪表盘数据暂不可用' : '当前时间窗口的询盘级线索及环比增量（实时来自仪表盘聚合）'}
+              subline={analytics ? t('dashboard.comparedWithPreviousPeriod', { value: signedCount(analytics.summary.inquiries.delta) }) : undefined}
+              tip={dashboardAnalytics.error ? t('dashboard.dashboardDataUnavailable') : t('dashboard.activeInquiriesTip')}
             />,
             // 本月成交 —— analytics 漏斗中的成交级及 Deal 金额摘要
             <KpiCard
               key="deals"
-              label="本月成交"
+              label={t('dashboard.dealsThisMonth')}
               value={deals?.amount ?? 0}
               icon={BadgeDollarSign}
               loading={dashboardAnalytics.loading}
               unavailable={Boolean(dashboardAnalytics.error) || (deals !== null && deals.amount === null)}
               format={(v) => formatMoney(v, deals?.currency ?? 'USD')}
-              subline={deals ? `${fmtNum(deals.count)} 笔订单${deals.deltaPct === null ? '' : ` · 较上期 ${deals.deltaPct >= 0 ? '+' : ''}${deals.deltaPct.toFixed(1)}%`}` : undefined}
-              tip={dashboardAnalytics.error ? '仪表盘数据暂不可用' : deals?.amount === null ? '成交数量可用，但成交金额尚未记录' : '当前时间窗口的成交金额、笔数及环比（实时来自 Deal 聚合）'}
+              subline={deals ? t('dashboard.orderCountWithComparison', { count: fmtNum(deals.count), comparison: deals.deltaPct === null ? '' : t('dashboard.orderPreviousComparison', { value: `${deals.deltaPct >= 0 ? '+' : ''}${deals.deltaPct.toFixed(1)}` }) }) : undefined}
+              tip={dashboardAnalytics.error ? t('dashboard.dashboardDataUnavailable') : deals?.amount === null ? t('dashboard.dealAmountUnavailable') : t('dashboard.dealsTip')}
             />,
           ].map((card, i) => (
             <motion.div
@@ -315,14 +343,14 @@ export default function Dashboard() {
             className="xl:col-span-2"
             title={
               <span className="inline-flex items-center gap-1.5">
-                增长漏斗 · 当前窗口
-                <InfoTip text="真实口径：Lead→VerificationResult→SendJob→InteractionEvent/Message→Conversation→Deal，逐级转化率见条间标注" />
+                {t('dashboard.growthFunnelCurrentWindow')}
+                <InfoTip text={t('dashboard.growthFunnelDefinition')} />
               </span>
             }
             actions={
               <label className="flex cursor-pointer items-center gap-2 text-caption text-sand-600">
-                较上月
-                <Switch checked={compare} onCheckedChange={setCompare} aria-label="较上月对比" />
+                {t('dashboard.comparedWithLastMonth')}
+                <Switch checked={compare} onCheckedChange={setCompare} aria-label={t('dashboard.compareWithLastMonth')} />
               </label>
             }
           >
@@ -338,8 +366,8 @@ export default function Dashboard() {
           <SectionCard
             title={
               <span className="inline-flex items-center gap-1.5">
-                触达渠道构成
-                <InfoTip text="当前统计范围内的渠道触达构成及各渠道回复率" />
+                {t('dashboard.outreachChannelMix')}
+                <InfoTip text={t('dashboard.outreachChannelMixDefinition')} />
               </span>
             }
           >
@@ -356,11 +384,11 @@ export default function Dashboard() {
           <SectionCard
             title={
               <span className="inline-flex items-center gap-1.5">
-                世界地图客户分布
-                <InfoTip text="线索所关联公司的市场分布，动点大小按客户数" />
+                {t('dashboard.customerDistributionMap')}
+                <InfoTip text={t('dashboard.customerDistributionMapDefinition')} />
               </span>
             }
-            description="按线索关联公司的国家字段聚合"
+            description={t('dashboard.customerDistributionDescription')}
           >
             <WorldMapPanel
               markets={dashboardAnalytics.analytics?.markets ?? []}
@@ -377,7 +405,7 @@ export default function Dashboard() {
             className="xl:col-span-2"
             title={
               <span className="inline-flex items-center gap-2">
-                AI Agent 实时动态
+                {t('dashboard.agentLiveActivity')}
                 {!agentRuns.loading && !agentRuns.error && agentRuns.summary !== null && (
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-pine-50 px-2 py-0.5">
                     <span className="relative flex h-1.5 w-1.5">
@@ -389,7 +417,7 @@ export default function Dashboard() {
                 )}
               </span>
             }
-            actions={<InfoTip text="8 类 Agent 的任务动态实时流，点击头像查看 Agent 中心" />}
+            actions={<InfoTip text={t('dashboard.agentLiveActivityDefinition')} />}
           >
             <AgentLiveFeed items={agentRuns.recent} loading={agentRuns.loading} error={agentRuns.error} />
           </SectionCard>
@@ -397,8 +425,8 @@ export default function Dashboard() {
           <SectionCard
             title={
               <span className="inline-flex items-center gap-1.5">
-                今日任务概况
-                <InfoTip text="今日 8 类 Agent 任务执行统计（截至当前）" />
+                {t('dashboard.todayTaskOverview')}
+                <InfoTip text={t('dashboard.todayTaskOverviewDefinition')} />
               </span>
             }
           >
@@ -410,11 +438,11 @@ export default function Dashboard() {
         <Section i={4}>
           <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
             <div>
-              <h2 className="text-h2 text-sand-900">AI 增长建议</h2>
-              <p className="mt-0.5 text-caption text-sand-600">由复盘 Agent 基于近 30 天数据生成</p>
+              <h2 className="text-h2 text-sand-900">{t('dashboard.aiGrowthSuggestions')}</h2>
+              <p className="mt-0.5 text-caption text-sand-600">{t('dashboard.aiGrowthSuggestionsDescription')}</p>
             </div>
             <Button variant="ghost" size="sm" className="text-pine-700" onClick={() => navigate('/agents')}>
-              全部建议 →
+              {t('dashboard.allSuggestions')}
             </Button>
           </div>
           <AiSuggestions />
@@ -426,13 +454,13 @@ export default function Dashboard() {
             noPadding
             title={
               <span className="inline-flex items-center gap-1.5">
-                最近询盘
-                <InfoTip text="全渠道最新采购意向（统一回复收件箱同步）" />
+                {t('dashboard.recentInquiries')}
+                <InfoTip text={t('dashboard.recentInquiriesDefinition')} />
               </span>
             }
             actions={
               <Button variant="ghost" size="sm" className="text-pine-700" onClick={() => navigate('/inbox')}>
-                进入统一回复 →
+                {t('dashboard.goToUnifiedInbox')}
               </Button>
             }
           >
