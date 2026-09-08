@@ -172,7 +172,7 @@ describe('ProductDetail canonical product evidence', () => {
     expect(radar.querySelectorAll('line')).toHaveLength(5)
   })
 
-  it('产品简介默认只铺开 6 条，其余收在「展开全部 N 条」后面', async () => {
+  it('产品简介默认只铺开 3 条，其余收在「展开全部 N 条」后面', async () => {
     // 生产实测：这一个 section 全量渲染 134 条，占整页 86% 的高度，把「产品资料」
     // 和上传确认条推到 20 屏之外。默认必须是收起的。
     mockOverviewItems(20)
@@ -186,8 +186,8 @@ describe('ProductDetail canonical product evidence', () => {
     )
 
     expect(await screen.findByText('简介条目 1')).toBeTruthy()
-    expect(screen.getAllByRole('heading', { name: /^简介条目 \d+$/u })).toHaveLength(6)
-    expect(screen.queryByText('简介条目 7')).toBeNull()
+    expect(screen.getAllByRole('heading', { name: /^简介条目 \d+$/u })).toHaveLength(3)
+    expect(screen.queryByText('简介条目 4')).toBeNull()
     expect(screen.getByRole('button', { name: '展开全部 20 条' })).toBeTruthy()
     // 「来源」这个标签行重复 20 遍不传递信息，来源本身还在。
     expect(screen.queryByText('来源')).toBeNull()
@@ -218,8 +218,8 @@ describe('ProductDetail canonical product evidence', () => {
     expect(list.className).toContain('overflow-y-auto')
   })
 
-  it('条数不超过 6 条时不出现展开按钮', async () => {
-    mockOverviewItems(6)
+  it('条数不超过 3 条时不出现展开按钮', async () => {
+    mockOverviewItems(3)
 
     render(
       <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
@@ -229,7 +229,7 @@ describe('ProductDetail canonical product evidence', () => {
       </MemoryRouter>,
     )
 
-    expect(await screen.findByText('简介条目 6')).toBeTruthy()
+    expect(await screen.findByText('简介条目 3')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /展开全部/u })).toBeNull()
     expect(screen.queryByRole('button', { name: '收起' })).toBeNull()
   })

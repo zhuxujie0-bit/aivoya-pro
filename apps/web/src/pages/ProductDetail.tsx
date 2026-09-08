@@ -69,7 +69,7 @@ function fileKindTint(kind: ProductFileView['kind'] | undefined): string {
 }
 
 /** 产品简介默认展开的条数：够看出这个产品是什么，又不把下面的区块推出屏幕。 */
-const OVERVIEW_COLLAPSED_COUNT = 6
+const OVERVIEW_COLLAPSED_COUNT = 3
 
 function radarScoresFromProjection(projection: ProductDimensionScores): ProductRadarScores {
   return Object.fromEntries(projection.dimensions.map(({ key, score, hasData }) => [key, hasData ? score : null])) as ProductRadarScores
@@ -631,7 +631,7 @@ function CanonicalProductDetail({
             {/*
               这一段会把资料里的每一条事实都渲染出来，真实产品上是 134 条。全量铺开
               时它单独占了整页 86% 的高度，把「产品资料」和上传确认条推到 20 屏之外，
-              等于把页面其余部分埋了。默认只给前 6 条，展开也钉死在一个滚动容器里。
+              等于把页面其余部分埋了。默认只给前 3 条，展开也钉死在一个滚动容器里。
             */}
             <div className={cn('mt-4 space-y-1.5', overviewExpanded && 'max-h-[560px] overflow-y-auto pr-1')}>
               {(overviewExpanded
