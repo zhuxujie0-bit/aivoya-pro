@@ -442,6 +442,7 @@ model Tenant {
   name              String               @db.VarChar(160)
   accountManagerName  String?            @map("account_manager_name") @db.VarChar(160)
   accountManagerEmail String?            @map("account_manager_email") @db.VarChar(320)
+  seatLimitOverride Int?                 @map("seat_limit_override")
   status            TenantStatus         @default(ACTIVE)
   timezone          String               @default("Asia/Shanghai") @db.VarChar(64)
   locale            String               @default("zh-CN") @db.VarChar(16)

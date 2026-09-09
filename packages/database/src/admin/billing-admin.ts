@@ -41,6 +41,10 @@ export type TenantBillingView = Readonly<{
   planKey: string | null
   planName: string | null
   subscriptionEndsAt: string | null
+  /** Active (non-removed) membership count — for the operator console at-a-glance. */
+  memberCount: number
+  /** Per-tenant manual seat override (null = use the plan default). */
+  seatLimitOverride: number | null
   buckets: TenantBucketView[]
 }>
 
@@ -49,9 +53,12 @@ export async function listTenantsWithBilling(databaseUrl: string): Promise<Tenan
     const tenants = await client.query<{
       id: string; slug: string; name: string; status: string
       plan_key: string | null; plan_name: string | null; ends_at: Date | null
+      seat_limit_override: number | null; member_count: string
     }>(
-      `SELECT t.id, t.slug, t.name, t.status,
-              p.key AS plan_key, p.name AS plan_name, s.ends_at
+      `SELECT t.id, t.slug, t.name, t.status, t.seat_limit_override,
+              p.key AS plan_key, p.name AS plan_name, s.ends_at,
+              (SELECT count(*) FROM public.memberships m
+                 WHERE m.tenant_id = t.id AND m.status <> 'REMOVED') AS member_count
        FROM public.tenants t
        LEFT JOIN public.tenant_subscriptions s
          ON s.tenant_id = t.id AND s.status = 'ACTIVE'
@@ -87,6 +94,8 @@ export async function listTenantsWithBilling(databaseUrl: string): Promise<Tenan
       planKey: t.plan_key,
       planName: t.plan_name,
       subscriptionEndsAt: t.ends_at ? t.ends_at.toISOString() : null,
+      memberCount: Number(t.member_count),
+      seatLimitOverride: t.seat_limit_override,
       buckets: byTenant.get(t.id) ?? [],
     }))
   })

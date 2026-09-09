@@ -12,10 +12,16 @@ import {
   type AssignPlanResult,
   type TenantBillingView,
 } from '@aivoya/database'
-import type { BillingIntentView } from '@aivoya/contracts'
+import type {
+  BillingIntentView,
+  CreateInviteRequest,
+  CreateMemberRequest,
+  UpdateMemberRequest,
+} from '@aivoya/contracts'
 import { PACKS } from '@aivoya/contracts/pricing/catalog'
 
 import { InvitesService } from '../members/invites.service.js'
+import { MembersService } from '../members/members.service.js'
 
 /** Connection string for cross-tenant billing admin. In production this must be a
  * BYPASSRLS-capable role (the cross-tenant tenant list can't be read under normal RLS);
@@ -45,7 +51,66 @@ export class BillingAdminService {
   constructor(
     @Inject(BILLING_ADMIN_DATABASE_URL) private readonly databaseUrl: string,
     @Inject(InvitesService) private readonly invites: InvitesService,
+    @Inject(MembersService) private readonly members: MembersService,
   ) {}
+
+  /* ---- cross-tenant user management (operator console) ---- */
+
+  /** A target tenant's members, seat usage, and pending invites. */
+  async listMembers(tenantId: string, actorId: string, requestId: string) {
+    const [data, invites] = await Promise.all([
+      this.members.adminList(tenantId, actorId, requestId),
+      this.invites.listPending(tenantId, actorId, requestId),
+    ])
+    return { members: data.members, seats: data.seats, invites }
+  }
+
+  createMember(tenantId: string, actorId: string, requestId: string, body: CreateMemberRequest) {
+    return this.members.adminCreate(tenantId, actorId, requestId, body)
+  }
+
+  updateMember(
+    tenantId: string,
+    actorId: string,
+    requestId: string,
+    membershipId: string,
+    body: UpdateMemberRequest,
+  ) {
+    return this.members.adminUpdate(tenantId, actorId, requestId, membershipId, body)
+  }
+
+  removeMember(tenantId: string, actorId: string, requestId: string, membershipId: string) {
+    return this.members.adminRemove(tenantId, actorId, requestId, membershipId)
+  }
+
+  /** Prepare a reset, then hand back a fresh accept-invite link the member uses to set a new password. */
+  async resetMemberPassword(
+    tenantId: string,
+    actorId: string,
+    requestId: string,
+    membershipId: string,
+  ) {
+    const ctx = await this.members.adminPrepareReset(tenantId, actorId, requestId, membershipId)
+    return this.invites.createInvite({
+      tenantId,
+      actorId,
+      requestId,
+      input: { email: ctx.email, displayName: ctx.displayName, isAdmin: ctx.isAdmin, functions: ctx.functions },
+    })
+  }
+
+  setSeatLimit(tenantId: string, actorId: string, requestId: string, seatLimit: number | null) {
+    return this.members.adminSetSeatLimit(tenantId, actorId, requestId, seatLimit)
+  }
+
+  /** Create an invite (link) for a target tenant — returns the one-time acceptUrl. */
+  createMemberInvite(tenantId: string, actorId: string, requestId: string, input: CreateInviteRequest) {
+    return this.invites.createInvite({ tenantId, actorId, requestId, input })
+  }
+
+  revokeMemberInvite(tenantId: string, inviteId: string, actorId: string, requestId: string) {
+    return this.invites.revoke(tenantId, inviteId, actorId, requestId).then(() => ({ ok: true as const }))
+  }
 
   listTenants(): Promise<TenantBillingView[]> {
     return listTenantsWithBilling(this.databaseUrl)

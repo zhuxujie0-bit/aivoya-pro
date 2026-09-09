@@ -31,7 +31,7 @@ export class MembersModule {
           useValue: provisioningUrl ? new MemberProvisioner(provisioningUrl) : null,
         },
       ],
-      exports: [InvitesService, InviteAcceptService],
+      exports: [MembersService, InvitesService, InviteAcceptService],
     }
   }
 }
