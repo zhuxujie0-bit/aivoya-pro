@@ -9,6 +9,7 @@ export const brandProfileResponseSchema = z.object({
   business: z.string().max(2_000),
   address: z.string().max(500),
   signature: z.string(),
+  logoUrl: z.string().max(1_000),
 }).strict()
 
 export const brandProfileUpdateRequestSchema = z.object({
@@ -19,6 +20,7 @@ export const brandProfileUpdateRequestSchema = z.object({
   business: z.string().max(2_000),
   address: z.string().max(500),
   signature: z.string().trim().min(1).max(10_000),
+  logoUrl: z.string().trim().max(1_000).default(''),
 }).strict()
 
 export type BrandProfileResponse = z.infer<typeof brandProfileResponseSchema>

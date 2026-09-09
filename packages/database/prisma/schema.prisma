@@ -2179,6 +2179,7 @@ model BrandProfileVersion {
   profileId           String       @map("profile_id") @db.Uuid
   versionNumber       Int          @map("version_number")
   voice               String       @db.Text
+  logoUrl             String?      @map("logo_url") @db.Text
   forbiddenClaims     Json         @map("forbidden_claims")
   requiredDisclaimers Json         @map("required_disclaimers")
   companyFacts        Json         @map("company_facts")

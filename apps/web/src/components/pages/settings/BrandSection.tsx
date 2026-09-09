@@ -1,5 +1,5 @@
 import { useEffect, useState, useLayoutEffect, useRef } from 'react'
-import { Loader2, Upload } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import type { BrandProfileResponse } from '@aivoya/contracts'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -17,6 +17,7 @@ interface BrandForm {
   business: string
   address: string
   signature: string
+  logoUrl: string
 }
 
 interface CompanyField { key: keyof BrandForm; labelKey: TranslationKey; mono?: boolean }
@@ -39,6 +40,7 @@ const EMPTY_FORM: BrandForm = {
   business: '',
   address: '',
   signature: '',
+  logoUrl: '',
 }
 
 /** 接口以 400 拒绝了这份内容——与「服务不可用」是两回事。 */
@@ -83,6 +85,7 @@ export function BrandSection() {
           business: profile.business,
           address: profile.address,
           signature: profile.signature,
+          logoUrl: profile.logoUrl,
         })
         setProfileVersion(profile.version)
       })
@@ -119,6 +122,7 @@ export function BrandSection() {
         business: saved.business,
         address: saved.address,
         signature: saved.signature,
+        logoUrl: saved.logoUrl,
       })
       toast.success(tRef.current('settings.brand.saved'), {
         description: kind === 'sign' ? tRef.current('settings.brand.savedSignatureDescription') : tRef.current('settings.brand.savedCompanyDescription'),
@@ -177,23 +181,22 @@ export function BrandSection() {
         </div>
         {loadError && <p className="mt-3 text-caption text-amber-700">{t('settings.brand.loadUnavailable')}</p>}
 
-        {/* 品牌资产行 */}
+        {/* 品牌 Logo：粘贴图片链接，随「保存」一并写入品牌资料 */}
         <div className="mt-4 flex items-center gap-3 rounded-md border border-sand-200 bg-sand-50 p-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-md bg-pine-950">
-            <img src="./logo.svg" alt="Aivoya" className="h-7 w-7" />
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-pine-950">
+            {form.logoUrl.trim()
+              ? <img src={form.logoUrl} alt={t('settings.brand.logo')} className="h-full w-full object-contain" />
+              : <img src="./logo.svg" alt="" className="h-7 w-7" />}
           </span>
           <div className="flex-1">
             <p className="text-body-sm font-medium text-sand-900">{t('settings.brand.logo')}</p>
-            <p className="text-caption text-sand-500">{t('settings.brand.logoDescription')}</p>
+            <Input
+              value={form.logoUrl}
+              onChange={(e) => setForm((prev) => ({ ...prev, logoUrl: e.target.value }))}
+              placeholder={originalText('粘贴 Logo 图片链接（https://…）')}
+              className="mt-1 border-sand-300 font-mono text-caption"
+            />
           </div>
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => toast.info(t('settings.brand.uploadUnavailable'), { description: t('settings.brand.uploadUnavailableDescription') })}
-          >
-            <Upload size={14} />
-            {t('settings.brand.uploadReplace')}
-          </Button>
         </div>
       </SettingsSection>
 
