@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { LanguageProvider, useLanguage } from '@/i18n/LanguageProvider'
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { toast } from "sonner"
 
@@ -14,6 +15,7 @@ vi.mock("@/lib/search-leads/client", () => ({
 
 afterEach(() => {
   cleanup()
+  localStorage.removeItem('aivoya_locale')
   vi.clearAllMocks()
   vi.unstubAllEnvs()
 })
@@ -52,4 +54,23 @@ describe("ImportCsvDialog", () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("导入失败", { description: "CSV 格式无效" }))
     expect(onOpenChange).not.toHaveBeenCalledWith(false)
   })
+})
+
+function LocaleControl() {
+  const { setLocale } = useLanguage()
+  return <button data-testid="locale-en" onClick={() => setLocale('en')}>English</button>
+}
+
+it('uses the completion locale for a deferred import and preserves uploaded bytes', async () => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof importTask3LeadsCsv>>>()
+  vi.mocked(importTask3LeadsCsv).mockReturnValueOnce(pending.promise)
+  const csv = '公司,联系人\n中文公司,中文姓名\n'
+  render(<LanguageProvider><LocaleControl /><ImportCsvDialog open onOpenChange={() => undefined} onImported={() => undefined} /></LanguageProvider>)
+  fireEvent.change(screen.getByLabelText('选择 CSV 文件'), { target: { files: [new File([csv], '中文.csv', { type: 'text/csv' })] } })
+  await waitFor(() => expect(importTask3LeadsCsv).toHaveBeenCalledOnce())
+  fireEvent.click(screen.getByTestId('locale-en'))
+  expect(screen.getByRole('dialog', { name: 'Import CSV' })).toBeTruthy()
+  await act(async () => pending.resolve({ ok: true, imported: 1, skipped: 0, errors: [] }))
+  expect(toast.success).toHaveBeenCalledWith('Imported 1; skipped 0')
+  expect(importTask3LeadsCsv).toHaveBeenCalledExactlyOnceWith(csv, { apiBaseUrl: '' })
 })

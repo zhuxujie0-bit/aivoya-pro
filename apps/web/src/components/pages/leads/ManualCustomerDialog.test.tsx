@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { LanguageProvider, useLanguage } from '@/i18n/LanguageProvider'
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useState } from "react"
 import { toast } from "sonner"
 
@@ -18,6 +19,7 @@ vi.mock("@/lib/search-leads/client", () => ({
 
 afterEach(() => {
   cleanup()
+  localStorage.removeItem('aivoya_locale')
   vi.clearAllMocks()
   vi.unstubAllEnvs()
 })
@@ -280,3 +282,21 @@ function deferredResponse() {
     reject: (error: Error) => reject(error),
   }
 }
+
+function LocaleControl() {
+  const { setLocale } = useLanguage()
+  return <button data-testid="locale-en" onClick={() => setLocale('en')}>English</button>
+}
+
+it('uses the completion locale for a deferred customer save without resubmission', async () => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof createManualCustomer>>>()
+  vi.mocked(createManualCustomer).mockReturnValueOnce(pending.promise)
+  render(<LanguageProvider><LocaleControl /><ManualCustomerDialog open onOpenChange={() => undefined} onSaved={() => undefined} /></LanguageProvider>)
+  fillRequiredFields()
+  fireEvent.click(screen.getByRole('button', { name: '保存客户' }))
+  fireEvent.click(screen.getByTestId('locale-en'))
+  expect((screen.getByDisplayValue('Jan Becker') as HTMLInputElement).value).toBe('Jan Becker')
+  await act(async () => pending.resolve({ ok: true, lead: savedLead(), duplicate: false }))
+  expect(toast.success).toHaveBeenCalledWith('Customer added')
+  expect(createManualCustomer).toHaveBeenCalledOnce()
+})

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, useLayoutEffect } from 'react'
 import { Download, FileUp, Upload } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -37,6 +37,8 @@ interface ImportCsvDialogProps {
 /** 导入 CSV（leads.md §0：outline「导入 CSV」） */
 export function ImportCsvDialog({ open, onOpenChange, onImported }: ImportCsvDialogProps) {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const templateHeader = t('leads.importTemplateHeader')
   const templateExample = t('leads.importTemplateExample', TEMPLATE_IDENTITIES)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -52,20 +54,20 @@ export function ImportCsvDialog({ open, onOpenChange, onImported }: ImportCsvDia
           apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
         })
         if (!result.ok) {
-          toast.error(t('leads.importFailed'), { description: result.error?.message || t('leads.checkCsvFormat') })
+          toast.error(tRef.current('leads.importFailed'), { description: result.error?.message || tRef.current('leads.checkCsvFormat') })
           return
         }
         const summary = { imported: result.imported, skipped: result.skipped, errors: result.errors }
         onImported(summary)
         onOpenChange(false)
-        toast.success(t('leads.importSummary', { imported: summary.imported, skipped: summary.skipped }))
+        toast.success(tRef.current('leads.importSummary', { imported: summary.imported, skipped: summary.skipped }))
       } catch (error) {
-        toast.error(t('leads.importFailed'), { description: error instanceof Error ? error.message : t('leads.checkBackendConnection') })
+        toast.error(tRef.current('leads.importFailed'), { description: error instanceof Error ? error.message : tRef.current('leads.checkBackendConnection') })
       } finally {
         setImporting(false)
       }
     }
-    reader.onerror = () => toast.error(t('leads.fileReadFailed'))
+    reader.onerror = () => toast.error(tRef.current('leads.fileReadFailed'))
     reader.readAsText(file)
   }
 

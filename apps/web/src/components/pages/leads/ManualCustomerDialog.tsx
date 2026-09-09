@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, useLayoutEffect } from "react"
 import { Loader2, UserPlus } from "lucide-react"
 import { toast } from "sonner"
 
@@ -50,6 +50,8 @@ type SubmitMessage = LocalMessage | { origin: "source"; text: string }
 
 export function ManualCustomerDialog({ open, onOpenChange, onSaved }: ManualCustomerDialogProps) {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [form, setForm] = useState<ManualCustomerInput>(EMPTY_FORM)
   const [errors, setErrors] = useState<Partial<Record<FieldName, LocalMessage>>>({})
   const [submitError, setSubmitError] = useState<SubmitMessage | null>(null)
@@ -107,7 +109,7 @@ export function ManualCustomerDialog({ open, onOpenChange, onSaved }: ManualCust
       setForm(EMPTY_FORM)
       setErrors({})
       onOpenChange(false)
-      toast.success(t(result.duplicate ? "leads.customerUpdated" : "leads.customerAdded"))
+      toast.success(tRef.current(result.duplicate ? "leads.customerUpdated" : "leads.customerAdded"))
     } catch (error) {
       if (isCurrentSubmission(mountedRef, activeSubmissionRef, dismissedSubmissionRef, submissionId)) {
         setSubmitError(error instanceof Error
