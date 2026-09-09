@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { outboundFetch } from "../openai-outbound-fetch"
 
 import type { InboundAiEnv } from "../inbound-email-ai"
 
@@ -128,7 +129,7 @@ export async function analyzeLeadBuyingSignals(input: {
   timeoutMs?: number
 }): Promise<LeadSemanticAnalysis | null> {
   const apiKey = input.env.OPENAI_API_KEY?.trim()
-  const requestFetch = input.fetch ?? globalThis.fetch
+  const requestFetch = input.fetch ?? outboundFetch
   if (!apiKey || !requestFetch) return null
 
   const messages = z.array(MessageSchema).max(50).safeParse(input.messages)
@@ -217,7 +218,9 @@ export async function analyzeLeadBuyingSignals(input: {
       modelVersion,
       promptVersion: LEAD_SEMANTIC_PROMPT_VERSION,
     }
-  } catch {
+  } catch (error) {
+    // Scoring without semantic signals is intended degradation; silence is not.
+    console.warn("[lead-semantic-analysis] analysis failed:", error)
     return null
   } finally {
     if (timeout) clearTimeout(timeout)

@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { outboundFetch } from "../openai-outbound-fetch"
 
 import type { InboundAiEnv } from "../inbound-email-ai"
 import { SALES_MAIL_CATEGORIES, type SalesMailCategory } from "../email/sales-mail-types"
@@ -100,7 +101,7 @@ export async function classifyAmbiguousSalesMail(input: {
   timeoutMs?: number
 }): Promise<SalesMailSemanticClassification | null> {
   const apiKey = input.env.OPENAI_API_KEY?.trim()
-  const requestFetch = input.fetch ?? globalThis.fetch
+  const requestFetch = input.fetch ?? outboundFetch
   if (!apiKey || !requestFetch) return null
 
   const parsedEvidence = z.array(SalesMailAiEvidenceSchema).max(50).safeParse(input.evidence)
@@ -175,7 +176,9 @@ export async function classifyAmbiguousSalesMail(input: {
     if (new Set(result.data.citedEvidenceIds).size !== result.data.citedEvidenceIds.length) return null
     if (result.data.citedEvidenceIds.some((id) => !allowedEvidenceIds.has(id))) return null
     return result.data
-  } catch {
+  } catch (error) {
+    // Routing without a semantic class is intended degradation; silence is not.
+    console.warn("[sales-mail-ai] classification failed:", error)
     return null
   } finally {
     if (timeout) clearTimeout(timeout)
