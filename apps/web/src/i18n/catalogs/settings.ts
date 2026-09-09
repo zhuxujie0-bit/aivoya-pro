@@ -187,7 +187,7 @@ export default defineMessages({
     'settings.integrations.testConnection': '测试连接',
     'settings.integrations.reconfigure': '重新配置',
     'settings.integrations.connectNow': '立即连接',
-    'settings.integrations.notAvailable': '暂未接入',
+    'settings.integrations.notAvailable': '即将推出',
     'settings.integrations.panelOpened': '配置面板已打开',
     'settings.integrations.panelOpenedDescription': '{name} · 修改将即时同步至相关 Agent',
     'settings.integration.apollo.name': '联系人数据连接',
