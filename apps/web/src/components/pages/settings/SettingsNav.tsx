@@ -8,7 +8,6 @@ export const SETTINGS_SECTIONS = [
   { id: 'team', label: originalText('团队与权限') },
   { id: 'api', label: originalText('API 集成') },
   { id: 'buyer-intelligence', label: originalText('买家情报源') },
-  { id: 'compliance', label: originalText('合规与安全') },
   { id: 'brand', label: originalText('品牌与签名') },
   { id: 'billing', label: originalText('用量与账单') },
 ] as const
@@ -20,9 +19,8 @@ const SETTINGS_SECTION_LABEL_KEYS = new Map<SettingsSection, TranslationKey>([
   [SETTINGS_SECTIONS[0], 'settings.nav.team'],
   [SETTINGS_SECTIONS[1], 'settings.nav.api'],
   [SETTINGS_SECTIONS[2], 'settings.nav.buyerIntelligence'],
-  [SETTINGS_SECTIONS[3], 'settings.nav.compliance'],
-  [SETTINGS_SECTIONS[4], 'settings.nav.brand'],
-  [SETTINGS_SECTIONS[5], 'settings.nav.billing'],
+  [SETTINGS_SECTIONS[3], 'settings.nav.brand'],
+  [SETTINGS_SECTIONS[4], 'settings.nav.billing'],
 ])
 
 interface SettingsNavProps {

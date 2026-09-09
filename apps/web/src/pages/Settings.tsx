@@ -6,7 +6,6 @@ import { SETTINGS_SECTIONS, SettingsNav, SettingsNavMobile } from '@/components/
 import { TeamSection } from '@/components/pages/settings/TeamSection'
 import { IntegrationsSection } from '@/components/pages/settings/IntegrationsSection'
 import { BuyerIntelligenceProviderSection } from '@/components/pages/settings/BuyerIntelligenceProviderSection'
-import { ComplianceSection } from '@/components/pages/settings/ComplianceSection'
 import { BrandSection } from '@/components/pages/settings/BrandSection'
 import { BillingSection } from '@/components/pages/settings/BillingSection'
 import { useLanguage } from '@/i18n/LanguageProvider'
@@ -42,7 +41,6 @@ export default function Settings() {
             <>
               <IntegrationsSection />
               <BuyerIntelligenceProviderSection />
-              <ComplianceSection />
               <BrandSection />
               <BillingSection />
             </>
