@@ -311,6 +311,11 @@ function buyerIntelligenceApiPlugin(
     prisma: webPrismaClient,
     actorResolver,
     canonicalApiBaseUrl: env.WORKER_CANONICAL_API_BASE_URL ?? DEFAULT_AUTH_API_BASE_URL,
+    summaryEnv: {
+      OPENAI_API_KEY: env.OPENAI_API_KEY,
+      OPENAI_MODEL: env.OPENAI_MODEL,
+      OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+    },
     fetch: typeof fetch === "function" ? outboundFetch : undefined,
   })
   const productProfileImagesRuntime = createProductProfileImagesRuntime({

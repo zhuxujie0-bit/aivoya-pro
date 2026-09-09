@@ -335,7 +335,7 @@ function CanonicalProductDetail({
   onKnowledgeErrorChange: (error: string) => void
   onBack: () => void
 }) {
-  const { t } = useLanguage()
+  const { t, locale } = useLanguage()
   const tRef = useRef(t)
   useLayoutEffect(() => { tRef.current = t }, [t])
   const [generationOpen, setGenerationOpen] = useState(false)
@@ -517,7 +517,12 @@ function CanonicalProductDetail({
         <ArrowLeft size={14} /> {t('products.backToLibrary')}
       </button>
       <section className="rounded-lg border border-sand-200 bg-white p-6 shadow-card">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+        {/*
+          1024 宽下右侧那块（180px 雷达图 + 标签留白 + 两个按钮）是 shrink-0，而左侧
+          min-w-0 允许一直压到零宽，于是 flex-wrap 永远不触发：产品名被挤成一字一行，
+          徽章竖成一列，雷达图压住标题。窄屏改为上下堆叠，够宽了才并排。
+        */}
+        <div className="flex flex-col gap-4 xl:flex-row xl:flex-wrap xl:items-start xl:justify-between">
           <div className="flex min-w-0 flex-1 items-start gap-4">
             {/* AI 生成的档案封面图；empty 或读取失败时由组件展示中性占位。 */}
             <ProductGeneratedImage
@@ -569,7 +574,7 @@ function CanonicalProductDetail({
               </div>
             </div>
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center gap-4 xl:shrink-0">
             {/* 六维评分：后端没有数据的维度显式映射为 null，绝不当作 0。 */}
             <ProductRadarChart
               scores={dimensionScores ? radarScoresFromProjection(dimensionScores) : undefined}
@@ -629,14 +634,27 @@ function CanonicalProductDetail({
               : t('products.noProductOverviewEvidence')}
           </p>
         )}
+        {/*
+          定位短文：读者要的是「这是个什么产品、给谁用」，而不是自己把六条参数拼起来。
+          事实清单仍然在下面，随时能核对。模型不可用或事实太少时这段不出现，不编。
+        */}
+        {dimensionScores?.overview.summary && (
+          <p className="mt-4 whitespace-pre-wrap text-body leading-relaxed text-sand-800">
+            {locale === 'en' ? dimensionScores.overview.summary.en : dimensionScores.overview.summary.zh}
+          </p>
+        )}
         {dimensionScores?.overview.hasData && (
           <>
+            {dimensionScores.overview.summary && (
+              <p className="mt-4 text-caption text-sand-500">{t('products.traceableFactsBelow')}</p>
+            )}
             {/*
               这一段会把资料里的每一条事实都渲染出来，真实产品上是 134 条。全量铺开
               时它单独占了整页 86% 的高度，把「产品资料」和上传确认条推到 20 屏之外，
               等于把页面其余部分埋了。默认只给前 3 条，展开也钉死在一个滚动容器里。
             */}
-            <div className={cn('mt-4 space-y-1.5', overviewExpanded && 'max-h-[560px] overflow-y-auto pr-1')}>
+            {/* Lenis 接管了页面滚动；内部滚动容器不声明就收不到 wheel，只能拖滑块。 */}
+            <div data-lenis-prevent className={cn('mt-4 space-y-1.5', overviewExpanded && 'max-h-[560px] overflow-y-auto pr-1')}>
               {(overviewExpanded
                 ? dimensionScores.overview.items
                 : dimensionScores.overview.items.slice(0, OVERVIEW_COLLAPSED_COUNT)

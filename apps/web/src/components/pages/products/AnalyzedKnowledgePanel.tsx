@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import type { AnalyzedProduct } from '@/lib/products/analyzed-store'
-import { DIMENSIONS, type DimensionKey } from './data'
+import { DIMENSIONS, VISIBLE_DIMENSIONS, type DimensionKey } from './data'
 
 /**
  * 析微分析产品的七维价值结构（详情页 B1 变体）。
@@ -32,7 +32,7 @@ export function AnalyzedKnowledgePanel({ product }: AnalyzedKnowledgePanelProps)
     return acc
   }, {} as Record<DimensionKey, number>)
 
-  const firstNonEmpty = DIMENSIONS.find((d) => counts[d.key] > 0)?.key ?? 'facts'
+  const firstNonEmpty = VISIBLE_DIMENSIONS.find((d) => counts[d.key] > 0)?.key ?? VISIBLE_DIMENSIONS[0]!.key
   const [active, setActive] = useState<DimensionKey>(firstNonEmpty)
   const items = product.knowledge[KNOWLEDGE_KEYS[active]] ?? []
 
@@ -42,7 +42,7 @@ export function AnalyzedKnowledgePanel({ product }: AnalyzedKnowledgePanelProps)
       <nav className="shrink-0 rounded-lg border border-sand-200 bg-white p-2 shadow-card lg:sticky lg:top-[88px] lg:w-[200px]">
         <p className="px-2.5 pb-1.5 pt-1 text-micro-upper text-sand-400">{t('products.sevenDimensionValueStructure')}</p>
         <ul className="flex gap-0.5 overflow-x-auto lg:flex-col lg:overflow-visible">
-          {DIMENSIONS.map((d) => {
+          {VISIBLE_DIMENSIONS.map((d) => {
             const isActive = d.key === active
             const count = counts[d.key]
             return (
@@ -95,6 +95,7 @@ export function AnalyzedKnowledgePanel({ product }: AnalyzedKnowledgePanelProps)
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
             transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+            data-lenis-prevent
             className="flex max-h-[640px] flex-col gap-2.5 overflow-y-auto pr-1"
           >
             {items.map((text, i) => (

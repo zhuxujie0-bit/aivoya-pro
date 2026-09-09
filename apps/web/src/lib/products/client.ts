@@ -197,6 +197,8 @@ const productDimensionScoresSchema = z.object({
         createdAt: z.string().datetime({ offset: true }).nullable().optional(),
       }).strict()),
     }).strict()),
+    // 基于同一批事实生成的一段定位短文；模型不可用或事实太少时不返回。
+    summary: z.object({ zh: z.string().min(1), en: z.string().min(1) }).strict().optional(),
   }).strict(),
   materialSummary: z.object({
     total: z.number().int().nonnegative(),

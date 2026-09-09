@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, FileText, Loader2 } from 'lucide-react'
 import type { KnowledgeEntryView, ProductFileView } from '@aivoya/contracts/products'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { cn } from '@/lib/utils'
-import { DIMENSIONS, type DimensionKey } from './data'
+import { DIMENSIONS, VISIBLE_DIMENSIONS, type DimensionKey } from './data'
 
 const DIMENSION_BY_CANONICAL: Record<KnowledgeEntryView['dimension'], DimensionKey> = {
   FACTS: 'facts',
@@ -47,7 +47,7 @@ export function CanonicalKnowledgePanel({
     for (const entry of entries) result[DIMENSION_BY_CANONICAL[entry.dimension]].push(entry)
     return result
   }, [entries])
-  const activeDimension = active ?? DIMENSIONS.find(({ key }) => grouped[key].length > 0)?.key ?? 'facts'
+  const activeDimension = active ?? VISIBLE_DIMENSIONS.find(({ key }) => grouped[key].length > 0)?.key ?? VISIBLE_DIMENSIONS[0]!.key
   const activeEntries = grouped[activeDimension]
 
   return (
@@ -79,7 +79,7 @@ export function CanonicalKnowledgePanel({
           <nav className="shrink-0 rounded-lg border border-sand-200 bg-white p-2 lg:w-[200px]" aria-label={t('products.knowledgeDimensionsAria')}>
             <p className="px-2.5 pb-1.5 pt-1 text-micro-upper text-sand-400">{t('products.sevenDimensionValueStructure')}</p>
             <ul className="flex gap-0.5 overflow-x-auto lg:flex-col lg:overflow-visible">
-              {DIMENSIONS.map((dimension) => {
+              {VISIBLE_DIMENSIONS.map((dimension) => {
                 const count = grouped[dimension.key].length
                 const selected = activeDimension === dimension.key
                 return (
@@ -110,7 +110,7 @@ export function CanonicalKnowledgePanel({
             {activeEntries.length === 0 ? (
               <div className="rounded-md border border-dashed border-sand-300 p-8 text-center text-caption text-sand-500">{t('products.canonicalDimensionEmpty')}</div>
             ) : (
-              <ul className="flex max-h-[720px] flex-col gap-3 overflow-y-auto pr-1">
+              <ul data-lenis-prevent className="flex max-h-[720px] flex-col gap-3 overflow-y-auto pr-1">
                 {activeEntries.map((entry) => (
                   <KnowledgeEntryCard key={entry.id} entry={entry} fileNames={fileNames} />
                 ))}

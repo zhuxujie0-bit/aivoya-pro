@@ -26,6 +26,15 @@ export const DIMENSIONS: readonly DimensionDef[] = [
   { key: 'credibility', label: '可信度' },
 ] as const
 
+/**
+ * 界面上呈现的维度：与雷达图一一对应的六维。
+ *
+ * 「事实证据」仍然入库、仍然驱动产品简介，但不作为第七个并列维度展示——它和另外六个
+ * 不是同类：六维是对产品的评价，事实证据是评价的原料。并排列出来会让读者以为雷达图
+ * 少画了一根轴。
+ */
+export const VISIBLE_DIMENSIONS: readonly DimensionDef[] = DIMENSIONS.filter(({ key }) => key !== 'facts')
+
 /* ============================== 知识条目 ============================== */
 
 export interface KnowledgeEntry {

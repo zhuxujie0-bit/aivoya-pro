@@ -285,7 +285,7 @@ export default defineMessages({
     "leads.sourceManual": "手动添加",
     "leads.sourceDesktopImport": "桌面端导入",
     "leads.sourceOverseas": "海外线索",
-    "leads.manualCustomerJustNow": "手动添加",
+    "leads.manualCustomerJustNow": "人工录入",
 
     "leads.countryUnitedStates": "美国",
     "leads.unnamedCompany": "未命名公司",
@@ -609,7 +609,7 @@ export default defineMessages({
     "leads.sourceManual": "Manual entry",
     "leads.sourceDesktopImport": "Desktop import",
     "leads.sourceOverseas": "Overseas lead",
-    "leads.manualCustomerJustNow": "Added manually",
+    "leads.manualCustomerJustNow": "Entered manually",
 
     "leads.countryUnitedStates": "United States",
     "leads.unnamedCompany": "Unnamed company",

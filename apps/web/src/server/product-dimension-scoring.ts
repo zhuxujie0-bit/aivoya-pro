@@ -162,12 +162,18 @@ function scoreDimension(input: {
 }): ProductDimensionScoreResult {
   const itemCount = input.items.length
   if (itemCount === 0) {
+    // 只要有已解析的资料，六个维度就都要给分——某一维没有支撑是「分低」，不是
+    // 「没有这一维」。把它画成缺口会让客户以为系统没读这块，而事实是读了、没找到。
+    // 一份资料都没解析时才是真的无从评分。
+    const scored = input.parsedMaterialCount > 0
     return {
       key: input.dimension,
       label: DIMENSION_LABELS[input.dimension],
       score: 0,
-      hasData: false,
-      reason: `暂无该维度的真实知识条目；当前关联 ${input.materialCount} 份资料，${input.parsedMaterialCount} 份已完成解析。`,
+      hasData: scored,
+      reason: scored
+        ? `已解析的 ${input.parsedMaterialCount} 份资料里没有支撑这一维度的内容，因此得分为 0。`
+        : `还没有已解析的资料，无法评分；当前关联 ${input.materialCount} 份资料。`,
       metrics: emptyMetrics(),
     }
   }

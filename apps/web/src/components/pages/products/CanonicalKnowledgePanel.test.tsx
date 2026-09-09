@@ -20,7 +20,7 @@ const productFile: ProductFileView = {
 const entries = [{
   id: '44444444-4444-4444-8444-444444444444',
   productId: productFile.productId,
-  dimension: 'FACTS' as const,
+  dimension: 'ADVANTAGES' as const,
   status: 'ACTIVE' as const,
   version: 1,
   currentVersion: {
@@ -52,7 +52,10 @@ describe('CanonicalKnowledgePanel', () => {
   it('renders the real dimension, knowledge content, confidence, and file-backed evidence', () => {
     render(<CanonicalKnowledgePanel entries={entries} files={[productFile]} />)
 
-    expect(screen.getAllByText('事实证据').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('能力优势').length).toBeGreaterThanOrEqual(1)
+    // 事实证据不再作为并列的第七维出现：它是评价的原料，归产品简介呈现，
+    // 摆在六维旁边会让读者以为雷达图少画了一根轴。
+    expect(screen.queryByText('事实证据')).toBeNull()
     expect(screen.getByText('额定功率')).toBeTruthy()
     expect(screen.getByText('风扇额定功率为 9W。')).toBeTruthy()
     expect(screen.getByText('94%')).toBeTruthy()
