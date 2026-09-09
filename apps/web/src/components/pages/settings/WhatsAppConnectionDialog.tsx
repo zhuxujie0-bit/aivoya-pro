@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { localErrorMessage } from '@/i18n/local-error'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Loader2, MessageCircle } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { toast } from 'sonner'
@@ -43,7 +44,7 @@ const STATUS_LABEL_KEYS: Record<string, TranslationKey> = {
 export function WhatsAppConnectionDialog({ open, onOpenChange, onAccountsChange }: WhatsAppConnectionDialogProps) {
   const { t } = useLanguage()
   const tRef = useRef(t)
-  useEffect(() => { tRef.current = t }, [t])
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [accounts, setAccounts] = useState<PublicWhatsAppAccount[]>([])
   const [statuses, setStatuses] = useState<Record<string, WhatsAppConnectionStatus>>({})
   const [loading, setLoading] = useState(false)
@@ -59,7 +60,7 @@ export function WhatsAppConnectionDialog({ open, onOpenChange, onAccountsChange 
     setLoading(false)
     if (!result.ok || !result.accounts) {
       toast.error(tRef.current('settings.whatsapp.accountsLoadFailed'), {
-        description: result.error?.message ?? tRef.current('settings.common.tryAgain'),
+        description: localErrorMessage(result.error, tRef.current) ?? tRef.current('settings.common.tryAgain'),
       })
       return
     }
@@ -118,10 +119,10 @@ export function WhatsAppConnectionDialog({ open, onOpenChange, onAccountsChange 
             [account.id]: latestTimestamp(current[account.id], reconnectAllowedAt) ?? reconnectAllowedAt,
           }))
         }
-        toast.error(t('settings.whatsapp.actionFailed'), { description: result.error?.message ?? t('settings.common.tryAgain') })
+        toast.error(tRef.current('settings.whatsapp.actionFailed'), { description: localErrorMessage(result.error, tRef.current) ?? tRef.current('settings.common.tryAgain') })
         return
       }
-      toast.success(t(kind === 'delete' ? 'settings.whatsapp.deleteSubmitted' : 'settings.whatsapp.actionSubmitted'))
+      toast.success(tRef.current(kind === 'delete' ? 'settings.whatsapp.deleteSubmitted' : 'settings.whatsapp.actionSubmitted'))
       await refresh()
     } finally {
       if (activeActionRef.current === key) {
@@ -139,12 +140,12 @@ export function WhatsAppConnectionDialog({ open, onOpenChange, onAccountsChange 
     try {
       const created = await createWhatsAppAccount({ displayName: originalText('WhatsApp 商务账号') })
       if (!created.ok || !created.account) {
-        toast.error(t('settings.whatsapp.createFailed'), { description: created.error?.message ?? t('settings.common.tryAgain') })
+        toast.error(tRef.current('settings.whatsapp.createFailed'), { description: localErrorMessage(created.error, tRef.current) ?? tRef.current('settings.common.tryAgain') })
         return
       }
       const connected = await connectWhatsAppAccount(created.account.id)
-      if (!connected.ok) toast.error(t('settings.whatsapp.createdConnectFailed'), { description: connected.error?.message ?? t('settings.whatsapp.retryFromList') })
-      else toast.success(t('settings.whatsapp.connectStarted'))
+      if (!connected.ok) toast.error(tRef.current('settings.whatsapp.createdConnectFailed'), { description: localErrorMessage(connected.error, tRef.current) ?? tRef.current('settings.whatsapp.retryFromList') })
+      else toast.success(tRef.current('settings.whatsapp.connectStarted'))
       await refresh()
     } finally {
       if (activeActionRef.current === key) {

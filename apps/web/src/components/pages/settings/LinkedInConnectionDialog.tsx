@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { localErrorMessage } from '@/i18n/local-error'
+import { useMemo, useState, useLayoutEffect, useRef } from 'react'
 import { Linkedin, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -44,6 +45,8 @@ interface LinkedInConnectionFormProps {
 
 function LinkedInConnectionForm({ initialDraft, status, onOpenChange, onSaved }: LinkedInConnectionFormProps) {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [draft, setDraft] = useState<LinkedInDraft>(initialDraft)
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -57,11 +60,11 @@ function LinkedInConnectionForm({ initialDraft, status, onOpenChange, onSaved }:
     const result = await testLinkedInAccount({ email: draft.email, password: draft.password })
     setTesting(false)
     if (result.ok) {
-      toast.success(t('settings.linkedin.testPassed'), { description: draft.email })
+      toast.success(tRef.current('settings.linkedin.testPassed'), { description: draft.email })
     } else if (result.error.category === 'challenge_required') {
-      toast.error(t('settings.linkedin.verificationRequired'), { description: result.error.message })
+      toast.error(tRef.current('settings.linkedin.verificationRequired'), { description: localErrorMessage(result.error, tRef.current) })
     } else {
-      toast.error(t('settings.linkedin.testFailed'), { description: result.error.message })
+      toast.error(tRef.current('settings.linkedin.testFailed'), { description: localErrorMessage(result.error, tRef.current) })
     }
   }
 
@@ -74,14 +77,14 @@ function LinkedInConnectionForm({ initialDraft, status, onOpenChange, onSaved }:
     })
     setSaving(false)
     if (result.ok) {
-      toast.success(t('settings.linkedin.connected'), {
-        description: t('settings.linkedin.connectedDescription', { email: result.account.email }),
+      toast.success(tRef.current('settings.linkedin.connected'), {
+        description: tRef.current('settings.linkedin.connectedDescription', { email: result.account.email }),
       })
       onSaved()
     } else if (result.error.category === 'challenge_required') {
-      toast.error(t('settings.linkedin.verificationRequired'), { description: result.error.message })
+      toast.error(tRef.current('settings.linkedin.verificationRequired'), { description: localErrorMessage(result.error, tRef.current) })
     } else {
-      toast.error(t('settings.linkedin.saveFailed'), { description: result.error.message })
+      toast.error(tRef.current('settings.linkedin.saveFailed'), { description: localErrorMessage(result.error, tRef.current) })
     }
   }
 
