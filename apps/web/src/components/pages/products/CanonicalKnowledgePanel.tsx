@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, CheckCircle2, FileText, Loader2 } from 'lucide-react'
 import type { KnowledgeEntryView, ProductFileView } from '@aivoya/contracts/products'
+import { scrollToElement } from '@/hooks/useLenis'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { cn } from '@/lib/utils'
 import { DIMENSIONS, VISIBLE_DIMENSIONS, type DimensionKey } from './data'
@@ -47,8 +48,42 @@ export function CanonicalKnowledgePanel({
     for (const entry of entries) result[DIMENSION_BY_CANONICAL[entry.dimension]].push(entry)
     return result
   }, [entries])
-  const activeDimension = active ?? VISIBLE_DIMENSIONS.find(({ key }) => grouped[key].length > 0)?.key ?? VISIBLE_DIMENSIONS[0]!.key
-  const activeEntries = grouped[activeDimension]
+  const firstPopulated = VISIBLE_DIMENSIONS.find(({ key }) => grouped[key].length > 0)?.key ?? VISIBLE_DIMENSIONS[0]!.key
+  const sectionRefs = useRef(new Map<DimensionKey, HTMLElement>())
+  const [visible, setVisible] = useState<DimensionKey | null>(null)
+  const activeDimension = active ?? visible ?? firstPopulated
+
+  /**
+   * 目录跟着整页滚动走，而不是给右侧套一个矮容器。每个维度只有一两条知识，
+   * 独立滚动区根本撑不出滚动条，却又拦下了滚轮——手感就是「滚不动、来回弹」。
+   */
+  useEffect(() => {
+    if (entries.length === 0) return
+    if (typeof IntersectionObserver !== 'function') return
+    const seen = new Map<DimensionKey, number>()
+    const observer = new IntersectionObserver((records) => {
+      for (const record of records) {
+        const key = record.target.getAttribute('data-dimension') as DimensionKey | null
+        if (key) seen.set(key, record.isIntersecting ? record.intersectionRatio : 0)
+      }
+      // 视口里露出最多的那一维才算「当前」，避免相邻两块交界处来回跳。
+      let best: DimensionKey | null = null
+      let bestRatio = 0
+      for (const dimension of VISIBLE_DIMENSIONS) {
+        const ratio = seen.get(dimension.key) ?? 0
+        if (ratio > bestRatio) { best = dimension.key; bestRatio = ratio }
+      }
+      if (best) { setVisible(best); setActive(null) }
+    }, { rootMargin: '-88px 0px -55% 0px', threshold: [0, 0.25, 0.5, 1] })
+    for (const element of sectionRefs.current.values()) observer.observe(element)
+    return () => observer.disconnect()
+  }, [entries.length])
+
+  const jumpTo = (key: DimensionKey) => {
+    setActive(key)
+    const element = sectionRefs.current.get(key)
+    if (element) scrollToElement(element)
+  }
 
   return (
     <section className="rounded-lg border border-sand-200 bg-white p-5 shadow-card">
@@ -76,7 +111,8 @@ export function CanonicalKnowledgePanel({
         </div>
       ) : (
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
-          <nav className="shrink-0 rounded-lg border border-sand-200 bg-white p-2 lg:w-[200px]" aria-label={t('products.knowledgeDimensionsAria')}>
+          {/* 目录粘在视口上方，随页面滚动高亮当前所在的维度。 */}
+          <nav className="shrink-0 self-start rounded-lg border border-sand-200 bg-white p-2 lg:sticky lg:top-[88px] lg:w-[200px]" aria-label={t('products.knowledgeDimensionsAria')}>
             <p className="px-2.5 pb-1.5 pt-1 text-micro-upper text-sand-400">{t('products.sevenDimensionValueStructure')}</p>
             <ul className="flex gap-0.5 overflow-x-auto lg:flex-col lg:overflow-visible">
               {VISIBLE_DIMENSIONS.map((dimension) => {
@@ -86,7 +122,7 @@ export function CanonicalKnowledgePanel({
                   <li key={dimension.key} className="shrink-0">
                     <button
                       type="button"
-                      onClick={() => setActive(dimension.key)}
+                      onClick={() => jumpTo(dimension.key)}
                       className={cn(
                         'flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-body-sm transition-colors',
                         selected ? 'bg-pine-50 font-semibold text-pine-800' : 'text-sand-600 hover:bg-sand-100 hover:text-sand-800',
@@ -102,20 +138,36 @@ export function CanonicalKnowledgePanel({
             </ul>
           </nav>
 
-          <div className="min-w-0 flex-1">
-            <p className="mb-3 text-caption text-sand-600">
-              <span className="font-semibold text-sand-800">{t(activeDimension === 'credibility' ? 'products.knowledgeDimensionCredibility' : `products.dimension.${activeDimension}`)}</span>
-              {t(activeEntries.length === 1 ? 'products.canonicalKnowledgeSummaryOne' : 'products.canonicalKnowledgeSummaryMany', { count: activeEntries.length })}
-            </p>
-            {activeEntries.length === 0 ? (
-              <div className="rounded-md border border-dashed border-sand-300 p-8 text-center text-caption text-sand-500">{t('products.canonicalDimensionEmpty')}</div>
-            ) : (
-              <ul data-lenis-prevent className="flex max-h-[720px] flex-col gap-3 overflow-y-auto pr-1">
-                {activeEntries.map((entry) => (
-                  <KnowledgeEntryCard key={entry.id} entry={entry} fileNames={fileNames} />
-                ))}
-              </ul>
-            )}
+          <div className="min-w-0 flex-1 space-y-6">
+            {VISIBLE_DIMENSIONS.map((dimension) => {
+              const dimensionEntries = grouped[dimension.key]
+              const label = t(dimension.key === 'credibility' ? 'products.knowledgeDimensionCredibility' : `products.dimension.${dimension.key}`)
+              return (
+                <section
+                  key={dimension.key}
+                  data-dimension={dimension.key}
+                  ref={(element) => {
+                    if (element) sectionRefs.current.set(dimension.key, element)
+                    else sectionRefs.current.delete(dimension.key)
+                  }}
+                  aria-label={label}
+                >
+                  <p className="mb-3 text-caption text-sand-600">
+                    <span className="font-semibold text-sand-800">{label}</span>
+                    {t(dimensionEntries.length === 1 ? 'products.canonicalKnowledgeSummaryOne' : 'products.canonicalKnowledgeSummaryMany', { count: dimensionEntries.length })}
+                  </p>
+                  {dimensionEntries.length === 0 ? (
+                    <div className="rounded-md border border-dashed border-sand-300 p-6 text-center text-caption text-sand-500">{t('products.canonicalDimensionEmpty')}</div>
+                  ) : (
+                    <ul className="flex flex-col gap-3">
+                      {dimensionEntries.map((entry) => (
+                        <KnowledgeEntryCard key={entry.id} entry={entry} fileNames={fileNames} />
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              )
+            })}
           </div>
         </div>
       )}

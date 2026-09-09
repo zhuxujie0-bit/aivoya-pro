@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useLayoutEffect } from 'react'
 import type { ChangeEvent, DragEvent, MutableRefObject, RefObject } from 'react'
 import { motion } from 'framer-motion'
+import { useLenisPreventWhenScrollable } from '@/hooks/useLenisPreventWhenScrollable'
 import { AlertCircle, Check, CheckCircle2, Clipboard, CloudUpload, FileSearch, FileText, Gem, Loader2, Play, X } from 'lucide-react'
 import { toast } from 'sonner'
 import type { KnowledgeEntryView } from '@aivoya/contracts/products'
@@ -135,6 +136,7 @@ export function UploadPanel({
   const [pendingProductName, setPendingProductName] = useState('')
   const [appendSearch, setAppendSearch] = useState('')
   const [appendProductId, setAppendProductId] = useState('')
+  const queueScrollRef = useLenisPreventWhenScrollable<HTMLUListElement>()
   const inputRef = useRef<HTMLInputElement>(null)
   const confirmationRef = useRef<HTMLElement>(null)
   const mounted = useRef(true)
@@ -492,7 +494,7 @@ export function UploadPanel({
         {queue.length === 0 ? (
           <div className="flex min-h-[72px] items-center justify-center rounded-md border border-dashed border-sand-200 px-4 text-caption text-sand-400">{t('products.queueEmpty')}</div>
         ) : (
-          <ul data-lenis-prevent className="flex max-h-[420px] flex-col gap-2 overflow-y-auto">{queue.map((item) => <QueueRow key={item.id} item={item} onLaunchGrowthRun={launchGrowthRun} />)}</ul>
+          <ul ref={queueScrollRef} className="flex max-h-[420px] flex-col gap-2 overflow-y-auto">{queue.map((item) => <QueueRow key={item.id} item={item} onLaunchGrowthRun={launchGrowthRun} />)}</ul>
         )}
       </div>
 
@@ -532,6 +534,7 @@ function AssignmentConfirmation({
   /** 有值表示归属已定（产品详情页入口），只确认不给选。 */
   lockedTo?: string
 }) {
+  const errorScrollRef = useLenisPreventWhenScrollable<HTMLDivElement>()
   const { t } = useLanguage()
   const single = files.length === 1
 
@@ -619,7 +622,7 @@ function AssignmentConfirmation({
               className="mt-1 h-9 w-full rounded-md border border-sand-300 bg-white px-3 text-body-sm font-normal outline-none focus:border-pine-600 focus:ring-2 focus:ring-pine-200"
             />
           </label>
-          <div data-lenis-prevent className="mt-2 max-h-32 space-y-1 overflow-y-auto">
+          <div ref={errorScrollRef} className="mt-2 max-h-32 space-y-1 overflow-y-auto">
             {products.length === 0 && <p className="px-2 py-1 text-caption text-sand-500">{t('products.noMatchingProducts')}</p>}
             {products.map((product) => (
               <button

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
+import { useLenisPreventWhenScrollable } from '@/hooks/useLenisPreventWhenScrollable'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import type { AnalyzedProduct } from '@/lib/products/analyzed-store'
@@ -26,6 +27,7 @@ interface AnalyzedKnowledgePanelProps {
 }
 
 export function AnalyzedKnowledgePanel({ product }: AnalyzedKnowledgePanelProps) {
+  const listScrollRef = useLenisPreventWhenScrollable<HTMLUListElement>()
   const { t } = useLanguage()
   const counts = DIMENSIONS.reduce<Record<DimensionKey, number>>((acc, d) => {
     acc[d.key] = product.knowledge[KNOWLEDGE_KEYS[d.key]]?.length ?? 0
@@ -95,7 +97,7 @@ export function AnalyzedKnowledgePanel({ product }: AnalyzedKnowledgePanelProps)
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
             transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-            data-lenis-prevent
+            ref={listScrollRef}
             className="flex max-h-[640px] flex-col gap-2.5 overflow-y-auto pr-1"
           >
             {items.map((text, i) => (

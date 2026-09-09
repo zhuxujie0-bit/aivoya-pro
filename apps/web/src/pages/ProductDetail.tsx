@@ -638,11 +638,42 @@ function CanonicalProductDetail({
           定位短文：读者要的是「这是个什么产品、给谁用」，而不是自己把六条参数拼起来。
           事实清单仍然在下面，随时能核对。模型不可用或事实太少时这段不出现，不编。
         */}
-        {dimensionScores?.overview.summary && (
-          <p className="mt-4 whitespace-pre-wrap text-body leading-relaxed text-sand-800">
-            {locale === 'en' ? dimensionScores.overview.summary.en : dimensionScores.overview.summary.zh}
-          </p>
-        )}
+        {dimensionScores?.overview.summary && (() => {
+          const summary = dimensionScores.overview.summary
+          const positioning = summary.positioning
+            ? (locale === 'en' ? summary.positioning.en : summary.positioning.zh)
+            : undefined
+          const lines: readonly (readonly [string, string])[] = positioning
+            ? ([
+              ['products.positioningBuyer', positioning.buyer],
+              ['products.positioningScenario', positioning.scenario],
+              ['products.positioningConstraint', positioning.constraint],
+            ] as const).filter(([, value]) => value.length > 0)
+            : []
+          return (
+            <div className="mt-4 space-y-4">
+              <div>
+                <p className="text-micro-upper text-sand-400">{t('products.overviewHeading')}</p>
+                <p className="mt-1 whitespace-pre-wrap text-body leading-relaxed text-sand-800">
+                  {locale === 'en' ? summary.en : summary.zh}
+                </p>
+              </div>
+              {lines.length > 0 && (
+                <div>
+                  <p className="text-micro-upper text-sand-400">{t('products.positioningHeading')}</p>
+                  <dl className="mt-1 grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-3">
+                    {lines.map(([labelKey, value]) => (
+                      <div key={labelKey} className="min-w-0">
+                        <dt className="text-caption text-sand-500">{t(labelKey as never)}</dt>
+                        <dd className="mt-0.5 text-body-sm leading-relaxed text-sand-800">{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              )}
+            </div>
+          )
+        })()}
         {dimensionScores?.overview.hasData && (
           <>
             {dimensionScores.overview.summary && (
@@ -653,8 +684,13 @@ function CanonicalProductDetail({
               时它单独占了整页 86% 的高度，把「产品资料」和上传确认条推到 20 屏之外，
               等于把页面其余部分埋了。默认只给前 3 条，展开也钉死在一个滚动容器里。
             */}
-            {/* Lenis 接管了页面滚动；内部滚动容器不声明就收不到 wheel，只能拖滑块。 */}
-            <div data-lenis-prevent className={cn('mt-4 space-y-1.5', overviewExpanded && 'max-h-[560px] overflow-y-auto pr-1')}>
+            {/*
+              这里曾经在展开时套一个 560px 的滚动容器。它带来的不是「更紧凑」，而是滚轮
+              在容器和整页之间来回争夺：滚到容器尽头页面不接手，手感是卡住加回弹。
+              默认只显示前三条已经解决了「一屏被事实清单占满」的问题，展开就让它跟着
+              整页滚，不再套矮容器。
+            */}
+            <div className="mt-4 space-y-1.5">
               {(overviewExpanded
                 ? dimensionScores.overview.items
                 : dimensionScores.overview.items.slice(0, OVERVIEW_COLLAPSED_COUNT)

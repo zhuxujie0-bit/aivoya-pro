@@ -198,7 +198,7 @@ describe('ProductDetail canonical product evidence', () => {
     expect(screen.getAllByText('manual.pdf').length).toBeGreaterThan(0)
   })
 
-  it('展开后 20 条全在，按钮变「收起」，且列表被钉在固定高度里', async () => {
+  it('展开后 20 条全在，按钮变「收起」，且跟着整页滚而不是自己开一个滚动区', async () => {
     const user = userEvent.setup()
     mockOverviewItems(20)
 
@@ -216,10 +216,13 @@ describe('ProductDetail canonical product evidence', () => {
     expect(screen.getByText('简介条目 20')).toBeTruthy()
     expect(screen.getByRole('button', { name: '收起' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: /展开全部/u })).toBeNull()
-    // 展开态绝不能把页面再撑长：列表自己滚。
+    // 展开态跟着整页滚。曾经这里套一个 560px 的滚动容器，结果是滚轮在容器和页面之间
+    // 来回争夺——滚到容器尽头页面不接手，手感是卡住加回弹。默认只显示三条已经解决了
+    // 「一屏被事实清单占满」，展开是用户主动要求看全，不该再被关进一个矮框里。
     const list = screen.getByRole('heading', { name: '简介条目 1' }).closest('article')!.parentElement!
-    expect(list.className).toContain('max-h-[560px]')
-    expect(list.className).toContain('overflow-y-auto')
+    expect(list.className).not.toContain('max-h-')
+    expect(list.className).not.toContain('overflow-y-auto')
+    expect(list.getAttribute('data-lenis-prevent')).toBeNull()
   })
 
   it('条数不超过 3 条时不出现展开按钮', async () => {

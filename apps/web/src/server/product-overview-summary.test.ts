@@ -32,7 +32,7 @@ function projection(overrides: Partial<ProductScoreProjection["overview"]> = {})
   } as unknown as ProductScoreProjection
 }
 
-function completion(zh: string, en: string): Response {
+function completion(zh: unknown, en: unknown): Response {
   return new Response(JSON.stringify({
     choices: [{ message: { content: JSON.stringify({ zh, en }) } }],
   }), { status: 200, headers: { "Content-Type": "application/json" } })
@@ -121,5 +121,47 @@ describe("product positioning summary", () => {
     })
 
     expect(result).toBeNull()
+  })
+
+  it("keeps the overview and the positioning separate", async () => {
+    // 揉成一段话时读者看不出重点：哪句在说这是什么，哪句在说给谁用。
+    const fetchImpl = vi.fn(async () => completion(
+      { summary: "室内低压绝缘铜母排组件。", buyer: "储能柜整机厂采购", scenario: "室内低压配电集成", constraint: "起订 100 件，不适用于户外" },
+      { summary: "An indoor low-voltage insulated copper busbar assembly.", buyer: "Storage cabinet OEM buyers", scenario: "Indoor low-voltage distribution", constraint: "MOQ 100 pieces, not for outdoor use" },
+    ))
+    const result = await summarizeProductPositioning({
+      cacheKey: "split", productName: "BX-240", projection: projection(), env, fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+
+    expect(result?.zh).toBe("室内低压绝缘铜母排组件。")
+    expect(result?.positioning?.zh).toEqual({
+      buyer: "储能柜整机厂采购",
+      scenario: "室内低压配电集成",
+      constraint: "起订 100 件，不适用于户外",
+    })
+    expect(result?.positioning?.en.constraint).toBe("MOQ 100 pieces, not for outdoor use")
+  })
+
+  it("drops the positioning block when the facts support none of its three lines", async () => {
+    const fetchImpl = vi.fn(async () => completion(
+      { summary: "只有一句简介。", buyer: "", scenario: "", constraint: "" },
+      { summary: "Overview only.", buyer: "", scenario: "", constraint: "" },
+    ))
+    const result = await summarizeProductPositioning({
+      cacheKey: "no-positioning", productName: "BX-240", projection: projection(), env, fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+
+    expect(result?.zh).toBe("只有一句简介。")
+    expect(result?.positioning).toBeUndefined()
+  })
+
+  it("still accepts the older single-string shape", async () => {
+    // 缓存里可能还留着改版之前的形状，不能因此整栏消失。
+    const fetchImpl = vi.fn(async () => completion("旧格式中文", "Legacy English"))
+    const result = await summarizeProductPositioning({
+      cacheKey: "legacy", productName: "BX-240", projection: projection(), env, fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+
+    expect(result).toEqual({ zh: "旧格式中文", en: "Legacy English" })
   })
 })
