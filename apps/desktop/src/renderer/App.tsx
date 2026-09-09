@@ -1,24 +1,64 @@
-import { useEffect, useRef, useState } from 'react'
-import { Building2, Facebook, History, Linkedin, MessageCircle, Search, Settings2, Sparkles, SquarePen } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Building2, History, Linkedin, PanelLeftOpen, PanelRightOpen, Search, Settings2, PanelLeftClose } from 'lucide-react'
 import type { SearchPlan, TaskDraft } from '@aivoya/contracts'
 import type { DesktopAuthState, TaskEnqueueResult } from '../shared/ipc.js'
 import type { CollectionTask } from '../shared/models.js'
 import type { AivoyaDesktopBridge } from '../shared/ipc.js'
+import { LocaleProvider } from './i18n/LocaleProvider.js'
+import { useT } from './i18n/use-locale.js'
+import type { Locale } from './i18n/i18n.js'
 import { LoginPage } from './features/auth/LoginPage.js'
 import { DirectSearch } from './features/planner/DirectSearch.js'
-import { GuidedChat } from './features/planner/GuidedChat.js'
+import { FindChat } from './features/planner/FindChat.js'
+import { clearFindChat } from './features/planner/find-chat-store.js'
 import { BrowserPane } from './features/browser/BrowserPane.js'
 import { LeadPoolPage } from './features/results/LeadPoolPage.js'
 import { TasksPage } from './features/tasks/TasksPage.js'
 import { SettingsPage } from './features/settings/SettingsPage.js'
 import { LinkedInPage } from './features/channels/linkedin/LinkedInPage.js'
-import { FacebookPage } from './features/channels/facebook/FacebookPage.js'
-import { WhatsAppPage } from './features/channels/whatsapp/WhatsAppPage.js'
 import { BrandLogo } from './BrandLogo.js'
 
 const previewMode = import.meta.env.DEV ? new URLSearchParams(location.search).get('preview') : null
 
+const LOCALE_STORAGE_KEY = 'aivoya.locale'
+const KNOWN_LOCALES: readonly Locale[] = ['zh-CN', 'en-US']
+
+/**
+ * 上次用过的语言。启动瞬间设置还没通过 IPC 读回来，先按这个渲染，英文用户就不会
+ * 先闪一下中文 splash 再切回英文。首装没有这个值——保持历史行为（先 zh-CN 再解析），
+ * 单测和 e2e 依赖的「默认 zh-CN」也就不受影响。
+ */
+function storedLocale(): Locale {
+  try {
+    const value = window.localStorage?.getItem(LOCALE_STORAGE_KEY)
+    return KNOWN_LOCALES.includes(value as Locale) ? value as Locale : 'zh-CN'
+  } catch {
+    return 'zh-CN'
+  }
+}
+
+function rememberLocale(locale: Locale): void {
+  try { window.localStorage?.setItem(LOCALE_STORAGE_KEY, locale) } catch { /* 隐私模式等禁用存储：忽略即可 */ }
+}
+
+/**
+ * 语言只在这一层解析一次，向下用 Context 传。
+ * 放在最外层是因为登录页和启动占位页也要跟着语言走——它们在 AppShell 里提前 return 了。
+ */
 export function App() {
+  const [locale, setLocale] = useState<Locale>(storedLocale)
+  const localeBridge = previewMode ? previewBridge : window.aivoyaDesktop
+  const applyLocale = useCallback((next: Locale) => { setLocale(next); rememberLocale(next) }, [])
+  useEffect(() => {
+    // 读到设置后切到真实语言并记住它，下次启动直接用、不再闪。桥可能还没挂上（预加载
+    // 未就绪、或测试里只桩了用到的那几个方法）——语言读不到绝不能让整个应用白屏。
+    void localeBridge?.settings?.get?.()?.then((value) => applyLocale(value.locale)).catch(() => undefined)
+  }, [localeBridge, applyLocale])
+  return <LocaleProvider locale={locale}><AppShell onLocaleChange={applyLocale} /></LocaleProvider>
+}
+
+function AppShell({ onLocaleChange }: { readonly onLocaleChange: (locale: Locale) => void }) {
+  const t = useT()
   const [authState, setAuthState] = useState<DesktopAuthState | undefined>(() => {
     if (previewMode === 'login' || previewMode === 'e2e') return { signedIn: false, secureStorageUnavailable: false }
     if (previewMode === 'shell' || previewMode === 'results' || previewMode === 'queue-e2e') return previewSignedInState
@@ -26,8 +66,12 @@ export function App() {
   })
   const [confirmedPlan, setConfirmedPlan] = useState<SearchPlan | undefined>(() => previewMode === 'results' ? previewPlan : undefined)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [view, setView] = useState<'search' | 'pool' | 'tasks' | 'linkedin' | 'facebook' | 'whatsapp'>('search')
-  const [plannerMode, setPlannerMode] = useState<'guided' | 'direct'>('guided')
+  const [view, setView] = useState<'search' | 'pool' | 'tasks' | 'linkedin'>('search')
+  // 找客户视图的两栏收起状态：左规划面板（直接查找）/ 右浏览器。
+  // 默认两栏都收起 → 打开就是中间的对话式找客户 chatbox（用户的默认入口）；
+  // 需要传统「直接查找」表单或旁观浏览器时，点浮动按钮各自展开。
+  const [leftHidden, setLeftHidden] = useState(true)
+  const [browserHidden, setBrowserHidden] = useState(true)
   const [queueNotice, setQueueNotice] = useState<{ readonly tone: 'success' | 'error'; readonly message: string; readonly planId?: string }>()
   // 采集进行中时「开始采集」要改说「加入队列」——按钮必须先知道队列有多深。
   const [queueAhead, setQueueAhead] = useState(0)
@@ -61,11 +105,11 @@ export function App() {
         setQueueNotice((current) => {
           if (!current?.planId || current.tone === 'error') return current
           if (current.planId === queue.activePlanId) {
-            return { tone: 'success', planId: current.planId, message: '排队任务已自动开始，正在可见浏览器中采集。' }
+            return { tone: 'success', planId: current.planId, message: t('app.queueStarted') }
           }
           const entry = queue.queued.find(({ taskId }) => taskId === current.planId)
           return entry
-            ? { tone: 'success', planId: current.planId, message: `已加入队列 · 前面还有 ${entry.position} 个任务 · 当前任务完成后自动开始` }
+            ? { tone: 'success', planId: current.planId, message: t('app.queued', { n: entry.position }) }
             : undefined
         })
         if (!queue.activePlanId) return
@@ -78,7 +122,7 @@ export function App() {
     void hydrateActivePlan()
     const timer = window.setInterval(() => void hydrateActivePlan(), 2_000)
     return () => { cancelled = true; queuePollGeneration.current += 1; window.clearInterval(timer) }
-  }, [authState?.signedIn, bridge])
+  }, [authState?.signedIn, bridge, t])
 
   // 换账号时把本组件自己的状态清掉。App 在登录/登出时不会重挂载（LoginPage 只是
   // 调 setAuthState），不清的话 B 会接着看到 A 的可见浏览器和排队提示。
@@ -93,7 +137,7 @@ export function App() {
     setView('search')
   }
 
-  if (!authState) return <main className="splash-page"><BrandLogo className="brand-mark" /><span>正在启动 Aivoya…</span></main>
+  if (!authState) return <main className="splash-page"><BrandLogo className="brand-mark" /><span>{t('app.starting')}</span></main>
   if (!authState.signedIn) return <LoginPage auth={bridge.auth} onSignedIn={setAuthState} />
 
   async function startPlan(plan: SearchPlan, draft: TaskDraft): Promise<void> {
@@ -111,64 +155,64 @@ export function App() {
         // 先渲染浏览器占位区域，useBrowserBounds 才能上报真实尺寸；
         // 否则采集在 0x0 的 BrowserView 里跑，地图列表只能渲染第一条结果。
         setConfirmedPlan(plan)
-        setQueueNotice({ tone: 'success', planId: plan.id, message: '任务已开始，正在可见浏览器中采集。' })
+        setQueueNotice({ tone: 'success', planId: plan.id, message: t('app.taskStarted') })
       } else {
         const ahead = result.position ?? result.queued.find(({ taskId }) => taskId === plan.id)?.position ?? 1
         setQueueNotice({
           tone: 'success',
           planId: plan.id,
-          message: `已加入队列 · 前面还有 ${ahead} 个任务 · 当前任务完成后自动开始`,
+          message: t('app.queued', { n: ahead }),
         })
       }
     } catch (error) {
       console.error('提交采集任务失败', error)
-      setQueueNotice({ tone: 'error', message: '任务提交失败，请重试。当前正在运行的采集不受影响。' })
+      setQueueNotice({ tone: 'error', message: t('app.submitFailed') })
       throw error
     } finally {
       submittingPlanIds.current.delete(plan.id)
     }
   }
 
-  return <main key={authState.principal.user.id} className={`app-shell ${view !== 'search' ? 'pool-view' : ''}`}>
-    <aside className="icon-rail" aria-label="主导航">
+  return <main key={authState.principal.user.id} className={`app-shell ${view !== 'search' ? 'pool-view' : ''}`}
+    {...(view === 'search' && leftHidden ? { 'data-left-hidden': 'true' } : {})}
+    {...(view === 'search' && browserHidden ? { 'data-browser-hidden': 'true' } : {})}>
+    <aside className="icon-rail" aria-label={t('app.mainNav')}>
       <div className="brand-block">
         <BrandLogo className="brand-mark" variant="light" />
         <span className="brand-name">Aivoya</span>
       </div>
       <nav>
         {/* 设置弹层打开时点击导航：先关弹层再切换视图，否则会误以为导航失效 */}
-        <button className={`rail-button ${view === 'search' ? 'active' : ''}`} title="找客户" onClick={() => { setSettingsOpen(false); setView('search') }}><Search /><span>找客户</span></button>
-        <button className={`rail-button ${view === 'pool' ? 'active' : ''}`} title="线索池" onClick={() => { setSettingsOpen(false); setView('pool') }}><Building2 /><span>线索池</span></button>
-        <button className={`rail-button ${view === 'tasks' ? 'active' : ''}`} title="任务记录" onClick={() => { setSettingsOpen(false); setView('tasks') }}><History /><span>任务</span></button>
-        <button className={`rail-button ${view === 'linkedin' ? 'active' : ''}`} title="领英获客" onClick={() => { setSettingsOpen(false); setView('linkedin') }}><Linkedin /><span>领英</span></button>
-        <button className={`rail-button ${view === 'facebook' ? 'active' : ''}`} title="Facebook 获客" onClick={() => { setSettingsOpen(false); setView('facebook') }}><Facebook /><span>Facebook</span></button>
-        <button className={`rail-button ${view === 'whatsapp' ? 'active' : ''}`} title="WhatsApp 获客" onClick={() => { setSettingsOpen(false); setView('whatsapp') }}><MessageCircle /><span>WhatsApp</span></button>
+        <button className={`rail-button ${view === 'search' ? 'active' : ''}`} title={t('nav.findCustomers')} onClick={() => { setSettingsOpen(false); setView('search') }}><Search /><span>{t('nav.findCustomers')}</span></button>
+        <button className={`rail-button ${view === 'pool' ? 'active' : ''}`} title={t('nav.leadPool')} onClick={() => { setSettingsOpen(false); setView('pool') }}><Building2 /><span>{t('nav.leadPool')}</span></button>
+        <button className={`rail-button ${view === 'tasks' ? 'active' : ''}`} title={t('nav.tasksTitle')} onClick={() => { setSettingsOpen(false); setView('tasks') }}><History /><span>{t('nav.tasks')}</span></button>
+        <button className={`rail-button ${view === 'linkedin' ? 'active' : ''}`} title={t('nav.linkedinTitle')} onClick={() => { setSettingsOpen(false); setView('linkedin') }}><Linkedin /><span>{t('nav.linkedin')}</span></button>
       </nav>
-      <button className={`rail-button bottom ${settingsOpen ? 'active' : ''}`} title="设置" onClick={() => setSettingsOpen(true)}><Settings2 /><span>设置</span></button>
+      <button className={`rail-button bottom ${settingsOpen ? 'active' : ''}`} title={t('nav.settings')} onClick={() => setSettingsOpen(true)}><Settings2 /><span>{t('nav.settings')}</span></button>
     </aside>
-    {view === 'tasks' ? <TasksPage bridge={bridge} onNewSearch={() => setView('search')} /> : view === 'pool' ? <LeadPoolPage bridge={bridge} onNewSearch={() => setView('search')} focusTaskId={confirmedPlan?.id} /> : view === 'linkedin' ? <LinkedInPage /> : view === 'facebook' ? <FacebookPage /> : view === 'whatsapp' ? <WhatsAppPage /> : <>
-    <section className={`guided-panel ${queueNotice ? 'has-queue-notice' : ''}`}>
+    {view === 'tasks' ? <TasksPage bridge={bridge} onNewSearch={() => setView('search')} /> : view === 'pool' ? <LeadPoolPage bridge={bridge} onNewSearch={() => setView('search')} focusTaskId={confirmedPlan?.id} /> : view === 'linkedin' ? <LinkedInPage bridge={bridge} /> : <>
+    {!leftHidden && <section className={`guided-panel ${queueNotice ? 'has-queue-notice' : ''}`}>
       <header className="panel-header">
-        <div><span className="eyebrow">LEAD COLLECTOR</span><h1>智能找客户</h1></div>
-        <div className="planner-switch" role="tablist" aria-label="规划方式">
-          <button role="tab" aria-selected={plannerMode === 'guided'} className={plannerMode === 'guided' ? 'active' : ''} onClick={() => setPlannerMode('guided')}><Sparkles size={13} /> AI 引导</button>
-          <button role="tab" aria-selected={plannerMode === 'direct'} className={plannerMode === 'direct' ? 'active' : ''} onClick={() => setPlannerMode('direct')}><SquarePen size={13} /> 直接采集</button>
-        </div>
+        <div><span className="eyebrow">LEAD COLLECTOR</span><h1>{t('app.appTitle')}</h1></div>
+        <button type="button" className="panel-collapse" onClick={() => setLeftHidden(true)} title={t('shell.collapseLeft')} aria-label={t('shell.collapseLeft')}><PanelLeftClose size={16} /></button>
       </header>
       {queueNotice && <div className={`queue-notice ${queueNotice.tone}`} role={queueNotice.tone === 'error' ? 'alert' : 'status'}>
         <span>{queueNotice.message}</span>
-        {queueNotice.tone === 'success' && <button type="button" onClick={() => setView('tasks')}>查看任务</button>}
+        {queueNotice.tone === 'success' && <button type="button" onClick={() => setView('tasks')}>{t('app.viewTasks')}</button>}
       </div>}
-      {plannerMode === 'guided'
-        ? <GuidedChat bridge={bridge} onPlan={startPlan} queueAhead={queueAhead} />
-        : <DirectSearch bridge={bridge} onPlan={startPlan} queueAhead={queueAhead} />}
-    </section>
-    <BrowserPane bridge={bridge} plan={confirmedPlan} reviewOpenByDefault={previewMode === 'results'} />
+      <DirectSearch bridge={bridge} onPlan={startPlan} queueAhead={queueAhead} />
+    </section>}
+    {leftHidden && <FindChat bridge={bridge} onPlan={startPlan}
+      onExpandBrowser={() => setBrowserHidden(false)} onViewPool={() => setView('pool')} />}
+    {!browserHidden && <BrowserPane bridge={bridge} plan={confirmedPlan} reviewOpenByDefault={previewMode === 'results'} onCollapse={() => setBrowserHidden(true)} />}
+    {leftHidden && <button type="button" className="shell-expand left" onClick={() => setLeftHidden(false)} title={t('shell.expandLeft')} aria-label={t('shell.expandLeft')}><PanelLeftOpen size={18} /></button>}
+    {browserHidden && <button type="button" className="shell-expand right" onClick={() => setBrowserHidden(false)} title={t('shell.expandBrowser')} aria-label={t('shell.expandBrowser')}><PanelRightOpen size={18} /></button>}
     </>}
-    {settingsOpen && <SettingsPage bridge={bridge} accountEmail={authState.principal.user.email}
+    {settingsOpen && <SettingsPage bridge={bridge} accountEmail={authState.principal.user.email} onLocaleChange={onLocaleChange}
       onClose={() => setSettingsOpen(false)}
       onLogout={() => {
         setSettingsOpen(false)
+        clearFindChat()
         void bridge.auth.logout().then(() => bridge.auth.state()).then(setAuthState)
       }} />}
   </main>
@@ -360,8 +404,8 @@ const previewBridge = {
     list: async () => ({
       skills: [{
         id: 'google_search', name: 'google-search',
-        description: '在 Google 网页搜索里按关键词找企业官网。',
-        label: 'Google 搜索', shortLabel: '搜索', icon: 'Search',
+        description: '在网页搜索里按关键词找企业官网。',
+        label: '网页搜索', shortLabel: '搜索', icon: 'Search',
         enabled: true, builtin: true,
         capabilities: { needsImage: false, needsMapCenter: false, supportsGrid: false, singleQueryOnly: false },
         plannerMode: 'keyword' as const,
@@ -379,7 +423,7 @@ const previewBridge = {
         ...(previewActivePlanId ? { activePlanId: previewActivePlanId } : {}),
         queuedPlanIds: [...previewQueuedPlanIds],
       },
-      browser: { attached: Boolean(previewActivePlanId), url: 'https://www.google.com/search?q=preview', title: 'Google', loading: false },
+      browser: { attached: Boolean(previewActivePlanId), url: 'https://example.com/?q=preview', title: '网页搜索', loading: false },
     }),
     setBounds: async () => undefined,
     pause: async () => undefined,

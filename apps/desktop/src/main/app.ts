@@ -11,11 +11,15 @@ import { claimUnownedLocalData } from './storage/ownership.js'
 import { cleanupDirtyContacts } from './storage/contact-cleanup.js'
 import { repairPlaceholderNames } from './storage/name-repair.js'
 import { aiCleanCandidate, applyAiClean } from './extraction/ai-cleaner.js'
+import { resolveChatModel } from './ai-models.js'
 import { judgeIndustryRelevance } from './extraction/industry-relevance.js'
-import type { LeadCandidatePayload } from '@aivoya/contracts'
+import { refineSearchQueries } from './planner/query-generator.js'
+import type { LeadCandidatePayload, SearchPlan } from '@aivoya/contracts'
 import { TaskRepository } from './storage/task-repository.js'
 import { CandidateRepository } from './storage/candidate-repository.js'
 import { ImportMarkRepository } from './storage/import-mark-repository.js'
+import { DecisionMakerRepository } from './storage/decision-maker-repository.js'
+import { realisticUserAgent } from './automation/user-agent.js'
 import { SettingsRepository } from './storage/settings-repository.js'
 import { DesktopTelemetry } from './telemetry.js'
 import { createDesktopWindow, registerRendererProtocol, registerThumbnailProtocol } from './window.js'
@@ -51,6 +55,9 @@ async function bootstrap(lock: InstanceLockController): Promise<void> {
   startupDiagnostic('waiting_for_ready')
   await app.whenReady()
   startupDiagnostic('ready')
+  // 全局把默认 UA 里的 Electron/产品名标记洗掉，伪装成干净 Chrome：领英登录窗口、Google SSO
+  // 弹窗、内嵌采集浏览器都受它管，避免被判成内嵌浏览器而强制升级验证（passkey）。
+  app.userAgentFallback = realisticUserAgent(app.userAgentFallback)
   const { apiBaseUrl, webOrigin } = resolveDesktopRuntimeConfig({
     isPackaged: app.isPackaged,
     env: process.env,
@@ -89,7 +96,9 @@ async function bootstrap(lock: InstanceLockController): Promise<void> {
   const tasks = new TaskRepository(database)
   const candidates = new CandidateRepository(database)
   const importMarks = new ImportMarkRepository(database)
-  const settings = new SettingsRepository(database)
+  const decisionMakers = new DecisionMakerRepository(database)
+  // 首次启动跟随系统语言（老用户库里已有设置，走不到默认值）。
+  const settings = new SettingsRepository(database, app.getLocale())
   const telemetry = new DesktopTelemetry({
     enabled: () => settings.get().analyticsEnabled,
     version: app.getVersion(),
@@ -141,7 +150,7 @@ async function bootstrap(lock: InstanceLockController): Promise<void> {
   lock.registerWindow(composition.window)
   startupDiagnostic('window_created')
   let browser = composition.browser
-  collection = new CollectionOrchestrator(browser, composition.enrichmentBrowser, tasks, candidates, telemetry, aiCleanWithDeepseek(settings), relevanceWithDeepseek(settings), {
+  collection = new CollectionOrchestrator(browser, composition.enrichmentBrowser, tasks, candidates, telemetry, aiCleanWithModel(settings), relevanceWithModel(settings), {
     // 只用于从队列里挑下一个任务；正在跑的那一轮用 adoptTask 时绑定的归属。
     currentOwner: () => {
       const state = api.session.state()
@@ -149,15 +158,18 @@ async function bootstrap(lock: InstanceLockController): Promise<void> {
     },
     saveThumbnail: (candidateId, imageUrl) => thumbnails.save(candidateId, imageUrl),
     enrichmentBrowsers: composition.enrichmentBrowsers,
+    expandQueries: expandQueriesWithModel(settings),
   })
   const initialCollection = collection
   composition.window.once('close', () => initialCollection.pause())
+  collection.setBackgroundMode(true)
   collection.restoreQueue()
   registerIpcHandlers(
     api,
     tasks,
     candidates,
     importMarks,
+    decisionMakers,
     settings,
     telemetry,
     webOrigin,
@@ -178,16 +190,18 @@ async function bootstrap(lock: InstanceLockController): Promise<void> {
     if (BrowserWindow.getAllWindows().length === 0) void createDesktopWindow(undefined, imageTransfer).then((next) => {
       lock.registerWindow(next.window)
       browser = next.browser
-      collection = new CollectionOrchestrator(browser, next.enrichmentBrowser, tasks, candidates, telemetry, aiCleanWithDeepseek(settings), relevanceWithDeepseek(settings), {
+      collection = new CollectionOrchestrator(browser, next.enrichmentBrowser, tasks, candidates, telemetry, aiCleanWithModel(settings), relevanceWithModel(settings), {
         currentOwner: () => {
           const state = api.session.state()
           return state.signedIn ? state.principal.user.id : ''
         },
         saveThumbnail: (candidateId, imageUrl) => thumbnails.save(candidateId, imageUrl),
         enrichmentBrowsers: next.enrichmentBrowsers,
+        expandQueries: expandQueriesWithModel(settings),
       })
       const nextCollection = collection
       next.window.once('close', () => nextCollection.pause())
+      collection.setBackgroundMode(true)
       collection.restoreQueue()
     })
   })
@@ -241,24 +255,46 @@ function localImageUploadId(sha256: string): string {
   return `${hex.slice(0, 8).join('')}-${hex.slice(8, 12).join('')}-${hex.slice(12, 16).join('')}-${hex.slice(16, 20).join('')}-${hex.slice(20).join('')}`
 }
 
-// 行业相关性判定：没配 Key 时返回 null，等同于“无法判定”，候选照常保留。
-function relevanceWithDeepseek(settings: SettingsRepository) {
+// 行业相关性判定：模型没配 Key 时返回 null，等同于“无法判定”，候选照常保留。
+function relevanceWithModel(settings: SettingsRepository) {
   return async (
     candidate: LeadCandidatePayload,
     target: { product: string; roles: readonly string[] },
   ) => {
-    const apiKey = settings.get().deepseekApiKey
-    if (!apiKey) return null
-    return judgeIndustryRelevance(candidate, target, apiKey)
+    const model = resolveChatModel(settings)
+    if (!model.apiKey) return null
+    return judgeIndustryRelevance(candidate, target, model)
   }
 }
 
-// 每次清洗时实时读取设置里的 Key，用户在设置页改完立即生效。
-function aiCleanWithDeepseek(settings: SettingsRepository) {
-  return async (candidate: LeadCandidatePayload): Promise<LeadCandidatePayload> => {
-    const apiKey = settings.get().deepseekApiKey
-    if (!apiKey) return candidate
-    const clean = await aiCleanCandidate(candidate, apiKey)
+// 每次清洗时实时读取设置里选中的模型，用户在对话框切换后立即生效。
+function aiCleanWithModel(settings: SettingsRepository) {
+  return async (candidate: LeadCandidatePayload, siteText?: string): Promise<LeadCandidatePayload> => {
+    const model = resolveChatModel(settings)
+    if (!model.apiKey) return candidate
+    const clean = await aiCleanCandidate(candidate, model, siteText)
     return clean ? applyAiClean(candidate, clean) : candidate
+  }
+}
+
+// 补齐循环：现有检索式跑完仍不足目标数时，把已试过的词 + 已找到的域名 + 缺口交给模型，
+// 让它生成一批新角度的英文检索式（补量并提质）。没配 key / 调用失败返回空数组，采集照常收尾。
+function expandQueriesWithModel(settings: SettingsRepository) {
+  return async (input: {
+    readonly plan: SearchPlan
+    readonly triedQueries: readonly string[]
+    readonly foundDomains: readonly string[]
+    readonly need: number
+  }): Promise<readonly string[]> => {
+    const model = resolveChatModel(settings)
+    if (!model.apiKey) return []
+    const refined = await refineSearchQueries({
+      product: input.plan.originalInput,
+      roles: input.plan.companyRoles,
+      triedQueries: input.triedQueries,
+      foundDomains: input.foundDomains,
+      need: input.need,
+    }, model)
+    return refined ?? []
   }
 }

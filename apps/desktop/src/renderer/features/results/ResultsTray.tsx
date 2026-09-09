@@ -7,6 +7,9 @@ import { DuplicateResolver } from './DuplicateResolver.js'
 import { EvidenceDrawer } from './EvidenceDrawer.js'
 import { ImportDialog } from './ImportDialog.js'
 import { filterCandidates, resultMetrics, type ResultFilters, type ReviewCandidate } from './results-filter.js'
+import { useT } from '../../i18n/use-locale.js'
+import type { Translate } from '../../i18n/i18n.js'
+import type { MessageKey } from '../../i18n/messages.zh.js'
 
 const defaultFilters: ResultFilters = {
   hasEmail: false,
@@ -29,6 +32,7 @@ export function ResultsTray({
   readonly expanded: boolean
   readonly onExpandedChange: (expanded: boolean) => void
 }) {
+  const t = useT()
   const [candidates, setCandidates] = useState<ReviewCandidate[]>([])
   const [groups, setGroups] = useState<Array<z.infer<typeof DuplicateGroupSchema>>>([])
   const [filters, setFilters] = useState<ResultFilters>(defaultFilters)
@@ -44,8 +48,8 @@ export function ResultsTray({
       setCandidates(result.candidates)
       setGroups(result.duplicateGroups)
       setError(undefined)
-    } catch { setError('暂时无法读取本地结果') }
-  }, [bridge, taskId])
+    } catch { setError(t('tray.readFailed')) }
+  }, [bridge, taskId, t])
 
   useEffect(() => {
     if (!taskId) return
@@ -73,46 +77,46 @@ export function ResultsTray({
 
   return <>
     <footer className="result-tray">
-      <span>采集结果</span><strong>{metrics.raw}</strong><small>个候选企业</small>
-      {metrics.emails > 0 && <small>· {metrics.emails} 家有邮箱</small>}
+      <span>{t('tray.resultLabel')}</span><strong>{metrics.raw}</strong><small>{t('tray.candidateUnit')}</small>
+      {metrics.emails > 0 && <small>{t('tray.withEmail', { n: metrics.emails })}</small>}
       {/* 导入统一走线索池（LeadPoolPage 的「导入 Aivoya」）。候选采集后自动汇入线索池，
           这里不再重复提供审核/导入入口。 */}
-      <small className="tray-hint">已汇入线索池，可在线索池统一导入</small>
+      <small className="tray-hint">{t('tray.pooled')}</small>
     </footer>
-    {expanded && <section className="results-workbench" aria-label="采集结果审核">
+    {expanded && <section className="results-workbench" aria-label={t('tray.reviewLabel')}>
       <header className="results-header">
-        <div><span className="eyebrow">LOCAL DISCOVERIES</span><h2>采集结果审核</h2><p>每个字段都保留来源证据，确认后再导入 Aivoya。</p></div>
-        <button className="close-results" aria-label="关闭结果审核" onClick={() => setExpanded(false)}><X /></button>
+        <div><span className="eyebrow">LOCAL DISCOVERIES</span><h2>{t('tray.reviewLabel')}</h2><p>{t('tray.reviewDesc')}</p></div>
+        <button className="close-results" aria-label={t('tray.close')} onClick={() => setExpanded(false)}><X /></button>
       </header>
       <div className="metric-grid">
-        <Metric icon={Search} label="原始结果" value={metrics.raw} />
-        <Metric icon={Check} label="唯一企业" value={metrics.unique} />
-        <Metric icon={Globe2} label="识别官网" value={metrics.websites} />
-        <Metric icon={Mail} label="提取邮箱" value={metrics.emails} />
-        <Metric icon={Phone} label="提取电话" value={metrics.phones} />
+        <Metric icon={Search} label={t('tray.metric.raw')} value={metrics.raw} />
+        <Metric icon={Check} label={t('tray.metric.unique')} value={metrics.unique} />
+        <Metric icon={Globe2} label={t('tray.metric.websites')} value={metrics.websites} />
+        <Metric icon={Mail} label={t('tray.metric.emails')} value={metrics.emails} />
+        <Metric icon={Phone} label={t('tray.metric.phones')} value={metrics.phones} />
       </div>
       <div className="results-filterbar">
-        <Filter /><span>筛选</span>
-        <Toggle label="有邮箱" active={filters.hasEmail} onClick={() => setFilters((value) => ({ ...value, hasEmail: !value.hasEmail }))} />
-        <Toggle label="有电话" active={filters.hasPhone} onClick={() => setFilters((value) => ({ ...value, hasPhone: !value.hasPhone }))} />
-        <Toggle label="有官网" active={filters.hasWebsite} onClick={() => setFilters((value) => ({ ...value, hasWebsite: !value.hasWebsite }))} />
-        <select aria-label="重复状态" value={filters.duplicate} onChange={(event) => setFilters((value) => ({ ...value, duplicate: event.target.value as ResultFilters['duplicate'] }))}>
-          <option value="all">全部状态</option><option value="unique">唯一企业</option><option value="possible_duplicate">疑似重复</option><option value="excluded">已排除</option>
+        <Filter /><span>{t('tray.filter')}</span>
+        <Toggle label={t('tray.hasEmail')} active={filters.hasEmail} onClick={() => setFilters((value) => ({ ...value, hasEmail: !value.hasEmail }))} />
+        <Toggle label={t('tray.hasPhone')} active={filters.hasPhone} onClick={() => setFilters((value) => ({ ...value, hasPhone: !value.hasPhone }))} />
+        <Toggle label={t('tray.hasWebsite')} active={filters.hasWebsite} onClick={() => setFilters((value) => ({ ...value, hasWebsite: !value.hasWebsite }))} />
+        <select aria-label={t('tray.dupState')} value={filters.duplicate} onChange={(event) => setFilters((value) => ({ ...value, duplicate: event.target.value as ResultFilters['duplicate'] }))}>
+          <option value="all">{t('tray.allStates')}</option><option value="unique">{t('tray.metric.unique')}</option><option value="possible_duplicate">{t('tray.dupPossible')}</option><option value="excluded">{t('tray.dupExcluded')}</option>
         </select>
-        <select aria-label="企业角色" value={filters.roles[0] ?? ''} onChange={(event) => setFilters((value) => ({
+        <select aria-label={t('tray.roleLabel')} value={filters.roles[0] ?? ''} onChange={(event) => setFilters((value) => ({
           ...value,
           roles: event.target.value ? [event.target.value as ResultFilters['roles'][number]] : [],
         }))}>
-          <option value="">全部角色</option>{availableRoles.map((role) => <option key={role} value={role}>{roleLabel(role)}</option>)}
+          <option value="">{t('tray.allRoles')}</option>{availableRoles.map((role) => <option key={role} value={role}>{roleLabel(role, t)}</option>)}
         </select>
-        <select aria-label="采集来源" value={filters.sources[0] ?? ''} onChange={(event) => setFilters((value) => ({
+        <select aria-label={t('tray.sourceLabel')} value={filters.sources[0] ?? ''} onChange={(event) => setFilters((value) => ({
           ...value,
           sources: event.target.value ? [event.target.value as ResultFilters['sources'][number]] : [],
         }))}>
-          <option value="">全部来源</option>{availableSources.map((source) => <option key={source} value={source}>{sourceLabel(source)}</option>)}
+          <option value="">{t('tray.allSources')}</option>{availableSources.map((source) => <option key={source} value={source}>{sourceLabel(source, t)}</option>)}
         </select>
-        <label className="confidence-filter">可信度 ≥ <strong>{Math.round(filters.minimumConfidence * 100)}%</strong><input type="range" min="0" max="90" step="10" value={filters.minimumConfidence * 100} onChange={(event) => setFilters((value) => ({ ...value, minimumConfidence: Number(event.target.value) / 100 }))} /></label>
-        <span className="visible-count">显示 {visible.length}/{candidates.length}</span>
+        <label className="confidence-filter">{t('tray.confidence')}<strong>{Math.round(filters.minimumConfidence * 100)}%</strong><input type="range" min="0" max="90" step="10" value={filters.minimumConfidence * 100} onChange={(event) => setFilters((value) => ({ ...value, minimumConfidence: Number(event.target.value) / 100 }))} /></label>
+        <span className="visible-count">{t('tray.visible', { n: visible.length, total: candidates.length })}</span>
       </div>
       {error && <p className="results-error">{error}</p>}
       <DuplicateResolver groups={groups} candidates={candidates} onResolve={async (candidateIds, survivorCandidateId, decision) => {
@@ -136,7 +140,7 @@ export function ResultsTray({
           applyResult(await bridge.results.edit({ taskId, candidateId: activeId, field, value }))
         }} />
       </div>
-      <footer className="results-actions"><span><Building2 />已选择 <strong>{importCandidates.length}</strong> 家</span><button className="primary" disabled={importCandidates.length === 0} onClick={() => setImportOpen(true)}><UploadCloud />预览导入 Aivoya</button></footer>
+      <footer className="results-actions"><span><Building2 />{t('tray.selected')}<strong>{importCandidates.length}</strong>{t('tray.selectedUnit')}</span><button className="primary" disabled={importCandidates.length === 0} onClick={() => setImportOpen(true)}><UploadCloud />{t('tray.previewImport')}</button></footer>
       {importOpen && <ImportDialog bridge={bridge} candidates={importCandidates} onClose={() => setImportOpen(false)} />}
     </section>}
   </>
@@ -150,5 +154,11 @@ function toggle(values: ReadonlySet<string>, id: string): Set<string> {
   else next.add(id)
   return next
 }
-function roleLabel(value: string): string { return ({ buyer: '采购商', distributor: '经销商', brand_owner: '品牌方', manufacturer: '制造商', service_provider: '服务商', possible_end_user: '潜在终端用户' } as Record<string, string>)[value] ?? value }
-function sourceLabel(value: string): string { return ({ google_search: 'Google 搜索', google_maps: 'Google 地图', google_lens: 'Google 识图', bing_search: 'Bing 搜索', bing_maps: 'Bing 地图', bing_visual_search: 'Bing 识图', official_website: '企业官网', user_edit: '人工编辑' } as Record<string, string>)[value] ?? value }
+const ROLE_KEYS = ['buyer', 'distributor', 'brand_owner', 'manufacturer', 'service_provider', 'possible_end_user'] as const
+function roleLabel(value: string, t: Translate): string {
+  return (ROLE_KEYS as readonly string[]).includes(value) ? t(`role.${value}` as MessageKey) : value
+}
+const SOURCE_KEYS = ['google_search', 'google_maps', 'google_lens', 'bing_search', 'bing_maps', 'bing_visual_search', 'official_website', 'user_edit'] as const
+function sourceLabel(value: string, t: Translate): string {
+  return (SOURCE_KEYS as readonly string[]).includes(value) ? t(`source.${value}` as MessageKey) : value
+}

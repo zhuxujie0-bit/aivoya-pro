@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ClipboardList, Globe2, Info, Lock, Mail, Plus, ScanSearch, ShieldAlert } from 'lucide-react'
+import { ClipboardList, Globe2, Info, Lock, Mail, PanelRightClose, Plus, ScanSearch, ShieldAlert } from 'lucide-react'
 import type { SearchPlan, SearchSurface } from '@aivoya/contracts'
 import type { AivoyaDesktopBridge, BrowserStateResponse } from '../../../shared/ipc.js'
 import { AutomationBar, type BrowserUiStatus } from './AutomationBar.js'
@@ -7,48 +7,51 @@ import { collectionFailureText } from './collection-failure.js'
 import { useBrowserBounds } from './use-browser-bounds.js'
 import { ResultsTray } from '../results/ResultsTray.js'
 import { LiveResults } from '../results/LiveResults.js'
+import { useT } from '../../i18n/use-locale.js'
+import type { Translate } from '../../i18n/i18n.js'
+import type { MessageKey } from '../../i18n/messages.zh.js'
 
-const surfaceLabels: Record<SearchSurface, string> = {
-  google_search: 'Google', bing_search: 'Bing',
-  google_maps: 'Google Maps', bing_maps: 'Bing Maps',
-  google_lens: 'Google Lens', bing_visual_search: 'Bing 识图',
+// 渠道标签一律走 i18n 的 source.* / bp.googleImages（已去品牌），不在组件里硬编码 Google/Bing。
+function surfaceLabel(task: SearchPlan['tasks'][number], t: Translate): string {
+  if (task.surface === 'google_lens' && task.imageAssetIds.length === 0) return t('bp.googleImages')
+  return t(`source.${task.surface}` as MessageKey)
 }
 
-function surfaceLabel(task: SearchPlan['tasks'][number]): string {
-  if (task.surface === 'google_lens' && task.imageAssetIds.length === 0) return 'Google 图片'
-  return surfaceLabels[task.surface] ?? task.surface
-}
-
-const placeholderTabs = ['Google', 'Bing', 'Google Maps', 'Bing Maps']
+// 计划未生成时的占位标签页：给两条网页搜索 + 两条地图的中性名，同样不点名搜索引擎。
+const placeholderSurfaces: readonly SearchSurface[] = ['google_search', 'bing_search', 'google_maps', 'bing_maps']
 type AutomationSnapshot = BrowserStateResponse['automation']
 
 // 「已发现」的数字在空旷区域可能十几分钟不动，光看它像是卡死了。
 // 把当前检索式、网格进度、暂存数量都摆出来，一眼能看出它一直在跑。
-function runningStatusLine(automation: AutomationSnapshot): string {
+function runningStatusLine(automation: AutomationSnapshot, t: Translate): string {
   // 富化阶段：runner 已经 completed，但正在逐个打开官网抓邮箱/社媒，往往比搜索还久。
   if (automation.phase === 'enriching') {
     const { done, total, current } = automation.enrich
-    return `正在提取联系方式 · ${done}/${total} 家${current ? ` · ${current}` : ''}`
+    return t('bp.extracting', { done, total, current: current ? ` · ${current}` : '' })
   }
-  const parts = [`已发现 ${automation.uniqueCandidateCount} 家`]
-  if (automation.taskProgress) parts.push(`检索式 ${automation.taskProgress.index}/${automation.taskProgress.total}`)
+  const parts = [t('bp.found', { n: automation.uniqueCandidateCount })]
+  if (automation.taskProgress) parts.push(t('bp.queryProgress', { n: automation.taskProgress.index, total: automation.taskProgress.total }))
   if (automation.cellProgress && automation.cellProgress.total > 1) {
-    parts.push(`区域 ${automation.cellProgress.index}/${automation.cellProgress.total}`)
+    parts.push(t('bp.cellProgress', { n: automation.cellProgress.index, total: automation.cellProgress.total }))
   }
   if (automation.activeQuery) parts.push(`“${automation.activeQuery}”`)
-  if (automation.enrich.total > 0) parts.push(`官网提取 ${automation.enrich.done}/${automation.enrich.total}`)
-  return `自动采集中 · ${parts.join(' · ')}`
+  if (automation.enrich.total > 0) parts.push(t('bp.sitesProgress', { n: automation.enrich.done, total: automation.enrich.total }))
+  return t('bp.collecting', { parts: parts.join(' · ') })
 }
 
 export function BrowserPane({
   bridge,
   plan,
   reviewOpenByDefault = false,
+  onCollapse,
 }: {
   readonly bridge: AivoyaDesktopBridge
   readonly plan?: SearchPlan
   readonly reviewOpenByDefault?: boolean
+  /** 收起浏览器：父层据此不再渲染本组件（原生视图随之卸载、bounds 归零）。 */
+  readonly onCollapse?: () => void
 }) {
+  const t = useT()
   const browserArea = useRef<HTMLDivElement>(null)
   const pollGeneration = useRef(0)
   // 本地状态只做乐观更新（点了暂停立刻变灰）。真实状态以主进程轮询为准。
@@ -120,14 +123,14 @@ export function BrowserPane({
     // 'idle' 既可能是「还没开始」也可能是「已暂停」，这一步交给本地乐观状态判断。
     : optimisticStatus
 
-  const statusLine = !plan ? '等待确认搜索计划'
-    : automation?.status === 'failed' ? collectionFailureText(automation.reason)
-    : automation?.phase === 'enriching' || automation?.status === 'running' ? runningStatusLine(automation)
-    : automation?.cancelled ? '采集已取消；已保存的候选保留在左侧结果中'
-    : automation?.status === 'completed' ? '采集完成，可在左侧审核结果'
-    : automation?.status === 'needs_user' ? '需要你完成验证后继续'
-    : automation?.status === 'paused' ? '自动采集已暂停，点击继续后从当前计划恢复'
-    : '等待第一个搜索任务'
+  const statusLine = !plan ? t('bp.waitPlan')
+    : automation?.status === 'failed' ? collectionFailureText(automation.reason, t)
+    : automation?.phase === 'enriching' || automation?.status === 'running' ? runningStatusLine(automation, t)
+    : automation?.cancelled ? t('bp.cancelled')
+    : automation?.status === 'completed' ? t('bp.completed')
+    : automation?.status === 'needs_user' ? t('bp.needsUser')
+    : automation?.status === 'paused' ? t('bp.paused')
+    : t('bp.waitFirst')
 
   // 内嵌浏览器只有一个 WebContentsView，同一时刻只可能停在一个页面上。
   // 一条检索式一个标签会渲染出 7 个「Google」却只有一个能打开——按渠道去重，
@@ -136,17 +139,17 @@ export function BrowserPane({
     ? [...new Map(plan.tasks.filter((task) => task.enabled).map((task) => [task.surface, task])).values()]
       .map((task) => ({
         key: task.surface,
-        label: surfaceLabel(task),
+        label: surfaceLabel(task, t),
         queryCount: plan.tasks.filter((item) => item.enabled && item.surface === task.surface).length,
       }))
-    : placeholderTabs.map((label) => ({ key: label, label, queryCount: 1 }))
+    : placeholderSurfaces.map((surface) => ({ key: surface, label: t(`source.${surface}` as MessageKey), queryCount: 1 }))
 
   return <section className={`workspace ${plan ? 'has-browser' : ''}`}>
     <header className="browser-chrome">
-      <div className="chrome-tabs" role="tablist" aria-label="采集渠道">
+      <div className="chrome-tabs" role="tablist" aria-label={t('bp.channels')}>
         {tabs.map((tab, index) => <span key={tab.key} role="tab" aria-selected={index === 0} className={`chrome-tab ${index === 0 ? 'active' : ''}`}>
           <Globe2 size={12} /> {tab.label}
-          {tab.queryCount > 1 && <em className="chrome-tab-count" title={`${tab.queryCount} 条检索式`}>{tab.queryCount}</em>}
+          {tab.queryCount > 1 && <em className="chrome-tab-count" title={t('bp.queryCount', { n: tab.queryCount })}>{tab.queryCount}</em>}
         </span>)}
         <span className="chrome-tab add" aria-hidden="true"><Plus size={12} /></span>
       </div>
@@ -155,17 +158,20 @@ export function BrowserPane({
         <span className={`address-dot ${plan ? (automation?.status === 'running' ? 'live' : browserFailed ? 'failed' : 'idle') : 'idle'}`} />
         {statusLine}
       </div>
+      {onCollapse && <button type="button" className="chrome-collapse" onClick={onCollapse} title={t('shell.collapseBrowser')} aria-label={t('shell.collapseBrowser')}>
+        <PanelRightClose size={15} />
+      </button>}
     </header>
     {plan ? <>
       <AutomationBar bridge={bridge} status={status} onStatus={setOptimisticStatus} taskId={plan.id}
         onControlError={setControlError}
         collected={automation?.phase === 'enriching' ? automation.enrich.done : (automation?.uniqueCandidateCount ?? 0)}
         target={automation?.phase === 'enriching' ? automation.enrich.total : plan.targetCount}
-        {...(automation?.phase === 'enriching' ? { progressLabel: '已提取' } : {})}
+        {...(automation?.phase === 'enriching' ? { progressLabel: t('bp.extracted') } : {})}
         {...(automation?.reason ? { reason: automation.reason } : {})} />
       {controlError && <div className="automation-bar failed" role="alert">
         <span>{controlError}</span>
-        <button type="button" onClick={() => setControlError(undefined)}>知道了</button>
+        <button type="button" onClick={() => setControlError(undefined)}>{t('bp.gotIt')}</button>
       </div>}
       <div className={`workspace-body ${liveResultsCollapsed ? 'live-results-collapsed' : ''}`}>
         <LiveResults
@@ -174,26 +180,26 @@ export function BrowserPane({
           collapsed={liveResultsCollapsed}
           onCollapsedChange={setLiveResultsCollapsed}
         />
-        <div ref={browserArea} className={`browser-native-slot ${browserFailed ? 'failed' : ''}`} aria-label={browserFailed ? '采集失败说明' : '可见搜索浏览器'}>
+        <div ref={browserArea} className={`browser-native-slot ${browserFailed ? 'failed' : ''}`} aria-label={browserFailed ? t('bp.failureLabel') : t('bp.visibleBrowser')}>
           {browserFailed && <div className="browser-failure" role="alert">
             <ShieldAlert aria-hidden="true" />
-            <strong>无法打开搜索页面</strong>
-            <p>{collectionFailureText(automation.reason)}</p>
-            <small>完整错误已保存在任务记录中。</small>
+            <strong>{t('bp.cannotOpen')}</strong>
+            <p>{collectionFailureText(automation.reason, t)}</p>
+            <small>{t('bp.errorSaved')}</small>
           </div>}
         </div>
       </div>
     </> : <div className="browser-placeholder">
       <span className="eyebrow">VISIBLE COLLECTION</span>
-      <h2>浏览器将在你确认计划后启动</h2>
-      <p>Aivoya 会在右侧可见浏览器执行搜索；命中的企业官网会在后台富化，不会替换你的搜索页面。</p>
+      <h2>{t('bp.willStart')}</h2>
+      <p>{t('bp.willStartDesc')}</p>
       <ol className="launch-steps">
-        <li><span className="step-illustration"><ClipboardList size={20} /></span><strong>补全条件</strong><small>完善你的偏好与范围</small></li>
-        <li><span className="step-illustration"><ScanSearch size={20} /></span><strong>生成英文关键词</strong><small>基于你的设置生成检索词</small></li>
-        <li><span className="step-illustration"><Globe2 size={20} /></span><strong>浏览器搜索</strong><small>在 Google / Bing 中执行</small></li>
-        <li><span className="step-illustration"><Mail size={20} /></span><strong>提取官网联系方式</strong><small>采集官网上公开信息</small></li>
+        <li><span className="step-illustration"><ClipboardList size={20} /></span><strong>{t('bp.step1')}</strong><small>{t('bp.step1s')}</small></li>
+        <li><span className="step-illustration"><ScanSearch size={20} /></span><strong>{t('bp.step2')}</strong><small>{t('bp.step2s')}</small></li>
+        <li><span className="step-illustration"><Globe2 size={20} /></span><strong>{t('bp.step3')}</strong><small>{t('bp.step3s')}</small></li>
+        <li><span className="step-illustration"><Mail size={20} /></span><strong>{t('bp.step4')}</strong><small>{t('bp.step4s')}</small></li>
       </ol>
-      <p className="placeholder-note"><Info size={13} /> 你设置的偏好会影响关键词与搜索范围，建议根据目标精确设置。</p>
+      <p className="placeholder-note"><Info size={13} /> {t('bp.note')}</p>
     </div>}
     <ResultsTray bridge={bridge} taskId={plan?.id} expanded={reviewing} onExpandedChange={onReviewing} />
   </section>

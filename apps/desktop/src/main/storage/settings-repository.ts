@@ -6,18 +6,32 @@ export const DesktopSettingsSchema = z.object({
   notificationSound: z.boolean(),
   locale: z.enum(['zh-CN', 'en-US']),
   deepseekApiKey: z.string().max(200).optional(),
+  modelId: z.string().max(60).optional(),
 }).strict()
 
 export type DesktopSettings = z.infer<typeof DesktopSettingsSchema>
 
-const defaults: DesktopSettings = { analyticsEnabled: true, notificationSound: true, locale: 'zh-CN' }
+/**
+ * 首次启动跟随系统语言：系统是中文就中文，否则英文。
+ *
+ * 只影响**没有存过设置**的新安装——老用户库里已经有 preferences 行，走不到这里。
+ * 传入 systemLocale 而不是直接调 app.getLocale()：仓储层不该依赖 Electron，
+ * 单测也就不需要造一个 app 对象。
+ */
+export function defaultSettings(systemLocale?: string): DesktopSettings {
+  return {
+    analyticsEnabled: true,
+    notificationSound: true,
+    locale: systemLocale?.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US',
+  }
+}
 
 export class SettingsRepository {
-  constructor(private readonly database: DesktopDatabase) {}
+  constructor(private readonly database: DesktopDatabase, private readonly systemLocale?: string) {}
 
   get(): DesktopSettings {
     const row = this.database.raw.prepare('SELECT value_json FROM settings WHERE key = ?').get('preferences') as { value_json: string } | undefined
-    return row ? DesktopSettingsSchema.parse(JSON.parse(row.value_json) as unknown) : defaults
+    return row ? DesktopSettingsSchema.parse(JSON.parse(row.value_json) as unknown) : defaultSettings(this.systemLocale)
   }
 
   save(value: DesktopSettings): DesktopSettings {

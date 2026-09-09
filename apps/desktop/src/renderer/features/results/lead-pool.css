@@ -187,9 +187,13 @@
   border: 1px solid var(--sand-200);
   border-radius: 14px;
   box-shadow: 0 1px 2px rgba(46, 42, 35, .04), 0 2px 8px rgba(46, 42, 35, .05);
-  overflow: hidden;
+  /* overflow: hidden 只为圆角服务，代价是窗口一窄「来源采集」整列就被裁掉且滚不到。
+     纵向仍然交给页面滚动条，横向在卡片内部滚。 */
+  overflow-x: auto;
+  overflow-y: hidden;
 }
-.lead-pool .lp-table { width: 100%; border-collapse: collapse; }
+/* 列宽是百分比，窗口一窄就会把内容挤成竖排。给一个下限，不够宽时改为横向滚动。 */
+.lead-pool .lp-table { width: 100%; min-width: 1080px; border-collapse: collapse; }
 .lead-pool .lp-table thead th {
   text-align: left;
   font-size: 12px;
@@ -213,7 +217,10 @@
 .lead-pool .lp-table tbody tr:last-child td { border-bottom: none; }
 
 /* 企业单元格：圆形首字头像 + 名称 / 简介 */
-.lead-pool .lp-co-cell { display: flex; align-items: center; gap: 11px; min-width: 0; }
+/* min-width 给「企业」列保底宽度：表格是 auto 布局，名字元素 overflow:hidden 的最小内容宽算作 0，
+   右侧邮箱/电话/域名的长内容会把这一列挤到只剩 32px 头像、把公司名裁没（抽屉打开时更明显）。
+   给单元格一个正的 min-width，列就不会再塌，名字照常显示、超长仍走省略号。 */
+.lead-pool .lp-co-cell { display: flex; align-items: center; gap: 11px; min-width: 210px; }
 .lead-pool .lp-co-fav {
   width: 32px;
   height: 32px;
@@ -282,6 +289,20 @@
   border-radius: 5px;
   background: var(--pine-100);
   color: var(--pine-700);
+  margin-left: 7px;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
+/* 「四要素齐全」徽标：与「已汇入」同形制，换成琥珀色以示区分。 */
+.lead-pool .lp-complete-tag {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--amber-100);
+  color: var(--amber-700);
   margin-left: 7px;
   vertical-align: 1px;
   white-space: nowrap;
@@ -636,3 +657,26 @@
   transition: border-color .15s ease, color .15s ease;
 }
 .lead-pool .lp-batch-tag:hover { border-color: var(--sand-300); color: var(--sand-800); }
+
+/* ---------- 详情抽屉：结构化地址 ---------- */
+.lead-pool .lp-d-addr { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.lead-pool .lp-d-addr li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.lead-pool .lp-d-addr-k { font-size: 12px; color: var(--sand-600); }
+.lead-pool .lp-d-addr-v { font-size: 13px; color: var(--sand-900); word-break: break-word; }
+.lead-pool .lp-d-addr-map {
+  display: inline-flex; align-items: center; gap: 5px;
+  margin-top: 10px; font-size: 12.5px; color: var(--pine-700); text-decoration: none;
+}
+.lead-pool .lp-d-addr-map:hover { text-decoration: underline; }
+
+/* macOS 默认「滚动时才显示滚动条」，横向能滚但看不见条——用户不会去试。
+   这张表列多、窄窗口必然溢出，滚动条必须常显，否则等于没有。 */
+.lead-pool .lp-table-card { scrollbar-width: thin; scrollbar-color: var(--sand-300) transparent; }
+.lead-pool .lp-table-card::-webkit-scrollbar { height: 10px; }
+.lead-pool .lp-table-card::-webkit-scrollbar-track { background: var(--sand-50); border-radius: 0 0 14px 14px; }
+.lead-pool .lp-table-card::-webkit-scrollbar-thumb {
+  background: var(--sand-300);
+  border: 2px solid var(--sand-50);
+  border-radius: 6px;
+}
+.lead-pool .lp-table-card::-webkit-scrollbar-thumb:hover { background: var(--sand-600); }

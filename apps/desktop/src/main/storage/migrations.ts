@@ -189,6 +189,27 @@ export const desktopMigrations: readonly DesktopMigration[] = [{
     DROP TABLE import_marks;
     ALTER TABLE import_marks_v5 RENAME TO import_marks;
   `,
+}, {
+  // 领英决策人：对已带 LinkedIn 公司主页链接的线索，进 People 页只读抓到的负责人，
+  // 连同推导出的（未验证）邮箱一起存这里。跟随候选级联删除；owner_user_id 与
+  // candidates 一致做账号隔离。emails_json 是推测邮箱数组，unverified，不进「有效邮箱」口径。
+  version: 6,
+  sql: `
+    CREATE TABLE lead_decision_makers (
+      id TEXT PRIMARY KEY,
+      candidate_id TEXT NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+      owner_user_id TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      role_label TEXT NOT NULL DEFAULT '',
+      linkedin_profile_url TEXT,
+      emails_json TEXT NOT NULL,
+      derived_from_domain TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX lead_decision_makers_candidate_idx ON lead_decision_makers(candidate_id);
+    CREATE INDEX lead_decision_makers_owner_idx ON lead_decision_makers(owner_user_id, created_at DESC);
+  `,
 }] as const
 
 export function applyDesktopMigrations(database: DatabaseSync): void {

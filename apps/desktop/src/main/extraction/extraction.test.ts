@@ -8,6 +8,7 @@ import { prioritizedSameSiteLinks } from './site-crawl-policy.js'
 import { registrableDomain, sameRegistrableDomain } from './registrable-domain.js'
 import { dedupeForImport } from '../storage/import-batch.js'
 import { betterDisplayName, cleanCompanyName, looksLikeGarbageName, looksLikeProductTitle, looksLikeTagline, nameFromDomain, officialDisplayName, brandFromTitle } from './company-name.js'
+import { isMapsListingUrl } from './maps-listing.js'
 import { frontageMentionsProduct, hasEvidenceToExclude } from './industry-relevance.js'
 import { SiteEnricher } from './site-enricher.js'
 import type { BrowserHost } from '../automation/browser-host.js'
@@ -897,5 +898,12 @@ describe('门面写着目标产品时不采信「非目标行业」', () => {
     expect(frontageMentionsProduct(make({
       displayName: 'Global Products Suppliers Ltd',
     }) as never, 'industrial products suppliers')).toBe(false)
+  })
+})
+
+describe('地图链接不能压过真官网', () => {
+  it('地图详情页链接被识别出来', () => {
+    expect(isMapsListingUrl('https://www.google.com/maps/place/Big+Apple+Hardware/data=!4m7')).toBe(true)
+    expect(isMapsListingUrl('https://bigapplehardware.com/')).toBe(false)
   })
 })

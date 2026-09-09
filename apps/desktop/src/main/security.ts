@@ -45,6 +45,14 @@ const searchOrigins = new Set([
   'https://www.bing.com',
 ])
 
+// 领英决策人挖掘：只在用户自己已登录的 persist 会话里、对已带公司主页链接的线索，
+// 进公司 People 页只读抓取（见 page/linkedin-people.page.ts）。放行 linkedin.com 这一
+// 可注册域即可覆盖 www、company、in、authwall、checkpoint 各路径；跨域重定向仍被拦。
+const professionalOrigins = new Set([
+  'https://www.linkedin.com',
+  'https://linkedin.com',
+])
+
 // Google 会按代理出口把 google.com 302 到国家站（本机真实出现 google.com.hk）。
 // 这里必须显式枚举，不能用 `*.google.*`：后者会误放行 www.google.evil.com。
 const googleCountryDomains = new Set([
@@ -59,6 +67,9 @@ const googleCountryDomains = new Set([
   'google.it', 'google.lt', 'google.lv', 'google.nl', 'google.no',
   'google.pl', 'google.pt', 'google.ro', 'google.rs', 'google.se',
   'google.si', 'google.sk', 'google.ua', 'google.ae', 'google.vn',
+  // 全球主域：代理出口在美国时 Google 走 www.google.com，其结果链接是
+  // www.google.com/goto?url=...，漏了它会导致这些加密跳转不被识别、无法解析成真实官网。
+  'google.com',
 ])
 
 export function isGoogleSearchDomain(hostname: string): boolean {
@@ -84,8 +95,27 @@ export function isAllowedBrowserNavigation(
     const url = new URL(value)
     if (url.protocol !== 'https:' || url.username || url.password || url.port) return false
     if (searchOrigins.has(url.origin) || isGoogleSearchDomain(url.hostname)) return true
+    if (professionalOrigins.has(url.origin)) return true
     if (discoveredUrls.has(url.toString()) || discoveredUrls.has(url.origin)) return true
     return discoveredDomains.has(registrableDomain(url.hostname))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 值得跟随的**服务端**重定向目标：干净的 https（无凭据、无显式端口）即可，允许跨可注册域。
+ *
+ * 官网常把访问 301 到另一个可注册域（Shopify/Wix/Squarespace 托管、品牌换域、.com→国家站）。
+ * isAllowedBrowserNavigation 只放行同域，跨域重定向会被 will-redirect 拦成 0 秒 ERR_ABORTED，
+ * 富化判「官网暂不可达」，而用户把链接贴进浏览器一点就开。这道更宽的闸只用于 will-redirect，
+ * 且仅在「我们主动发起、起点已放行」的加载期间生效（见 BrowserHost.#followingRedirects）——
+ * 页面/脚本主动跳转仍走 isAllowedBrowserNavigation，无法借此把自动化浏览器带去第三方站点。
+ */
+export function isFollowableRedirect(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port
   } catch {
     return false
   }

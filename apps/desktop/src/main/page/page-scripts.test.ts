@@ -167,7 +167,7 @@ describe('Google Images 结果（代表性真实结构）', () => {
     expect(results[2]?.href).not.toContain('cdn.example')
   })
 
-  it('preserves a country-site opaque /goto URL for main-process resolution', () => {
+  it('opaque /goto 且卡片无可见域名时不保留 goto，标记 unwrapFailed（避免整批被判 google 排除）', () => {
     const token = `CAES${'a'.repeat(40)}`
     const page = new JSDOM(`<html><body>
       <div class="offbPb" data-attrid="images universal"><div class="N54PNb">
@@ -176,12 +176,43 @@ describe('Google Images 结果（代表性真实结构）', () => {
       </div></div></body></html>`, { url: 'https://www.google.com.hk/search?q=x&udm=2' })
     const result = runScript(visualResultsScript, page).elements.find(({ kind }) => kind === 'image_result')
 
-    expect(result).toMatchObject({
-      text: 'Acme',
-      href: `https://www.google.com.hk/goto?url=${token}`,
-      imageUrl: 'https://encrypted-tbn0.gstatic.com/images?q=tbn:opaque',
-    })
+    expect(result).toMatchObject({ text: 'Acme', unwrapFailed: true })
+    // 加密 goto 解不出真实站，绝不能当官网留着——否则 host=google.* 会让整批 excluded_host。
+    expect(result?.href).toBeUndefined()
+  })
+
+  it('opaque /goto 时从卡片 cite 恢复「图背后官网」的真实域名', () => {
+    const token = `CAES${'b'.repeat(40)}`
+    const page = new JSDOM(`<html><body>
+      <div class="offbPb" data-attrid="images universal"><div class="N54PNb">
+        <img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:opaque">
+        <a class="LBcIee" href="/goto?url=${token}">Flowtron bug zapper\nFlowtron</a>
+        <cite>https://www.flowtron.com › bug-zappers</cite>
+      </div></div></body></html>`, { url: 'https://www.google.com/search?q=x&udm=2' })
+    const result = runScript(visualResultsScript, page).elements.find(({ kind }) => kind === 'image_result')
+
+    expect(result).toMatchObject({ text: 'Flowtron', href: 'https://www.flowtron.com' })
     expect(result?.unwrapFailed).toBeUndefined()
+  })
+
+  it('从图片页状态 JSON 收割源站页 URL（匿名 goto 会话也能拿到图背后官网）', () => {
+    const pad = ' '.repeat(2200)
+    const state = `["https://encrypted-tbn0.gstatic.com/images?q=tbn:z",554,554],`
+      + `["https://i0.wp.com/www.acmepest.com/img.png",1000,1000],`
+      + `[null,"www.acmepest.com","216KB"],`
+      + `[null,"ID1","https://www.acmepest.com/product/zapper","Acme Bug Zapper - Acme Pest"],`
+      + `[null,"ID2","https://www.buglabs.io/shop/trap","BugLabs Trap - BugLabs"]${pad}`
+    const page = new JSDOM(`<html><body>
+      <div class="offbPb" data-attrid="images universal"><div class="N54PNb">
+        <a class="LBcIee" href="/goto?url=CAES${'a'.repeat(40)}">Acme Bug Zapper\nAcme Pest</a>
+      </div></div><script>window.__d=[${state}]</script></body></html>`, { url: 'https://www.google.com/search?q=x&udm=2' })
+    const results = runScript(visualResultsScript, page).elements.filter(({ kind }) => kind === 'image_result')
+    const hrefs = results.map(({ href }) => href)
+    // 匿名会话锚点是加密 goto、拆不出；但状态 JSON 里的真实源站页被收割进来了。
+    expect(hrefs).toContain('https://www.acmepest.com/product/zapper')
+    expect(hrefs).toContain('https://www.buglabs.io/shop/trap')
+    // gstatic 缩略图 / i0.wp.com 原图不是「url,标题」结构，不会被误收成线索。
+    expect(hrefs.some((href) => (href ?? '').includes('gstatic') || (href ?? '').includes('i0.wp.com'))).toBe(false)
   })
 
   it('safely falls back to a card HTTP thumbnail when state is absent, malformed, or capped', () => {

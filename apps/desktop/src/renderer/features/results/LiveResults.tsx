@@ -3,6 +3,7 @@ import { useEffect, useId, useState } from 'react'
 import type { AivoyaDesktopBridge } from '../../../shared/ipc.js'
 import type { ReviewCandidate } from './results-filter.js'
 import { CandidateAvatar } from './CandidateAvatar.js'
+import { useT } from '../../i18n/use-locale.js'
 
 const socialKinds = ['linkedin', 'facebook', 'instagram', 'youtube', 'x', 'whatsapp', 'tiktok', 'pinterest', 'xing']
 const terminalTaskStatuses = new Set(['completed', 'cancelled', 'failed'])
@@ -19,6 +20,7 @@ export function LiveResults({
   readonly collapsed?: boolean
   readonly onCollapsedChange?: (collapsed: boolean) => void
 }) {
+  const t = useT()
   const [candidates, setCandidates] = useState<readonly ReviewCandidate[]>([])
   const [taskStatus, setTaskStatus] = useState('running')
   const contentId = useId()
@@ -52,34 +54,34 @@ export function LiveResults({
   const taskRunning = !taskQueued && !terminalTaskStatuses.has(taskStatus)
   const finished = taskStatus === 'completed' && candidates.length > 0
 
-  if (collapsed) return <aside className="live-results collapsed" aria-label="实时采集结果（已收起）">
+  if (collapsed) return <aside className="live-results collapsed" aria-label={t('live.collapsedLabel')}>
     <span id={contentId} hidden />
     <button
       type="button"
       className="live-results-panel-toggle collapsed"
-      aria-label="展开实时采集结果"
+      aria-label={t('live.expand')}
       aria-expanded="false"
       aria-controls={contentId}
       onClick={() => onCollapsedChange(false)}
     >
       <PanelLeftOpen aria-hidden="true" />
       <strong>{candidates.length}</strong>
-      <small>企业</small>
+      <small>{t('live.companies')}</small>
     </button>
   </aside>
 
-  return <aside className="live-results" aria-label="实时采集结果">
+  return <aside className="live-results" aria-label={t('live.label')}>
     <div id={contentId} className="live-results-content">
       <div className="live-stats">
-        <span className="stat-chip total"><strong>{candidates.length}</strong> 企业</span>
-        <span className="stat-chip" title="识别到官网"><Globe2 size={12} /> {withWebsite}</span>
-        <span className="stat-chip" title="提取到邮箱"><Mail size={12} /> {withEmail}</span>
-        <span className="stat-chip" title="提取到电话"><Phone size={12} /> {withPhone}</span>
-        <span className="stat-chip" title="提取到社媒账号"><Share2 size={12} /> {withSocial}</span>
+        <span className="stat-chip total"><strong>{candidates.length}</strong> {t('live.companies')}</span>
+        <span className="stat-chip" title={t('live.hasWebsite')}><Globe2 size={12} /> {withWebsite}</span>
+        <span className="stat-chip" title={t('live.hasEmail')}><Mail size={12} /> {withEmail}</span>
+        <span className="stat-chip" title={t('live.hasPhone')}><Phone size={12} /> {withPhone}</span>
+        <span className="stat-chip" title={t('live.hasSocial')}><Share2 size={12} /> {withSocial}</span>
         <button
           type="button"
           className="live-results-panel-toggle"
-          aria-label="收起实时采集结果"
+          aria-label={t('live.collapse')}
           aria-expanded="true"
           aria-controls={contentId}
           onClick={() => onCollapsedChange(true)}
@@ -88,25 +90,26 @@ export function LiveResults({
       <div className="live-results-list">
         {candidates.length === 0 && <div className={`live-empty ${taskStatus === 'failed' ? 'failed' : ''}`}>
           <span className="live-empty-radar"><Radar size={22} /></span>
-          <p>{taskQueued ? '等待前序任务完成，轮到后会自动开始'
-            : taskRunning ? '正在搜索，发现的客户会实时出现在这里'
-              : taskStatus === 'failed' ? '采集失败，未生成候选'
-                : taskStatus === 'cancelled' ? '采集已取消'
-                  : '这次采集没有发现客户'}</p>
-          {taskQueued && <small>排队期间不会切换或中断当前可见浏览器</small>}
-          {taskRunning && <small>命中官网后会逐条补齐邮箱、电话和社媒账号</small>}
-          {taskStatus === 'failed' && <small>请查看上方失败原因后重新开始</small>}
+          <p>{taskQueued ? t('live.queued')
+            : taskRunning ? t('live.running')
+              : taskStatus === 'failed' ? t('live.failed')
+                : taskStatus === 'cancelled' ? t('live.cancelled')
+                  : t('live.empty')}</p>
+          {taskQueued && <small>{t('live.queuedHint')}</small>}
+          {taskRunning && <small>{t('live.runningHint')}</small>}
+          {taskStatus === 'failed' && <small>{t('live.failedHint')}</small>}
         </div>}
         {candidates.map((item) => <LiveRow key={item.candidate.candidateId} item={item} running={taskRunning} />)}
       </div>
       {finished && <p className="live-complete">
-        <CheckCircle2 size={14} /> 采集完成，共 {candidates.length} 家候选企业，已汇入左侧线索池
+        <CheckCircle2 size={14} /> {t('live.complete', { n: candidates.length })}
       </p>}
     </div>
   </aside>
 }
 
 function LiveRow({ item, running }: { readonly item: ReviewCandidate; readonly running: boolean }) {
+  const t = useT()
   const [expanded, setExpanded] = useState(false)
   const { candidate } = item
   const emails = candidate.contacts.filter(({ kind }) => kind === 'email')
@@ -134,32 +137,32 @@ function LiveRow({ item, running }: { readonly item: ReviewCandidate; readonly r
         >
           <strong>{candidate.displayName}</strong><ChevronDown size={14} aria-hidden="true" />
         </button>
-        {enriching && <span className="live-row-pending"><i />抓取中</span>}
+        {enriching && <span className="live-row-pending"><i />{t('lr.fetching')}</span>}
         {enrichmentStatus === 'failed' || enrichmentStatus === 'timed_out'
-          ? <span className="live-row-pending failed">官网暂不可达</span>
-          : enrichmentStatus === 'no_site' ? <span className="live-row-pending failed">未发现官网</span> : null}
+          ? <span className="live-row-pending failed">{t('lr.siteUnreachable')}</span>
+          : enrichmentStatus === 'no_site' ? <span className="live-row-pending failed">{t('lr.noSite')}</span> : null}
       </div>
       <div className="live-row-contacts">
         {/* 官网此前只有展开才看得见。它是判断这家值不值得看的第一信号，收起态就该显示。 */}
         {domain
           ? <span title={candidate.websiteUrl ?? domain}><Globe2 size={12} /> {domain}</span>
-          : <span className="missing"><Globe2 size={12} /> 未识别官网</span>}
+          : <span className="missing"><Globe2 size={12} /> {t('lr.noWebsite')}</span>}
         {emails.length > 0
           ? <span title={emails.map(({ value }) => value).join('\n')}><Mail size={12} /> {emails[0]!.value}{emails.length > 1 ? ` +${emails.length - 1}` : ''}</span>
-          : <span className="missing"><Mail size={12} /> 无邮箱</span>}
+          : <span className="missing"><Mail size={12} /> {t('lr.noEmail')}</span>}
         {phones.length > 0
           ? <span title={phones.map(({ value }) => value).join('\n')}><Phone size={12} /> {phones[0]!.value}{phones.length > 1 ? ` +${phones.length - 1}` : ''}</span>
-          : <span className="missing"><Phone size={12} /> 无电话</span>}
-        {socials.length > 0 && <span title={socials.map(({ value }) => value).join('\n')}><Share2 size={12} /> {socials.length} 个社媒</span>}
+          : <span className="missing"><Phone size={12} /> {t('lr.noPhone')}</span>}
+        {socials.length > 0 && <span title={socials.map(({ value }) => value).join('\n')}><Share2 size={12} /> {t('lr.socialCount', { n: socials.length })}</span>}
       </div>
       {expanded && <div id={detailsId} className="live-row-details">
-        <span className="live-row-domain"><Globe2 size={12} /> {candidate.websiteUrl ?? candidate.primaryDomain ?? '未识别官网'}</span>
+        <span className="live-row-domain"><Globe2 size={12} /> {candidate.websiteUrl ?? candidate.primaryDomain ?? t('lr.noWebsite')}</span>
         {candidate.address && <span><MapPin size={12} /> {candidate.address}</span>}
-        {typeof distanceKm === 'number' && <span><MapPin size={12} /> 距中心 {Math.round(distanceKm)} km</span>}
-        <span>来源：{candidate.sources.map(({ provider, sourceUrl }) => `${provider} · ${sourceUrl}`).join('；')}</span>
-        {emails.length > 1 && <span>全部邮箱：{emails.map(({ value }) => value).join('；')}</span>}
-        {phones.length > 1 && <span>全部电话：{phones.map(({ value }) => value).join('；')}</span>}
-        {socials.length > 0 && <span>社媒：{socials.map(({ value }) => value).join('；')}</span>}
+        {typeof distanceKm === 'number' && <span><MapPin size={12} /> {t('lr.distance', { km: Math.round(distanceKm) })}</span>}
+        <span>{t('lr.sources')}{candidate.sources.map(({ provider, sourceUrl }) => `${provider} · ${sourceUrl}`).join('；')}</span>
+        {emails.length > 1 && <span>{t('lr.allEmails')}{emails.map(({ value }) => value).join('；')}</span>}
+        {phones.length > 1 && <span>{t('lr.allPhones')}{phones.map(({ value }) => value).join('；')}</span>}
+        {socials.length > 0 && <span>{t('lr.socials')}{socials.map(({ value }) => value).join('；')}</span>}
       </div>}
     </div>
   </article>

@@ -1,4 +1,5 @@
 import { isMapSurface, type TaskDraft } from '@aivoya/contracts'
+import type { ChatModel } from '../ai-models.js'
 
 // 用户输入的是中文产品词（如“汽车冲压件”），此前被原样送进 Google——
 // 字段名叫 englishQuery，装的却是中文，返回的必然是中文资讯/问答/榜单而不是企业。
@@ -64,6 +65,32 @@ export function buildQueryPrompt(draft: TaskDraft): { system: string; user: stri
       }),
     }
   }
+  // 对话式找客户（未显式选角色）：用户用一句自然语言描述，产品/企业类型/地域可能都在里面。
+  // 此前空角色被默认成 buyer，于是强塞 "supplier registration/become a supplier" 招募供应商的意图词——
+  // 用户想找「灭蚊器的美国零售商」，却搜出一堆「Become a Supplier」页。这里改为让模型读懂整句自己判断。
+  if (draft.companyRoles.length === 0) {
+    return {
+      system: [
+        '你是 B2B 外贸获客的检索式专家。用户用一句自然语言描述想找的客户，里面可能同时包含',
+        '产品、企业类型（制造商/经销商/批发商/零售商/采购商）和地域。请读懂它，转成 4 到 8 条英文 Google 检索式。',
+        '输出 JSON：{"queries": ["...", "..."]}。',
+        '',
+        '硬性要求：',
+        '1. 用准确的**行业术语**翻译产品词，覆盖近义词与拼写变体。',
+        '   例：灭蚊器 → mosquito zapper / bug zapper / mosquito killer / insect trap。',
+        '2. 从描述里判断**目标企业类型**，用对应英文词，别套用与描述不符的类型：',
+        '   零售商 → retailer / store / shop / buy online；经销商/批发 → distributor / wholesaler / reseller / stockist；',
+        '   制造商/工厂 → manufacturer / factory / OEM；进口商 → importer / import company；',
+        '   采购商（招募供应商的大企业） → "become a supplier" / "supplier registration" / vendor portal。',
+        '3. 描述里若有**地域**（如“美国/德国”），把国家或地区英文名带进检索式（例：mosquito zapper retailer usa）；没有就不加。',
+        '4. 不要 site:/filetype:/减号排除等高级语法。每条不超过 90 字符，全英文小写；',
+        '   核心术语或意图短语可用双引号精确匹配，但不要给整句加引号。',
+        '',
+        '不确定就少给几条，不要编造不存在的品类。',
+      ].join('\n'),
+      user: JSON.stringify({ request: draft.originalInput, exclusions: draft.exclusions }),
+    }
+  }
   const intents = intentWords(roles)
   return {
     system: [
@@ -98,18 +125,18 @@ export function buildQueryPrompt(draft: TaskDraft): { system: string; user: stri
 
 export async function generateSearchQueries(
   draft: TaskDraft,
-  apiKey: string,
+  model: ChatModel,
 ): Promise<string[] | null> {
   try {
     const prompt = buildQueryPrompt(draft)
-    const response = await fetch('https://api.deepseek.com/chat/completions', {
+    const response = await fetch(`${model.baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      signal: AbortSignal.timeout(30_000),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${model.apiKey}` },
+      signal: AbortSignal.timeout(45_000),
       body: JSON.stringify({
-        model: 'deepseek-chat',
+        model: model.model,
         response_format: { type: 'json_object' },
-        temperature: 0.3,
+        temperature: model.temperature ?? 0.3,
         messages: [
           { role: 'system', content: prompt.system },
           { role: 'user', content: prompt.user },
@@ -119,7 +146,7 @@ export async function generateSearchQueries(
     if (!response.ok) {
       // 402 = 余额不足，401 = key 失效。必须留痕：静默退化会让用户以为 AI 扩词生效了，
       // 实际是原始关键词裸奔（"tire" 直接搜 Google，全是目录站，最终 0 入库）。
-      console.warn(`[query-generator] DeepSeek 返回 HTTP ${response.status}，检索式退化为原始输入`)
+      console.warn(`[query-generator] ${model.label} 返回 HTTP ${response.status}，检索式退化为原始输入`)
       return null
     }
     const data = await response.json() as { choices?: Array<{ message?: { content?: string } }> }
@@ -128,7 +155,69 @@ export async function generateSearchQueries(
     const parsed = JSON.parse(content) as { queries?: unknown }
     return sanitizeQueries(parsed.queries)
   } catch (error) {
-    console.warn('[query-generator] DeepSeek 调用异常，检索式退化为原始输入:', error instanceof Error ? error.message : error)
+    console.warn('[query-generator] 模型调用异常，检索式退化为原始输入:', error instanceof Error ? error.message : error)
+    return null
+  }
+}
+
+// 补齐循环：上一轮跑完仍不足目标数时，把「已试过的检索式 + 已找到的域名 + 缺口」喂回模型，
+// 让它生成一批**新角度**的检索式去补齐并提质。返回已去重、且不与已试过重复的新检索式。
+export async function refineSearchQueries(input: {
+  readonly product: string
+  readonly roles: readonly string[]
+  readonly triedQueries: readonly string[]
+  readonly foundDomains: readonly string[]
+  readonly need: number
+}, model: ChatModel): Promise<string[] | null> {
+  const { product, roles, triedQueries, foundDomains, need } = input
+  const system = [
+    '你是 B2B 外贸获客的检索式专家。上一轮已经找过一批客户，但还没达到目标数量。',
+    '请基于「已试过的检索式」和「已找到的公司域名」，生成一批**新角度**的英文 Google 检索式，',
+    '帮我补齐缺口，并尽量命中更对口、更高质量的目标企业。',
+    '输出 JSON：{"queries": ["...", "..."]}。',
+    '',
+    '硬性要求：',
+    '1. 不要重复或近似「已试过的检索式」——换行业术语、近义词、细分品类、上下游、应用场景、企业类型说法等新角度。',
+    `2. 覆盖目标企业类型（${roles.length > 0 ? roles.join('/') : '制造商/经销商/批发商/进口商/零售商'}）对应的英文词。`,
+    '3. 用准确行业术语翻译产品词，避免字面直译；每条不超过 90 字符，全英文小写。',
+    '4. 不要 site:/filetype:/减号等高级语法；不要加地名（地域由程序单独处理）。',
+    '5. 优先能命中企业官网的说法，避开会返回商城/榜单/资讯的宽泛词，以提升线索质量。',
+    `6. 给约 ${Math.max(6, need * 2)} 条，宁多勿少（程序会去重并按需取用）。`,
+  ].join('\n')
+  const user = JSON.stringify({
+    product,
+    targetRoles: roles,
+    triedQueries: triedQueries.slice(0, 40),
+    alreadyFoundDomains: foundDomains.slice(0, 40),
+    stillNeed: need,
+  })
+  try {
+    const response = await fetch(`${model.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${model.apiKey}` },
+      // 补采精修放宽到 60s：Kimi K3 / MiMo 是推理模型，先想再答更慢，30s 常超时导致补采拿不到新词。
+      signal: AbortSignal.timeout(60_000),
+      body: JSON.stringify({
+        model: model.model,
+        response_format: { type: 'json_object' },
+        temperature: model.temperature ?? 0.5,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+      }),
+    })
+    if (!response.ok) {
+      console.warn(`[query-refine] ${model.label} 返回 HTTP ${response.status}`)
+      return null
+    }
+    const data = await response.json() as { choices?: Array<{ message?: { content?: string } }> }
+    const content = data.choices?.[0]?.message?.content
+    if (!content) return null
+    const parsed = JSON.parse(content) as { queries?: unknown }
+    const queries = sanitizeQueries(parsed.queries)
+    if (!queries) return null
+    const tried = new Set(triedQueries.map((query) => query.toLowerCase().trim()))
+    return queries.filter((query) => !tried.has(query.toLowerCase().trim()))
+  } catch (error) {
+    console.warn('[query-refine] 模型调用异常:', error instanceof Error ? error.message : error)
     return null
   }
 }

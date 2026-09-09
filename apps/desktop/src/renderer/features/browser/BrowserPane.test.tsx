@@ -12,7 +12,7 @@ vi.mock('../results/ResultsTray.js', () => ({ ResultsTray: () => <div /> }))
 vi.mock('../results/LiveResults.js', () => ({
   LiveResults: ({ collapsed, onCollapsedChange }: { collapsed: boolean; onCollapsedChange: (value: boolean) => void }) => <button
     type="button"
-    aria-label={collapsed ? '展开实时采集结果' : '收起实时采集结果'}
+    aria-label={collapsed ? '展开实时结果' : '收起实时结果'}
     onClick={() => onCollapsedChange(!collapsed)}
   />,
 }))
@@ -49,9 +49,9 @@ function bridge(status: 'running' | 'paused' | 'failed' = 'running', activePlanI
 }
 
 describe('BrowserPane visibility labels', () => {
-  it('labels a no-upload google_lens task as Google 图片', async () => {
+  it('labels a no-upload google_lens task as 图片查找', async () => {
     render(<BrowserPane bridge={bridge()} plan={basePlan} />)
-    expect(screen.getByRole('tab', { name: /Google 图片/ })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: /图片查找/ })).toBeTruthy()
     await waitFor(() => expect(vi.mocked(useBrowserBounds)).toHaveBeenCalledWith(
       expect.anything(), expect.anything(), true, basePlan.id,
     ))
@@ -59,13 +59,13 @@ describe('BrowserPane visibility labels', () => {
 
   it('keeps Google Lens label for the explicit legacy upload path', () => {
     render(<BrowserPane bridge={bridge()} plan={{ ...basePlan, tasks: [{ ...basePlan.tasks[0]!, imageAssetIds: ['10000000-0000-4000-8000-000000000003'] }] }} />)
-    expect(screen.getByRole('tab', { name: /Google Lens/ })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: /以图找客户/ })).toBeTruthy()
   })
 
   it('distinguishes visible search from background website enrichment before a plan starts', () => {
     render(<BrowserPane bridge={bridge()} />)
-    expect(screen.getByText(/右侧可见浏览器执行搜索/)).toBeTruthy()
-    expect(screen.getByText(/官网会在后台富化/)).toBeTruthy()
+    expect(screen.getByText(/右侧浏览器里执行查找/)).toBeTruthy()
+    expect(screen.getByText(/官网会在后台整理/)).toBeTruthy()
   })
 
   it('collapses and expands the entire live-results grid track', async () => {
@@ -73,9 +73,9 @@ describe('BrowserPane visibility labels', () => {
     const body = container.querySelector('.workspace-body')!
     expect(body.classList.contains('live-results-collapsed')).toBe(false)
 
-    await userEvent.setup().click(screen.getByRole('button', { name: '收起实时采集结果' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: '收起实时结果' }))
     expect(body.classList.contains('live-results-collapsed')).toBe(true)
-    await userEvent.setup().click(screen.getByRole('button', { name: '展开实时采集结果' }))
+    await userEvent.setup().click(screen.getByRole('button', { name: '展开实时结果' }))
     expect(body.classList.contains('live-results-collapsed')).toBe(false)
   })
 
@@ -83,13 +83,13 @@ describe('BrowserPane visibility labels', () => {
     render(<BrowserPane bridge={bridge('failed', '10000000-0000-4000-8000-000000000099')} plan={basePlan} />)
 
     await waitFor(() => expect(screen.queryByText('无法打开搜索页面')).toBeNull())
-    expect(screen.queryByText(/Google 页面加载失败/u)).toBeNull()
+    expect(screen.queryByText(/搜索页加载失败/u)).toBeNull()
   })
 
   it('shows a recovered paused task with continue guidance', async () => {
     render(<BrowserPane bridge={bridge('paused', basePlan.id)} plan={basePlan} />)
 
-    expect(await screen.findByText('自动采集已暂停，点击继续后从当前计划恢复')).toBeTruthy()
+    expect(await screen.findByText('自动查找已暂停，点击继续后从当前计划恢复')).toBeTruthy()
     expect(screen.getByRole('button', { name: '继续' })).toBeTruthy()
   })
 
@@ -97,8 +97,8 @@ describe('BrowserPane visibility labels', () => {
     render(<BrowserPane bridge={bridge('failed')} plan={basePlan} />)
 
     expect(await screen.findByText('无法打开搜索页面')).toBeTruthy()
-    expect(screen.getAllByRole('alert').some((node) => node.textContent?.includes('Google 页面加载失败'))).toBe(true)
-    expect(screen.queryByText(/采集已结束，共 0 家/u)).toBeNull()
+    expect(screen.getAllByRole('alert').some((node) => node.textContent?.includes('搜索页加载失败'))).toBe(true)
+    expect(screen.queryByText(/查找已结束，共 0 家/u)).toBeNull()
     await waitFor(() => expect(vi.mocked(useBrowserBounds).mock.calls.at(-1)?.[2]).toBe(false))
   })
 })

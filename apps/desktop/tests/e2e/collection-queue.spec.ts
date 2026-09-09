@@ -13,16 +13,16 @@ test('a second collection is queued without replacing the active browser task', 
   try {
     const page = await app.firstWindow()
     await page.waitForLoadState('domcontentloaded')
-    await page.getByRole('tab', { name: /直接采集/ }).click()
+    await page.getByRole('tab', { name: /直接查找/ }).click()
     await page.getByRole('button', { name: /关键词找客户/ }).click()
     await page.getByLabel('搜索关键词').fill('industrial fasteners')
 
-    await page.getByRole('button', { name: /开始采集/ }).click()
+    await page.getByRole('button', { name: /开始查找/ }).click()
     await expect(page.getByRole('status')).toContainText('任务已开始')
     const visibleHeading = page.locator('.mode-card-header strong')
     await expect(visibleHeading).toHaveText('关键词找客户')
 
-    await page.getByRole('button', { name: /开始采集/ }).click()
+    await page.getByRole('button', { name: /开始查找/ }).click()
     await expect(page.getByRole('status')).toContainText('已加入队列 · 前面还有 1 个任务 · 当前任务完成后自动开始')
     await expect(visibleHeading).toHaveText('关键词找客户')
 

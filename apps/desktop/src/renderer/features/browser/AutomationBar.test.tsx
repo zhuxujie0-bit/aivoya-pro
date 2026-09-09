@@ -15,7 +15,7 @@ describe('AutomationBar background enrichment state', () => {
     render(<AutomationBar bridge={bridge} status="running" onStatus={onStatus} collected={1} target={2} progressLabel="已提取" taskId="10000000-0000-4000-8000-000000000001" />)
 
     expect(screen.getByText(/后台正在访问官网/)).toBeTruthy()
-    expect(screen.getByText(/右侧仍保留可见搜索页/)).toBeTruthy()
+    expect(screen.getByText(/右侧仍保留搜索页/)).toBeTruthy()
     await userEvent.setup().click(screen.getByRole('button', { name: '取消' }))
     expect(cancel).toHaveBeenCalledWith({ taskId: '10000000-0000-4000-8000-000000000001' })
     expect(onStatus).toHaveBeenCalledWith('cancelled')
@@ -34,8 +34,8 @@ describe('AutomationBar failure state', () => {
       reason="NAVIGATION_FAILED after 3 attempts: ERR_FAILED (-2) loading Google"
     />)
 
-    expect(screen.getByRole('alert').textContent).toMatch(/Google 页面加载失败/u)
-    expect(screen.queryByText(/采集已结束/u)).toBeNull()
+    expect(screen.getByRole('alert').textContent).toMatch(/搜索页加载失败/u)
+    expect(screen.queryByText(/查找已结束/u)).toBeNull()
     expect(screen.queryByRole('button', { name: /暂停|继续/u })).toBeNull()
   })
 
@@ -43,7 +43,7 @@ describe('AutomationBar failure state', () => {
     const bridge = { browser: {} } as unknown as AivoyaDesktopBridge
     render(<AutomationBar bridge={bridge} status="completed" onStatus={() => undefined} collected={4} target={4} />)
 
-    expect(screen.getByText(/采集已结束，共 4 家/u)).toBeTruthy()
+    expect(screen.getByText(/查找已结束，共 4 家/u)).toBeTruthy()
     expect(screen.queryByRole('alert')).toBeNull()
   })
 })
@@ -63,7 +63,7 @@ describe('AutomationBar control failures', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: '暂停' }))
     await vi.waitFor(() => expect(onControlError).toHaveBeenCalled())
     expect(onStatus).not.toHaveBeenCalled()
-    expect(onControlError.mock.calls[0]?.[0]).toContain('不是当前正在采集的任务')
+    expect(onControlError.mock.calls[0]?.[0]).toContain('不是当前正在查找的任务')
   })
 
   it('reports a generic failure for any other rejection', async () => {
@@ -85,7 +85,7 @@ describe('AutomationBar control failures', () => {
     const bridge = { browser: {} } as unknown as AivoyaDesktopBridge
     render(<AutomationBar bridge={bridge} status="inactive" onStatus={() => undefined} />)
 
-    expect(screen.getByText(/这个任务当前不在采集中/)).toBeTruthy()
+    expect(screen.getByText(/这个任务当前不在查找中/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: '暂停' })).toBeNull()
     expect(screen.queryByRole('button', { name: '取消' })).toBeNull()
   })

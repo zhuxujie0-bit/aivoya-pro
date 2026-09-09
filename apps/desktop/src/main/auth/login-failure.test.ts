@@ -30,7 +30,7 @@ describe('客户端校验错误不能伪装成网络故障', () => {
 
     expect(loginFailure(error)).toEqual({
       ok: false,
-      code: 'AUTH_INPUT_INVALID',
+      code: 'AUTH_PASSWORD_TOO_SHORT',
       message: '密码至少 12 位，请检查后重试。',
     })
   })

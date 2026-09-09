@@ -28,10 +28,18 @@ export function snapshotSearchResults(document: PageDocument, helpers: PageHelpe
     const target = helpers.resultHref(anchor)
     // 未登录 / 无 Cookie 时，Google 把真实地址从 href 里拿走了——锚点指向 Google 内部
     // 地址，目标 URL 由 JS 在点击时才解析，任何参数里都拆不出来（实测 24 条全军覆没）。
+    // 新版 Google 更进一步：把结果链接包成 https://www.google.com/goto?url=<加密> 或直接
+    // 指向 google 站内，href 里同样拆不出真实域名——若照用，整页结果都因 host=google.com
+    // 被当作排除站丢弃、0 家（实测 mosquito killer distributor 全军覆没）。
     // 但 Google 一定会把目标域名以文本形式渲染在 cite 里（标题下面那行
-    // "https://www.clarke.com › mosquito-equipment"），从那儿兜底。
-    // cite 只给到域名级，足够了：富化阶段本来就是从首页爬起，primaryDomain 才是关键。
+    // "https://www.clarke.com › mosquito-equipment"）。因此：href 缺失、或指向 google 域名时，
+    // 一律置空、改从 cite 兜底。cite 只给到域名级，足够了：富化阶段本来就是从首页爬起。
     let href = target.href
+    if (href) {
+      try {
+        if (/(^|\.)google\.[a-z.]+$/u.test(new URL(href).hostname.toLowerCase())) href = ''
+      } catch { href = '' }
+    }
     if (!href) {
       const container = anchor.closest('div.MjjYud') ?? anchor.closest('div[data-hveid]') ?? anchor.parentElement
       const cite = helpers.elementText(container?.querySelector('cite') ?? null)

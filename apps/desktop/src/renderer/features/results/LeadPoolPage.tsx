@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   Building2, CalendarDays, ChevronDown, Copy, Download, ExternalLink, Facebook, Globe2, Instagram, Link2,
-  Linkedin, Mail, MessageCircle, Phone, Search, Share2, UploadCloud, X, Youtube,
-} from 'lucide-react'
+  Linkedin, Mail, MessageCircle, Phone, Search, Share2, UploadCloud, X, Youtube, MapPin,} from 'lucide-react'
 import type { z } from 'zod'
 import type { AivoyaDesktopBridge, LeadPoolBatchSchema, LeadPoolRowSchema } from '../../../shared/ipc.js'
+import { isCompleteLead } from '../../../shared/ipc.js'
 import { CandidateAvatar } from './CandidateAvatar.js'
 import { ImportDialog } from './ImportDialog.js'
 import type { ReviewCandidate } from './results-filter.js'
 import './lead-pool.css'
+import { useT } from '../../i18n/use-locale.js'
+import type { MessageKey } from '../../i18n/messages.zh.js'
+import { addressParts, mapsSearchUrl } from './lead-address.js'
 
 type LeadPoolRow = z.infer<typeof LeadPoolRowSchema>
 type LeadPoolBatch = z.infer<typeof LeadPoolBatchSchema>
@@ -20,9 +23,9 @@ function batchText(batch: LeadPoolBatch): string {
 }
 
 const providerLabels: Record<string, string> = {
-  google_search: '搜索', google_maps: '地图', google_lens: '以图搜图',
-  bing_search: 'Bing', bing_maps: 'Bing 地图', bing_visual_search: 'Bing 识图',
-  official_website: '官网', user_edit: '编辑',
+  google_search: 'lp.src.google_search', google_maps: 'lp.src.google_maps', google_lens: 'lp.src.google_lens',
+  bing_search: 'lp.src.bing_search', bing_maps: 'lp.src.bing_maps', bing_visual_search: 'lp.src.bing_visual_search',
+  official_website: 'lp.src.official_website', user_edit: 'lp.src.user_edit',
 }
 
 // 企业头像底色循环：取自设计原型的 FAV_COLORS 调色板。
@@ -41,6 +44,7 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
   /** 刚跑完的那次采集：从采集页进来时把批次筛选直接定位到它，用户不用自己找。 */
   readonly focusTaskId?: string
 }) {
+  const t = useT()
   const [rows, setRows] = useState<readonly LeadPoolRow[]>([])
   const [batches, setBatches] = useState<readonly LeadPoolBatch[]>([])
   // 采集批次筛选：undefined = 用户还没选过，此时跟随 focusTaskId 停在刚跑完那次；
@@ -50,7 +54,8 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
   // 线索池就是第一道清洗：没有邮箱的线索发不了开发信，默认不显示、不导出、不导入。
   // 此前是「邮箱或电话」，但只有电话的线索进不了邮件触达流程，摆在列表里只是噪音。
   // 关掉这个开关仍然能看到全部——富化瞬时失败（官网暂不可达）的企业下次还能补上。
-  const [emailOnly, setEmailOnly] = useState(true)
+  // 线索池只收有邮箱的线索（主进程 poolView 已保证），因此不再需要「仅看有邮箱」开关；
+  // 「仅四要素齐全」筛选也一并去掉。完整度改为只读展示：齐全的行打「齐全」标、卡片给出条数。
   const [query, setQuery] = useState('')
   const [source, setSource] = useState('')
   const [exportState, setExportState] = useState<string>()
@@ -97,7 +102,6 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
   const matchesFilters = useMemo(() => {
     const needle = query.trim().toLowerCase()
     return (row: LeadPoolRow): boolean => {
-      if (emailOnly && row.emails.length === 0) return false
       if (source && !row.providers.includes(source)) return false
       if (needle) {
         const haystack = `${row.displayName} ${row.primaryDomain ?? ''} ${row.emails.join(' ')}`.toLowerCase()
@@ -105,7 +109,7 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
       }
       return true
     }
-  }, [query, source, emailOnly])
+  }, [query, source])
 
   const filtered = useMemo(() => scoped.filter(matchesFilters), [scoped, matchesFilters])
 
@@ -122,19 +126,16 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
   }, [rows, matchesFilters])
 
   const today = new Date().toDateString()
-  // 卡片只放「能直接决定下一步动作」的绝对数。
-  // 「邮箱覆盖 %」在没有邮箱的候选会被直接删除之后恒等于 100%，是个永远不变的数字，已移除。
-  const withEmail = scoped.filter((row) => row.emails.length > 0)
+  // 线索池已只含有邮箱的线索（主进程保证），这里的口径就是全部可见候选。
+  const completeCount = scoped.filter((row) => isCompleteLead(row)).length
   const stats = {
     total: scoped.length,
-    mailable: withEmail.length,
-    // 有邮箱但还没汇入线上客户库的——这才是「还欠多少活」。
-    pendingImport: withEmail.filter((row) => !row.imported).length,
-    // 同样只数能用的：卡片上其余三个数都是「有邮箱」的口径，
-    // 这里若数全部候选，用户会以为今天收获 131 个，点进去却只有 28 个。
-    newToday: withEmail.filter((row) => new Date(row.updatedAt).toDateString() === today).length,
-    imported: withEmail.filter((row) => row.imported).length,
-    withSocial: withEmail.filter((row) => row.socials.length > 0).length,
+    mailable: scoped.length,
+    // 还没汇入线上客户库的——这才是「还欠多少活」。
+    pendingImport: scoped.filter((row) => !row.imported).length,
+    newToday: scoped.filter((row) => new Date(row.updatedAt).toDateString() === today).length,
+    imported: scoped.filter((row) => row.imported).length,
+    withSocial: scoped.filter((row) => row.socials.length > 0).length,
   }
   // 「最近一次采集是什么时候」——用户看今日新增时最想跟着知道的下一件事。
   const lastCollectedAt = batches[0]?.collectedAt.slice(5, 16).replace('T', ' ')
@@ -144,12 +145,8 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
 
   // 表头全选只作用于当前筛选可见且未导入的行；已汇入行不可再选入导入。
   const selectableIds = filtered.filter((row) => !row.imported).map((row) => row.candidateId)
-  const withEmailCount = scoped.filter((row) => row.emails.length > 0).length
-  const exportableCount = emailOnly ? withEmailCount : scoped.length
-  // 导入范围与导出口径保持一致，否则用户会疑惑「导出 58 条，怎么导入了 151 条」
-  const importableIds = filtered
-    .filter((row) => !row.imported && (!emailOnly || row.emails.length > 0))
-    .map((row) => row.candidateId)
+  const exportableCount = scoped.length
+  const importableIds = filtered.filter((row) => !row.imported).map((row) => row.candidateId)
   const allVisibleChecked = selectableIds.length > 0 && selectableIds.every((id) => selectedIds.has(id))
   const someVisibleChecked = !allVisibleChecked && selectableIds.some((id) => selectedIds.has(id))
 
@@ -172,15 +169,16 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
   async function exportPool(format: 'excel' | 'csv') {
     setExportState(undefined)
     try {
-      // 导出跟随批次筛选：筛了「本次」再导出，导出的就该是那一批。
-      const input = { emailOnly, ...(activeBatchId ? { taskId: activeBatchId } : {}) }
+      // 导出跟随批次筛选：筛了「本次」再导出，导出的就该是那一批。池子已只含有邮箱的线索，
+      // 直接整批导出即可（emailOnly 传 false，避免重复过滤）。
+      const input = { emailOnly: false, ...(activeBatchId ? { taskId: activeBatchId } : {}) }
       const result = format === 'excel'
         ? await bridge.leadsPool.exportExcel(input)
         : await bridge.leadsPool.exportCsv(input)
-      if (!result.saved) { setExportState('已取消导出'); return }
-      setExportState(`已导出 ${result.rowCount ?? 0} 条：${result.path}`)
+      if (!result.saved) { setExportState(t('lp.exportCancelled')); return }
+      setExportState(t('lp.exported', { n: result.rowCount ?? 0, path: result.path ?? '' }))
     } catch (cause) {
-      setExportState(`导出失败：${cause instanceof Error ? cause.message.slice(0, 80) : '请重试'}`)
+      setExportState(t('lp.exportFailed', { reason: cause instanceof Error ? cause.message.slice(0, 80) : t('lp.retry') }))
     }
   }
 
@@ -203,7 +201,7 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
       // 别再吞掉真实原因：这里曾经把「合并后 contacts 超过契约上限」显示成
       // 笼统的「读取线索失败」，完全没法排查。
       const detail = cause instanceof Error ? cause.message.slice(0, 160) : ''
-      setImportError(detail ? `读取线索失败：${detail}` : '读取线索失败，请重试')
+      setImportError(detail ? t('lp.readFailed', { detail }) : t('lp.readFailedPlain'))
     }
   }
 
@@ -211,25 +209,19 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
     <div className="lp-pad">
       <header className="lp-head">
         <div>
-          <h1>线索池</h1>
-          <p className="lp-sub">共 <span className="lp-num">{filtered.length}</span> 条线索</p>
+          <h1>{t('lp.title')}</h1>
+          <p className="lp-sub">{t('lp.total', { n: filtered.length })}</p>
         </div>
         <div className="lp-actions">
-          {/* 没有邮箱就发不了开发信。默认只看有邮箱的，关掉能看到全部。 */}
-          <label className="lp-contactable">
-            <input type="checkbox" checked={emailOnly}
-              onChange={(event) => setEmailOnly(event.target.checked)} />
-            仅看有邮箱（{withEmailCount}）
-          </label>
           <button type="button" className="lp-btn lp-btn-ghost" onClick={() => void exportPool('excel')} disabled={exportableCount === 0}>
-            <Download size={15} /> 导出 Excel
+            <Download size={15} /> {t('lp.exportExcel')}
           </button>
           <button type="button" className="lp-btn lp-btn-ghost" onClick={() => void exportPool('csv')} disabled={exportableCount === 0}>
-            <Download size={15} /> 导出 CSV
+            <Download size={15} /> {t('lp.exportCsv')}
           </button>
           <button type="button" className="lp-btn lp-btn-primary" disabled={selectableIds.length === 0}
-            onClick={() => void openImportFor(new Set(importableIds), '当前筛选下没有可导入的线索')}>
-            <UploadCloud size={15} /> 导入 Aivoya（{importableIds.length}）
+            onClick={() => void openImportFor(new Set(importableIds), t('lp.noImportable'))}>
+            <UploadCloud size={15} /> {t('lp.importAivoya', { n: importableIds.length })}
           </button>
         </div>
       </header>
@@ -237,36 +229,36 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
         <article className="lp-stat-card">
           <span className="lp-sc-ic"><Mail size={16} /></span>
           <strong className="lp-sc-num">{stats.mailable}</strong>
-          <span className="lp-sc-label">可发开发信</span>
-          <span className="lp-sc-sub">去重后的唯一企业</span>
+          <span className="lp-sc-label">{t('lp.stat.mailable')}</span>
+          <span className="lp-sc-sub">{t('lp.stat.completeSub', { n: completeCount })}</span>
         </article>
         <article className="lp-stat-card">
           <span className="lp-sc-ic"><UploadCloud size={16} /></span>
           <strong className="lp-sc-num">{stats.pendingImport}</strong>
-          <span className="lp-sc-label">待汇入 Aivoya</span>
-          <span className="lp-sc-sub">已汇入 {stats.imported} 条</span>
+          <span className="lp-sc-label">{t('lp.stat.pending')}</span>
+          <span className="lp-sc-sub">{t('lp.stat.pendingSub', { n: stats.imported })}</span>
         </article>
         <article className="lp-stat-card">
           <span className="lp-sc-ic"><CalendarDays size={16} /></span>
           <strong className="lp-sc-num">{stats.newToday}</strong>
-          <span className="lp-sc-label">今日新增</span>
-          <span className="lp-sc-sub">{lastCollectedAt ? `最近采集 ${lastCollectedAt}` : '还没有采集过'}</span>
+          <span className="lp-sc-label">{t('lp.stat.today')}</span>
+          <span className="lp-sc-sub">{lastCollectedAt ? t('lp.stat.lastCollected', { when: lastCollectedAt }) : t('lp.stat.never')}</span>
         </article>
         <article className="lp-stat-card">
           <span className="lp-sc-ic"><Share2 size={16} /></span>
           <strong className="lp-sc-num">{stats.withSocial}</strong>
-          <span className="lp-sc-label">可多渠道触达</span>
-          <span className="lp-sc-sub">还有领英 / Facebook 等账号</span>
+          <span className="lp-sc-label">{t('lp.stat.multichannel')}</span>
+          <span className="lp-sc-sub">{t('lp.stat.multichannelSub')}</span>
         </article>
       </div>
       <div className="lp-filter-row">
         <label className="lp-filter-search"><Search size={14} />
-          <input aria-label="搜索线索" placeholder="搜索企业名 / 域名 / 邮箱…" value={query} onChange={(event) => setQuery(event.target.value)} />
+          <input aria-label={t('lp.searchLabel')} placeholder={t('lp.searchPlaceholder')} value={query} onChange={(event) => setQuery(event.target.value)} />
         </label>
         {/* 采集批次：默认「全部」保持原有习惯；从采集页进来时由 focusTaskId 定位到刚跑完那次。 */}
         <label className="lp-filter-batch">
-          <select aria-label="采集批次筛选" value={activeBatchId} onChange={(event) => setBatchId(event.target.value)}>
-            <option value="">全部批次（{batchCounts.all}）</option>
+          <select aria-label={t('lp.batchFilter')} value={activeBatchId} onChange={(event) => setBatchId(event.target.value)}>
+            <option value="">{t('lp.allBatches', { n: batchCounts.all })}</option>
             {batches.map((batch) => (
               <option key={batch.taskId} value={batch.taskId}>
                 {batchText(batch)}（{batchCounts.counts.get(batch.taskId) ?? 0}）
@@ -276,31 +268,31 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
           <ChevronDown size={12} />
         </label>
         <label className="lp-filter-source">
-          <select aria-label="来源筛选" value={source} onChange={(event) => setSource(event.target.value)}>
-            <option value="">全部来源</option>
-            {availableSources.map((provider) => <option key={provider} value={provider}>{providerLabels[provider] ?? provider}</option>)}
+          <select aria-label={t('lp.sourceFilter')} value={source} onChange={(event) => setSource(event.target.value)}>
+            <option value="">{t('lp.allSources')}</option>
+            {availableSources.map((provider) => <option key={provider} value={provider}>{providerLabels[provider] ? t(providerLabels[provider] as MessageKey) : provider}</option>)}
           </select>
           <ChevronDown size={12} />
         </label>
-        <span className="lp-filter-count"><b>{filtered.length}</b> 条线索</span>
+        <span className="lp-filter-count"><b>{filtered.length}</b> {t('lp.countLine')}</span>
         {activeBatchId && <button type="button" className="lp-filter-chip on" onClick={() => setBatchId('')}>
-          <X size={12} /> 退出批次
+          <X size={12} /> {t('lp.exitBatch')}
         </button>}
       </div>
       {exportState && <p className="pool-export-state">{exportState}</p>}
       <div className="lp-table-card">
-        <table className="lp-table" aria-label="线索列表">
+        <table className="lp-table" aria-label={t('lp.tableLabel')}>
           <thead>
             <tr>
               <th className="lp-check-col">
-                <input type="checkbox" className="lp-row-check" aria-label="全选当前筛选结果"
+                <input type="checkbox" className="lp-row-check" aria-label={t('lp.selectAll')}
                   checked={allVisibleChecked}
                   ref={(input) => { if (input) input.indeterminate = someVisibleChecked }}
                   onChange={(event) => toggleAll(event.target.checked)} />
               </th>
-              <th style={{ width: '24%' }}>企业</th><th style={{ width: '12%' }}>官网</th><th style={{ width: '19%' }}>邮箱</th>
-              <th style={{ width: '12%' }}>电话</th><th style={{ width: '8%' }}>社媒</th><th style={{ width: '10%' }}>来源</th>
-              <th>来源采集</th>
+              <th style={{ width: '24%' }}>{t('lp.col.company')}</th><th style={{ width: '12%' }}>{t('lp.col.website')}</th><th style={{ width: '19%' }}>{t('lp.col.email')}</th>
+              <th style={{ width: '12%' }}>{t('lp.col.phone')}</th><th style={{ width: '8%' }}>{t('lp.col.social')}</th><th style={{ width: '10%' }}>{t('lp.col.source')}</th>
+              <th>{t('lp.col.batch')}</th>
             </tr>
           </thead>
           <tbody>
@@ -308,7 +300,7 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
               className={activeId === row.candidateId ? 'selected' : undefined}
               onClick={() => setActiveId(row.candidateId)}>
               <td className="lp-check-col" onClick={(event) => event.stopPropagation()}>
-                <input type="checkbox" className="lp-row-check" aria-label={`选择 ${row.displayName.split('\n')[0]}`}
+                <input type="checkbox" className="lp-row-check" aria-label={t('lp.select', { name: row.displayName.split('\n')[0] ?? '' })}
                   checked={selectedIds.has(row.candidateId)}
                   disabled={row.imported}
                   onChange={(event) => toggleSelect(row.candidateId, event.target.checked)} />
@@ -321,30 +313,30 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
                   fallbackColor={favColors[index % favColors.length]!}
                 />
                 <span className="lp-co-text">
-                  <strong className="lp-co-name">{row.displayName.split('\n')[0]}{row.imported && <em className="lp-imported-tag">已汇入</em>}</strong>
+                  <strong className="lp-co-name">{row.displayName.split('\n')[0]}{row.imported && <em className="lp-imported-tag">{t('lp.importedTag')}</em>}{isCompleteLead(row) && <em className="lp-complete-tag" title={t('lp.completeHint')}>{t('lp.completeTag')}</em>}</strong>
                   {row.description && <small className="lp-co-desc">{row.description}</small>}
                   {row.address && <small className="lp-co-desc">{row.address.replace(/\s+/g, ' ').slice(0, 60)}</small>}
                 </span>
               </div></td>
               <td>{row.primaryDomain
                 ? <a className="lp-domain" href={row.websiteUrl} onClick={(event) => event.preventDefault()} title={row.websiteUrl}>{row.primaryDomain}</a>
-                : <small className="lp-missing">未识别</small>}</td>
+                : <small className="lp-missing">{t('lp.missing')}</small>}</td>
               <td>{row.emails.length > 0
                 ? <span className="lp-contact" title={row.emails.join('\n')}><Mail size={13} /> {row.emails[0]}{row.emails.length > 1 ? <span className="lp-cell-more">+{row.emails.length - 1}</span> : null}</span>
-                : <small className="lp-missing">无邮箱</small>}</td>
+                : <small className="lp-missing">{t('lp.noEmail')}</small>}</td>
               <td>{row.phones.length > 0
                 ? <span className="lp-contact" title={row.phones.join('\n')}><Phone size={13} /> {row.phones[0]}{row.phones.length > 1 ? <span className="lp-cell-more">+{row.phones.length - 1}</span> : null}</span>
-                : <small className="lp-missing">无电话</small>}</td>
+                : <small className="lp-missing">{t('lp.noPhone')}</small>}</td>
               <td>{row.socials.length > 0
-                ? <span className="lp-contact" title={row.socials.map(({ kind, value }) => `${kind}: ${value}`).join('\n')}><Share2 size={13} /> {row.socials.length} 个</span>
+                ? <span className="lp-contact" title={row.socials.map(({ kind, value }) => `${kind}: ${value}`).join('\n')}><Share2 size={13} /> {t('lp.socialCount', { n: row.socials.length })}</span>
                 : <small className="lp-missing">—</small>}</td>
               <td><span className="lp-source-tags">{row.providers.filter((provider) => provider !== 'official_website').map((provider) => (
-                <em key={provider}>{providerLabels[provider] ?? provider}</em>
+                <em key={provider}>{providerLabels[provider] ? t(providerLabels[provider] as MessageKey) : provider}</em>
               ))}</span></td>
               {/* 来源采集：点一下就把整个池筛到那一批，比在下拉里翻更快。 */}
               <td onClick={(event) => { event.stopPropagation(); setBatchId(row.taskId) }}>
                 {batchById.has(row.taskId)
-                  ? <button type="button" className="lp-batch-tag" title="只看这次采集">{batchText(batchById.get(row.taskId)!)}</button>
+                  ? <button type="button" className="lp-batch-tag" title={t('lp.onlyThisBatch')}>{batchText(batchById.get(row.taskId)!)}</button>
                   : <small className="lp-missing">—</small>}
               </td>
             </tr>)}
@@ -352,37 +344,40 @@ export function LeadPoolPage({ bridge, onNewSearch, focusTaskId }: {
         </table>
         {filtered.length === 0 && <div className="live-empty pool-empty">
           <span className="live-empty-radar"><Building2 size={22} /></span>
-          <p>{rows.length === 0 ? '还没有采集到线索，先去发起一次采集' : '没有符合筛选条件的线索'}</p>
-          {rows.length === 0 && onNewSearch && <button type="button" className="pool-empty-cta" onClick={onNewSearch}><Search size={14} /> 去找客户</button>}
+          <p>{rows.length === 0 ? t('lp.emptyNever') : t('lp.emptyFiltered')}</p>
+          {rows.length === 0 && onNewSearch && <button type="button" className="pool-empty-cta" onClick={onNewSearch}><Search size={14} /> {t('lp.goFind')}</button>}
         </div>}
       </div>
     </div>
-    {selectedIds.size > 0 && <div className="lp-batch-bar" role="toolbar" aria-label="批量操作">
-      <span className="lp-bb-count">已选 <b>{selectedIds.size}</b> 项</span>
+    {selectedIds.size > 0 && <div className="lp-batch-bar" role="toolbar" aria-label={t('lp.bulkLabel')}>
+      <span className="lp-bb-count">{t('lp.selectedCount')}<b>{selectedIds.size}</b>{t('lp.selectedUnit')}</span>
       <button type="button" className="lp-bb-btn"
-        onClick={() => void openImportFor(selectedIds, '选中的线索暂不可导入')}>
-        <UploadCloud size={13} /> 导入 Aivoya
+        onClick={() => void openImportFor(selectedIds, t('lp.noImportableSelected'))}>
+        <UploadCloud size={13} /> {t('lp.importAivoyaShort')}
       </button>
       <button type="button" className="lp-bb-btn" onClick={() => setSelectedIds(new Set())}>
-        <X size={13} /> 取消选择
+        <X size={13} /> {t('lp.clearSelection')}
       </button>
     </div>}
     {active && <PoolDetailDrawer key={active.candidateId} row={active}
       favColor={favColors[Math.max(activeIndex, 0) % favColors.length]}
       onClose={() => setActiveId(undefined)}
-      onImport={() => void openImportFor(new Set([active.candidateId]), '该线索暂不可导入')} />}
+      onImport={() => void openImportFor(new Set([active.candidateId]), t('lp.notImportable'))} />}
     {importError && <p className="pool-export-state" role="alert">{importError}</p>}
     {importCandidates && <ImportDialog bridge={bridge} candidates={importCandidates} onClose={() => setImportCandidates(undefined)} />}
   </section>
 }
 
 // 客户详情抽屉：深绿头部 + 快捷操作 + 卡片式正文，展示该企业的全部联系方式、社媒和来源页面。
+
+
 function PoolDetailDrawer({ row, favColor, onClose, onImport }: {
   readonly row: LeadPoolRow
   readonly favColor: string
   readonly onClose: () => void
   readonly onImport: () => void
 }) {
+  const t = useT()
   const [copiedMain, setCopiedMain] = useState(false)
   const name = row.displayName.split('\n')[0]
   const mainEmail = row.emails[0]
@@ -394,7 +389,7 @@ function PoolDetailDrawer({ row, favColor, onClose, onImport }: {
     window.setTimeout(() => setCopiedMain(false), 1_500)
   }
 
-  return <aside className="pool-drawer" aria-label="客户详情">
+  return <aside className="pool-drawer" aria-label={t('lp.drawerLabel')}>
     <header className="lp-d-head">
       <div className="lp-dh-top">
         <CandidateAvatar
@@ -407,50 +402,61 @@ function PoolDetailDrawer({ row, favColor, onClose, onImport }: {
           <h3>{name}</h3>
           {row.primaryDomain && <a className="lp-dh-domain" href={row.websiteUrl} target="_blank" rel="noreferrer">{row.primaryDomain}</a>}
         </div>
-        <button type="button" className="lp-dh-close" aria-label="关闭详情" onClick={onClose}><X size={14} /></button>
+        <button type="button" className="lp-dh-close" aria-label={t('lp.closeDetails')} onClick={onClose}><X size={14} /></button>
       </div>
       {row.providers.length > 0 && <div className="lp-dh-chips">
-        {row.providers.map((provider) => <span key={provider} className="lp-dh-chip">{providerLabels[provider] ?? provider}</span>)}
+        {row.providers.map((provider) => <span key={provider} className="lp-dh-chip">{providerLabels[provider] ? t(providerLabels[provider] as MessageKey) : provider}</span>)}
       </div>}
     </header>
     <div className="lp-d-actions">
       <button type="button" className={`lp-d-act primary${copiedMain ? ' copied' : ''}`} disabled={!mainEmail} onClick={copyMainEmail}>
-        <Mail size={14} /> {copiedMain ? '已复制' : '复制主邮箱'}
+        <Mail size={14} /> {copiedMain ? t('lp.copied') : t('lp.copyMainEmail')}
       </button>
       <button type="button" className="lp-d-act" disabled={!row.websiteUrl}
         onClick={() => { if (row.websiteUrl) window.open(row.websiteUrl, '_blank') }}>
-        <ExternalLink size={14} /> 打开官网
+        <ExternalLink size={14} /> {t('lp.openSite')}
       </button>
       <button type="button" className="lp-d-act" onClick={onImport}>
-        <UploadCloud size={14} /> 汇入 Aivoya
+        <UploadCloud size={14} /> {t('lp.importOne')}
       </button>
     </div>
     <div className="lp-d-body">
       <div className="lp-d-card lp-d-stats">
-        <div className="lp-d-stat"><Mail size={15} /><span className="num">{row.emails.length}</span><span className="lb">邮箱</span></div>
-        <div className="lp-d-stat"><Phone size={15} /><span className="num">{row.phones.length}</span><span className="lb">电话</span></div>
-        <div className="lp-d-stat"><Share2 size={15} /><span className="num">{row.socials.length}</span><span className="lb">社媒</span></div>
-        <div className="lp-d-stat"><Link2 size={15} /><span className="num">{row.sources.length}</span><span className="lb">来源</span></div>
+        <div className="lp-d-stat"><Mail size={15} /><span className="num">{row.emails.length}</span><span className="lb">{t('lp.d.emails')}</span></div>
+        <div className="lp-d-stat"><Phone size={15} /><span className="num">{row.phones.length}</span><span className="lb">{t('lp.d.phones')}</span></div>
+        <div className="lp-d-stat"><Share2 size={15} /><span className="num">{row.socials.length}</span><span className="lb">{t('lp.d.socials')}</span></div>
+        <div className="lp-d-stat"><Link2 size={15} /><span className="num">{row.sources.length}</span><span className="lb">{t('lp.d.sources')}</span></div>
       </div>
       {row.description && <div className="lp-d-card">
-        <div className="lp-d-card-head"><span className="lp-d-sec-title">公司信息</span></div>
+        <div className="lp-d-card-head"><span className="lp-d-sec-title">{t('lp.d.company')}</span></div>
         <p>{row.description}</p>
       </div>}
-      {row.address && <div className="lp-d-card">
-        <div className="lp-d-card-head"><span className="lp-d-sec-title">地址</span></div>
-        <p>{row.address.replace(/\s+/g, ' ')}</p>
+      {addressParts(row).length > 0 && <div className="lp-d-card">
+        <div className="lp-d-card-head"><span className="lp-d-sec-title">{t('lp.d.address')}</span></div>
+        {/* 从大到小列出来：国家 → 省/州 → 城市 → 街道。此前只有一行街道文本，
+            用户看不出是哪个国家的商家，也没法核对采集范围有没有跑偏。
+            只显示真正采到的层级，缺的不占位——留空比编一个更有用。 */}
+        <ul className="lp-d-addr">
+          {addressParts(row).map(({ labelKey, value }) => <li key={labelKey}>
+            <span className="lp-d-addr-k">{t(labelKey)}</span>
+            <span className="lp-d-addr-v">{value}</span>
+          </li>)}
+        </ul>
+        <a className="lp-d-addr-map" href={mapsSearchUrl(row)} target="_blank" rel="noreferrer">
+          <MapPin size={13} /> {t('lp.d.openMaps')}
+        </a>
       </div>}
       <div className="lp-d-card">
-        <div className="lp-d-card-head"><span className="lp-d-sec-title">邮箱（{row.emails.length}）</span></div>
+        <div className="lp-d-card-head"><span className="lp-d-sec-title">{t('lp.d.emailsN', { n: row.emails.length })}</span></div>
         <ContactRows values={row.emails} />
       </div>
       <div className="lp-d-card">
-        <div className="lp-d-card-head"><span className="lp-d-sec-title">电话（{row.phones.length}）</span></div>
+        <div className="lp-d-card-head"><span className="lp-d-sec-title">{t('lp.d.phonesN', { n: row.phones.length })}</span></div>
         <ContactRows values={row.phones} />
       </div>
       <div className="lp-d-card">
-        <div className="lp-d-card-head"><span className="lp-d-sec-title">社媒账号（{row.socials.length}）</span></div>
-        {row.socials.length === 0 ? <div className="lp-d-empty">未采集到</div> : <div className="lp-d-social-row">
+        <div className="lp-d-card-head"><span className="lp-d-sec-title">{t('lp.d.socialsN', { n: row.socials.length })}</span></div>
+        {row.socials.length === 0 ? <div className="lp-d-empty">{t('lp.d.notCollected')}</div> : <div className="lp-d-social-row">
           {row.socials.map(({ kind, value }) => (
             <a key={`${kind}:${value}`} className="lp-d-social-btn" href={value} target="_blank" rel="noreferrer"
               title={`${kind}：${socialHandle(value)}`} aria-label={`${kind}：${socialHandle(value)}`}>
@@ -461,8 +467,8 @@ function PoolDetailDrawer({ row, favColor, onClose, onImport }: {
         </div>}
       </div>
       <div className="lp-d-card">
-        <div className="lp-d-card-head"><span className="lp-d-sec-title">来源页面（{row.sources.length}）</span></div>
-        {row.sources.length === 0 ? <div className="lp-d-empty">未采集到</div> : row.sources.map((source) => (
+        <div className="lp-d-card-head"><span className="lp-d-sec-title">{t('lp.d.sourcesN', { n: row.sources.length })}</span></div>
+        {row.sources.length === 0 ? <div className="lp-d-empty">{t('lp.d.notCollected')}</div> : row.sources.map((source) => (
           <div key={source.sourceUrl} className="lp-d-src">
             <em className="lp-d-src-tag">{providerLabels[source.provider] ?? source.provider}</em>
             <a className="lp-d-src-link" href={source.sourceUrl} target="_blank" rel="noreferrer" title={source.sourceUrl}>
@@ -471,18 +477,19 @@ function PoolDetailDrawer({ row, favColor, onClose, onImport }: {
           </div>
         ))}
       </div>
-      <footer className="lp-d-foot">更新于 {new Date(row.updatedAt).toLocaleString()}</footer>
+      <footer className="lp-d-foot">{t('lp.d.updatedAt', { when: new Date(row.updatedAt).toLocaleString() })}</footer>
     </div>
   </aside>
 }
 
 // 邮箱 / 电话列表：第一条为主联系方式（带「主」标签），每行右侧带复制按钮。
 function ContactRows({ values }: { readonly values: readonly string[] }) {
-  if (values.length === 0) return <div className="lp-d-empty">未采集到</div>
+  const t = useT()
+  if (values.length === 0) return <div className="lp-d-empty">{t('lp.d.notCollected')}</div>
   const [primary, ...rest] = values
   return <>
     <div className="lp-d-main">
-      <span className="lp-main-tag">主</span>
+      <span className="lp-main-tag">{t('lp.d.primary')}</span>
       <span className="lp-d-val">{primary}</span>
       <CopyValueButton value={primary} />
     </div>
@@ -496,6 +503,7 @@ function ContactRows({ values }: { readonly values: readonly string[] }) {
 }
 
 function CopyValueButton({ value }: { readonly value: string }) {
+  const t = useT()
   const [copied, setCopied] = useState(false)
   return <button type="button" className={`lp-d-copy${copied ? ' done' : ''}`}
     onClick={() => {
@@ -503,7 +511,7 @@ function CopyValueButton({ value }: { readonly value: string }) {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1_500)
     }}>
-    <Copy size={11} /> {copied ? '已复制' : '复制'}
+    <Copy size={11} /> {copied ? t('lp.copied') : t('lp.copy')}
   </button>
 }
 

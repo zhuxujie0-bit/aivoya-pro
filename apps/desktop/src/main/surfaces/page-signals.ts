@@ -19,6 +19,13 @@ export function inspectCommonPage(snapshot: PageSnapshot): PageSignal {
     if (url.hostname === 'consent.google.com') return { kind: 'consent' }
   }
 
+  // 已经抓到真实结果 = ready，优先于正文启发式。结果页脚常含 "reject all / privacy choices /
+  // 拒绝全部" 这类 Cookie 文案，若还按正文判 consent，会把一整页正常结果误判成「需要同意 Cookie」，
+  // 用户点「已完成验证，继续」→ 重跑 → 又误判 → 永远卡在 needs_user，按钮像是没反应。
+  // 真正的同意/验证墙没有结果元素，URL 判定（/sorry、consent.google.com）已在上面兜住。
+  const resultKinds = new Set(['search_result', 'map_place', 'image_result'])
+  if (snapshot.elements.some(({ kind }) => resultKinds.has(kind))) return { kind: 'ready' }
+
   const haystack = `${snapshot.url}\n${snapshot.title}\n${snapshot.visibleText}`.slice(0, 200_000)
   if (verificationPatterns.some((pattern) => pattern.test(haystack))) {
     return { kind: 'verification', reason: 'captcha' }

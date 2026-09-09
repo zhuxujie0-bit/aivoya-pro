@@ -58,7 +58,7 @@ export interface DesktopWindowComposition {
   readonly enrichmentBrowsers: readonly BrowserHost[]
 }
 
-const ENRICHMENT_POOL_SIZE = 5
+const ENRICHMENT_POOL_SIZE = 8
 
 export async function createDesktopWindow(
   beforeLoad?: (composition: DesktopWindowComposition) => void,
@@ -84,6 +84,12 @@ export async function createDesktopWindow(
   })
   window.webContents.on('will-navigate', (event, url) => {
     if (classifyNavigation(url) !== 'trusted_renderer') event.preventDefault()
+  })
+  // 把渲染进程的 console 转到主进程 stdout：白屏 / 未捕获错误能在开发日志里看到，
+  // 否则渲染错误只进 DevTools，终端完全看不到。
+  window.webContents.on('console-message', (event) => {
+    const detail = event as unknown as { level?: string; message?: string; sourceId?: string; lineNumber?: number }
+    process.stderr.write(`RENDERER[${detail.level ?? 'log'}] ${detail.message ?? ''} @${detail.sourceId ?? ''}:${detail.lineNumber ?? 0}\n`)
   })
   const browser = new BrowserHost(window, imageTransfer)
   const enrichmentBrowsers = Array.from({ length: ENRICHMENT_POOL_SIZE }, () => new BrowserHost(window, undefined, {

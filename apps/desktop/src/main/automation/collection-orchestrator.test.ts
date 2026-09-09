@@ -1,6 +1,6 @@
 import type { LeadCandidatePayload, SearchPlan } from '@aivoya/contracts'
 import { describe, expect, it, vi } from 'vitest'
-import { CollectionOrchestrator, companyLikeDropReason, type CollectionOrchestratorDependencies } from './collection-orchestrator.js'
+import { CollectionOrchestrator, companyLikeDropReason, type CollectionOrchestratorDependencies, mergeCandidates } from './collection-orchestrator.js'
 import type { SourceCandidate } from '../surfaces/surface-adapter.js'
 import { openDesktopDatabase } from '../storage/database.js'
 import { TaskRepository } from '../storage/task-repository.js'
@@ -36,8 +36,10 @@ function harness(
   overrides: Partial<CollectionOrchestratorDependencies> = {},
   judgeRelevance?: (candidate: LeadCandidatePayload) => Promise<{ kind: string } | null>,
   owner: string = harnessOwner,
+  target: number = plan.targetCount,
 ) {
-  const task = { id: plan.id, status: 'ready', checkpoint: null, plan, draft: null, queueSeq: 1 }
+  const scopedPlan = { ...plan, targetCount: target }
+  const task = { id: scopedPlan.id, status: 'ready', checkpoint: null, plan: scopedPlan, draft: null, queueSeq: 1 }
   const rows = new Map<string, { taskId: string; candidate: LeadCandidatePayload }>()
   const enrichments: Array<ReturnType<typeof deferred<void>>> = []
   const runners: Array<{ run: ReturnType<typeof deferred<void>>; onCandidates: (items: readonly SourceCandidate[]) => Promise<void>; state: ReturnType<typeof vi.fn> }> = []
@@ -69,7 +71,7 @@ function harness(
     applyUserEdit: vi.fn(),
     saveDuplicateDecision: vi.fn(),
   }
-  const searchBrowser = { abortActive: vi.fn(), focus: vi.fn(), navigate: vi.fn(), state: vi.fn(() => ({ url: 'https://google.com/search', attached: true, title: '', loading: false })) }
+  const searchBrowser = { abortActive: vi.fn(), focus: vi.fn(), navigate: vi.fn(), setBounds: vi.fn(), state: vi.fn(() => ({ url: 'https://google.com/search', attached: true, title: '', loading: false })) }
   const enrichmentBrowser = { abortActive: vi.fn(), navigate: vi.fn(), allowDiscoveredUrl: vi.fn(), allowDiscoveredOrigin: vi.fn() }
   const dependencies: CollectionOrchestratorDependencies = {
     createRunner: ({ onCandidates }) => {
@@ -407,7 +409,8 @@ describe('CollectionOrchestrator lifecycle and enrichment queue', () => {
   // 不进重入队分支，却被世代判定 return，finally 顺手把它从 pending 删掉；
   // 与此同时 resume 里的 startEnrichmentWorker 因为槽位还被旧 worker 占着而空转。
   it('继续之后把暂停时没抓完的候选全部抓完', async () => {
-    const value = harness()
+    // 目标设 5(>候选数),避免触发「够目标就停」——本例专测暂停/恢复不漏候选。
+    const value = harness({}, undefined, harnessOwner, 5)
     value.orchestrator.start(plan)
     await value.runners[0]!.onCandidates([
       source,
@@ -476,7 +479,7 @@ describe('CollectionOrchestrator lifecycle and enrichment queue', () => {
 })
 
 
-function serialQueueHarness() {
+function serialQueueHarness(expandQueries?: CollectionOrchestratorDependencies['expandQueries']) {
   const database = openDesktopDatabase(':memory:')
   const tasks = new TaskRepository(database)
   const candidates = new CandidateRepository(database)
@@ -487,7 +490,7 @@ function serialQueueHarness() {
   }> = []
   const enrichments: Array<ReturnType<typeof deferred<void>>> = []
   const searchBrowser = {
-    abortActive: vi.fn(), focus: vi.fn(), state: vi.fn(() => ({ attached: false, url: '', title: '', loading: false })),
+    abortActive: vi.fn(), focus: vi.fn(), setBounds: vi.fn(), state: vi.fn(() => ({ attached: false, url: '', title: '', loading: false })),
   }
   const enrichmentBrowser = { abortActive: vi.fn() }
   const orchestrator = new CollectionOrchestrator(
@@ -500,6 +503,7 @@ function serialQueueHarness() {
     undefined,
     {
       currentOwner: () => harnessOwner,
+      ...(expandQueries ? { expandQueries } : {}),
       createRunner: ({ onCandidates }) => {
         const run = deferred<void>()
         const state = vi.fn(() => ({ status: 'running' as const, uniqueCandidateCount: candidates.listAll(harnessOwner).length, finishedTaskIds: [] }))
@@ -591,6 +595,54 @@ describe('地图补采：附近不够时扩大半径', () => {
   })
 })
 
+describe('模型补采：不足目标数时让模型补新检索式', () => {
+  it('关键词不足时调用 expandQueries 生成新检索式并追加为新任务再采一轮', async () => {
+    const expandQueries = vi.fn(async () => ['metal fastener importer', 'industrial fixings wholesaler'])
+    const value = serialQueueHarness(expandQueries)
+    const kwPlan = queuePlan('61000000-0000-4000-8000-000000000001', '61000000-0000-4000-8000-000000000011')
+    try {
+      value.orchestrator.enqueuePlan(queueDraft, kwPlan)
+      value.orchestrator.browserReady(kwPlan.id)
+      // 第一轮 0 条有效线索（target=2），关键词渠道扩不了半径，只能靠模型补词。
+      value.runners[0]!.run.resolve()
+      await flush()
+
+      expect(expandQueries).toHaveBeenCalledTimes(1)
+      // 缺口 = target(2) - confirmed(0)；已试过的检索式要带上。
+      expect(expandQueries.mock.calls[0]![0]).toMatchObject({ need: 2 })
+      expect(expandQueries.mock.calls[0]![0]!.triedQueries).toContain('fasteners distributor')
+      // 没有直接标 completed，而是回到搜索重采一轮。
+      expect(value.tasks.get(kwPlan.id)?.status).toBe('running')
+      expect(value.runners.length).toBeGreaterThan(1)
+      // 新检索式作为新任务追加进了 plan（同 google_search 渠道）。
+      const active = value.orchestrator.activePlan()
+      expect(active?.tasks.some((entry) => entry.englishQuery === 'metal fastener importer')).toBe(true)
+      expect(active?.tasks.some((entry) => entry.englishQuery === 'industrial fixings wholesaler')).toBe(true)
+    } finally {
+      value.database.close()
+    }
+  })
+
+  it('模型补词也没有新线索时收尾，不无限补', async () => {
+    const expandQueries = vi.fn(async () => ['metal fastener importer'])
+    const value = serialQueueHarness(expandQueries)
+    const kwPlan = queuePlan('61000000-0000-4000-8000-000000000002', '61000000-0000-4000-8000-000000000012')
+    try {
+      value.orchestrator.enqueuePlan(queueDraft, kwPlan)
+      value.orchestrator.browserReady(kwPlan.id)
+      for (let round = 0; round < 8 && value.tasks.get(kwPlan.id)?.status === 'running'; round += 1) {
+        value.runners[value.runners.length - 1]!.run.resolve()
+        await flush()
+      }
+      // 每轮都没长出新线索 → stalled 判定收尾，不会无限调用模型。
+      expect(value.tasks.get(kwPlan.id)?.status).toBe('completed')
+      expect(expandQueries.mock.calls.length).toBeLessThanOrEqual(3)
+    } finally {
+      value.database.close()
+    }
+  })
+})
+
 describe('CollectionOrchestrator serial FIFO queue', () => {
   it('keeps the next plan queued until search and enrichment both settle', async () => {
     const value = serialQueueHarness()
@@ -623,6 +675,31 @@ describe('CollectionOrchestrator serial FIFO queue', () => {
       expect(value.runners).toHaveLength(1)
       expect(value.tasks.get(second.id)?.status).toBe('queued')
       value.orchestrator.browserReady(second.id)
+      expect(value.runners).toHaveLength(2)
+      expect(value.tasks.get(second.id)?.status).toBe('running')
+    } finally {
+      value.database.close()
+    }
+  })
+
+  it('background mode auto-starts queued plans without a renderer browserReady', async () => {
+    const value = serialQueueHarness()
+    value.orchestrator.setBackgroundMode(true)
+    const first = queuePlan('50000000-0000-4000-8000-000000000031', '50000000-0000-4000-8000-000000000041')
+    const second = queuePlan('50000000-0000-4000-8000-000000000032', '50000000-0000-4000-8000-000000000042')
+    try {
+      // 后台模式（对话式默认视图无 BrowserPane）：入队即开跑，无需渲染层 browserReady。
+      expect(value.orchestrator.enqueuePlan(queueDraft, first).disposition).toBe('active')
+      expect(value.runners).toHaveLength(1)
+      value.orchestrator.enqueuePlan(queueDraft, second)
+      await value.runners[0]!.onCandidates([{ ...source, provenance: { ...source.provenance, sourceUrl: 'https://google.example/bg' } }])
+      await flush()
+      value.runners[0]!.run.resolve()
+      await flush()
+      value.enrichments[0]!.resolve()
+      await flush()
+      // 第一个完成后第二个自动开跑，不再需要手动 browserReady——这正是「排队中」卡死的修复点。
+      expect(value.tasks.get(first.id)?.status).toBe('completed')
       expect(value.runners).toHaveLength(2)
       expect(value.tasks.get(second.id)?.status).toBe('running')
     } finally {
@@ -830,9 +907,9 @@ describe('CollectionOrchestrator candidates without an email', () => {
     expect(value.rows.size).toBe(0)
   })
 
-  // 但富化失败意味着我们根本没读到那个网站——凭一次网络抖动删掉一条线索，
-  // 下次得重新搜一遍才能再发现它（thermacell 真实出现过「官网暂不可达」）。
-  it('keeps but hides a candidate whose site could not be reached', async () => {
+  // 用户明确要求：没有邮箱 = 不可达，一律删掉，包括富化失败/超时的。
+  // 代价：一次网络抖动导致官网没打开的企业会被删掉，需重新搜索才能再找回——用户接受。
+  it('deletes a candidate with no email even when the site could not be reached', async () => {
     const value = harness({
       createEnricher: () => ({
         enrich: async (candidate) => ({ candidate, status: 'failed' as const }),
@@ -842,10 +919,8 @@ describe('CollectionOrchestrator candidates without an email', () => {
     await value.runners[0]!.onCandidates([source])
     await flush()
 
-    expect(value.candidates.remove).not.toHaveBeenCalled()
-    expect(value.candidates.applyUserEdit).toHaveBeenCalledWith(expect.any(String), 'excluded', true)
-    expect(value.candidates.applyUserEdit).toHaveBeenCalledWith(expect.any(String), 'excludedReason', 'no_email_failed')
-    expect(value.rows.size).toBe(1)
+    expect(value.candidates.remove).toHaveBeenCalled()
+    expect(value.rows.size).toBe(0)
   })
 
   it('keeps a candidate that has at least one contact', async () => {
@@ -858,5 +933,54 @@ describe('CollectionOrchestrator candidates without an email', () => {
 
     // 默认富化器会补上一个邮箱，不该被标记排除。
     expect(value.candidates.applyUserEdit).not.toHaveBeenCalledWith(expect.any(String), 'excludedReason', 'no_contact')
+  })
+})
+
+describe('mergeCandidates 的官网取舍', () => {
+  const base = {
+    candidateId: '70000000-0000-4000-8000-000000000001',
+    displayName: 'Big Apple Hardware', companyRoles: ['distributor' as const],
+    contacts: [], externalIdentities: [], evidence: [], sources: [], confidence: 0.8,
+  }
+
+  it('富化解析出的真官网压过库里的地图链接', () => {
+    // 真实故障：地图渠道的候选，点「打开官网」跳回 Google 地图。
+    // 成因是 `left.websiteUrl ?? right.websiteUrl`——库里那条地图 URL 非空，永远赢。
+    const stored = { ...base, websiteUrl: 'https://www.google.com/maps/place/Big+Apple+Hardware/data=!4m7' }
+    const enriched = { ...base, websiteUrl: 'https://bigapplehardware.com/' }
+    expect(mergeCandidates(stored as never, enriched as never).websiteUrl).toBe('https://bigapplehardware.com/')
+  })
+
+  it('富化没找到官网时保留原值，不会把地图链接抹成空', () => {
+    const stored = { ...base, websiteUrl: 'https://www.google.com/maps/place/X/data=!4m7' }
+    expect(mergeCandidates(stored as never, base as never).websiteUrl).toBe(stored.websiteUrl)
+  })
+
+  it('两个都是真官网时保留先采到的那个', () => {
+    const stored = { ...base, websiteUrl: 'https://first.example/' }
+    const enriched = { ...base, websiteUrl: 'https://second.example/' }
+    expect(mergeCandidates(stored as never, enriched as never).websiteUrl).toBe('https://first.example/')
+  })
+
+  it('保留富化侧新增的简介与法人名/地址（此前只 ...left 会把它们丢掉）', () => {
+    // 真实故障：aiClean 把业务简介写进 enriched，mergeCandidates 一合并就没了，
+    // 落库永远是搜索阶段那条空简介，抽屉里「公司简介」卡片始终不显示。
+    const stored = base // 搜索阶段：没有简介/法人名/地址
+    const enriched = {
+      ...base,
+      description: '生产并批发膳食补充剂，主要卖给美国零售连锁与电商。',
+      legalName: 'Big Apple Hardware LLC',
+      address: '6008 Creedmoor Rd',
+    }
+    const merged = mergeCandidates(stored as never, enriched as never)
+    expect(merged.description).toBe(enriched.description)
+    expect(merged.legalName).toBe('Big Apple Hardware LLC')
+    expect(merged.address).toBe('6008 Creedmoor Rd')
+  })
+
+  it('库里已有的简介不被富化侧覆盖', () => {
+    const stored = { ...base, description: '原有简介' }
+    const enriched = { ...base, description: '富化简介' }
+    expect(mergeCandidates(stored as never, enriched as never).description).toBe('原有简介')
   })
 })

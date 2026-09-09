@@ -43,7 +43,7 @@ describe('LiveResults', () => {
   it.each(['paused', 'needs_user', 'user_controlled'])('does not call %s a completed collection', async (status) => {
     render(<LiveResults bridge={bridge(status)} taskId="task-1" />)
     await screen.findByText('Acme Fasteners')
-    expect(screen.queryByText(/采集完成/)).toBeNull()
+    expect(screen.queryByText(/查找完成/)).toBeNull()
   })
 
   it('shows a completed enrichment failure rather than leaving the candidate silently idle', async () => {
@@ -64,14 +64,14 @@ describe('LiveResults whole-panel collapse', () => {
   it('collapses the whole results area to a counted rail and expands it accessibly', async () => {
     const onCollapsedChange = vi.fn()
     const view = render(<LiveResults bridge={bridge()} taskId="task-1" collapsed={false} onCollapsedChange={onCollapsedChange} />)
-    const collapse = await screen.findByRole('button', { name: '收起实时采集结果' })
+    const collapse = await screen.findByRole('button', { name: '收起实时结果' })
     expect(collapse.getAttribute('aria-expanded')).toBe('true')
 
     await userEvent.setup().click(collapse)
     expect(onCollapsedChange).toHaveBeenCalledWith(true)
 
     view.rerender(<LiveResults bridge={bridge()} taskId="task-1" collapsed onCollapsedChange={onCollapsedChange} />)
-    const expand = await screen.findByRole('button', { name: '展开实时采集结果' })
+    const expand = await screen.findByRole('button', { name: '展开实时结果' })
     expect(expand.getAttribute('aria-expanded')).toBe('false')
     expect(expand.textContent).toMatch(/1.*企业/u)
     expect(screen.queryByText('Acme Fasteners')).toBeNull()
@@ -87,7 +87,7 @@ describe('LiveResults whole-panel collapse', () => {
     } as unknown as AivoyaDesktopBridge
     render(<LiveResults bridge={failedBridge} taskId="task-1" />)
 
-    expect(await screen.findByText('采集失败，未生成候选')).toBeTruthy()
-    expect(screen.queryByText('这次采集没有发现客户')).toBeNull()
+    expect(await screen.findByText('查找失败，未生成候选')).toBeTruthy()
+    expect(screen.queryByText('这次没有找到客户')).toBeNull()
   })
 })

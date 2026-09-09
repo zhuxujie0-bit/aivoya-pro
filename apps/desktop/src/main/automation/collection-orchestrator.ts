@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { LeadCandidatePayload, SearchPlan, TaskDraft } from '@aivoya/contracts'
 import type { CollectionTask } from '../../shared/models.js'
 import type { BrowserHost } from './browser-host.js'
@@ -12,6 +12,9 @@ import { isExcludedHost, looksLikeListicle } from '../extraction/official-site-r
 import type { SourceCandidate } from '../surfaces/surface-adapter.js'
 import { SiteEnricher } from '../extraction/site-enricher.js'
 import { frontageMentionsProduct, hasEvidenceToExclude } from '../extraction/industry-relevance.js'
+import { preferRealWebsite } from '../extraction/maps-listing.js'
+import { classifyFailure } from './failure-class.js'
+import { websiteFromName } from '../extraction/website-from-name.js'
 import type { SiteEnrichmentResult } from '../extraction/site-enricher.js'
 import { decideDuplicate } from '../extraction/deduplicator.js'
 import type { DesktopTelemetry } from '../telemetry.js'
@@ -50,10 +53,15 @@ export interface CollectionOrchestratorDependencies {
    */
   readonly enrichmentBrowsers?: readonly BrowserHost[]
   /**
-   * 现有检索式跑完仍凑不够有效线索时，再生成一批英文检索式。
-   * 不给就跑完即止（既有测试与未配 DeepSeek key 时走这条）。
+   * 现有检索式跑完仍凑不够有效线索时，把「已试过的检索式 + 已找到的域名 + 缺口」交给模型，
+   * 再生成一批新角度的英文检索式（补齐并提质）。不给就只靠地图扩半径（既有测试 / 未接线时）。
    */
-  readonly expandQueries?: (plan: SearchPlan, used: readonly string[]) => Promise<readonly string[]>
+  readonly expandQueries?: (input: {
+    readonly plan: SearchPlan
+    readonly triedQueries: readonly string[]
+    readonly foundDomains: readonly string[]
+    readonly need: number
+  }) => Promise<readonly string[]>
 }
 
 
@@ -126,6 +134,7 @@ export class CollectionOrchestrator {
   #cancelled = false
   #paused = false
   #browserReady = false
+  #backgroundMode = false
   // 收尾前的富化补扫次数。队列有多个静默出口（候选被改了 task_id、换任务时被清空、
   // 暂停时提前返回），任何一个都会让候选停在「采到了但没有任何联系方式」。
   // 与其逐个堵，不如收尾前核对一遍并把漏掉的重新入队；计数是为了不陷入死循环。
@@ -146,7 +155,7 @@ export class CollectionOrchestrator {
     private readonly tasks: TaskRepository,
     private readonly candidates: CandidateRepository,
     private readonly telemetry?: DesktopTelemetry,
-    private readonly aiClean?: (candidate: LeadCandidatePayload) => Promise<LeadCandidatePayload>,
+    private readonly aiClean?: (candidate: LeadCandidatePayload, siteText?: string) => Promise<LeadCandidatePayload>,
     // 行业相关性判定：域名黑名单拦不住“是真公司但不是目标行业”的混入（如律所写行业报告）。
     private readonly judgeRelevance?: (
       candidate: LeadCandidatePayload,
@@ -259,6 +268,24 @@ export class CollectionOrchestrator {
     if (planId && planId !== this.#plan?.id) return
     this.#browserReady = true
     this.pumpQueue()
+  }
+
+  // 对话默认视图不渲染 BrowserPane，渲染层不会发可见 setBounds → #browserReady 永远是 false，
+  // 排队任务永远起不来。这里把采集浏览器离屏挂到 1280x900(不可见)并标记就绪，让后台采集能跑；
+  // 由 IPC 的入队路径调用（等价于过去渲染层可见 setBounds 触发的 browserReady）。
+  // 已就绪(浏览器本就可见)则跳过，不打断可见流程。
+  ensureBackgroundReady(): void {
+    if (this.#browserReady) return
+    this.browser.setBounds({ x: 0, y: 0, width: 0, height: 0 })
+    this.browserReady()
+  }
+
+  // 后台模式：对话式默认视图不渲染 BrowserPane，没有渲染层驱动浏览器就绪。开启后，
+  // adoptTask 采纳新计划时自行离屏挂载并标记就绪，不再等渲染层重报 bounds，
+  // 否则每个新采纳的排队任务都会卡在「排队中」。app 启动即开启；测试默认关闭以保留 ready 门控。
+  setBackgroundMode(on: boolean): void {
+    this.#backgroundMode = on
+    if (on) this.ensureBackgroundReady()
   }
 
   cancelTask(taskId: string): CollectionQueueSnapshot {
@@ -418,8 +445,15 @@ export class CollectionOrchestrator {
     this.#paused = task.status === 'paused'
     this.#phase = task.status === 'queued' ? 'idle' : 'done'
     this.#enrich = { done: 0, total: 0 }
-    // 新计划必须等 renderer 挂载对应 BrowserPane 并重新上报 bounds。
-    this.#browserReady = false
+    // 新计划默认要等 renderer 挂载对应 BrowserPane 并重新上报 bounds；
+    // 但后台模式（对话式默认视图无 BrowserPane）下自行离屏挂载并标记就绪，否则每个新采纳的
+    // 排队任务都会卡在「排队中」。
+    if (this.#backgroundMode) {
+      this.browser.setBounds({ x: 0, y: 0, width: 0, height: 0 })
+      this.#browserReady = true
+    } else {
+      this.#browserReady = false
+    }
   }
 
   private pumpQueue(): void {
@@ -499,7 +533,7 @@ export class CollectionOrchestrator {
     if (this.#enrichmentWorkers.size > 0) this.#phase = 'enriching'
   }
 
-  private finishFromRunner(generation: number, runner: CollectionRunner): void {
+  private async finishFromRunner(generation: number, runner: CollectionRunner): Promise<void> {
     if (!this.#plan) return
     // 一代已经被 pause/交还/skip 请求替换时，绝不能让它的 late completion 把新任务
     // 标记为 completed。只有当前代次、无待恢复请求、且未取消时才有资格收尾。
@@ -529,9 +563,9 @@ export class CollectionOrchestrator {
     if (this.#topUpRounds < MAX_TOP_UP_ROUNDS) {
       const target = this.#plan.targetCount
       const confirmed = this.confirmedUsableCount(this.#plan)
-      // 上一轮扩了半径却一条新的都没长出来，说明那片区域是真的没有，别再翻倍下去。
+      // 上一轮扩了半径 / 加了新词却一条新的都没长出来，说明确实没有了，别再空转下去。
       const stalled = this.#topUpRounds > 0 && confirmed <= this.#topUpBaseline
-      if (confirmed < target && !stalled && this.expandSearchScope()) {
+      if (confirmed < target && !stalled && await this.topUpSearch(task.id, target - confirmed)) {
         this.#topUpBaseline = confirmed
         this.#topUpRounds += 1
         console.warn(`[collect] 有效线索 ${confirmed}/${target}，第 ${this.#topUpRounds} 轮补采`)
@@ -574,6 +608,45 @@ export class CollectionOrchestrator {
     return true
   }
 
+  /**
+   * 补齐一轮：两条杠杆叠加——① 地图扩半径（同区域商家有限时唯一出路）；
+   * ② 让模型基于「已试过的检索式 + 已找到的域名 + 缺口」生成一批新角度检索式，
+   * 作为新任务追加进 plan（覆盖现有全部搜索渠道）。三种方式（关键词/地图/图片）都能补。
+   * 返回是否真的扩出了新的搜索空间——没有就直接收尾，不空转。
+   */
+  private async topUpSearch(taskId: string, need: number): Promise<boolean> {
+    if (!this.#plan) return false
+    let grew = this.expandSearchScope()
+    const expand = this.dependencies.expandQueries
+    if (!expand) return grew
+    const searchTasks = this.#plan.tasks.filter((entry) => entry.enabled)
+    const surfaces = [...new Set(searchTasks.map((entry) => entry.surface))]
+    const tried = [...new Set(this.#plan.tasks.map((entry) => entry.englishQuery).filter((value) => value.length > 0))]
+    const foundDomains = [...new Set(this.candidates.listByTask(taskId)
+      .map(({ candidate }) => candidate.primaryDomain)
+      .filter((value): value is string => Boolean(value)))].slice(0, 40)
+    try {
+      const returned = await expand({ plan: this.#plan, triedQueries: tried, foundDomains, need })
+      const triedLower = new Set(tried.map((value) => value.toLowerCase()))
+      const fresh = [...new Set(returned.map((value) => value.trim()).filter(Boolean))]
+        .filter((value) => !triedLower.has(value.toLowerCase()))
+        .slice(0, Math.max(4, need * 2))
+      if (fresh.length > 0 && surfaces.length > 0) {
+        // 用现有同渠道任务做模板，只换 id/检索式，保证 SearchTask 其它字段（如图片素材）完整。
+        const added = fresh.flatMap((query) => surfaces.map((surface) => {
+          const template = searchTasks.find((entry) => entry.surface === surface)!
+          return { ...template, id: randomUUID(), englishQuery: query, status: 'draft' as const, enabled: true }
+        }))
+        this.#plan = { ...this.#plan, tasks: [...this.#plan.tasks, ...added] }
+        console.warn(`[collect] 模型补充 ${fresh.length} 条新检索式 × ${surfaces.length} 渠道`)
+        grew = true
+      }
+    } catch (error) {
+      console.warn('[collect] 检索式补充失败:', error instanceof Error ? error.message : error)
+    }
+    return grew
+  }
+
   private fail(error: unknown, generation?: number): void {
     if (!this.#plan) return
     if ((generation !== undefined && generation !== this.#runGeneration) || this.#restartRequested || this.#cancelled) return
@@ -583,7 +656,11 @@ export class CollectionOrchestrator {
         error: error instanceof Error ? error.message : 'COLLECTION_FAILED',
         checkpoint: this.checkpoint(),
       })
-      this.telemetry?.record('collection_failed', { taskStatus: 'failed', errorCode: 'COLLECTION_FAILED' })
+      // 带类别而不是通用码：看一眼就知道该查数据库、查网络还是查验证码。
+      // 原始错误只留在 last_error（含 URL 和企业名，不进遥测）。
+      const failureClass = classifyFailure(error)
+      console.warn(`[collect] 任务失败 class=${failureClass} task=${task.id}`)
+      this.telemetry?.record('collection_failed', { taskStatus: 'failed', errorCode: `COLLECTION_FAILED:${failureClass}` })
     }
   }
 
@@ -641,6 +718,17 @@ export class CollectionOrchestrator {
     const { websiteUrl: _websiteUrl, externalId, ...rest } = candidate
     void _websiteUrl
     if (!destination) {
+      // 拆不出跳转壳时，最后一搏：候选名本身若是裸域名（flowtron.com、mosqil.com…）
+      // 就直接当官网用。Google 图片搜索改了 /goto 编码后整批会走到这里，而其中很大
+      // 一部分的名字就是域名——救回来总比整条丢掉强。名字不是域名的仍按失败处理。
+      const fromName = websiteFromName(candidate.name)
+      if (fromName) {
+        return {
+          ...rest,
+          websiteUrl: fromName,
+          externalId: externalId && externalId !== opaqueUrl ? externalId : fromName,
+        }
+      }
       return {
         ...rest,
         ...(externalId && externalId !== opaqueUrl ? { externalId } : {}),
@@ -738,6 +826,12 @@ export class CollectionOrchestrator {
     const abandoned = () => this.#paused || this.#cancelled || epoch !== this.#enrichmentEpoch
     while (this.#enrichmentQueue.length > 0) {
       if (abandoned()) return
+      // 够目标就立即收手：有效线索(有邮箱)已达 target，不再富化剩余候选。
+      // 这是把速度拉回来的关键——此前会把收割/补采来的几百个站全部富化完才停。
+      if (this.confirmedUsableCount(plan) >= plan.targetCount) {
+        this.#enrichmentQueue = []
+        return
+      }
       const candidateId = this.#enrichmentQueue.shift()!
       const stored = this.candidates.get(candidateId)
       if (!stored || stored.taskId !== plan.id) {
@@ -784,8 +878,9 @@ export class CollectionOrchestrator {
         if (result.status === 'no_site') this.recordDrop('no_official_site')
         let enriched = result.candidate
         // 可选的 AI 清洗（配置了 DeepSeek Key 时）：规范公司名、生成业务简介。
+        // 把富化抓到的官网首页正文一起给它，简介才能说清「做什么、卖给谁」。
         if (this.aiClean) {
-          try { enriched = await this.aiClean(enriched) } catch { /* AI 清洗失败不影响主流程 */ }
+          try { enriched = await this.aiClean(enriched, result.siteText) } catch { /* AI 清洗失败不影响主流程 */ }
           if (epoch !== this.#enrichmentEpoch) return
         }
         // 行业相关性判定放在富化与 AI 清洗之后：此时才有简介和证据可供判断。
@@ -840,22 +935,14 @@ export class CollectionOrchestrator {
           })
           continue
         }
-        // 没有邮箱的线索发不了开发信，留在库里只会干扰用户判断。
-        //
-        // 但只删「富化成功、确认这个网站上就是没有邮箱」的那种。富化失败或超时
-        // （官网暂不可达，thermacell 真实出现过）意味着我们根本没读到那个网站——
-        // 凭一次网络抖动删掉一条线索，下次得重新搜一遍才能再发现它。
-        // 那种改为标记排除：界面同样不显示，但数据还在，重试还能救回来。
+        // 没有邮箱 = 不可达，直接删。用户明确要求：无邮箱线索一律不留，
+        // 包括富化失败/超时（官网暂不可达）的——宁可下次重搜再发现，也不在池子里留死数据。
+        // 代价：一次网络抖动导致官网没打开的企业会被删掉，需重新搜索才能再找回。
         const hasEmail = enriched.contacts.some(({ kind }) => kind === 'email')
         if (!hasEmail) {
-          if (result.status === 'completed') {
-            this.candidates.remove(stored.candidate.candidateId)
-            this.recordDrop('no_email')
-            continue
-          }
-          this.candidates.applyUserEdit(stored.candidate.candidateId, 'excluded', true)
-          this.candidates.applyUserEdit(stored.candidate.candidateId, 'excludedReason', `no_email_${result.status}`)
-          this.recordDrop(`no_email_${result.status}`)
+          this.candidates.remove(stored.candidate.candidateId)
+          this.recordDrop(result.status === 'completed' ? 'no_email' : `no_email_${result.status}`)
+          continue
         }
         const enrichedSourceIds = new Set(result.candidate.sources.map(({ sourceId }) => sourceId))
         const merged = mergeCandidates(latest.candidate, enriched)
@@ -997,7 +1084,19 @@ export function mergeCandidates(left: LeadCandidatePayload, right: LeadCandidate
     // 此前无条件保留首次采到的名字，导致 "About us" 这类占位名永远无法被后来更可靠的来源修正。
     displayName: betterDisplayName(left.displayName, [right.displayName]),
     primaryDomain: left.primaryDomain ?? right.primaryDomain,
-    websiteUrl: left.websiteUrl ?? right.websiteUrl,
+    // 这些标量字段只在富化侧（right）产生：此前 mergeCandidates 只 `...left`、不合右侧，
+    // 于是 aiClean 写进 right 的业务简介、以及富化解析出的法人名/地址等，一合并就被丢掉，
+    // 落库永远是搜索阶段那条空简介。`left ?? right` 只在左侧缺失时补右侧，不改动已有值。
+    legalName: left.legalName ?? right.legalName,
+    description: left.description ?? right.description,
+    address: left.address ?? right.address,
+    country: left.country ?? right.country,
+    region: left.region ?? right.region,
+    city: left.city ?? right.city,
+    // `left.websiteUrl ?? right.websiteUrl` 在地图渠道上是错的：库里那条是
+    // Google 地图的商家详情页（非空），于是富化从地图面板解析出的真官网永远赢不了，
+    // 用户点「打开官网」跳回 Google 地图。真官网优先于地图链接。
+    websiteUrl: preferRealWebsite(left.websiteUrl, right.websiteUrl),
     contacts,
     externalIdentities: uniqueBy([...left.externalIdentities, ...right.externalIdentities], (item) => `${item.provider}:${item.externalId}`),
     sources: uniqueBy([...left.sources, ...right.sources], ({ sourceId }) => sourceId),
@@ -1026,6 +1125,8 @@ async function withDeadline<T>(work: Promise<T>, ms: number, fallback: () => T):
     if (timer) clearTimeout(timer)
   }
 }
+
+/** 地图详情页链接永远让位给真正的企业官网。合并逻辑集中在 maps-listing.ts，两处共用。 */
 
 function uniqueBy<T>(values: readonly T[], key: (value: T) => string): T[] {
   return [...new Map(values.map((value) => [key(value), value])).values()]

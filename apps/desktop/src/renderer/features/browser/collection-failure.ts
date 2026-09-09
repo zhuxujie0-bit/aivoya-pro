@@ -1,26 +1,28 @@
+import type { Translate } from '../../i18n/i18n.js'
 export function collectionFailureText(
   reason: string | undefined,
+  t: Translate,
 ): string {
-  if (!reason) return '采集失败，请稍后重新开始任务'
+  if (!reason) return t('cf.generic')
 
   if (/ERR_INTERNET_DISCONNECTED/iu.test(reason)) {
-    return '网络已断开，无法打开 Google，请恢复网络后重新开始'
+    return t('cf.offline')
   }
 
   if (/ERR_PROXY_CONNECTION_FAILED/iu.test(reason)) {
-    return '代理连接失败，无法打开 Google，请检查网络后重新开始'
+    return t('cf.proxy')
   }
 
   if (/ERR_TIMED_OUT/iu.test(reason)) {
-    return 'Google 页面加载超时，自动重试后仍未成功'
+    return t('cf.timeout')
   }
 
   if (
     /ERR_FAILED|ERR_CONNECTION_(?:RESET|CLOSED)|ERR_NETWORK_CHANGED/iu
       .test(reason)
   ) {
-    return 'Google 页面加载失败，自动重试后仍未成功；请关闭其他 Aivoya 客户端后重试'
+    return t('cf.loadFailed')
   }
 
-  return `采集失败：${reason.slice(0, 180)}`
+  return t('cf.withReason', { reason: reason.slice(0, 180) })
 }

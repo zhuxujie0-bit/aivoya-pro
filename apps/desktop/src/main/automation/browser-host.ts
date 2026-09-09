@@ -1,6 +1,6 @@
 import { session, WebContentsView, type BrowserWindow, type Session } from 'electron'
 import { BrowserCommandSchema, isAbortedNavigation, type AllowedBrowserCommand } from './commands.js'
-import { isAllowedBrowserNavigation, safeBrowserBounds, type RectangleBounds } from '../security.js'
+import { isAllowedBrowserNavigation, isFollowableRedirect, safeBrowserBounds, type RectangleBounds } from '../security.js'
 
 // 页面脚本最长执行时间。比导航的 30 秒短：脚本只是读 DOM，超过这个数说明渲染进程已经不行了。
 const PAGE_SCRIPT_TIMEOUT_MS = 20_000
@@ -10,11 +10,13 @@ import { buildInjectable } from '../page/injectable.js'
 import { clickTargetScript, scrollScript } from '../page/click-target.page.js'
 import { imageUploadInputScript } from '../page/file-input.page.js'
 import { mapPlaceDetailsScript, type MapPlaceDetails } from '../page/map-place-details.page.js'
+import { linkedInPeopleScript, type LinkedInPeopleResult } from '../page/linkedin-people.page.js'
 import { publicPageScript } from '../page/public-page.page.js'
 import type { ImageTransfer } from './image-transfer.js'
 import type { PublicPage } from '../extraction/contact-extractor.js'
 import { isEquivalentSearchRedirect } from './navigation-redirect.js'
 import { isOpaqueGoogleRedirect, safeGoogleRedirectDestination } from './google-redirect-resolver.js'
+import { realisticUserAgent } from './user-agent.js'
 
 export interface BrowserHostState {
   readonly attached: boolean
@@ -75,6 +77,12 @@ function trackerFor(searchSession: Session): SearchRedirectTracker {
 }
 
 
+/**
+ * 值得跟随的服务端重定向目标：必须是干净的 https（无凭据、无显式端口）。
+ * 只把「协议/凭据/端口」这道基本闸留着——是否跨域由调用点的 #followingRedirects 决定。
+ * 判定逻辑放在 security.ts，与 isAllowedBrowserNavigation 同处并一起单测。
+ */
+
 export class BrowserHost {
   readonly view: WebContentsView
   readonly discoveredUrls = new Set<string>()
@@ -83,6 +91,9 @@ export class BrowserHost {
   #activeAbort: AbortController | undefined
   #recognizedTargetIds = new Set<string>()
   #mounted = false
+  // 只在「我们主动发起、且起点已放行」的一次 loadURL 期间为 true。用于放行官网**服务端**
+  // 跨可注册域重定向（见 will-redirect 处的说明），窗口之外一律 false。
+  #followingRedirects = false
   #state: BrowserHostState = { attached: false, url: '', title: '', loading: false }
   readonly #redirectTracker: SearchRedirectTracker
 
@@ -99,7 +110,10 @@ export class BrowserHost {
       searchSession.on('will-download', (event) => event.preventDefault())
       // 代理出口国家决定 Google 的界面语言（如土耳其出口给土耳其语）——
       // 请求头固定英文，和 startUrl 里的 hl=en 双保险。
-      searchSession.setUserAgent(searchSession.getUserAgent(), 'en-US,en')
+      // UA 去掉 Electron/AppName 标记，伪装成干净 Chrome：默认 Electron UA 会被 LinkedIn/Google
+      // 判成「内嵌/非标准浏览器」→ 强制升级验证（passkey/安全密钥）甚至判定不安全。
+      // 领英登录窗口与后台富化共用这个 session，一处改全生效。
+      searchSession.setUserAgent(realisticUserAgent(searchSession.getUserAgent()), 'en-US,en')
       configuredSessions.add(searchSession)
     }
     this.view = new WebContentsView({
@@ -130,15 +144,30 @@ export class BrowserHost {
   }
 
   setBounds(value: RectangleBounds): void {
-    const bounds = safeBrowserBounds(value, this.window.getContentBounds())
+    const content = this.window.getContentBounds()
+    const bounds = safeBrowserBounds(value, content)
     if (!bounds) throw new Error('BROWSER_BOUNDS_INVALID')
-    this.view.setBounds(bounds)
-    this.#state = { ...this.#state, attached: bounds.width > 0 && bounds.height > 0 }
+    const visible = bounds.width > 0 && bounds.height > 0
+    if (visible) {
+      this.view.setBounds(bounds)
+      this.view.setVisible(true)
+    } else {
+      // 面积为 0 = 界面把浏览器收起了（评审浮层 / 设置 / 对话式找客户模式）。
+      // 不要真的缩成 0×0——那样地图/搜索结果列表只渲染第一条（见 App.tsx 提交注释）。
+      // 但也不用整窗那么大：大显示器上整窗渲染会显著吃内存。给一个够渲染完整结果列表的固定尺寸，
+      // 再 setVisible(false) 让它不可见、不挡聊天，采集照常在后台出结果。
+      this.view.setBounds({ x: 0, y: 0, width: 1280, height: 900 })
+      this.view.setVisible(false)
+    }
+    this.#state = { ...this.#state, attached: visible }
   }
 
   async navigate(value: string): Promise<void> {
     const url = new URL(value).toString()
     if (!isAllowedBrowserNavigation(url, this.discoveredUrls, this.discoveredDomains)) throw new Error('BROWSER_NAVIGATION_FORBIDDEN')
+    // 起点已放行，这一趟里跟随站点自己的服务端重定向（含跨可注册域）。窗口很窄：
+    // loadURL 在重定向链走完、最终页加载后才 resolve，finally 立刻关掉。
+    this.#followingRedirects = true
     try {
       await this.view.webContents.loadURL(url)
     } catch (error) {
@@ -148,6 +177,8 @@ export class BrowserHost {
       // 等它稳定后核对检索身份，绝不能把仍停在上一轮页面也误当成成功。
       await this.waitForRedirectAfterAbort()
       if (!isEquivalentSearchRedirect(url, this.view.webContents.getURL(), this.discoveredUrls)) throw error
+    } finally {
+      this.#followingRedirects = false
     }
   }
 
@@ -270,6 +301,23 @@ export class BrowserHost {
     ) as MapPlaceDetails
   }
 
+  /**
+   * 进公司领英 People 页，滚动加载后只读抽取员工卡片。
+   *
+   * People 列表懒加载：不滚动只拿得到首屏几条。滚动几次（复用 scrollScript）再取快照。
+   * 全程只读，绝不点关注/加好友/发消息——见 page/linkedin-people.page.ts 的约束。
+   */
+  async linkedinPeople(url: string): Promise<LinkedInPeopleResult> {
+    await this.navigate(url)
+    for (let round = 0; round < 4; round += 1) {
+      await this.view.webContents
+        .executeJavaScript(buildInjectable(scrollScript, 1_600), true)
+        .catch(() => { /* 滚动失败不致命，仍取当前已加载的卡片 */ })
+      await new Promise<void>((resolve) => setTimeout(resolve, 900))
+    }
+    return await this.runPageScript<LinkedInPeopleResult>(buildInjectable(linkedInPeopleScript))
+  }
+
 
   private async waitForRedirectAfterAbort(): Promise<void> {
     const contents = this.view.webContents
@@ -292,7 +340,18 @@ export class BrowserHost {
       if (!isAllowedBrowserNavigation(url, this.discoveredUrls, this.discoveredDomains)) event.preventDefault()
     })
     contents.on('will-redirect', (event, url) => {
-      if (!isAllowedBrowserNavigation(url, this.discoveredUrls, this.discoveredDomains)) event.preventDefault()
+      if (isAllowedBrowserNavigation(url, this.discoveredUrls, this.discoveredDomains)) return
+      // 服务端 301/302 是站点自己说「内容搬到这了」。同源/同可注册域已放行；官网**跨可注册域**
+      // 跳转（Shopify/Wix/Squarespace 托管、品牌换域、.com→国家站）此前被这里 preventDefault，
+      // loadURL 以 ERR_ABORTED(-3) 结束，富化判「官网暂不可达」，而用户贴进浏览器一点就开。
+      // 仅当这次加载是我们主动发起、起点已放行时（#followingRedirects）跟随它，并记住落地
+      // 可注册域好让后续子页照常爬。will-navigate（页面/脚本主动跳转）仍严格拦截——
+      // 放宽的只是「站点对我们指定的 URL 做的服务端重定向」，页面无法借此劫持自动化浏览器。
+      if (this.#followingRedirects && isFollowableRedirect(url)) {
+        this.allowDomainOf(new URL(url))
+        return
+      }
+      event.preventDefault()
     })
     contents.on('login', (event) => event.preventDefault())
     contents.on('did-start-loading', () => {

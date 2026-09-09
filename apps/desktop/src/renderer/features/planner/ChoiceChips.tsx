@@ -1,4 +1,5 @@
 import { Check } from 'lucide-react'
+import { useT } from '../../i18n/use-locale.js'
 
 export interface ChoiceChip {
   readonly value: string
@@ -16,6 +17,7 @@ export function ChoiceChips({
   readonly selected: readonly string[]
   readonly onToggle: (value: string) => void
 }) {
+  const t = useT()
   return <div className="choice-chips">
     {choices.map((choice) => {
       const pressed = selected.includes(choice.value)
@@ -27,7 +29,7 @@ export function ChoiceChips({
         onClick={() => onToggle(choice.value)}
       >
         {pressed && <Check size={12} className="chip-check" />}
-        {choice.label}{choice.recommended && <small>推荐</small>}
+        {choice.label}{choice.recommended && <small>{t('chip.recommended')}</small>}
       </button>
     })}
   </div>

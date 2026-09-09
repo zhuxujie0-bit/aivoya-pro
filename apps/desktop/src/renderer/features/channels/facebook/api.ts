@@ -5,7 +5,7 @@
 export class ChannelNotConnectedError extends Error {
   readonly code = 'CHANNEL_NOT_CONNECTED'
   constructor(channel: string) {
-    super(`渠道尚未接入：${channel}`)
+    super(`CHANNEL_NOT_CONNECTED:${channel}`)
     this.name = 'ChannelNotConnectedError'
   }
 }

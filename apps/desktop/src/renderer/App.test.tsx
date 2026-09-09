@@ -14,8 +14,9 @@ const draft: TaskDraft = {
   confirmedFields: ['company_roles', 'market', 'target_count', 'channels'],
 }
 
-vi.mock('./features/planner/GuidedChat.js', () => ({
-  GuidedChat: ({ onPlan }: { onPlan: (plan: SearchPlan, value: TaskDraft) => Promise<void> }) => (
+// 默认视图是对话式找客户（FindChat）：从这里发起第二个任务。
+vi.mock('./features/planner/FindChat.js', () => ({
+  FindChat: ({ onPlan }: { onPlan: (plan: SearchPlan, value: TaskDraft) => Promise<void> }) => (
     <button type="button" onClick={() => void onPlan(queuedPlan, draft)}>提交第二个任务</button>
   ),
 }))
@@ -27,8 +28,6 @@ vi.mock('./features/results/LeadPoolPage.js', () => ({ LeadPoolPage: () => <div 
 vi.mock('./features/tasks/TasksPage.js', () => ({ TasksPage: () => <div>任务页</div> }))
 vi.mock('./features/settings/SettingsPage.js', () => ({ SettingsPage: () => <div /> }))
 vi.mock('./features/channels/linkedin/LinkedInPage.js', () => ({ LinkedInPage: () => <div /> }))
-vi.mock('./features/channels/facebook/FacebookPage.js', () => ({ FacebookPage: () => <div /> }))
-vi.mock('./features/channels/whatsapp/WhatsAppPage.js', () => ({ WhatsAppPage: () => <div /> }))
 
 function makePlan(id: string, input: string): SearchPlan {
   return {
@@ -83,8 +82,13 @@ describe('App collection queue', () => {
     Object.defineProperty(window, 'aivoyaDesktop', { configurable: true, value: bridge })
 
     render(<App />)
+    const user = userEvent.setup()
+    // 浏览器默认收起（后台隐藏采集）：先点浮动按钮展开，才能观察 BrowserPane 的可见计划。
+    await user.click(await screen.findByRole('button', { name: '展开浏览器' }))
     await waitFor(() => expect(screen.getByTestId('visible-plan').textContent).toBe(activePlan.id))
-    await userEvent.setup().click(screen.getByRole('button', { name: '提交第二个任务' }))
+    await user.click(screen.getByRole('button', { name: '提交第二个任务' }))
+    // 队列提示挂在默认收起的左面板里；展开后可见（默认对话视图由 FindChat 自身给「排队中」反馈）。
+    await user.click(screen.getByRole('button', { name: '展开面板' }))
 
     expect((await screen.findByRole('status')).textContent).toContain('已加入队列 · 前面还有 1 个任务')
     expect(screen.getByTestId('visible-plan').textContent).toBe(activePlan.id)

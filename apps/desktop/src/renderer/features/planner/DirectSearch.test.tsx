@@ -54,7 +54,7 @@ describe('DirectSearch', () => {
 
     await user.click(screen.getByRole('button', { name: /关键词找客户/ }))
     await user.type(screen.getByLabelText('搜索关键词'), 'stainless steel fasteners')
-    await user.click(screen.getByRole('button', { name: /开始采集/ }))
+    await user.click(screen.getByRole('button', { name: /开始查找/ }))
 
     expect(generate).toHaveBeenCalledOnce()
     const draft = (generate.mock.calls[0] as unknown as [{ draft: { channels: string[]; location: { mode: string } } }])[0].draft
@@ -70,11 +70,11 @@ describe('DirectSearch', () => {
 
     await user.click(screen.getByRole('button', { name: /地图选范围找商家/ }))
     await user.type(screen.getByLabelText('搜索关键词'), 'auto parts supplier')
-    expect((screen.getByRole('button', { name: /开始采集/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: /开始查找/ }) as HTMLButtonElement).disabled).toBe(true)
 
     await user.click(screen.getByRole('button', { name: /打开地图选择位置/ }))
     await user.click(screen.getByRole('button', { name: '确认选择' }))
-    expect((screen.getByRole('button', { name: /开始采集/ }) as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByRole('button', { name: /开始查找/ }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it('starts keyword-driven Google Images without requiring an upload', async () => {
@@ -89,8 +89,8 @@ describe('DirectSearch', () => {
     await user.click(screen.getByRole('button', { name: /图片搜客户/ }))
     await user.type(screen.getByLabelText('产品名称'), 'stainless fasteners')
     await user.type(screen.getByLabelText('国家或地区'), 'Germany')
-    expect((screen.getByRole('button', { name: /开始采集/ }) as HTMLButtonElement).disabled).toBe(false)
-    await user.click(screen.getByRole('button', { name: /开始采集/ }))
+    expect((screen.getByRole('button', { name: /开始查找/ }) as HTMLButtonElement).disabled).toBe(false)
+    await user.click(screen.getByRole('button', { name: /开始查找/ }))
 
     const draft = (generate.mock.calls[0] as unknown as [{ draft: { channels: string[]; images: unknown[]; location: { country?: string } } }])[0].draft
     expect(draft.channels).toEqual(['google_lens'])
@@ -127,7 +127,7 @@ describe('DirectSearch', () => {
     await user.type(screen.getByLabelText('搜索关键词'), 'auto parts supplier')
     await user.click(screen.getByRole('button', { name: /打开地图选择位置/ }))
     await user.click(screen.getByRole('button', { name: '确认选择' }))
-    await user.click(screen.getByRole('button', { name: /开始采集/ }))
+    await user.click(screen.getByRole('button', { name: /开始查找/ }))
 
     expect(generate).toHaveBeenCalledOnce()
     const draft = (generate.mock.calls[0] as unknown as [{ draft: { confirmedFields: string[] } }])[0].draft
@@ -136,7 +136,7 @@ describe('DirectSearch', () => {
 })
 
 describe('DirectSearch queue awareness', () => {
-  // 排队是既定行为——当前采集不会被打断。但按钮此前一直写「开始采集」，
+  // 排队是既定行为——当前采集不会被打断。但按钮此前一直写「开始查找」，
   // 点下去只会排到队尾，用户以为没生效或者以为会抢占正在跑的地图任务。
   it('says it will queue while another collection is running', async () => {
     const bridge = { planner: { generate: vi.fn() } } as unknown as AivoyaDesktopBridge
@@ -144,7 +144,7 @@ describe('DirectSearch queue awareness', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: /关键词找客户/ }))
 
     expect(screen.getByRole('button', { name: /加入队列（前面还有 2 个）/ })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: '开始采集' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '开始查找' })).toBeNull()
   })
 
   it('says start when nothing is running', async () => {
@@ -152,6 +152,6 @@ describe('DirectSearch queue awareness', () => {
     render(<DirectSearch bridge={bridge} onPlan={vi.fn()} />)
     await userEvent.setup().click(screen.getByRole('button', { name: /关键词找客户/ }))
 
-    expect(screen.getByRole('button', { name: '开始采集' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '开始查找' })).toBeTruthy()
   })
 })

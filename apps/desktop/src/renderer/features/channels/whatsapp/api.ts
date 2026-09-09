@@ -8,7 +8,7 @@
 /** 渠道未接入错误：所有桩函数当前都会抛出它，页面据此展示「未连接」提示。 */
 export class ChannelNotConnectedError extends Error {
   readonly code = 'CHANNEL_NOT_CONNECTED' as const
-  constructor(message = 'WhatsApp 渠道尚未接入') {
+  constructor(message = 'WHATSAPP_NOT_CONNECTED') {
     super(message)
     this.name = 'ChannelNotConnectedError'
   }

@@ -11,7 +11,7 @@ test('trusted renderer remains sandboxed and exposes only the frozen bridge', as
     hasRequire: false,
     hasNodeProcess: false,
     bridgeFrozen: true,
-    bridgeKeys: ['app', 'auth', 'browser', 'images', 'leads', 'leadsPool', 'planner', 'results', 'settings', 'skills', 'tasks'],
+    bridgeKeys: ['app', 'auth', 'browser', 'images', 'leads', 'leadsPool', 'models', 'planner', 'results', 'settings', 'skills', 'tasks'],
   })
   const preferences = await electronApp.evaluate(({ BrowserWindow }) => (
     BrowserWindow.getAllWindows()[0]!.webContents as unknown as {

@@ -1,7 +1,7 @@
 {
   "name": "@aivoya/desktop",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Visible Google and Bing lead collection for Aivoya",
   "author": "Aivoya",
   "type": "module",

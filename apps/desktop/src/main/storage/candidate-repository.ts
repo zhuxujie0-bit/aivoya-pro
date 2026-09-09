@@ -188,8 +188,19 @@ export class CandidateRepository {
     for (const contact of candidate.contacts) {
       contactInsert.run(candidate.candidateId, contact.kind, contact.normalizedValue, JSON.stringify(contact))
     }
+    // source_id 是全局主键，而去重合并会让幸存者吃下落败方的来源——那些 source_id
+    // 是按**落败方**的 candidateId 算出来的，落败行还在时就会撞唯一约束。
+    // 真实后果：整轮采集直接 failed（UNIQUE constraint failed: candidate_sources.source_id），
+    // 已经抓到的几十条一起陪葬。一条重复的来源记录不配让整个任务死掉——
+    // 让它改挂到当前候选名下即可，这也和 candidates 表 ON CONFLICT(id) DO UPDATE 的写法一致。
     const sourceInsert = this.database.raw.prepare(`
-      INSERT INTO candidate_sources(source_id, candidate_id, provider, source_url, payload_json) VALUES (?, ?, ?, ?, ?)
+      INSERT INTO candidate_sources(source_id, candidate_id, provider, source_url, payload_json)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(source_id) DO UPDATE SET
+        candidate_id = excluded.candidate_id,
+        provider = excluded.provider,
+        source_url = excluded.source_url,
+        payload_json = excluded.payload_json
     `)
     for (const source of candidate.sources) {
       sourceInsert.run(source.sourceId, candidate.candidateId, source.provider, source.sourceUrl, JSON.stringify(source))

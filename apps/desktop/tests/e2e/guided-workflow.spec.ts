@@ -15,10 +15,10 @@ test('a vague Chinese term becomes a reviewed and imported Aivoya lead', async (
   await page.getByPlaceholder('例如：Stuttgart').fill('Stuttgart')
   await page.getByRole('button', { name: /50 km/ }).click()
   await page.getByRole('button', { name: /50 家/ }).click()
-  await page.getByRole('button', { name: 'Google 搜索' }).click()
-  await page.getByRole('button', { name: 'Google 地图' }).click()
+  await page.getByRole('button', { name: '网页搜索', exact: true }).click()
+  await page.getByRole('button', { name: '地图', exact: true }).click()
   await page.getByRole('button', { name: '生成英文搜索计划' }).click()
-  await page.getByRole('button', { name: '确认并开始采集' }).click()
+  await page.getByRole('button', { name: '确认并开始查找' }).click()
 
   await expect(page.getByText('正在可见搜索页中自动采集')).toBeVisible()
   await expect(page.locator('.stat-chip.total')).toContainText('4')

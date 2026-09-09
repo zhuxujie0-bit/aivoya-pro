@@ -1,4 +1,5 @@
 import type { LeadCandidatePayload } from '@aivoya/contracts'
+import type { ChatModel } from '../ai-models.js'
 
 // 域名黑名单拦不住“是真公司、但不是目标行业”的混入：真实采集里 dentons.com（全球最大律所）
 // 因为写了一篇《澳洲汽车市场》报告，被当成汽车冲压件线索，还抓走了 12 个律师邮箱。
@@ -72,17 +73,17 @@ const STOP_TERMS = new Set([
 export async function judgeIndustryRelevance(
   candidate: LeadCandidatePayload,
   target: { readonly product: string; readonly roles: readonly string[] },
-  apiKey: string,
+  model: ChatModel,
 ): Promise<RelevanceVerdict | null> {
   try {
-    const response = await fetch('https://api.deepseek.com/chat/completions', {
+    const response = await fetch(`${model.baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${model.apiKey}` },
       signal: AbortSignal.timeout(30_000),
       body: JSON.stringify({
-        model: 'deepseek-chat',
+        model: model.model,
         response_format: { type: 'json_object' },
-        temperature: 0,
+        temperature: model.temperature ?? 0,
         messages: [
           { role: 'system', content: [
             '你在为 B2B 获客做线索筛查。判断“这家企业是否属于目标行业”，只输出 JSON：',

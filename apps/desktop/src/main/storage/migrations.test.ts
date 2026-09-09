@@ -70,7 +70,7 @@ describe('desktop migrations', () => {
       marked_at: '2026-08-02T00:00:00.000Z',
     }])
     expect(database.prepare('SELECT MAX(version) AS version FROM schema_migrations').get())
-      .toEqual({ version: 5 })
+      .toEqual({ version: 6 })
     database.close()
   })
 

@@ -73,7 +73,7 @@ test('local leads stay with the account that collected them', async () => {
     // 第二个账号登录：认领已经发生过，什么都抢不到，线索池必须是空的。
     await signIn(page, fakeAccounts.sales.email)
     await page.getByRole('button', { name: '线索池' }).click()
-    await expect(page.getByText('还没有采集到线索，先去发起一次采集')).toBeVisible()
+    await expect(page.getByText('还没有找到线索，先去查找一次')).toBeVisible()
     await expect(page.getByText('Legacy Beekeeping Co')).toHaveCount(0)
   } finally {
     await app.close()

@@ -75,6 +75,18 @@ describe('角色决定意图词', () => {
     const intents = JSON.parse(user).requiredIntentWords as string[]
     expect(intents).toContain('become a supplier')
   })
+
+  it('对话式（空角色）不强塞采购商意图词，改由模型读整句自己判断', () => {
+    // 真实踩过：FindChat 发空角色 → 默认成 buyer → 「灭蚊器的美国零售商」被搜成
+    // "supplier registration" mosquito zapper retailer，全是招募供应商页。
+    const { system, user } = buildQueryPrompt(draft([]))
+    // 空角色分支不再输出 requiredIntentWords（不强制某一类意图），改成把整句交给模型判断。
+    expect(JSON.parse(user).requiredIntentWords).toBeUndefined()
+    expect(JSON.parse(user).request).toBe('mosquito killer')
+    // system 提示里要引导模型按描述区分零售商/经销商/制造商/采购商。
+    expect(system).toMatch(/零售商/)
+    expect(system).toMatch(/采购商/)
+  })
 })
 
 describe('plan fan-out across generated queries', () => {

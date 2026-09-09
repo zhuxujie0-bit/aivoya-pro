@@ -3,13 +3,25 @@ import { Building2, Globe, LoaderCircle, Lock, Sparkles, Upload, User } from 'lu
 import type { DesktopAuthBridge, DesktopAuthState } from '../../../shared/ipc.js'
 import './login.css'
 import { BrandLogo } from '../../BrandLogo.js'
+import { useT } from '../../i18n/use-locale.js'
+import type { Translate } from '../../i18n/i18n.js'
+import type { MessageKey } from '../../i18n/messages.zh.js'
+import { AUTH_MESSAGE_CODES } from '../../../shared/ipc.js'
 
 export interface LoginPageProps {
   readonly auth: DesktopAuthBridge
   readonly onSignedIn?: (state: DesktopAuthState) => void
 }
 
+
+// 主进程按错误码分类，文案由界面决定——否则切英文时会冒出中文错误。
+// 码的清单是共享的（shared/ipc.ts），与 loginFailure() 同源，新增码不会在这里静默漏掉。
+function authMessage(code: string, t: Translate): string | undefined {
+  return (AUTH_MESSAGE_CODES as readonly string[]).includes(code) ? t(`auth.${code}` as MessageKey) : undefined
+}
+
 export function LoginPage({ auth, onSignedIn }: LoginPageProps) {
+  const t = useT()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [tenantSlug, setTenantSlug] = useState('')
@@ -34,10 +46,12 @@ export function LoginPage({ auth, onSignedIn }: LoginPageProps) {
         onSignedIn?.(result.state)
       } else {
         if (result.code === 'AUTH_TENANT_REQUIRED') setTenantRequired(true)
-        setError(result.message)
+        // 主进程给的 message 是中文兜底；界面优先按错误码取本地化文案，
+        // 这样切到英文时错误提示不会突然冒出一句中文。
+        setError(authMessage(result.code, t) ?? t('auth.AUTH_FAILED'))
       }
     } catch {
-      setError('暂时无法连接 Aivoya，请稍后再试。')
+      setError(t('login.unavailable'))
     } finally {
       setPassword('')
       setPending(false)
@@ -57,20 +71,20 @@ export function LoginPage({ auth, onSignedIn }: LoginPageProps) {
         </div>
         <div className="lb-hero">
           <div className="lb-kicker">DESKTOP CLIENT</div>
-          <h1>看得见的采集，<br />信得过的线索。</h1>
-          <div className="lb-slogan">GROWTH OS · 外贸增长操作系统</div>
+          <h1>{t('login.headline')}<br />{t('login.headline2')}</h1>
+          <div className="lb-slogan">{t('login.slogan')}</div>
           <div className="lb-points">
             <div className="lb-point">
               <span className="lb-pt-ic"><Globe size={17} /></span>
-              可见浏览器采集，每一步都在你眼前执行
+              {t('login.bullet1')}
             </div>
             <div className="lb-point">
               <span className="lb-pt-ic"><Sparkles size={17} /></span>
-              AI 数据清洗，规范公司名并挑出主联系方式
+              {t('login.bullet2')}
             </div>
             <div className="lb-point">
               <span className="lb-pt-ic"><Upload size={17} /></span>
-              一键汇入线索池，与 Aivoya Web 无缝同步
+              {t('login.bullet3')}
             </div>
           </div>
         </div>
@@ -80,42 +94,42 @@ export function LoginPage({ auth, onSignedIn }: LoginPageProps) {
     </section>
     <section className="login-panel">
       <form className="login-card" onSubmit={submit}>
-        <h2>欢迎回来</h2>
-        <div className="lc-sub">登录 Aivoya Lead Collector 桌面端</div>
+        <h2>{t('login.welcome')}</h2>
+        <div className="lc-sub">{t('login.sub')}</div>
         <div className="lg-field">
-          <label htmlFor="lg-account">账号</label>
+          <label htmlFor="lg-account">{t('login.account')}</label>
           <div className="lg-input">
             <User size={15} />
-            <input id="lg-account" aria-label="邮箱" type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} />
+            <input id="lg-account" aria-label={t('login.email')} type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} />
           </div>
         </div>
         <div className="lg-field">
-          <label htmlFor="lg-password">密码</label>
+          <label htmlFor="lg-password">{t('login.password')}</label>
           <div className="lg-input">
             <Lock size={15} />
-            <input id="lg-password" aria-label="密码" type="password" autoComplete="current-password" minLength={12} required value={password} onChange={(event) => setPassword(event.target.value)} />
+            <input id="lg-password" aria-label={t('login.password')} type="password" autoComplete="current-password" minLength={12} required value={password} onChange={(event) => setPassword(event.target.value)} />
           </div>
         </div>
         {tenantRequired && (
           <div className="lg-field">
-            <label htmlFor="lg-tenant">企业空间</label>
+            <label htmlFor="lg-tenant">{t('login.tenant')}</label>
             <div className="lg-input">
               <Building2 size={15} />
-              <input id="lg-tenant" aria-label="企业空间" autoComplete="organization" required value={tenantSlug} onChange={(event) => setTenantSlug(event.target.value)} placeholder="例如：aivoya" />
+              <input id="lg-tenant" aria-label={t('login.tenant')} autoComplete="organization" required value={tenantSlug} onChange={(event) => setTenantSlug(event.target.value)} placeholder={t('imp.tenantPlaceholder')} />
             </div>
           </div>
         )}
         <div className="lg-row">
-          <label className="lg-remember"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />记住我</label>
-          <span className="lg-forgot">忘记密码？</span>
+          <label className="lg-remember"><input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />{t('login.remember')}</label>
+          <span className="lg-forgot">{t('login.forgot')}</span>
         </div>
         {error && <div className="lg-error" role="alert">{error}</div>}
         <button className="btn-login" type="submit" disabled={pending}>
-          {pending ? <><LoaderCircle size={16} className="spin" />正在登录…</> : '登录 Aivoya'}
+          {pending ? <><LoaderCircle size={16} className="spin" />{t('login.signingIn')}</> : t('login.submit')}
         </button>
-        <div className="lg-signup">还没有账号？<b>联系管理员开通</b></div>
+        <div className="lg-signup">{t('login.noAccount')}<b>{t('login.contactAdmin')}</b></div>
       </form>
-      <div className="lg-terms">登录即代表同意<a>《服务协议》</a>与<a>《隐私政策》</a></div>
+      <div className="lg-terms">{t('login.termsPrefix')}<a>{t('login.terms')}</a>{t('login.termsAnd')}<a>{t('login.privacy')}</a></div>
     </section>
   </main>
 }

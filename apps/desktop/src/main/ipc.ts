@@ -16,6 +16,10 @@ import {
   ImageDeleteInputSchema,
   ImagePickInputSchema,
   IPC_CHANNELS,
+  isCompleteLead,
+  LeadAnalyzeInputSchema,
+  ModelSetInputSchema,
+  LinkedInMineInputSchema,
   PoolExportInputSchema,
   PoolScopeInputSchema,
   LeadCommitIpcSchema,
@@ -28,6 +32,8 @@ import {
 import type { DesktopApiRuntime } from './auth/desktop-api.js'
 import { localGeneratePlan, localInterpret } from './planner/local-planner.js'
 import { generateSearchQueries } from './planner/query-generator.js'
+import { analyzeLeads } from './planner/lead-analysis.js'
+import { resolveChatModel, listPublicModels } from './ai-models.js'
 import { committedRemovalIds, dedupeForImport } from './storage/import-batch.js'
 import { buildXlsx } from './storage/xlsx.js'
 import type { TaskRepository } from './storage/task-repository.js'
@@ -35,17 +41,28 @@ import type { ImageAssetService } from './images/image-assets.js'
 import type { BrowserHost } from './automation/browser-host.js'
 import type { CollectionOrchestrator } from './automation/collection-orchestrator.js'
 import type { CandidateRepository } from './storage/candidate-repository.js'
+import type { DecisionMakerRepository } from './storage/decision-maker-repository.js'
+import { buildDecisionMakers, mineTargetFor, attachEmailStatuses, collectEmailAddresses } from './linkedin/mine.js'
+import { verifyEmails } from './linkedin/email-verify.js'
+import { openLinkedInLoginWindow } from './linkedin/login-window.js'
 import { commitImportMarks, previewImportMarks, type ImportMarkRepository } from './storage/import-mark-repository.js'
 import type { SettingsRepository } from './storage/settings-repository.js'
 import type { DesktopTelemetry } from './telemetry.js'
 import { loginFailure } from './auth/login-failure.js'
 import { createSkillRegistry } from './skills/registry.js'
+import { poolColumns, tMain } from './i18n.js'
+import { safeErrorCode } from './telemetry.js'
+import { preferRealWebsite, realWebsite } from './extraction/maps-listing.js'
+// pool-export.test 从这里取 realWebsite；合并逻辑集中在 maps-listing.ts，此处透出。
+export { realWebsite }
+import type { DesktopSettings } from './storage/settings-repository.js'
 
 export function registerIpcHandlers(
   api: DesktopApiRuntime,
   tasks: TaskRepository,
   candidates: CandidateRepository,
   importMarks: ImportMarkRepository,
+  decisionMakers: DecisionMakerRepository,
   settings: SettingsRepository,
   telemetry: DesktopTelemetry,
   webOrigin: string,
@@ -92,8 +109,12 @@ export function registerIpcHandlers(
       telemetry.record('login_completed', { status: 'success' })
       return { ok: true as const, state }
     } catch (error) {
-      telemetry.record('login_completed', { status: 'failed' })
-      return loginFailure(error)
+      // 只记 status:'failed' 时排查登录问题得靠手动 curl 才能分清是网络不通还是密码错。
+      // 带上失败码（loginFailure 已经把它归好类了），一眼可辨。
+      const failure = loginFailure(error)
+      console.warn(`[auth] 登录失败 code=${failure.code}`)
+      telemetry.record('login_completed', { status: 'failed', errorCode: safeErrorCode(failure.code) })
+      return failure
     }
   }))
   ipcMain.handle(IPC_CHANNELS.authLogout, trusted(async () => {
@@ -111,6 +132,95 @@ export function registerIpcHandlers(
     await images.clearTasks(result.taskIds)
     return { deletedTasks: result.deletedTasks }
   }))
+  // 内置多模型：列出可选模型 + 当前选中；set 把选择写进设置（modelId），供全部 AI 功能使用。
+  ipcMain.handle(IPC_CHANNELS.modelsList, trusted(() => listPublicModels(settings)))
+  ipcMain.handle(IPC_CHANNELS.modelsSet, trusted((value: unknown) => {
+    const { id } = ModelSetInputSchema.parse(value)
+    settings.save({ ...settings.get(), modelId: id })
+    return listPublicModels(settings)
+  }))
+  // —— 领英决策人挖掘 ——
+  // 用户手动逐条发起、只读：进公司 People 页抓负责人 → 按目标岗位筛 → 推导（未验证）邮箱 → 落库。
+  // 采集正在占用同一个浏览器视图时不能挖，先让用户等采集停。
+  const collectionBusy = (): boolean => {
+    const state = getCollection().state()
+    return state.status === 'running' || state.phase === 'searching' || state.phase === 'enriching'
+  }
+  ipcMain.handle(IPC_CHANNELS.linkedinStatus, trusted(() => ({ browserBusy: collectionBusy() })))
+  ipcMain.handle(IPC_CHANNELS.linkedinTargets, trusted(() => {
+    const who = owner()
+    const targets = candidates.listAll(who).flatMap(({ candidate }) => {
+      const target = mineTargetFor({
+        candidateId: candidate.candidateId,
+        ...(candidate.primaryDomain ? { primaryDomain: candidate.primaryDomain } : {}),
+        ...(candidate.websiteUrl ? { websiteUrl: candidate.websiteUrl } : {}),
+        contacts: candidate.contacts.map(({ kind, value }) => ({ kind, value })),
+      })
+      if (!target) return []
+      return [{
+        candidateId: candidate.candidateId,
+        displayName: candidate.displayName,
+        peopleUrl: target.peopleUrl,
+        domain: target.domain,
+        minedCount: decisionMakers.listForCandidate(candidate.candidateId, who).length,
+      }]
+    })
+    return { targets }
+  }))
+  ipcMain.handle(IPC_CHANNELS.linkedinDecisionMakers, trusted(() => ({
+    decisionMakers: decisionMakers.listForOwner(owner()),
+  })))
+  ipcMain.handle(IPC_CHANNELS.linkedinMine, trusted(async (value: unknown) => {
+    const { candidateId } = LinkedInMineInputSchema.parse(value)
+    const who = owner()
+    // 用 listAll(who) 兼作归属校验：只能挖自己账号名下的候选。
+    const row = candidates.listAll(who).find((item) => item.candidate.candidateId === candidateId)
+    if (!row) return { status: 'not_mineable' as const, peopleFound: 0, decisionMakers: [] }
+    const candidate = row.candidate
+    const target = mineTargetFor({
+      candidateId: candidate.candidateId,
+      ...(candidate.primaryDomain ? { primaryDomain: candidate.primaryDomain } : {}),
+      ...(candidate.websiteUrl ? { websiteUrl: candidate.websiteUrl } : {}),
+      contacts: candidate.contacts.map(({ kind, value }) => ({ kind, value })),
+    })
+    if (!target) return { status: 'not_mineable' as const, peopleFound: 0, decisionMakers: [] }
+    if (collectionBusy()) return { status: 'browser_busy' as const, peopleFound: 0, decisionMakers: [] }
+    try {
+      const result = await getBrowser().linkedinPeople(target.peopleUrl)
+      // 安全挑战/验证码：拿不到名单，但不是「没登录」，单独提示用户在浏览器里过验证。
+      if (result.challenge) return { status: 'challenge' as const, peopleFound: result.people.length, decisionMakers: [] }
+      // 未登录：给 authwall 而不是员工列表。提示用户先在右侧浏览器登录领英。
+      if (!result.loggedIn) return { status: 'login_required' as const, peopleFound: 0, decisionMakers: [] }
+      const makers = buildDecisionMakers(candidateId, result.people, target.domain)
+      // 推导邮箱做 SMTP 级验证（尽力而为：服务慢/挂也不打断，验证不了就留 unknown）。
+      const statuses = await verifyEmails(collectEmailAddresses(makers))
+      const verified = attachEmailStatuses(makers, statuses)
+      decisionMakers.replaceForCandidate(candidateId, who, verified)
+      return {
+        status: 'ok' as const,
+        peopleFound: result.people.length,
+        decisionMakers: decisionMakers.listForCandidate(candidateId, who),
+      }
+    } catch (error) {
+      return {
+        status: 'failed' as const,
+        peopleFound: 0,
+        decisionMakers: [],
+        message: error instanceof Error ? error.message : String(error),
+      }
+    }
+  }))
+  ipcMain.handle(IPC_CHANNELS.linkedinOpenLogin, trusted(() => {
+    // 弹独立登录窗口（同一持久会话分区），支持密码 + Google/Apple SSO;不动内嵌采集浏览器。
+    openLinkedInLoginWindow()
+  }))
+  // 领英页把同一个原生浏览器显示到右侧槽位；只设 bounds/可见性，绝不 browserReady/泵队列，
+  // 否则在领英页停留时会顺手把排队中的采集任务启动起来、抢走这个浏览器。
+  ipcMain.handle(IPC_CHANNELS.browserShowStandalone, trusted((value: unknown) => {
+    const { planId: _planId, ...bounds } = BrowserBoundsSchema.parse(value)
+    void _planId
+    getBrowser().setBounds(bounds)
+  }))
   ipcMain.handle(IPC_CHANNELS.plannerInterpret, trusted(async (value: unknown) => {
     const request = InterpretDraftRequestSchema.parse(value)
     if (!(await api.session.state()).signedIn) return localInterpret(request)
@@ -119,10 +229,10 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.plannerGenerate, trusted(async (value: unknown) => {
     const request = GenerateSearchPlanRequestSchema.parse(value)
     // 计划生成始终走本地，已登录也不调服务端 LLM：服务端 prompt 规则曾与本地不一致
-    // （把坐标编进检索式导致地图搜索定位错误）。用设置里的 DeepSeek key 把中文产品词
+    // （把坐标编进检索式导致地图搜索定位错误）。用当前选中的模型把中文产品词
     // 转成面向企业的英文检索式；没配 key 或调用失败时回落到原始输入。
-    const apiKey = settings.get().deepseekApiKey
-    const queries = apiKey ? await generateSearchQueries(request.draft, apiKey) : null
+    const model = resolveChatModel(settings)
+    const queries = model.apiKey ? await generateSearchQueries(request.draft, model) : null
     return localGeneratePlan(request, queries ?? undefined)
   }))
   ipcMain.handle(IPC_CHANNELS.tasksList, trusted(() => tasks.list(owner(), 500)))
@@ -159,9 +269,9 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.imagesPick, trusted(async (value: unknown) => {
     const input = ImagePickInputSchema.parse(value)
     const selection = await dialog.showOpenDialog({
-      title: '选择产品图片',
+      title: tMain(settings.get().locale, 'dialog.pickImages.title'),
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: '产品图片', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
+      filters: [{ name: tMain(settings.get().locale, 'dialog.pickImages.filter'), extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
     })
     if (selection.canceled) return []
     return images.importFiles(input.taskId, selection.filePaths, input.existingCount)
@@ -265,7 +375,7 @@ export function registerIpcHandlers(
     return resultList(candidates, input.taskId)
   }))
   ipcMain.handle(IPC_CHANNELS.skillsList, trusted(() => ({ skills: skills.list() })))
-  ipcMain.handle(IPC_CHANNELS.leadsPoolList, trusted(() => poolView(tasks, candidates, importMarks, owner())))
+  ipcMain.handle(IPC_CHANNELS.leadsPoolList, trusted(() => poolView(tasks, candidates, importMarks, owner(), settings.get().locale)))
   ipcMain.handle(IPC_CHANNELS.leadsPoolCandidates, trusted((value: unknown) => {
     const { taskId } = PoolScopeInputSchema.parse(value ?? {})
     // 发给导入前按可注册域合并：服务端一个域名只允许一条线索，
@@ -280,30 +390,42 @@ export function registerIpcHandlers(
     return { candidates: stored.filter(({ candidate }) => byId.has(candidate.candidateId))
       .map((row) => ({ ...row, candidate: byId.get(row.candidate.candidateId)! })) }
   }))
+  ipcMain.handle(IPC_CHANNELS.leadsPoolAnalyze, trusted(async (value: unknown) => {
+    const { taskId } = LeadAnalyzeInputSchema.parse(value)
+    const model = resolveChatModel(settings)
+    if (!model.apiKey) return { report: null }
+    const excluded = candidates.excludedIds(owner())
+    const list = scopedCandidates(candidates, owner(), taskId)
+      .filter(({ candidate }) => !excluded.has(candidate.candidateId))
+      .map(({ candidate }) => candidate)
+    const query = tasks.get(taskId)?.draft.originalInput ?? ''
+    const report = await analyzeLeads({ query, locale: settings.get().locale, candidates: list }, model)
+    return { report }
+  }))
   ipcMain.handle(IPC_CHANNELS.leadsPoolExportCsv, trusted(async (value: unknown) => {
-    const { emailOnly, taskId } = PoolExportInputSchema.parse(value)
-    const view = poolView(tasks, candidates, importMarks, owner(), taskId)
-    const rows = exportableRows(view.rows, emailOnly)
+    const { emailOnly, completeOnly, taskId } = PoolExportInputSchema.parse(value)
+    const view = poolView(tasks, candidates, importMarks, owner(), settings.get().locale, taskId)
+    const rows = exportableRows(view.rows, emailOnly, completeOnly ?? false)
     const { canceled, filePath } = await dialog.showSaveDialog({
-      title: '导出线索 CSV',
+      title: tMain(settings.get().locale, 'dialog.exportCsv.title'),
       defaultPath: `aivoya-leads-${new Date().toISOString().slice(0, 10)}.csv`,
       filters: [{ name: 'CSV', extensions: ['csv'] }],
     })
     if (canceled || !filePath) return { saved: false }
-    await writeFile(filePath, poolCsv(rows, batchLabelMap(view.batches)), 'utf8')
+    await writeFile(filePath, poolCsv(rows, batchLabelMap(view.batches), settings.get().locale), 'utf8')
     return { saved: true, path: filePath, rowCount: rows.length }
   }))
   ipcMain.handle(IPC_CHANNELS.leadsPoolExportExcel, trusted(async (value: unknown) => {
-    const { emailOnly, taskId } = PoolExportInputSchema.parse(value)
-    const view = poolView(tasks, candidates, importMarks, owner(), taskId)
-    const rows = exportableRows(view.rows, emailOnly)
+    const { emailOnly, completeOnly, taskId } = PoolExportInputSchema.parse(value)
+    const view = poolView(tasks, candidates, importMarks, owner(), settings.get().locale, taskId)
+    const rows = exportableRows(view.rows, emailOnly, completeOnly ?? false)
     const { canceled, filePath } = await dialog.showSaveDialog({
-      title: '导出线索 Excel',
+      title: tMain(settings.get().locale, 'dialog.exportExcel.title'),
       defaultPath: `aivoya-leads-${new Date().toISOString().slice(0, 10)}.xlsx`,
       filters: [{ name: 'Excel', extensions: ['xlsx'] }],
     })
     if (canceled || !filePath) return { saved: false }
-    await writeFile(filePath, buildXlsx(poolSheet(rows, batchLabelMap(view.batches))))
+    await writeFile(filePath, buildXlsx(poolSheet(rows, batchLabelMap(view.batches), settings.get().locale)))
     return { saved: true, path: filePath, rowCount: rows.length }
   }))
   ipcMain.handle(IPC_CHANNELS.leadsPreview, trusted(async (value: unknown) => {
@@ -396,7 +518,12 @@ function mergeCandidatePayload(left: LeadCandidatePayload, right: LeadCandidateP
     legalName: left.legalName ?? right.legalName,
     description: left.description ?? right.description,
     primaryDomain: left.primaryDomain ?? right.primaryDomain,
-    websiteUrl: left.websiteUrl ?? right.websiteUrl,
+    // 与 mergeCandidates 同一个坑，同一份逻辑：先按「真官网压过地图链接」选出该留的那条
+    // （preferRealWebsite），再兜底成可打开的地址（realWebsite：地图链接→域名首页）。
+    websiteUrl: realWebsite(
+      preferRealWebsite(left.websiteUrl, right.websiteUrl),
+      left.primaryDomain ?? right.primaryDomain,
+    ),
     country: left.country ?? right.country,
     region: left.region ?? right.region,
     city: left.city ?? right.city,
@@ -456,6 +583,7 @@ export function poolView(
   candidates: CandidateRepository,
   importMarks: ImportMarkRepository,
   owner: string,
+  locale: DesktopSettings['locale'],
   taskId?: string,
 ) {
   const importedIds = importMarks.listImportedCandidateIds(owner)
@@ -463,7 +591,15 @@ export function poolView(
   // 为了算批次再查第二遍是白花的钱。
   // 被排除的候选（去重落败方、相关性判为非目标）不进线索池，也不该被导入。
   const excluded = candidates.excludedIds(owner)
-  const all = candidates.listAll(owner).filter(({ candidate }) => !excluded.has(candidate.candidateId))
+  // 线索池只收「有可用邮箱」的线索：没有邮箱=不可达，用户要求一律不进池。
+  // 新采集已在富化阶段删掉无邮箱候选；这里再兜一道，让历史遗留的无邮箱数据也不显示、
+  // 不计数、不导出、不导入。判定与列表口径一致：排除隐私/占位类非线索邮箱后仍要有剩。
+  const hasLeadEmail = (candidate: LeadCandidatePayload): boolean => candidate.contacts.some(
+    ({ kind, normalizedValue, value }) => kind === 'email' && !isNonLeadEmail(normalizedValue || value),
+  )
+  const all = candidates.listAll(owner).filter(
+    ({ candidate }) => !excluded.has(candidate.candidateId) && hasLeadEmail(candidate),
+  )
   const scoped = taskId ? all.filter((row) => row.taskId === taskId) : all
   const rows = scoped.map(({ candidate, updatedAt, taskId: sourceTaskId }) => ({
     candidateId: candidate.candidateId,
@@ -471,8 +607,14 @@ export function poolView(
     displayName: candidate.displayName,
     imported: importedIds.has(candidate.candidateId),
     ...(candidate.primaryDomain ? { primaryDomain: candidate.primaryDomain } : {}),
-    ...(candidate.websiteUrl ? { websiteUrl: candidate.websiteUrl } : {}),
+    // 出口处兜底：库里已经存着的地图链接（本次修复之前采的）也要纠正，
+    // 否则用户点「打开官网」跳到 Google 地图——按钮名字直接是假的。
+    ...(realWebsite(candidate.websiteUrl, candidate.primaryDomain)
+      ? { websiteUrl: realWebsite(candidate.websiteUrl, candidate.primaryDomain)! } : {}),
     ...(candidate.address ? { address: candidate.address } : {}),
+    ...(candidate.country ? { country: candidate.country } : {}),
+    ...(candidate.region ? { region: candidate.region } : {}),
+    ...(candidate.city ? { city: candidate.city } : {}),
     ...(candidate.description ? { description: candidate.description } : {}),
     // 邮箱剔掉「不是线索」的那类：隐私声明、法务、政府举报、Shopify 默认占位地址。
     // 它们在官网上到处都是，但发过去没有任何意义，还会拉低整批数据的可信度。
@@ -494,12 +636,29 @@ export function poolView(
     })),
     updatedAt,
   }))
+  // 优先输出高价值线索：按「联系方式完整度 + 资料丰富度」打分降序，分数相同保持最新在前
+  // （scoped 已按 updated_at DESC，V8 sort 稳定，同分不会打乱时间序）。
+  // 都是有邮箱的线索，这里比的是「谁更好触达、资料更全」。
+  const qualityScore = (row: typeof rows[number]): number =>
+    Math.min(row.emails.length, 3) * 2
+    + (row.phones.length > 0 ? 2 : 0)
+    + (row.websiteUrl ? 2 : 0)
+    + (row.socials.length > 0 ? 1 : 0)
+    + (row.description ? 1 : 0)
+    + (row.country || row.city ? 1 : 0)
+  const ranked = [...rows].sort((left, right) => qualityScore(right) - qualityScore(left))
   // 批次列表始终覆盖该账号的全部候选，不受当前筛选影响——否则筛进某一批之后
   // 下拉里只剩这一项，用户就切不回「全部」了。
-  return { rows, batches: poolBatches(tasks, all) }
+  return { rows: ranked, batches: poolBatches(tasks, all, locale) }
 }
 
-function poolBatches(tasks: TaskRepository, all: readonly { taskId: string }[]) {
+/**
+ * 真正能当「官网」打开的地址。
+ * 地图渠道的 websiteUrl 是 Google 地图商家详情页——已知域名时换成域名首页，
+ * 不知道就返回 undefined（宁可不给链接，也不能把用户送去 Google 地图）。
+ * 实现在 maps-listing.ts，与 orchestrator 合并逻辑同源。
+ */
+function poolBatches(tasks: TaskRepository, all: readonly { taskId: string }[], locale: DesktopSettings['locale']) {
   const counts = new Map<string, number>()
   for (const { taskId } of all) counts.set(taskId, (counts.get(taskId) ?? 0) + 1)
   return [...counts.entries()]
@@ -508,7 +667,7 @@ function poolBatches(tasks: TaskRepository, all: readonly { taskId: string }[]) 
       if (!task) return []
       return [{
         taskId,
-        label: task.draft.originalInput.trim() || '未命名采集',
+        label: task.draft.originalInput.trim() || tMain(locale, 'task.untitled'),
         collectedAt: task.createdAt,
         count,
       }]
@@ -517,8 +676,8 @@ function poolBatches(tasks: TaskRepository, all: readonly { taskId: string }[]) 
 }
 
 const providerLabels: Record<string, string> = {
-  google_search: 'Google 搜索', google_maps: 'Google 地图', google_lens: '以图搜图',
-  bing_search: 'Bing 搜索', bing_maps: 'Bing 地图', bing_visual_search: 'Bing 识图',
+  google_search: '网页搜索', google_maps: '地图', google_lens: '以图找客户',
+  bing_search: '网页搜索（备用）', bing_maps: '地图（备用）', bing_visual_search: '以图找客户（备用）',
   official_website: '企业官网', user_edit: '人工编辑',
 }
 
@@ -542,15 +701,18 @@ export function isNonLeadEmail(email: string): boolean {
 /**
  * 导出前的第一道清洗：没有邮箱的线索发不了开发信，
  * 带出去只会让 Excel 和线上客户库里堆满死数据。只有电话不算数——进不了邮件触达流程。
+ * completeOnly 是更严的一档：只留「四要素齐全」（公司名+邮箱+电话+地址）的线索，
+ * 它比 emailOnly 更窄，开启后 emailOnly 不再单独起作用。
  */
 export function exportableRows<T extends { emails: readonly string[] }>(
   rows: readonly T[],
   emailOnly: boolean,
+  completeOnly = false,
 ): T[] {
+  if (completeOnly) return rows.filter((row) => isCompleteLead(row))
   return emailOnly ? rows.filter((row) => row.emails.length > 0) : [...rows]
 }
 
-const POOL_COLUMNS = ['企业', '官网', '邮箱', '电话', '社媒', '地址', '来源', '采集批次', '更新时间'] as const
 
 type PoolRow = ReturnType<typeof poolView>['rows'][number]
 type BatchLabels = ReadonlyMap<string, string>
@@ -578,17 +740,17 @@ function poolCells(row: PoolRow, batchLabels: BatchLabels): string[] {
   ]
 }
 
-function poolSheet(rows: readonly PoolRow[], batchLabels: BatchLabels) {
+function poolSheet(rows: readonly PoolRow[], batchLabels: BatchLabels, locale: DesktopSettings['locale']) {
   return {
-    sheetName: 'Aivoya 线索',
-    header: [...POOL_COLUMNS],
+    sheetName: locale === 'zh-CN' ? 'Aivoya 线索' : 'Aivoya leads',
+    header: [...poolColumns(locale)],
     rows: rows.map((row) => poolCells(row, batchLabels)),
   }
 }
 
-function poolCsv(rows: readonly PoolRow[], batchLabels: BatchLabels): string {
+function poolCsv(rows: readonly PoolRow[], batchLabels: BatchLabels, locale: DesktopSettings['locale']): string {
   const escape = (value: string) => `"${value.replace(/"/gu, '""')}"`
   const lines = rows.map((row) => poolCells(row, batchLabels).map(escape).join(','))
   // BOM 让 Excel 正确识别 UTF-8 中文。
-  return `\uFEFF${POOL_COLUMNS.map(escape).join(',')}\n${lines.join('\n')}\n`
+  return `\uFEFF${poolColumns(locale).map(escape).join(',')}\n${lines.join('\n')}\n`
 }

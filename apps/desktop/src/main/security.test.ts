@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   classifyNavigation,
   isAllowedBrowserNavigation,
+  isFollowableRedirect,
   safeBrowserBounds,
   safeRendererPath,
 } from './security.js'
@@ -85,5 +86,23 @@ describe('可注册域放行', () => {
     const check = allow(['https://bombergers.com/'])
     expect(check('http://www.bombergers.com/')).toBe(false)
     expect(check('https://www.bombergers.com:8443/')).toBe(false)
+  })
+})
+
+describe('官网跨域重定向可跟随', () => {
+  it('跨可注册域的 https 服务端重定向可跟随', () => {
+    // 真实故障：官网 301 到托管平台/换域后的新域，isAllowedBrowserNavigation 只认同域，
+    // 于是 will-redirect 拦成 0 秒 ERR_ABORTED，富化判「官网暂不可达」，
+    // 而用户把链接贴进浏览器一点就开。这类站点自己发起的服务端跳转应当跟随。
+    expect(isFollowableRedirect('https://bigapplehardware.myshopify.com/')).toBe(true)
+    expect(isFollowableRedirect('https://newbrand.de/')).toBe(true)
+  })
+
+  it('http / 带凭据 / 带端口一律不跟随', () => {
+    // 放宽的只是「跨域」，协议、凭据、端口这道基本闸仍在。
+    expect(isFollowableRedirect('http://newbrand.de/')).toBe(false)
+    expect(isFollowableRedirect('https://user:pass@newbrand.de/')).toBe(false)
+    expect(isFollowableRedirect('https://newbrand.de:8443/')).toBe(false)
+    expect(isFollowableRedirect('not a url')).toBe(false)
   })
 })

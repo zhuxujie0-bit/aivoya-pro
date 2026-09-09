@@ -186,3 +186,108 @@
   margin-bottom: 6px;
 }
 .li-empty-compact { padding: 22px; }
+
+/* ==========================================================================
+   领英决策人挖掘（li-mine）：左侧控制面板 + 右侧同一个原生浏览器视图。
+   原生 WebContentsView 盖在 .browser-native-slot 上（按其 getBoundingClientRect 定位），
+   祖先禁止 transform/filter/fixed/缩放动画——这里只用 grid + position:relative，合规。
+   ========================================================================== */
+.li-mine {
+  display: grid;
+  grid-template-columns: minmax(360px, 440px) minmax(0, 1fr);
+  gap: 0;
+  height: 100vh;
+  position: relative;
+  overflow: hidden;
+}
+.li-mine-panel {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 20px 24px;
+  overflow-y: auto;
+  background: var(--sand-50);
+  border-right: 1px solid var(--sand-200);
+}
+.li-mine-panel .panel-header { background: transparent; padding: 0; }
+.li-readonly-note {
+  display: flex; align-items: flex-start; gap: 8px;
+  font-size: 12px; color: var(--pine-700);
+  background: rgba(16, 122, 87, .08);
+  border: 1px solid rgba(16, 122, 87, .2);
+  border-radius: 10px; padding: 9px 11px;
+}
+.li-readonly-note svg { flex: none; margin-top: 1px; }
+.li-actions { display: flex; gap: 8px; }
+.li-login {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12.5px; font-weight: 600; color: #fff;
+  background: var(--pine-600); border: none; border-radius: 9px;
+  padding: 8px 13px; cursor: pointer;
+}
+.li-login:hover { background: var(--pine-700); }
+.li-banner {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 12.5px; border-radius: 9px; padding: 9px 11px;
+}
+.li-banner.error { color: var(--amber-800, #92400e); background: rgba(245, 158, 11, .12); border: 1px solid rgba(245, 158, 11, .35); }
+.li-banner.success { color: var(--pine-700); background: rgba(16, 122, 87, .1); border: 1px solid rgba(16, 122, 87, .28); }
+.li-banner.info { color: var(--sand-700); background: rgba(0, 0, 0, .04); border: 1px solid var(--sand-200); }
+.li-banner svg { flex: none; }
+.li-section-title {
+  display: flex; align-items: center; gap: 7px;
+  margin: 8px 0 0; font-size: 13px; font-weight: 700; color: var(--sand-800);
+}
+.li-empty { font-size: 12.5px; color: var(--sand-600); margin: 2px 0 0; }
+.li-target-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 7px; }
+.li-target {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  background: #fff; border: 1px solid var(--sand-200); border-radius: 10px; padding: 9px 11px;
+}
+.li-target-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.li-target-main strong { font-size: 13px; color: var(--sand-900); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.li-target-main small { font-size: 11.5px; color: var(--sand-600); }
+.li-mine-btn {
+  flex: none; display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; font-weight: 600; color: var(--pine-700);
+  background: rgba(16, 122, 87, .1); border: 1px solid rgba(16, 122, 87, .28);
+  border-radius: 8px; padding: 6px 10px; cursor: pointer;
+}
+.li-mine-btn:hover:not(:disabled) { background: rgba(16, 122, 87, .18); }
+.li-mine-btn:disabled { opacity: .5; cursor: not-allowed; }
+.li-results { display: flex; flex-direction: column; gap: 10px; }
+.li-result-group { background: #fff; border: 1px solid var(--sand-200); border-radius: 10px; padding: 10px 12px; }
+.li-result-company { font-size: 12px; font-weight: 700; color: var(--pine-700); margin-bottom: 6px; }
+.li-dm { padding: 7px 0; border-top: 1px solid var(--sand-100); }
+.li-dm:first-of-type { border-top: none; }
+.li-dm-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.li-dm-head strong { font-size: 13px; color: var(--sand-900); }
+.li-dm-role {
+  font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .3px;
+  color: var(--pine-700); background: rgba(16, 122, 87, .1); border-radius: 5px; padding: 2px 6px;
+}
+.li-dm-link { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; color: var(--sand-600); text-decoration: none; }
+.li-dm-link:hover { color: var(--pine-700); }
+.li-dm-title { font-size: 11.5px; color: var(--sand-600); margin-top: 2px; }
+.li-dm-emails { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 5px; }
+.li-guess-tag {
+  font-size: 10px; font-weight: 700; color: var(--amber-800, #92400e);
+  background: rgba(245, 158, 11, .15); border-radius: 5px; padding: 2px 6px;
+}
+.li-dm-emails code { font-size: 11.5px; color: var(--sand-800); background: var(--sand-100); border-radius: 5px; padding: 2px 6px; }
+.li-mine-browser { min-width: 0; display: flex; flex-direction: column; background: #fff; }
+.li-mine-browser .browser-chrome { flex: none; }
+.li-mine-browser .browser-native-slot { flex: 1 1 auto; min-height: 0; }
+.spin { animation: li-spin 1s linear infinite; }
+@keyframes li-spin { to { transform: rotate(360deg); } }
+
+/* 邮箱验证状态 chip：可投递(绿) / 全收域(琥珀) / 未验证(灰)。invalid 不展示。 */
+.li-email { display: inline-flex; align-items: center; gap: 5px; }
+.li-email code { font-size: 11.5px; background: var(--sand-100); border-radius: 5px; padding: 2px 6px; color: var(--sand-800); }
+.li-email .li-st { font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .3px; border-radius: 4px; padding: 1px 5px; font-style: normal; }
+.li-email.st-valid code { color: var(--pine-800, #065f46); }
+.li-email.st-valid .li-st { color: #065f46; background: rgba(16, 122, 87, .15); }
+.li-email.st-catch_all .li-st { color: #92400e; background: rgba(245, 158, 11, .15); }
+.li-email.st-unknown .li-st { color: var(--sand-600); background: rgba(0, 0, 0, .05); }
+.li-dm-emails.li-none { font-size: 11.5px; color: var(--sand-500); margin-top: 5px; }
