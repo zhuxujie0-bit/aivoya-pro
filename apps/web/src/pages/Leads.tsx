@@ -35,6 +35,7 @@ import {
   listTask3Leads,
   normalizeTask3ApiBaseUrl,
   refreshTask3LeadContacts,
+  updateTask3LeadContactEmail,
   releaseTask3Lead,
   verifyTask3Leads,
   type CompanySocialLinksDto,
@@ -391,6 +392,17 @@ export default function Leads() {
     const contacts = contactsFromTask3Lead(result.lead)
     return { contacts, totalContacts: contacts.length }
   }, [leadApiConfig])
+  const updateContactEmail = useCallback(async (leadId: string, email: string) => {
+    const result = await updateTask3LeadContactEmail(leadId, email, leadApiConfig)
+    if (!result.ok) {
+      toast.error(tRef.current('leads.contactEmailUpdateFailed'), { description: result.error?.message })
+      return false
+    }
+    // 验证状态被重置，列表里的「已验证」徽章也要跟着变，所以重拉一页。
+    toast.success(tRef.current('leads.contactEmailUpdated'))
+    await refreshLeadPage()
+    return true
+  }, [leadApiConfig, refreshLeadPage])
   const [jumpValue, setJumpValue] = useState('')
   const goToPage = (target: number) => {
     setPage(Math.min(Math.max(1, target), pageMeta.totalPages))
@@ -1222,6 +1234,7 @@ export default function Leads() {
         onEnrichSocials={enrichSocials}
         onRefreshContacts={refreshContacts}
         loadContacts={loadContacts}
+        onUpdateContactEmail={updateContactEmail}
         footer={() => (
           <div className="space-y-2"><div className="flex flex-wrap items-center gap-2">
             <Button

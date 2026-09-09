@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:
 import { lookup } from "node:dns/promises"
 import { BlockList, isIP } from "node:net"
 
-export type EmailProviderId = "alibaba-mail" | "tencent-exmail" | "netease-mail" | "gmail" | "outlook" | "custom-smtp"
+export type EmailProviderId = "alibaba-mail" | "tencent-exmail" | "tencent-qq-mail" | "netease-mail" | "gmail" | "outlook" | "custom-smtp"
 export type EmailSecurityMode = "ssl" | "starttls"
 
 export interface EmailProviderPreset {

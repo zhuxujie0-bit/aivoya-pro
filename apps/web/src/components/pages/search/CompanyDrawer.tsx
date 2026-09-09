@@ -5,7 +5,7 @@ import { motion } from 'framer-motion'
 import {
   ArrowDownRight, ArrowUpRight, Building2, CalendarClock, Clipboard, Database, ExternalLink, Facebook, FileSearch,
   Globe, Instagram, Lightbulb, Linkedin, Mail, MailCheck, Minus, Music2, Phone, RefreshCw, Search, Send,
-  ShieldCheck, Ship, Truck, Twitter, Users, Youtube, type LucideIcon,
+  Pencil, ShieldCheck, Ship, Truck, Twitter, Users, Youtube, type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type { Customer } from '@/data/mock'
@@ -122,6 +122,11 @@ interface CompanyDrawerProps {
   loadContacts?: (leadId: string) => Promise<{ contacts: PersistedContactDto[]; totalContacts: number }>
   resolveTradeSlug?: (input: { name: string; website?: string; country?: string }) => Promise<string | null>
   refreshTradeDetail?: (slug: string, idempotencyKey: string) => Promise<CompanyTradeDetailEnvelopeDto | null>
+  /**
+   * 改联系人邮箱。只有线索池传这个（那里的 id 才是真实线索 id），搜索结果页不传，
+   * 因此那边不会出现编辑入口。返回 true 表示已落库。
+   */
+  onUpdateContactEmail?: (leadId: string, email: string) => Promise<boolean>
   /** Optional footer override (receives the customer id); used by the Lead Pool. */
   footer?: (id: string) => ReactNode
 }
@@ -156,6 +161,7 @@ export function CompanyDrawer({
   loadContacts,
   resolveTradeSlug,
   refreshTradeDetail,
+  onUpdateContactEmail,
   footer,
 }: CompanyDrawerProps) {
   const { t } = useLanguage()
@@ -183,6 +189,9 @@ export function CompanyDrawer({
   const [socialRetryAt, setSocialRetryAt] = useState<string | undefined>(undefined)
   const [socialRefreshing, setSocialRefreshing] = useState(false)
   const [refreshedContacts, setRefreshedContacts] = useState<ContactInfo[] | null>(null)
+  const [editingEmail, setEditingEmail] = useState<string | null>(null)
+  const [emailDraft, setEmailDraft] = useState('')
+  const [savingEmail, setSavingEmail] = useState(false)
   const [totalContacts, setTotalContacts] = useState(0)
   const [refreshingContacts, setRefreshingContacts] = useState(false)
   const [contactsReadState, setContactsReadState] = useState<'idle' | 'loading' | 'error'>('idle')
@@ -645,13 +654,71 @@ export function CompanyDrawer({
                         {ct.channel === 'email' ? (
                           <>
                             <Mail size={12} className="shrink-0 text-sand-400" />
+                            {editingEmail === ct.value ? (
+                              <form
+                                className="flex flex-wrap items-center gap-1.5"
+                                onSubmit={async (event) => {
+                                  event.preventDefault()
+                                  if (!onUpdateContactEmail || !customer) return
+                                  const next = emailDraft.trim().toLowerCase()
+                                  if (!next || next === ct.value) { setEditingEmail(null); return }
+                                  setSavingEmail(true)
+                                  const saved = await onUpdateContactEmail(customer.id, next)
+                                  setSavingEmail(false)
+                                  if (!saved) return
+                                  // 改了地址就等于没验过，本地视图也要跟着退回未验证。
+                                  setRefreshedContacts((prev) =>
+                                    (prev ?? profile?.contacts ?? []).map((entry) =>
+                                      entry.value === ct.value ? { ...entry, value: next, verified: false } : entry,
+                                    ),
+                                  )
+                                  setEditingEmail(null)
+                                }}
+                              >
+                                <input
+                                  autoFocus
+                                  type="email"
+                                  value={emailDraft}
+                                  onChange={(event) => setEmailDraft(event.target.value)}
+                                  aria-label={t('leads.editContactEmail')}
+                                  className="w-56 rounded-md border border-sand-300 px-2 py-1 font-mono text-[11px] text-sand-800 focus:border-pine-600 focus:outline-none"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={savingEmail}
+                                  className="cursor-pointer rounded-md border border-pine-600 px-2 py-1 text-[10px] text-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
+                                >
+                                  {savingEmail ? t('leads.saving') : t('leads.saveContactEmail')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingEmail(null)}
+                                  className="cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-[10px] text-sand-600"
+                                >
+                                  {t('leads.cancel')}
+                                </button>
+                              </form>
+                            ) : (
+                              <>
                             <span className="font-mono text-[11px] text-sand-700">{ct.value}</span>
+                            {onUpdateContactEmail && (
+                              <button
+                                type="button"
+                                onClick={() => { setEmailDraft(ct.value); setEditingEmail(ct.value) }}
+                                aria-label={t('leads.editContactEmail')}
+                                className="cursor-pointer rounded p-0.5 text-sand-400 transition-colors duration-fast hover:text-pine-700"
+                              >
+                                <Pencil size={11} />
+                              </button>
+                            )}
                             {ct.verified ? (
                               <span className="inline-flex items-center gap-0.5 rounded-full bg-success-bg px-1.5 py-px text-[10px] text-success">
                                 <MailCheck size={9} /> {t('search.verified')}
                               </span>
                             ) : (
                               <span className="rounded-full bg-sand-100 px-1.5 py-px text-[10px] text-sand-500">{t('search.unverified')}</span>
+                            )}
+                              </>
                             )}
                           </>
                         ) : (() => {

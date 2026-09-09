@@ -223,6 +223,15 @@ export interface CompanyRecord {
   updatedAt: string
 }
 
+/**
+ * 改邮箱的结果。改完必须把验证状态退回 unknown：旧地址验过不代表新地址收得到，
+ * 沿用旧徽章会让人以为这封一定送得达。
+ */
+export interface UpdateLeadContactEmailResult {
+  lead: LeadRecord
+  contact: ContactRecord
+}
+
 export interface ContactRecord {
   id: string
   companyId: string
@@ -592,6 +601,7 @@ export interface SearchLeadsRepository {
   appendStageHistory(entry: LeadStageHistory): Promise<void>
   listStageHistory(leadId: string): Promise<LeadStageHistory[]>
   updateLeadStage(leadId: string, stage: LeadStage, now: string): Promise<LeadRecord | null>
+  updateLeadContactEmail(leadId: string, email: string, now: string): Promise<UpdateLeadContactEmailResult | null>
   saveManualCustomer(input: SaveManualCustomerInput): Promise<SaveManualCustomerResult>
   claimLead(leadId: string, userId: string, now: string): Promise<{ outcome: "CLAIMED" | "REACTIVATED" | "ALREADY_IN_MY_LEADS"; relation: MyLeadRelation | null; claimState: LeadClaimState }>
   releaseLead(leadId: string, userId: string, now: string): Promise<{ outcome: "RELEASED" | "ALREADY_RELEASED"; releasedRelationTypes: UserLeadRelationType[]; releasedAt?: string }>
@@ -928,6 +938,17 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
       leads.set(leadId, updated)
       return updated
     },
+    async updateLeadContactEmail(leadId, email, now) {
+      const lead = leads.get(leadId)
+      if (!lead?.contactId) return null
+      const contact = contacts.get(lead.contactId)
+      if (!contact) return null
+      const nextContact: ContactRecord = { ...contact, email, verificationStatus: "unknown", updatedAt: now }
+      contacts.set(contact.id, nextContact)
+      const nextLead = { ...lead, verificationStatus: "unknown" as VerificationStatus, updatedAt: now }
+      leads.set(leadId, nextLead)
+      return { lead: nextLead, contact: nextContact }
+    },
     async saveManualCustomer(input) {
       const stagedSources = new Map(sources)
       const stagedCompanies = new Map(companies)
@@ -1237,6 +1258,11 @@ export async function handleSearchLeadsApiRequest(
 
   if (path === "/api/v1/leads/batch-verify") {
     return requireMethod(request, "POST") ?? handleBatchVerifyLeads(request, context)
+  }
+
+  const leadContactMatch = path.match(/^\/api\/v1\/leads\/([^/]+)\/contact$/)
+  if (leadContactMatch) {
+    return requireMethod(request, "PATCH") ?? handleUpdateLeadContactEmail(decodeURIComponent(leadContactMatch[1]), request, context)
   }
 
   const leadStageMatch = path.match(/^\/api\/v1\/leads\/([^/]+)\/stage$/)
@@ -2374,6 +2400,25 @@ async function handleUpdateLeadStage(leadId: string, request: Request, context: 
   }
   await context.repository.appendStageHistory(history)
   return jsonResponse({ ok: true, lead: updated, history: await context.repository.listStageHistory(leadId) })
+}
+
+/**
+ * 改联系人邮箱。之前填错一个字母就只能重建线索——公司、评分、证据、认领关系全部重来。
+ */
+async function handleUpdateLeadContactEmail(leadId: string, request: Request, context: SearchLeadsServerContext): Promise<Response> {
+  const lead = await context.repository.getLead(leadId)
+  if (!lead) return jsonResponse({ ok: false, error: providerError("task3", "record_not_found", `Lead ${leadId} was not found.`, false) }, 404)
+  const body = recordValue(await readJsonBody(request))
+  const email = cleanString(body.email)?.toLowerCase()
+  // 只挡明显不是邮箱的输入。真送不送得达由验证那一步回答，不在这里预判。
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return jsonResponse({ ok: false, error: providerError("task3", "validation_failed", "A valid contact email is required.", false) }, 400)
+  }
+  const updated = await context.repository.updateLeadContactEmail(leadId, email, context.now())
+  if (!updated) {
+    return jsonResponse({ ok: false, error: providerError("task3", "record_not_found", `Lead ${leadId} has no contact to update.`, false) }, 404)
+  }
+  return jsonResponse({ ok: true, lead: updated.lead, contact: updated.contact })
 }
 
 function handleProviderUsage(context: SearchLeadsServerContext): Promise<Response> {

@@ -185,6 +185,56 @@ describe("lead square relationships", () => {
     expect(detail?.contacts?.[0]).toMatchObject({ fullName: "Morgan Chen", title: "Procurement Manager" })
   })
 
+  it("corrects a mistyped contact email and drops the verified badge with it", async () => {
+    // 之前填错一个字母只能重建线索：公司、评分、证据、认领关系全部重来。
+    const repository = createInMemorySearchLeadsRepository()
+    const { lead } = await seedUnrelatedLead(repository)
+    const context = createSearchLeadsServerContext({
+      actor: { tenantId: "tenant-a", userId: "sales-a", role: "sales" },
+      repository,
+      env: { LEAD_ENRICHMENT_PROVIDER: "apollo", APOLLO_API_KEY: "configured" },
+      fetch: vi.fn(async () => new Response(JSON.stringify(apolloResponse()), { status: 200, headers: { "Content-Type": "application/json" } })),
+      now: () => now,
+    })
+    await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contacts/refresh`, { method: "POST" }), context)
+
+    const response = await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contact`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "Morgan.Chen@Corrected.example" }),
+    }), context)
+
+    expect(response.status).toBe(200)
+    const body = await readJson(response)
+    expect(body.contact).toMatchObject({ email: "morgan.chen@corrected.example" })
+    // 旧地址验过不代表新地址收得到；沿用徽章会让人以为这封一定送得达。
+    expect(body.contact.verificationStatus).toBe("unknown")
+    expect(body.lead.verificationStatus).toBe("unknown")
+  })
+
+  it("refuses a value that is not an email rather than storing it", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const { lead } = await seedUnrelatedLead(repository)
+    const context = createSearchLeadsServerContext({
+      actor: { tenantId: "tenant-a", userId: "sales-a", role: "sales" },
+      repository,
+      env: { LEAD_ENRICHMENT_PROVIDER: "apollo", APOLLO_API_KEY: "configured" },
+      fetch: vi.fn(async () => new Response(JSON.stringify(apolloResponse()), { status: 200, headers: { "Content-Type": "application/json" } })),
+      now: () => now,
+    })
+    await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contacts/refresh`, { method: "POST" }), context)
+
+    const response = await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contact`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "morgan.chen" }),
+    }), context)
+
+    expect(response.status).toBe(400)
+    const detail = await repository.getLead(lead.id, "sales-a")
+    expect(detail?.contacts?.[0]?.email).toBe("morgan.chen@littlerockhvacsupply.example")
+  })
+
   it("returns fresh persisted contacts without calling the provider or recording usage again", async () => {
     let now = "2026-09-15T00:00:00.000Z"
     const repository = createInMemorySearchLeadsRepository()

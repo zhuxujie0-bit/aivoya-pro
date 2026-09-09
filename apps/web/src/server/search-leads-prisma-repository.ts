@@ -554,6 +554,30 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return toLeadRecord(row)
     },
 
+    async updateLeadContactEmail(leadId, email, now) {
+      const lead = await client.lead.findFirst({ where: { tenantId, id: leadId } })
+      if (!lead?.contactId) return null
+      const at = new Date(now)
+      // 换了地址就等于没验过：清掉验证来源与时间，否则界面会继续显示旧地址的「已验证」。
+      await client.contact.updateMany({
+        where: { tenantId, id: lead.contactId },
+        data: {
+          email,
+          verificationStatus: "unknown",
+          verificationSource: null,
+          verificationCheckedAt: null,
+          emailVerifiedAt: null,
+          updatedAt: at,
+        },
+      })
+      await client.lead.updateMany({ where: { tenantId, id: leadId }, data: { verificationStatus: "unknown", updatedAt: at } })
+      const [contactRow, leadRow] = await Promise.all([
+        client.contact.findFirst({ where: { tenantId, id: lead.contactId } }),
+        client.lead.findFirstOrThrow({ where: { tenantId, id: leadId } }),
+      ])
+      return { lead: toLeadRecord(leadRow), contact: toContactRecord(contactRow) }
+    },
+
     async saveManualCustomer(input) {
       if (input.actor.tenantId !== tenantId) {
         throw new Error("Manual customer actor tenant does not match the repository tenant")

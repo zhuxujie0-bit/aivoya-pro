@@ -242,6 +242,18 @@ export async function refreshTask3LeadContacts(
     body: JSON.stringify(options.force ? { force: true } : {}),
   }, config)
 }
+/** 改联系人邮箱。服务端会把验证状态一并退回 unknown。 */
+export async function updateTask3LeadContactEmail(
+  leadId: string,
+  email: string,
+  config: Task3ClientConfig = {},
+): Promise<Task3ApiResponse<Record<string, unknown>>> {
+  return requestTask3Api(`/api/v1/leads/${encodeURIComponent(leadId)}/contact`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  }, config)
+}
 export async function getSearchJobProgress(
   jobId: string,
   config: Task3ClientConfig = {},
