@@ -1,3 +1,4 @@
+import { localErrorMessage } from '@/i18n/local-error'
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
@@ -145,7 +146,7 @@ interface InquiriesState {
   conversations: LiveConversationDto[]
   asOf: number
   failed: boolean
-  error: string | null
+  error: { message?: string } | null
 }
 
 /** 最近询盘迷你表格（design.md §7.8）：接真实 all_valid 会话，取最新 5 条，无 mock 兜底。 */
@@ -161,7 +162,7 @@ export function RecentInquiries() {
       const result = await listLiveConversations({ category: 'all_valid' })
       if (!mountedRef.current) return
       if (!result.ok) {
-        setState({ loading: false, conversations: [], asOf: Date.now(), failed: true, error: result.error?.message ?? null })
+        setState({ loading: false, conversations: [], asOf: Date.now(), failed: true, error: result.error ?? null })
         return
       }
       const now = Date.now()
@@ -217,7 +218,7 @@ export function RecentInquiries() {
       <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-sand-300 bg-white px-6 py-10 text-center">
         <Inbox size={22} className="text-sand-400" />
         <p className="text-body-sm font-medium text-sand-800">{t('dashboard.inquiryServiceUnavailable')}</p>
-        <p className="text-caption text-sand-500">{state.error ?? t('dashboard.inquiryServiceUnavailableDescription')}</p>
+        <p className="text-caption text-sand-500">{localErrorMessage(state.error, t) ?? t('dashboard.inquiryServiceUnavailableDescription')}</p>
       </div>
     )
   }

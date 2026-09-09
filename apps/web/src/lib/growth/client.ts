@@ -1,3 +1,5 @@
+import { markLocalError } from '@/i18n/local-error'
+
 /**
  * 工作台「AI 增长建议」前端客户端。对接 web 内嵌服务器的 growth-suggestions 模块：
  * 复盘 Agent 基于近 30 天真实经营数据产出的建议。GET 读缓存，POST 触发一次真实生成。
@@ -80,7 +82,7 @@ async function requestGrowthApi(
     })
     const body = await response.json().catch(() => null)
     if (!body || typeof body !== "object") {
-      return { ok: false, generatedAt: null, suggestions: [], error: { message: "增长建议接口返回了无法识别的响应。" } }
+      return { ok: false, generatedAt: null, suggestions: [], error: markLocalError({ message: "增长建议接口返回了无法识别的响应。" }, { key: 'dashboard.growthMalformedResponse' }) }
     }
     const record = body as Record<string, unknown>
     return {
@@ -99,7 +101,7 @@ async function requestGrowthApi(
       ok: false,
       generatedAt: null,
       suggestions: [],
-      error: { message: "无法连接增长建议服务，请稍后重试。" },
+      error: markLocalError({ message: "无法连接增长建议服务，请稍后重试。" }, { key: 'dashboard.growthServiceUnavailable' }),
     }
   }
 }
