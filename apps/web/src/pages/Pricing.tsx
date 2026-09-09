@@ -39,16 +39,23 @@ function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { 
   if (currentPlan && currentPlan === plan.name) {
     return <div className={base}><Button className="w-full" variant="outline" disabled>{t('pricing.currentPlan')}</Button></div>
   }
+  // Direction relative to the current plan (by catalog tier order free<pro<team<enterprise).
+  // A plan below the current one is a downgrade, not an upgrade — label it honestly.
+  const currentKey = currentPlan ? PLAN_KEYS.find((k) => PLANS[k].name === currentPlan) ?? null : null
+  const currentIndex = currentKey ? PLAN_KEYS.indexOf(currentKey) : -1
+  const isDowngrade = currentIndex >= 0 && PLAN_KEYS.indexOf(planKey) < currentIndex
+
   if (plan.custom) {
     return <div className={base}><Button className="w-full" onClick={() => toast.success(t('pricing.accountManagerNotified'), { description: t('pricing.customPlanContact') })}>{t('pricing.contactManager')}</Button></div>
   }
-  if (plan.annualRmb === 0) {
+  // "Start free" only when free isn't a downgrade from a paid plan you already hold.
+  if (plan.annualRmb === 0 && !isDowngrade) {
     return <div className={base}><Button className="w-full" variant="outline" onClick={() => toast.success(t('pricing.freeAvailable'), { description: t('pricing.signInToStart') })}>{t('pricing.startFree')}</Button></div>
   }
-  const upgrade = async () => {
+  const submit = async () => {
     try {
       await createBillingIntent({ kind: 'upgrade', targetPlanKey: planKey, quantity: 1 })
-      toast.success(tRef.current('pricing.upgradeSubmitted'), { description: tRef.current('pricing.upgradeFollowup') })
+      toast.success(tRef.current(isDowngrade ? 'pricing.downgradeSubmitted' : 'pricing.upgradeSubmitted'), { description: tRef.current('pricing.upgradeFollowup') })
     } catch (err) {
       toast.error(isBillingIntentSubmissionError(err) ? tRef.current('pricing.billingSubmissionFailed') : err instanceof Error ? err.message : tRef.current('pricing.submissionFailed'))
     }
@@ -57,10 +64,10 @@ function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { 
     <div className={base}>
       <Button
         className="w-full"
-        variant={plan.featured ? 'default' : 'outline'}
-        onClick={() => { void upgrade() }}
+        variant={plan.featured && !isDowngrade ? 'default' : 'outline'}
+        onClick={() => { void submit() }}
       >
-        {t('pricing.upgradeTo', { plan: planName })}
+        {t(isDowngrade ? 'pricing.downgradeTo' : 'pricing.upgradeTo', { plan: planName })}
       </Button>
     </div>
   )
