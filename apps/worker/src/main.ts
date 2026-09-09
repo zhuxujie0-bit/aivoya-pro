@@ -47,6 +47,7 @@ import {
   type ImageEvidenceProvider,
 } from './processors/image-evidence.js'
 import { createWorkerHealthRuntime } from './health/worker-readiness.js'
+import { formatModelEgressProbe, probeModelEgress } from './health/model-egress-probe.js'
 import { AgentMemoryRuntime } from './agents/agent-memory-runtime.js'
 import { AgentMemoryEventProjector } from './agents/agent-memory-event-projector.js'
 import { StaticEvidenceAuthorityRegistry } from './agents/evidence-authority-registry.js'
@@ -415,6 +416,15 @@ await runWorkerStartupBoundary(async () => {
   })
   await runtime.start()
   process.stdout.write('Aivoya worker runtime started\n')
+  // 出网不通不拦启动——排队的作业至少还能落库。但必须在启动日志里说清楚，
+  // 否则「产品概览一直是空的」查不到源头。
+  if (config.reliability.workerRoles.includes('processors')) {
+    process.stdout.write(formatModelEgressProbe(await probeModelEgress({
+      baseUrl: config.llm.enabled ? config.llm.baseUrl : undefined,
+      apiKey: config.llm.apiKey,
+      fetchImpl: openAiOutboundFetch,
+    })))
+  }
   installWorkerShutdown(createWorkerShutdownOptions({
     ...(processorRole ? { processor: processorRole } : {}),
     ...(dispatcherRole ? { dispatcher: dispatcherRole } : {}),
