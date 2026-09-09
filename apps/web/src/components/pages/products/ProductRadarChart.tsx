@@ -89,7 +89,9 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
       <div className={cn('inline-flex flex-col items-center gap-1', className)} style={{ width: svgWidth }}>
         <svg width={svgWidth} height={svgHeight} viewBox={viewBox} role="img" aria-label={t('products.radarNoDataAria')}>
           {RING_FRACTIONS.map((fraction) => (
-            <polygon key={fraction} points={ringPoints(fraction)} className="fill-none stroke-sand-200" strokeDasharray="2 3" />
+            // sand-200 + 0.5px 默认线宽在浅底上几乎看不见，整张图像没渲染出来。
+            // 空态仍然要看得出是一张雷达图，只是没有数据。
+            <polygon key={fraction} points={ringPoints(fraction)} className="fill-none stroke-sand-300" strokeWidth={1.2} strokeDasharray="3 3" />
           ))}
           {showLabels && axes.map((axis, index) => {
             const p = toPoint(axis.outerX * 1.28, axis.outerY * 1.28)
@@ -100,7 +102,7 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
                 y={p.y}
                 textAnchor={labelAnchor(axis.outerX)}
                 dominantBaseline={labelBaseline(axis.outerY)}
-                className="fill-sand-400 text-[11px]"
+                className="fill-sand-500 text-[11px]"
               >
                 {dimensions[index].label}
               </text>

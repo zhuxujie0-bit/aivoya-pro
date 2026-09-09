@@ -58,6 +58,7 @@ import { createDashboardAnalyticsRuntime, isDashboardAnalyticsApiPath } from "./
 import { createAnalyticsRuntime, isAnalyticsApiPath } from "./src/server/analytics-runtime"
 import { createAutonomousReplyRunsRuntime, isAutonomousReplyRunsApiPath } from "./src/server/autonomous-reply-runs-runtime"
 import {
+  AuthRequiredError,
   createAuthenticatedActorResolver,
   createDevelopmentActorResolver,
   type ActorResolver,
@@ -601,6 +602,15 @@ function buyerIntelligenceApiPlugin(
         response.statusCode = 413
         response.setHeader("Content-Type", "application/json")
         response.end(JSON.stringify({ ok: false, error: { message: "上传内容过大，请减少附件后重试。" } }))
+        return
+      }
+      // An expired session is not a service outage. This catch used to fold both
+      // into the same reply, so a logged-out customer was told the inbox service
+      // was unavailable instead of being sent back to sign in.
+      if (error instanceof AuthRequiredError) {
+        response.statusCode = 401
+        response.setHeader("Content-Type", "application/json")
+        response.end(JSON.stringify({ ok: false, error: { code: "unauthorized", message: "请先登录。" } }))
         return
       }
       if (isEmailApiPath(pathname)) {

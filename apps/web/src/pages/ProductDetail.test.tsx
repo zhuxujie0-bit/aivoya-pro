@@ -300,9 +300,10 @@ describe('ProductDetail canonical product evidence', () => {
     expect(await screen.findByText('产品列表')).toBeTruthy()
   })
 
-  it('「添加资料」出现在标题行主操作区，不只埋在页面底部', async () => {
-    // 原来它只在页面最底部的「产品资料」区块里，被资料列表和解析内容压住，
-    // 铭哥因此以为这个功能不存在。它是这个页面最高频的动作，得在首屏就够得着。
+  it('「添加资料」只有一个入口，落在资料区块而不是主操作区', async () => {
+    // 曾经主操作区也放过一个同名按钮，为的是它在页面底部不够显眼。结果是两个
+    // 「添加资料」同屏，读者要先判断它们是不是同一件事——铭哥看真机时就卡在这里。
+    // 入口留在「产品资料」区块标题行：紧挨着资料列表，是找它的人本来就会去的地方。
     render(
       <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
         <Routes>
@@ -312,11 +313,10 @@ describe('ProductDetail canonical product evidence', () => {
     )
 
     await screen.findByRole('button', { name: '生成内容资产' })
-    const addButtons = screen.getAllByRole('button', { name: '添加资料' })
-    expect(addButtons.length).toBe(2)
-    // 主操作区那个和「生成内容资产」是同一个父容器里的兄弟节点。
+    expect(screen.getAllByRole('button', { name: '添加资料' }).length).toBe(1)
+    // 主操作区只留这个页面真正的主 CTA。
     const primaryBar = screen.getByRole('button', { name: '生成内容资产' }).parentElement!
-    expect(within(primaryBar).getByRole('button', { name: '添加资料' })).toBeTruthy()
+    expect(within(primaryBar).queryByRole('button', { name: '添加资料' })).toBeNull()
     // 旧文案承诺的是"选完就传"，那条行为已经改掉了。
     expect(document.body.textContent).not.toContain('资料会直接归入当前产品')
   })

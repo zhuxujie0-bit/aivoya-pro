@@ -761,7 +761,8 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                   </div>
 
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                      <div>
+                      {/* min-w-0：网格列默认按内容撑开，完整产品名会把这一列推宽并压住右邻的「目标角色」。 */}
+                      <div className="min-w-0">
                         <p className="mb-1.5 text-caption text-sand-600">{t('campaigns.valueSourceProduct')}</p>
                         <Select value={product} onValueChange={changeProduct} disabled={productsLoading || productsError || productOptions.length === 0}>
                           <SelectTrigger className="w-full"><SelectValue placeholder={t(productsLoading ? 'campaigns.loading' : 'campaigns.selectProduct')} /></SelectTrigger>

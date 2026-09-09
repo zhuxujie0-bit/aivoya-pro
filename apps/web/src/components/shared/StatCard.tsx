@@ -27,6 +27,11 @@ interface StatCardProps {
   decimals?: number
   /** 数值后缀（如 %） */
   suffix?: string
+  /**
+   * 真实来源失败、或分母为 0 算不出比例时显示「—」，不把 0 当成查询结果。
+   * 与 dashboard 的 KpiCard 同口径：0 发送时的回复率不是 0%，是未知。
+   */
+  unavailable?: boolean
   className?: string
 }
 
@@ -43,12 +48,17 @@ export function StatCard({
   format,
   decimals = 0,
   suffix = '',
+  unavailable = false,
   className,
 }: StatCardProps) {
   const { t } = useLanguage()
   const resolvedDeltaLabel = deltaLabel === undefined ? t('shared.comparedWithLastMonth') : deltaLabel
-  const { ref, value: current } = useCountUp<HTMLDivElement>(value, { duration: 800, decimals })
-  const display = format ? format(current) : `${fmtNum(Math.round(current * 10 ** decimals) / 10 ** decimals)}${suffix}`
+  const { ref, value: current } = useCountUp<HTMLDivElement>(unavailable ? 0 : value, { duration: 800, decimals })
+  const display = unavailable
+    ? '—'
+    : format
+      ? format(current)
+      : `${fmtNum(Math.round(current * 10 ** decimals) / 10 ** decimals)}${suffix}`
   const positive = (delta ?? 0) >= 0
   const min = spark ? Math.min(...spark) : 0
   const max = spark ? Math.max(...spark) : 1

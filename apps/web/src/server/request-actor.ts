@@ -24,6 +24,18 @@ export interface AuthenticatedActorResolverOptions {
   fetch?: typeof fetch
 }
 
+/**
+ * 会话缺失或失效。名字保持 "AUTH_REQUIRED" 以兼容既有的按 message 断言的调用方，
+ * 但给出可判定的类型：中间件的兜底 catch 曾把它和真正的服务故障归成一类，于是
+ * 会话过期的客户看到的是「会话服务暂时不可用」而不是「请重新登录」。
+ */
+export class AuthRequiredError extends Error {
+  constructor() {
+    super("AUTH_REQUIRED")
+    this.name = "AuthRequiredError"
+  }
+}
+
 export function createAuthenticatedActorResolver(
   options: AuthenticatedActorResolverOptions,
 ): ActorResolver {
@@ -33,12 +45,12 @@ export function createAuthenticatedActorResolver(
   return {
     async resolve(request) {
       const cookie = request.headers.get("cookie")
-      if (!cookie) throw new Error("AUTH_REQUIRED")
+      if (!cookie) throw new AuthRequiredError()
       const response = await fetcher(meUrl, {
         method: "GET",
         headers: { Accept: "application/json", Cookie: cookie },
       })
-      if (!response.ok) throw new Error("AUTH_REQUIRED")
+      if (!response.ok) throw new AuthRequiredError()
       const current = MeResponseSchema.parse(await response.json())
       const role = resolveRequestActorRole(current.membership.roles, current.permissions)
       return {

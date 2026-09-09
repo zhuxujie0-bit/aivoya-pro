@@ -248,7 +248,9 @@ export default function Campaigns() {
       >
         <StatCard label={t('campaigns.activeCampaigns')} value={activeCount} icon={Send} deltaLabel={t(campaigns.length === 1 ? 'campaigns.totalOneCampaign' : 'campaigns.totalCampaigns', { count: campaigns.length })} />
         <StatCard label={t('campaigns.totalSent')} value={totalSent} icon={Gauge} deltaLabel={t('campaigns.realSendCount')} />
-        <StatCard label={t('campaigns.replyRate')} value={totalSent > 0 ? replyRate : 0} icon={MailOpen} decimals={1} suffix="%" deltaLabel={totalSent > 0 ? t('campaigns.repliedFraction', { replied: totalReplied, sent: totalSent }) : t('campaigns.trackingUnavailable')} />
+        {/* 一封没发算不出回复率。页头副标题一直显示「—」，这张卡却显示 0%，
+            同一页两个口径；0 分母的比例是未知，不是零。 */}
+        <StatCard label={t('campaigns.replyRate')} value={replyRate} unavailable={totalSent === 0} icon={MailOpen} decimals={1} suffix="%" deltaLabel={totalSent > 0 ? t('campaigns.repliedFraction', { replied: totalReplied, sent: totalSent }) : t('campaigns.trackingUnavailable')} />
         <div
           role="button"
           tabIndex={0}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Boxes, File, LoaderCircle, Pencil, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react'
+import { ArrowLeft, Boxes, File, LoaderCircle, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import type { KnowledgeEntryView, ProductFileView, ProductParseJobView, ProductView } from '@aivoya/contracts/products'
@@ -577,16 +577,11 @@ function CanonicalProductDetail({
             />
             <div className="flex flex-wrap items-center gap-2">
               {/*
-                「添加资料」原本只在页面最底部，被资料列表和解析内容压住，等于没有。
-                它是这个页面最高频的动作，放在主操作区最前面。底部那个按钮保留——
-                在资料列表旁边就近操作也是合理的，两处指向同一个文件选择器。
+                这里曾经也放过一个「添加资料」，为的是它在页面底部不够显眼。但两个同名
+                按钮同屏出现，读者要先判断它们是不是同一件事——铭哥看真机时就卡在这里。
+                入口保留在「产品资料」区块的标题行：那里紧挨着资料列表，是找它的人本来
+                就会去的地方。主操作区只留这个页面真正的主 CTA。
               */}
-              <Button
-                variant="outline"
-                onClick={() => addMaterialPicker.current()}
-              >
-                <Upload size={15} /> {t('products.addMaterials')}
-              </Button>
               <Button
                 className="bg-pine-800 text-white hover:bg-pine-700"
                 disabled={parsedCount === 0}
@@ -656,7 +651,6 @@ function CanonicalProductDetail({
                           <span className="text-sand-600">{source.fileName}</span>
                           <span className="px-1 text-sand-400">·</span>
                           <span>{source.location}</span>
-                          {source.createdAt && <><span className="px-1 text-sand-300">·</span><span>{t('cx-discovery.productSourceDate', { date: source.createdAt.slice(0, 10) })}</span></>}
                           {source.createdAt && <><span className="px-1 text-sand-300">·</span><span>{t('cx-discovery.productSourceDate', { date: source.createdAt.slice(0, 10) })}</span></>}
                         </span>
                       ))

@@ -87,7 +87,9 @@ describe('ContentAssetWorkflowDialog', () => {
     await screen.findByRole('option', { name: '智能传感器' })
     await user.selectOptions(productSelect, productId)
     expect(await screen.findByText('将自动使用该产品已解析的 3 份资料')).toBeTruthy()
-    expect(screen.getByText('纯文字资料模式（TEXT_GROUNDED）：将根据已解析知识生成概念视觉，不代表产品实拍或认证外观。')).toBeTruthy()
+    // 说明保留，但不把内部枚举名念给客户听。
+    expect(screen.getByText('纯文字资料模式：将根据已解析知识生成概念视觉，不代表产品实拍或认证外观。')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('TEXT_GROUNDED')
     expect(screen.queryByText('front.pdf')).toBeNull()
     expect(screen.queryByText('side.pdf')).toBeNull()
     expect(screen.queryByText('unparsed.pdf')).toBeNull()
