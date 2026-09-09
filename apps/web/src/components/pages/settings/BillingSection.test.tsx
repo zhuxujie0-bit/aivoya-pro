@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { toast } from 'sonner'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { BillingSection } from './BillingSection'
 import { CreditPurchaseDialog } from './CreditPurchaseDialog'
 import { PACKS } from '@aivoya/contracts/pricing/catalog'
@@ -67,32 +68,43 @@ describe('BillingSection', () => {
     expect(screen.queryByText('联系客户经理')).toBeNull()
   })
 
-  it('submits a real billing intent and closes only after the API accepts it', async () => {
+  it('routes to the self-serve checkout instead of settling the purchase in the dialog', async () => {
+    // 这个对话框曾经直接提交询价记录。现在自助支付上线，它只负责把参数带到结账页——
+    // 关键是它**不能**在这里宣布买好了：付款成没成，只有结账页知道。
     const onClose = vi.fn()
-    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toBe('/api/v1/me/billing-intent')
-      expect(init?.method).toBe('POST')
-      expect(JSON.parse(String(init?.body))).toEqual({ kind: 'topup', packId: PACKS[0].id, quantity: 1 })
-      return new Response(null, { status: 201 })
-    })
-    vi.stubGlobal('fetch', fetch)
-    render(<CreditPurchaseDialog pack={PACKS[0]} onClose={onClose} />)
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <Routes>
+          <Route path="/settings" element={<CreditPurchaseDialog pack={PACKS[0]} onClose={onClose} />} />
+          <Route path="/checkout" element={<div data-testid="checkout">Checkout</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
 
     fireEvent.click(screen.getByRole('button', { name: '确认购买' }))
 
-    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
-    expect(toast.success).toHaveBeenCalled()
+    expect(await screen.findByTestId('checkout')).toBeTruthy()
+    expect(toast.success).not.toHaveBeenCalled()
   })
 
-  it('keeps the dialog open and reports an API failure without claiming payment completed', async () => {
-    const onClose = vi.fn()
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 503 })))
-    render(<CreditPurchaseDialog pack={PACKS[0]} onClose={onClose} />)
+  it('carries the chosen pack and quantity into the checkout address', async () => {
+    let seen = ''
+    function CheckoutProbe() {
+      seen = `${useLocation().pathname}${useLocation().search}`
+      return <div data-testid="checkout" />
+    }
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <Routes>
+          <Route path="/settings" element={<CreditPurchaseDialog pack={PACKS[0]} onClose={vi.fn()} />} />
+          <Route path="/checkout" element={<CheckoutProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    )
 
     fireEvent.click(screen.getByRole('button', { name: '确认购买' }))
-
-    await waitFor(() => expect(toast.error).toHaveBeenCalled())
-    expect(onClose).not.toHaveBeenCalled()
+    await screen.findByTestId('checkout')
+    expect(seen).toBe(`/checkout?kind=topup&pack=${PACKS[0].id}&qty=1`)
   })
 
   it('keeps billing summary and avatar quota content shrinkable', async () => {

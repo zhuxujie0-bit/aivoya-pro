@@ -65,6 +65,7 @@ export interface DashboardAnalyticsDto {
   funnel: Array<{
     key: FunnelKey
     label: string
+    copySource?: "dashboard_funnel"
     value: number
     rateFromPrev: number | null
     definition: string
@@ -292,6 +293,7 @@ function toFunnelDto(values: FunnelValues): DashboardAnalyticsDto["funnel"] {
     return {
       key,
       label,
+      copySource: "dashboard_funnel",
       value,
       rateFromPrev: previous && previous > 0 ? (value / previous) * 100 : null,
       definition,

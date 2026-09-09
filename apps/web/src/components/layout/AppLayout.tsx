@@ -10,10 +10,11 @@ import { cn } from '@/lib/utils'
 import { getGrowthRunAgentStats } from '@/lib/products/client'
 import { clearSession, setSession, type WorkspaceSession } from '@/lib/team/session'
 import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
+import { pricingPlanName } from '@/lib/pricing/presentation'
 import { canAccessPath, sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useNotifications, type NotificationsState } from './useNotifications'
-import { formatRelativeTime, type NotificationKind } from '@/lib/notifications/build'
+import { formatNotificationRelativeTime, notificationTitle, type NotificationKind } from '@/lib/notifications/build'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
@@ -271,7 +272,7 @@ function Sidebar({ collapsed, session, pendingReviewCount, inboxUnreadCount, onL
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate text-body-sm font-medium text-[#E9F0EA]">{session.displayName}</span>
                       <span className="truncate text-caption text-pine-300">
-                        {sessionRoleLabel(session, t)}{session.planName ? ` · ${session.planName}` : ''}
+                        {sessionRoleLabel(session, t)}{session.planName ? ` · ${pricingPlanName(session.planKey ?? '', t, session.planName)}` : ''}
                       </span>
                     </span>
                     <ChevronsUpDown size={14} className="shrink-0 text-[#5F7A6D]" />
@@ -281,7 +282,7 @@ function Sidebar({ collapsed, session, pendingReviewCount, inboxUnreadCount, onL
             </DropdownMenuTrigger>
             <DropdownMenuContent side={collapsed ? 'right' : 'top'} align="start" className="w-56 rounded-lg">
               <DropdownMenuLabel className="flex flex-col">
-                <span className="text-body-sm font-semibold text-sand-900">{session.displayName} · {sessionRoleLabel(session, t)}{session.planName ? ` · ${session.planName}` : ''}</span>
+                <span className="text-body-sm font-semibold text-sand-900">{session.displayName} · {sessionRoleLabel(session, t)}{session.planName ? ` · ${pricingPlanName(session.planKey ?? '', t, session.planName)}` : ''}</span>
                 <span className="font-mono text-[10px] font-normal text-sand-500">{session.email}</span>
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
@@ -337,7 +338,7 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
   const location = useLocation()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
-  const { t } = useLanguage()
+  const { t, locale } = useLanguage()
   const meta = pageMeta(location.pathname)
   const [runningAgentCount, setRunningAgentCount] = useState<number | null>(null)
 
@@ -478,6 +479,7 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
               <div className="max-h-[360px] overflow-y-auto py-1">
                 {notifications.items.map((n) => {
                   const Icon = NOTIFICATION_ICON[n.kind]
+                  const title = notificationTitle(n, t)
                   return (
                     <DropdownMenuItem
                       key={n.id}
@@ -488,8 +490,8 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
                         <Icon size={13} />
                       </span>
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate text-caption text-sand-700" title={n.title}>{n.title}</span>
-                        <span className="font-mono text-[10px] text-sand-400">{formatRelativeTime(n.at)}</span>
+                        <span className="truncate text-caption text-sand-700" title={title}>{title}</span>
+                        <span className="font-mono text-[10px] text-sand-400">{formatNotificationRelativeTime(n.at, t, locale)}</span>
                       </span>
                     </DropdownMenuItem>
                   )
@@ -531,7 +533,7 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56 rounded-lg">
             <DropdownMenuLabel className="flex flex-col">
-              <span className="text-body-sm font-semibold text-sand-900">{session.displayName} · {sessionRoleLabel(session, t)}{session.planName ? ` · ${session.planName}` : ''}</span>
+              <span className="text-body-sm font-semibold text-sand-900">{session.displayName} · {sessionRoleLabel(session, t)}{session.planName ? ` · ${pricingPlanName(session.planKey ?? '', t, session.planName)}` : ''}</span>
               <span className="font-mono text-[10px] font-normal text-sand-500">{session.email}</span>
             </DropdownMenuLabel>
             <DropdownMenuSeparator />

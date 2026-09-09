@@ -1,14 +1,24 @@
+import { getLocalErrorCopy } from '@/i18n/local-error'
 import { useEffect, useState } from 'react'
 import { FileText, Image, Loader2, Upload, Video } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAnalyzedProducts } from '@/lib/products/useAnalyzedProducts'
 import { composerAssetToFile, listComposerAssets, type ComposerAssetDto } from '@/lib/email/composer-assets-client'
 import { useLanguage } from '@/i18n/LanguageProvider'
-import type { TranslationKey } from '@/i18n/types'
+import type { TranslationKey, TranslationVars } from '@/i18n/types'
 
 type PickerError =
   | { kind: 'source'; message: string }
-  | { kind: 'local'; key: TranslationKey }
+  | { kind: 'local'; key: TranslationKey; vars?: TranslationVars }
+
+function pickerError(error: unknown, fallbackKey: TranslationKey): PickerError {
+  const copy = getLocalErrorCopy(error)
+  if (copy) return { kind: 'local', ...copy }
+  if (error !== null && typeof error === 'object' && 'message' in error && typeof error.message === 'string') {
+    return { kind: 'source', message: error.message }
+  }
+  return { kind: 'local', key: fallbackKey }
+}
 
 async function fileFromThumbnail(dataUrl: string, filename: string): Promise<File> {
   const response = await fetch(dataUrl)
@@ -44,10 +54,8 @@ export function ComposerAssetPicker({
       if (!result) return
       if (cancelled) return
       if (result.ok) setAssets(result.assets)
-      else setError({ kind: 'source', message: result.error.message })
-    }).catch((reason) => !cancelled && setError(reason instanceof Error
-      ? { kind: 'source', message: reason.message }
-      : { kind: 'local', key: 'inbox.assetLoadFailed' })).finally(() => !cancelled && setLoading(false))
+      else setError(pickerError(result.error, 'inbox.assetLoadFailed'))
+    }).catch((reason) => !cancelled && setError(pickerError(reason, 'inbox.assetLoadFailed'))).finally(() => !cancelled && setLoading(false))
     return () => { cancelled = true }
   }, [open, kind, library])
   if (!open) return null
@@ -66,7 +74,7 @@ export function ComposerAssetPicker({
         <div className="max-h-[52vh] overflow-y-auto p-4">
           <p className="mb-2 text-caption font-medium text-sand-700">{t(library === 'PRODUCT' ? 'inbox.productLibrary' : 'inbox.contentLibrary')}</p>
           {loading ? <p className="flex items-center gap-2 py-8 text-caption text-sand-500"><Loader2 size={14} className="animate-spin" /> {t('inbox.loadingAssets')}</p> : null}
-          {error ? <p className="py-8 text-caption text-danger">{error.kind === 'source' ? error.message : t(error.key)}</p> : null}
+          {error ? <p className="py-8 text-caption text-danger">{error.kind === 'source' ? error.message : t(error.key, error.vars)}</p> : null}
           {!loading && !error && assets.length === 0 && !(library === 'PRODUCT' && analyzedProducts.some((product) => product.thumbnailDataUrl)) ? <p className="py-8 text-center text-caption text-sand-500">{t('inbox.noSendableAssets')}</p> : null}
           <div className="grid gap-2 sm:grid-cols-2">
             {library === 'PRODUCT' && (kind === undefined || kind === 'IMAGE') && analyzedProducts.filter((product) => product.thumbnailDataUrl).map((product) => (
@@ -82,9 +90,7 @@ export function ComposerAssetPicker({
                       status: 'READY', createdAt: product.analyzedAt, contentPath: '',
                     })
                     onClose()
-                  }).catch((reason) => setError(reason instanceof Error
-                    ? { kind: 'source', message: reason.message }
-                    : { kind: 'local', key: 'inbox.productCoverReadFailed' }))
+                  }).catch((reason) => setError(pickerError(reason, 'inbox.productCoverReadFailed')))
                 }}
                 className="flex min-w-0 items-center gap-3 rounded-lg border border-sand-200 p-3 text-left hover:border-pine-400 hover:bg-pine-50/30"
               >
@@ -99,9 +105,7 @@ export function ComposerAssetPicker({
                 disabled={selecting !== null}
                 onClick={() => {
                   setSelecting(asset.id)
-                  void composerAssetToFile(asset).then((file) => { onSelect(file, asset); onClose() }).catch((reason) => setError(reason instanceof Error
-                    ? { kind: 'source', message: reason.message }
-                    : { kind: 'local', key: 'inbox.assetReadFailed' })).finally(() => setSelecting(null))
+                  void composerAssetToFile(asset).then((file) => { onSelect(file, asset); onClose() }).catch((reason) => setError(pickerError(reason, 'inbox.assetReadFailed'))).finally(() => setSelecting(null))
                 }}
                 className="flex min-w-0 items-center gap-3 rounded-lg border border-sand-200 p-3 text-left hover:border-pine-400 hover:bg-pine-50/30 disabled:opacity-50"
               >

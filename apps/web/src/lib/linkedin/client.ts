@@ -1,3 +1,5 @@
+import { markLocalError } from '@/i18n/local-error'
+
 export interface LinkedInClientConfig {
   apiBaseUrl?: string
   fetch?: typeof fetch
@@ -117,6 +119,6 @@ async function request<T extends Record<string, unknown>>(
     })
     return await response.json() as LinkedInApiResponse<T>
   } catch {
-    return { ok: false, error: { message: "无法连接 LinkedIn 服务，请确认服务正在运行后重试。" } }
+    return { ok: false, error: markLocalError({ message: "无法连接 LinkedIn 服务，请确认服务正在运行后重试。" }, { key: 'settings.linkedin.serviceUnavailable' }) }
   }
 }

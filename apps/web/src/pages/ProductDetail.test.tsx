@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { LanguageProvider, useLanguage } from '@/i18n/LanguageProvider'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router'
@@ -8,6 +9,8 @@ import {
   archiveProduct, getProduct, getProductDimensionScores, getProductProfileImages, listProductFiles, listProductParseJobs, updateProductName,
 } from '@/lib/products/client'
 import ProductDetail from './ProductDetail'
+import { toast } from 'sonner'
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() }, Toaster: () => null }))
 
 vi.mock('@/lib/products/client', () => ({
   archiveProduct: vi.fn(),
@@ -110,6 +113,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  localStorage.removeItem('aivoya_locale')
   vi.resetAllMocks()
 })
 
@@ -358,4 +362,25 @@ describe('ProductDetail canonical product evidence', () => {
       expect(document.body.textContent).not.toContain('还没有从中提炼出可追溯的事实')
     })
   })
+})
+
+function LocaleControl() {
+  const { setLocale } = useLanguage()
+  return <button data-testid="locale-en" onClick={() => setLocale('en')}>English</button>
+}
+
+it('uses the completion locale for a product rename and preserves the new product name', async () => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof updateProductName>>>()
+  vi.mocked(updateProductName).mockReturnValueOnce(pending.promise)
+  render(<MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}><LanguageProvider><LocaleControl /><Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes></LanguageProvider></MemoryRouter>)
+  fireEvent.click(await screen.findByRole('button', { name: '重命名' }))
+  const dialog = await screen.findByRole('alertdialog')
+  fireEvent.change(within(dialog).getByRole('textbox', { name: '产品名称' }), { target: { value: '中文产品原名' } })
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认重命名' }))
+  fireEvent.click(screen.getByTestId('locale-en'))
+  const product = await getProduct(PRODUCT_ID)
+  await act(async () => pending.resolve({ ...product, name: '中文产品原名' }))
+  expect(toast.success).toHaveBeenCalledWith('Renamed')
+  expect(await screen.findByRole('heading', { name: '中文产品原名' })).toBeTruthy()
+  expect(updateProductName).toHaveBeenCalledExactlyOnceWith(PRODUCT_ID, '中文产品原名')
 })

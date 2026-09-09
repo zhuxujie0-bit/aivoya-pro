@@ -1,3 +1,5 @@
+import { markLocalError } from '@/i18n/local-error'
+
 export interface CampaignsClientConfig {
   apiBaseUrl?: string
   fetch?: typeof fetch
@@ -264,21 +266,21 @@ async function requestCampaignsApi<T extends Record<string, unknown>>(
     })
     const body = await response.json().catch(() => ({
       ok: false,
-      error: {
+      error: markLocalError({
         category: "malformed_provider_response",
         message: "活动接口返回了无法识别的响应。",
         retryable: false,
-      },
+      }, { key: 'campaigns.malformedResponse' }),
     }))
     return body as CampaignsApiResponse<T>
   } catch {
     return {
       ok: false,
-      error: {
+      error: markLocalError({
         category: "network_error",
         message: "无法连接活动服务，请确认服务正在运行后重试。",
         retryable: true,
-      },
+      }, { key: 'campaigns.serviceUnavailableDetailed' }),
     } as CampaignsApiResponse<T>
   }
 }

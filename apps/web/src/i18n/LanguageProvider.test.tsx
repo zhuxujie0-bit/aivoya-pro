@@ -15,6 +15,7 @@ function Probe() {
       <output data-testid="locale">{locale}</output>
       <output data-testid="review-count">{t("core.reviewCount", { count: 3 })}</output>
       <button onClick={() => setLocale("en")}>switch-en</button>
+      <button onClick={() => setLocale("zh")}>switch-zh</button>
     </>
   )
 }
@@ -23,6 +24,7 @@ describe("LanguageProvider", () => {
   beforeEach(() => {
     localStorage.clear()
     document.documentElement.lang = ""
+    document.title = "Aivoya — AI驱动的全球客户增长操作系统"
   })
 
   afterEach(() => {
@@ -44,6 +46,22 @@ describe("LanguageProvider", () => {
     expect(screen.getByTestId("locale").textContent).toBe("en")
     expect(screen.getByTestId("review-count").textContent).toBe("3 items awaiting review")
     expect(document.documentElement.lang).toBe("en")
+    expect(document.title).toBe("Aivoya — AI-Powered Global Customer Growth OS")
+  })
+
+  it("updates the browser tab title in both languages without remounting content", async () => {
+    const user = userEvent.setup()
+    renderWithLanguage(<><Probe /><input aria-label="Customer text" defaultValue="客户产品名称" /></>)
+    const input = screen.getByRole("textbox", { name: "Customer text" })
+    await user.type(input, " original")
+
+    expect(document.title).toBe("Aivoya — AI驱动的全球客户增长操作系统")
+    await user.click(screen.getByRole("button", { name: "switch-en" }))
+    expect(document.title).toBe("Aivoya — AI-Powered Global Customer Growth OS")
+    await user.click(screen.getByRole("button", { name: "switch-zh" }))
+    expect(document.title).toBe("Aivoya — AI驱动的全球客户增长操作系统")
+    expect(screen.getByRole("textbox", { name: "Customer text" })).toBe(input)
+    expect((input as HTMLInputElement).value).toBe("客户产品名称 original")
   })
 
   it("defaults invalid stored values to Chinese and persists a switch", async () => {

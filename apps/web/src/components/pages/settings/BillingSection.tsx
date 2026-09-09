@@ -11,7 +11,7 @@ import { CreditPurchaseDialog } from './CreditPurchaseDialog'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import type { TranslationKey } from '@/i18n/types'
-import { pricingCreditLabel, pricingCreditDescription } from '@/lib/pricing/presentation'
+import { pricingCreditLabel, pricingCreditDescription, pricingPlanName } from '@/lib/pricing/presentation'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -30,6 +30,7 @@ interface MeResponse {
     accountManagerEmail: string | null
   }
   subscription?: {
+    planKey?: string
     planName: string
     endsAt: string | null
   } | null
@@ -154,7 +155,7 @@ export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}
         <div className="mt-6 grid gap-3 border-t border-pine-800 pt-5 sm:grid-cols-3">
           <div>
             <p className="text-caption text-pine-300">{t('settings.billing.currentPlan')}</p>
-            <p className="mt-1 text-body-sm font-medium text-[#E9F0EA]">{subscription?.planName ?? '—'}</p>
+            <p className="mt-1 text-body-sm font-medium text-[#E9F0EA]">{pricingPlanName(subscription?.planKey ?? '', t, subscription?.planName ?? '—')}</p>
           </div>
           <div>
             <p className="text-caption text-pine-300">{t('settings.billing.contractEnd')}</p>

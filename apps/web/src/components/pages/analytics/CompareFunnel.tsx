@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils'
 import { formatAnalyticsNumber } from '@/lib/analytics/client'
 import { AnalyticsLoading, AnalyticsUnavailable } from './AnalyticsBlockState'
 import { useLanguage } from '@/i18n/LanguageProvider'
+import { funnelStageLabel } from '@/lib/dashboard-analytics/funnel-presentation'
 
 /** 阶段色：pine-600 → amber-500 线性插值（design.md §7.6） */
 function stageColor(t: number): string {
@@ -16,6 +17,7 @@ function stageColor(t: number): string {
 export interface CompareStage {
   key: string
   label: string
+  copySource?: string
   value: number
   /** 上期值（由 §10 本期值与环比 delta 反推） */
   prev: number
@@ -56,7 +58,7 @@ export function CompareFunnel({ compare, funnel, loading = false, error = null, 
       </div>
 
       {funnel.map((stage, i) => {
-        const t = funnel.length > 1 ? i / (funnel.length - 1) : 0
+        const progress = funnel.length > 1 ? i / (funnel.length - 1) : 0
         const widthPct = stage.value > 0 && max > 0 ? Math.max((Math.log(stage.value) / logMax) * 100, 12) : 0
         const prevPct = stage.prev > 0 && max > 0 ? Math.max((Math.log(stage.prev) / logMax) * 100, 12) : 0
         return (
@@ -93,14 +95,14 @@ export function CompareFunnel({ compare, funnel, loading = false, error = null, 
                 )}
                 <motion.div
                   className="absolute bottom-0 left-0 flex h-6 items-center justify-between gap-2 rounded-sm px-2.5"
-                  style={{ backgroundColor: stageColor(t), minWidth: 56 }}
+                  style={{ backgroundColor: stageColor(progress), minWidth: 'fit-content' }}
                   initial={{ width: 0 }}
                   whileInView={{ width: `${widthPct}%` }}
                   viewport={{ once: true, amount: 0.3 }}
                   transition={{ duration: 0.7, delay: i * 0.09, ease: [0.16, 1, 0.3, 1] }}
                 >
-                  <span className={cn('whitespace-nowrap text-[11px] font-medium', t < 0.55 ? 'text-white' : 'text-pine-950')}>
-                    {stage.label}
+                  <span className={cn('whitespace-nowrap text-[11px] font-medium', progress < 0.55 ? 'text-white' : 'text-pine-950')}>
+                    {funnelStageLabel(stage, t)}
                   </span>
                 </motion.div>
               </div>

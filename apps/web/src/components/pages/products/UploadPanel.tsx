@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useLayoutEffect } from 'react'
 import type { ChangeEvent, DragEvent, MutableRefObject, RefObject } from 'react'
 import { motion } from 'framer-motion'
 import { AlertCircle, Check, CheckCircle2, Clipboard, CloudUpload, FileSearch, FileText, Gem, Loader2, Play, X } from 'lucide-react'
@@ -126,6 +126,8 @@ export function UploadPanel({
   targetProductId, targetProductName, compact = false,
 }: UploadPanelProps = {}) {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [queue, setQueue] = useState<readonly QueueItem[]>([])
   const [busy, setBusy] = useState(false)
   const [pendingFiles, setPendingFiles] = useState<readonly File[] | null>(null)
@@ -215,7 +217,7 @@ export function UploadPanel({
         })
         notifyProductChanged()
         void ensureProfileImages(productId)
-        toast.success(t('products.materialRead'), { description: fileName })
+        toast.success(tRef.current('products.materialRead'), { description: fileName })
         return
       }
       if (job.status === 'DEAD' || job.status === 'CANCELLED' || job.status === 'BLOCKED') {
@@ -290,7 +292,7 @@ export function UploadPanel({
     } catch (error) {
       const message = growthRunStartFailureMessage(error)
       patchItem(item.id, { growthRun: { status: 'failed', error: message } })
-      toast.error(t('products.growthWorkflowStartFailed'), { description: uiMessageText(message, t) })
+      toast.error(tRef.current('products.growthWorkflowStartFailed'), { description: uiMessageText(message, tRef.current) })
     } finally {
       growthRunLocks.current.delete(item.id)
     }
@@ -399,7 +401,7 @@ export function UploadPanel({
       if (!extension || !ACCEPTED_EXTENSIONS.includes(extension as typeof ACCEPTED_EXTENSIONS[number]) || file.size === 0) rejected += 1
       else accepted.push(file)
     }
-    if (rejected > 0) toast.warning(t('products.someFilesNotUploaded'), { description: t('products.acceptedFileTypes') })
+    if (rejected > 0) toast.warning(tRef.current('products.someFilesNotUploaded'), { description: tRef.current('products.acceptedFileTypes') })
     if (accepted.length > 0) {
       // 两个入口都要停在确认这一步：选完文件绝不自动开传。
       // 产品详情页进来时归属已经定死（当前产品），所以不给选项，只让人确认一下。
@@ -685,6 +687,8 @@ function AssignmentOption({ checked, value, label, description, onChange }: {
 
 function QueueRow({ item, onLaunchGrowthRun }: { item: QueueItem; onLaunchGrowthRun: (item: QueueItem) => void }) {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const Icon = item.stage === 'done' ? Check : item.stage === 'failed' ? X : item.stage === 'parsing' ? Gem : FileText
   return (
     <li className={cn('rounded-md border p-3', item.stage === 'failed' ? 'border-danger/30 bg-danger/5' : 'border-sand-200 bg-white')}>
@@ -700,7 +704,7 @@ function QueueRow({ item, onLaunchGrowthRun }: { item: QueueItem; onLaunchGrowth
       {item.error ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <p className="text-caption text-danger">{uiMessageText(item.error, t)}</p>
-          <button type="button" onClick={() => void copyDiagnosticInfo(item, t)} className="inline-flex items-center gap-1 text-caption font-medium text-sand-600 hover:text-pine-700">
+          <button type="button" onClick={() => void copyDiagnosticInfo(item, (key, vars) => tRef.current(key, vars))} className="inline-flex items-center gap-1 text-caption font-medium text-sand-600 hover:text-pine-700">
             <Clipboard size={12} />{t('products.copyDiagnostics')}
           </button>
         </div>

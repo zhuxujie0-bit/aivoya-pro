@@ -1,5 +1,5 @@
 import { task3ProfilePresentation } from './task3-profile-presentation'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useLayoutEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
 import { Check, CheckCircle2, ChevronLeft, ChevronRight, Lightbulb, Loader2, Megaphone, Plus } from 'lucide-react'
 import { toast } from 'sonner'
@@ -137,14 +137,14 @@ function ResultRow({
       <div className="mt-2.5 flex flex-wrap gap-1.5">
         {profile.reasons.map((r, i) => (
           <motion.span
-            key={r}
+            key={profilePresentation?.reasons?.[i] ?? r}
             initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.09 * index + 0.25 + 0.06 * i, duration: 0.25 }}
             className="inline-flex items-center gap-1 rounded-full bg-pine-50 px-2 py-0.5 text-caption text-pine-700"
           >
             <CheckCircle2 size={11} className="shrink-0 text-success" />
-            {r}
+            {profilePresentation?.reasons?.[i] ?? r}
           </motion.span>
         ))}
       </div>
@@ -166,7 +166,7 @@ function ResultRow({
         </span>
         <span className="flex min-w-0 flex-1 items-center gap-1.5 text-caption text-sand-600">
           <Lightbulb size={13} className="shrink-0 text-amber-500" />
-          <span className="truncate" title={profile.entryPoint}>{profile.entryPoint}</span>
+          <span className="truncate" title={profilePresentation?.entryPoint ?? profile.entryPoint}>{profilePresentation?.entryPoint ?? profile.entryPoint}</span>
         </span>
         <span className="flex shrink-0 items-center gap-2">
           <Button
@@ -269,6 +269,8 @@ export function ResultList({
   onCreateCampaignDraft,
 }: ResultListProps) {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [searchText, setSearchText] = useState('')
   const [country, setCountry] = useState('all')
   const [role, setRole] = useState('all')
@@ -363,14 +365,14 @@ export function ResultList({
       await onAddLead?.(id)
       setAddedIds((prev) => ({ ...prev, [id]: true }))
       if (showToast) {
-        toast.success(t('search.addedToLeadPoolToast'), {
-          description: t('search.addedToLeadPoolDescription', { company: c?.company ?? '' }),
+        toast.success(tRef.current('search.addedToLeadPoolToast'), {
+          description: tRef.current('search.addedToLeadPoolDescription', { company: c?.company ?? '' }),
         })
       }
     } catch (error) {
       if (showToast) {
-        toast.error(t('search.addFailed'), {
-          description: error instanceof Error ? error.message : t('search.tryAgain'),
+        toast.error(tRef.current('search.addFailed'), {
+          description: error instanceof Error ? error.message : tRef.current('search.tryAgain'),
         })
       }
       throw error
@@ -386,12 +388,12 @@ export function ResultList({
       await onCreateCampaignDraft?.(id)
       setAddedIds((prev) => ({ ...prev, [id]: true }))
       setDraftedIds((prev) => ({ ...prev, [id]: true }))
-      toast.success(t('search.campaignDraftGenerated'), {
-        description: t('search.campaignDraftGeneratedDescription', { company: c?.company ?? '' }),
+      toast.success(tRef.current('search.campaignDraftGenerated'), {
+        description: tRef.current('search.campaignDraftGeneratedDescription', { company: c?.company ?? '' }),
       })
     } catch (error) {
-      toast.error(t('search.campaignGenerationFailed'), {
-        description: error instanceof Error ? error.message : t('search.tryAgain'),
+      toast.error(tRef.current('search.campaignGenerationFailed'), {
+        description: error instanceof Error ? error.message : tRef.current('search.tryAgain'),
       })
     } finally {
       setBusyAction(id, undefined)

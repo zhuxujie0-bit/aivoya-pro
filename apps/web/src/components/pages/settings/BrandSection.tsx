@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useLayoutEffect, useRef } from 'react'
 import { Loader2, Upload } from 'lucide-react'
 import type { BrandProfileResponse } from '@aivoya/contracts'
 import { toast } from 'sonner'
@@ -48,6 +48,8 @@ class BrandProfileRejected extends Error {}
 export function BrandSection() {
   const session = useWorkspaceSession()
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [form, setForm] = useState<BrandForm>(EMPTY_FORM)
   const [profileVersion, setProfileVersion] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -118,18 +120,18 @@ export function BrandSection() {
         address: saved.address,
         signature: saved.signature,
       })
-      toast.success(t('settings.brand.saved'), {
-        description: kind === 'sign' ? t('settings.brand.savedSignatureDescription') : t('settings.brand.savedCompanyDescription'),
+      toast.success(tRef.current('settings.brand.saved'), {
+        description: kind === 'sign' ? tRef.current('settings.brand.savedSignatureDescription') : tRef.current('settings.brand.savedCompanyDescription'),
       })
     } catch (error) {
       if (error instanceof BrandProfileRejected) {
-        toast.error(t('settings.brand.notSaved'), {
+        toast.error(tRef.current('settings.brand.notSaved'), {
           description: form.signature.trim()
-            ? t('settings.brand.invalidFields')
-            : t('settings.brand.signatureRequired'),
+            ? tRef.current('settings.brand.invalidFields')
+            : tRef.current('settings.brand.signatureRequired'),
         })
       } else {
-        toast.error(t('settings.brand.saveUnavailable'), { description: t('settings.brand.saveUnavailableDescription') })
+        toast.error(tRef.current('settings.brand.saveUnavailable'), { description: tRef.current('settings.brand.saveUnavailableDescription') })
       }
     } finally {
       setLoading(false)

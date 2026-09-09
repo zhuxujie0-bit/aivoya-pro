@@ -2,6 +2,9 @@ import { defineMessages } from "../types"
 
 export default defineMessages({
   zh: {
+    "dashboard.growthMalformedResponse": "增长建议接口返回了无法识别的响应。",
+    "dashboard.growthServiceUnavailable": "无法连接增长建议服务，请稍后重试。",
+    "dashboard.growthGenerationFailed": "增长建议生成失败。",
     "dashboard.timeOneMinuteAgo": "{count} 分钟前",
     "dashboard.timeOneHourAgo": "{count} 小时前",
     "dashboard.timeOneDayAgo": "{count} 天前",
@@ -185,6 +188,9 @@ export default defineMessages({
     "dashboard.reportDownloaded": "周报已生成并下载",
   },
   en: {
+    "dashboard.growthMalformedResponse": "The growth suggestions service returned an unrecognized response.",
+    "dashboard.growthServiceUnavailable": "Could not connect to the growth suggestions service. Please try again later.",
+    "dashboard.growthGenerationFailed": "Could not generate growth suggestions.",
     "dashboard.timeOneMinuteAgo": "{count} minute ago",
     "dashboard.timeOneHourAgo": "{count} hour ago",
     "dashboard.timeOneDayAgo": "{count} day ago",
@@ -268,12 +274,12 @@ export default defineMessages({
     "dashboard.funnelStageInquiry": "Inquiry",
     "dashboard.funnelStageDeal": "Deal",
     "dashboard.funnelDefinitionDiscovered": "Leads created during the selected time window",
-    "dashboard.funnelDefinitionVerified": "Leads with verified status or a VerificationResult during the selected time window",
-    "dashboard.funnelDefinitionReached": "Leads linked to SendJobs with status=sent during the selected time window",
-    "dashboard.funnelDefinitionOpened": "Leads with an opened InteractionEvent during the selected time window",
-    "dashboard.funnelDefinitionReplied": "Leads with a replied InteractionEvent or incoming Message during the selected time window",
-    "dashboard.funnelDefinitionInquiry": "Conversations with inquiry intent or sales category qualified_prospect/customer_buyer during the selected time window",
-    "dashboard.funnelDefinitionDeal": "Deals with status=won and a closedAt value during the selected time window",
+    "dashboard.funnelDefinitionVerified": "Leads verified during the selected time window",
+    "dashboard.funnelDefinitionReached": "Leads sent outreach during the selected time window",
+    "dashboard.funnelDefinitionOpened": "Leads that opened outreach during the selected time window",
+    "dashboard.funnelDefinitionReplied": "Leads that replied or sent an incoming message during the selected time window",
+    "dashboard.funnelDefinitionInquiry": "Conversations marked as inquiries, qualified prospects, or customers during the selected time window",
+    "dashboard.funnelDefinitionDeal": "Deals won and closed during the selected time window",
 
     "dashboard.channelDataLoading": "Loading channel data",
     "dashboard.channelDataEmpty": "No channel data",

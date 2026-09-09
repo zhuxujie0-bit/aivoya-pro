@@ -1,3 +1,6 @@
+import { markLocalError } from '@/i18n/local-error'
+import type { TranslationKey } from '@/i18n/types'
+
 export interface WhatsAppClientConfig {
   apiBaseUrl?: string
   fetch?: typeof fetch
@@ -125,7 +128,7 @@ export function sendWhatsAppMessage(
 }>> {
   const idempotencyKey = input.idempotencyKey.trim()
   if (!idempotencyKey) {
-    return Promise.resolve(clientError("invalid_request", "发送 WhatsApp 消息需要幂等键。"))
+    return Promise.resolve(clientError("invalid_request", "发送 WhatsApp 消息需要幂等键。", undefined, "settings.whatsapp.idempotencyRequired"))
   }
   return requestWhatsAppApi(`${accountPath(accountId)}/messages`, {
     method: "POST",
@@ -169,7 +172,7 @@ async function requestWhatsAppApi<T extends Record<string, unknown>>(
     const response = await (config.fetch ?? fetch)(`${apiBaseUrl(config.apiBaseUrl)}${path}`, init)
     const parsed = await response.json().catch(() => null)
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return clientError<T>("unavailable", "WhatsApp 服务返回了无法识别的响应。")
+      return clientError<T>("unavailable", "WhatsApp 服务返回了无法识别的响应。", undefined, "settings.whatsapp.malformedResponse")
     }
     if (!response.ok || !("ok" in parsed) || parsed.ok !== true) {
       const code = responseErrorCode(parsed, response.status)
@@ -181,10 +184,10 @@ async function requestWhatsAppApi<T extends Record<string, unknown>>(
       return clientError<T>(code, localizedError(code))
     }
     const projected = project(parsed as Record<string, unknown>)
-    if (!projected) return clientError<T>("unavailable", "WhatsApp 服务返回了无法识别的响应。")
+    if (!projected) return clientError<T>("unavailable", "WhatsApp 服务返回了无法识别的响应。", undefined, "settings.whatsapp.malformedResponse")
     return { ok: true, ...projected }
   } catch {
-    return clientError<T>("unavailable", "无法连接 WhatsApp 服务，请稍后重试。")
+    return clientError<T>("unavailable", "无法连接 WhatsApp 服务，请稍后重试。", undefined, "settings.whatsapp.serviceUnavailable")
   }
 }
 
@@ -405,18 +408,28 @@ function localizedError(code: string): string {
   }
 }
 
+const ERROR_COPY_KEYS: Record<string, TranslationKey> = {
+  invalid_request: 'settings.whatsapp.error.invalidRequest',
+  forbidden: 'settings.whatsapp.error.forbidden',
+  not_found: 'settings.whatsapp.error.notFound',
+  rate_limited: 'settings.whatsapp.error.rateLimited',
+  authentication_cooldown: 'settings.whatsapp.error.authenticationCooldown',
+  method_not_allowed: 'settings.whatsapp.error.methodNotAllowed',
+}
+
 function clientError<T extends Record<string, unknown> = Record<string, never>>(
   code: string,
   message: string,
   reconnectAllowedAt?: string,
+  key?: TranslationKey,
 ): WhatsAppApiResponse<T> {
   return {
     ok: false,
-    error: {
+    error: markLocalError({
       code,
       message,
       ...(reconnectAllowedAt ? { reconnectAllowedAt } : {}),
-    },
+    }, { key: key ?? (Object.hasOwn(ERROR_COPY_KEYS, code) ? ERROR_COPY_KEYS[code] : 'settings.whatsapp.error.unavailable') }),
   } as WhatsAppApiResponse<T>
 }
 

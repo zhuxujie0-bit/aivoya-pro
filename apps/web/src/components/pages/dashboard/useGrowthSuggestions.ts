@@ -1,3 +1,6 @@
+import { useLanguage } from '@/i18n/LanguageProvider'
+import { localErrorMessage, markLocalError } from '@/i18n/local-error'
+import { originalText } from '@/i18n/types'
 import { useCallback, useEffect, useRef, useState } from "react"
 import {
   generateGrowthSuggestions,
@@ -23,11 +26,12 @@ export interface GrowthSuggestionsState {
 }
 
 export function useGrowthSuggestions(): GrowthSuggestionsState {
+  const { t } = useLanguage()
   const [loading, setLoading] = useState(true)
   const [generating, setGenerating] = useState(false)
   const [suggestions, setSuggestions] = useState<GrowthSuggestionDto[]>([])
   const [generatedAt, setGeneratedAt] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ message?: string } | null>(null)
 
   const controllerRef = useRef<AbortController | null>(null)
   const generatingRef = useRef(false)
@@ -45,7 +49,7 @@ export function useGrowthSuggestions(): GrowthSuggestionsState {
       } else {
         // 保留既有建议（如有），仅提示软错误。
         setSuggestions((prev) => (result.suggestions.length ? result.suggestions : prev))
-        setError(result.error?.message ?? "增长建议生成失败。")
+        setError(result.error?.message != null ? result.error : markLocalError({ message: originalText('增长建议生成失败。') }, { key: 'dashboard.growthGenerationFailed' }))
       }
     }).finally(() => {
       if (!signal.aborted) setGenerating(false)
@@ -85,5 +89,5 @@ export function useGrowthSuggestions(): GrowthSuggestionsState {
     }
   }, [runGenerate])
 
-  return { loading, generating, suggestions, generatedAt, error, regenerate }
+  return { loading, generating, suggestions, generatedAt, error: error ? localErrorMessage(error, t) ?? null : null, regenerate }
 }

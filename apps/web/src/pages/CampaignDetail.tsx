@@ -1,10 +1,11 @@
+import { localErrorMessage } from '@/i18n/local-error'
 /**
  * 多渠道触达 · 活动详情（campaigns.md 视图 B，/campaigns/:id）。
  * B0 详情头 / B1 效果指标 + 30 天趋势 / B3 发送节奏 / B4 受众与发送日志。
  * 数据来自后端 getCampaign(id)：真实 name/status、指标卡（已触达 / 打开率 / 回复率 / 退信率）、
  * 发送节奏（CampaignStep）与受众列表（CampaignAudience）。开信追踪未接入 → 打开率显示「—」。
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useLayoutEffect, useRef } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
 import { ArrowRight, CalendarClock, Check, ChevronRight, Loader2, MailOpen, Pause, Pencil, Play, RefreshCw, Reply, ShieldCheck, X } from 'lucide-react'
@@ -106,6 +107,8 @@ export default function CampaignDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
 
   const [loading, setLoading] = useState(Boolean(id))
   const [notFound, setNotFound] = useState(!id)
@@ -166,11 +169,11 @@ export default function CampaignDetail() {
     const res = await updateCampaignStatus(id, next)
     setStatusPending(false)
     if (!res.ok || !res.campaign) {
-      toast.error(res.error?.message ?? t('campaigns.statusUpdateFailed'))
+      toast.error(localErrorMessage(res.error, tRef.current) ?? tRef.current('campaigns.statusUpdateFailed'))
       return
     }
     setCampaign(res.campaign)
-    notify(t(next === 'paused' ? 'campaigns.pausedNotification' : 'campaigns.resumedNotification'))
+    notify(tRef.current(next === 'paused' ? 'campaigns.pausedNotification' : 'campaigns.resumedNotification'))
   }
 
   async function approveReview(messageId: string) {
@@ -250,14 +253,16 @@ export default function CampaignDetail() {
     if (!id || rhythmSaving) return
     // 正文不可为空（与后端校验一致）。
     if (rhythmDraft.some((s) => !s.body.trim())) {
-      toast.error(t('campaigns.bodyRequired'))
+      toast.error(tRef.current('campaigns.bodyRequired'))
       return
     }
     setRhythmSaving(true)
     const res = await updateCampaignSteps(id, rhythmDraft)
     setRhythmSaving(false)
     if (!res.ok) {
-      toast.error(res.error?.message ?? t('campaigns.rhythmSaveFailed'))
+      // main 上 updateCampaignSteps 会额外返回 localErrorKey；本分支的 client 没有那个
+      // 返回值，所以走 localErrorMessage 这条同样已本地化的路径。
+      toast.error(localErrorMessage(res.error, tRef.current) ?? tRef.current('campaigns.rhythmSaveFailed'))
       return
     }
     // 用后端回传的最新序列刷新展示。
@@ -268,12 +273,14 @@ export default function CampaignDetail() {
     if (res.execution) setExecution(res.execution)
     setEditingRhythm(false)
     setRhythmDraft([])
+    // 保存成功不等于能发。执行器报告不可执行时必须说出来，否则用户以为已经排上了。
+    // 语言取 tRef.current：这是异步回调，期间可能已经切过语言。
     if (res.execution?.executable === false) {
-      toast.warning(t('cx-campaigns.rhythmSavedCannotStart'), {
+      toast.warning(tRef.current('cx-campaigns.rhythmSavedCannotStart'), {
         description: res.execution.blockers[0]?.message,
       })
     } else {
-      notify(t('campaigns.rhythmUpdated'))
+      notify(tRef.current('campaigns.rhythmUpdated'))
     }
   }
 

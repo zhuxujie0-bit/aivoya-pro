@@ -22,7 +22,15 @@ import { withTenantTransaction } from '@aivoya/database'
 import type { AuthContext } from '../auth/auth-context.js'
 import { applyRole, TENANT_ADMIN_ROLE_KEY } from './apply-role.js'
 import { MemberProvisioner } from './member-provisioner.js'
-import { assertSeatAvailable } from './seat-enforcement.js'
+import { assertSeatAvailable, computeSeatUsage, type SeatUsage } from './seat-enforcement.js'
+
+/**
+ * Sentinel membership id for the operator (internal staff) acting cross-tenant. The operator has
+ * no membership in the target tenant, so the self-lockout guards in `update`/`prepareReset`
+ * (which compare against `auth.membershipId`) must never match a real row — this zero-UUID
+ * guarantees that.
+ */
+const OPERATOR_SENTINEL_MEMBERSHIP_ID = '00000000-0000-4000-8000-000000000000'
 
 export const MEMBER_PROVISIONER = Symbol('MEMBER_PROVISIONER')
 
@@ -249,6 +257,126 @@ export class MembersService {
         }
       },
     )
+  }
+
+  /* ===================== Operator (cross-tenant) member management =====================
+   * These power the internal operator console. They reuse the exact same tenant-scoped logic
+   * above by synthesizing an AuthContext whose tenantId is the TARGET tenant and whose
+   * membershipId is a sentinel (so the acting-on-self guards never fire cross-tenant). The
+   * provisioner writes with `SET LOCAL ROLE aivoya_owner` + `app.tenant_id = targetTenant`, so
+   * every write lands in the right tenant regardless of who the operator is. Guarded upstream by
+   * `system.admin` on the operator routes. */
+
+  private operatorContext(tenantId: string, actorId: string): AuthContext {
+    return {
+      actorId,
+      tenantId,
+      membershipId: OPERATOR_SENTINEL_MEMBERSHIP_ID,
+      sessionId: '',
+      permissions: [],
+    }
+  }
+
+  /** List a target tenant's members plus its seat usage (operator console). */
+  async adminList(
+    tenantId: string,
+    operatorActorId: string,
+    requestId: string,
+  ): Promise<{ members: MemberView[]; seats: SeatUsage }> {
+    const ctx = this.operatorContext(tenantId, operatorActorId)
+    const { members } = await this.list(ctx, requestId)
+    const seats = await withTenantTransaction(this.context(ctx, requestId), (tx) =>
+      computeSeatUsage(tx, tenantId),
+    )
+    return { members, seats }
+  }
+
+  /** Create a member in a target tenant (seat-enforced with any override). */
+  adminCreate(
+    tenantId: string,
+    operatorActorId: string,
+    requestId: string,
+    body: CreateMemberRequest,
+  ): Promise<MemberView> {
+    return this.create(this.operatorContext(tenantId, operatorActorId), requestId, body)
+  }
+
+  /** Edit a target tenant member's role/functions/status (operator console). */
+  adminUpdate(
+    tenantId: string,
+    operatorActorId: string,
+    requestId: string,
+    membershipId: string,
+    body: UpdateMemberRequest,
+  ): Promise<MemberView> {
+    return this.update(
+      this.operatorContext(tenantId, operatorActorId),
+      requestId,
+      membershipId,
+      body,
+    )
+  }
+
+  /** Prepare a password reset for a target tenant member; caller issues the invite link. */
+  adminPrepareReset(
+    tenantId: string,
+    operatorActorId: string,
+    requestId: string,
+    membershipId: string,
+  ): Promise<{ email: string; displayName: string; isAdmin: boolean; functions: WorkspaceFunctionId[] }> {
+    return this.prepareReset(
+      this.operatorContext(tenantId, operatorActorId),
+      requestId,
+      membershipId,
+    )
+  }
+
+  /** Soft-remove a member from a target tenant: mark REMOVED and revoke their live sessions. */
+  async adminRemove(
+    tenantId: string,
+    operatorActorId: string,
+    requestId: string,
+    membershipId: string,
+  ): Promise<{ ok: true }> {
+    const provisioner = this.requireProvisioner()
+    await provisioner.withPrivilegedTransaction(
+      { tenantId, actorId: operatorActorId, requestId },
+      async (tx) => {
+        const membership = await tx.membership.findUnique({
+          where: { tenantId_id: { tenantId, id: membershipId } },
+        })
+        if (!membership) throw new NotFoundException({ code: 'MEMBER_NOT_FOUND' })
+        await tx.membership.update({
+          where: { tenantId_id: { tenantId, id: membershipId } },
+          data: { status: 'REMOVED', removedAt: new Date(), suspendedAt: null },
+        })
+        await tx.session.updateMany({
+          where: { tenantId, membershipId, revokedAt: null },
+          data: { revokedAt: new Date(), revokedReason: 'member_removed' },
+        })
+      },
+    )
+    return { ok: true }
+  }
+
+  /** Set (or clear, with null) a target tenant's manual seat-limit override. */
+  async adminSetSeatLimit(
+    tenantId: string,
+    operatorActorId: string,
+    requestId: string,
+    seatLimit: number | null,
+  ): Promise<{ seatLimitOverride: number | null }> {
+    const provisioner = this.requireProvisioner()
+    await provisioner.withPrivilegedTransaction(
+      { tenantId, actorId: operatorActorId, requestId },
+      async (tx) => {
+        await tx.tenant.update({
+          where: { id: tenantId },
+          data: { seatLimitOverride: seatLimit },
+        })
+      },
+    )
+    return { seatLimitOverride: seatLimit }
   }
 
   private requireProvisioner(): MemberProvisioner {

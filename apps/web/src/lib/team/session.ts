@@ -46,6 +46,8 @@ export interface WorkspaceSession {
   functions: WorkspaceFunctionId[]
   authMethod?: AuthMethod
   tenantName?: string
+  /** Stable subscription identity for localized standard plan labels. */
+  planKey?: string
   /** Current plan display name (e.g. 团队版), derived from /me subscription. */
   planName?: string
 }
@@ -126,6 +128,9 @@ export function getSession(storage: TeamStorage | null = getBrowserStorage()): W
     const planName = typeof parsed.planName === "string" && parsed.planName.trim()
       ? parsed.planName.trim()
       : undefined
+    const planKey = typeof parsed.planKey === "string" && parsed.planKey
+      ? parsed.planKey
+      : undefined
     return {
       userId: parsed.userId,
       email: parsed.email,
@@ -137,6 +142,7 @@ export function getSession(storage: TeamStorage | null = getBrowserStorage()): W
           : sanitizeGrantedFunctions(parsed.functions as WorkspaceFunctionId[]),
       ...(authMethod ? { authMethod } : {}),
       ...(tenantName ? { tenantName } : {}),
+      ...(planKey ? { planKey } : {}),
       ...(planName ? { planName } : {}),
     }
   } catch {

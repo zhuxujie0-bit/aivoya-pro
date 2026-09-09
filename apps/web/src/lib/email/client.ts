@@ -1,3 +1,5 @@
+import { markLocalError } from '@/i18n/local-error'
+
 import {
   attachmentErrorMessage,
   sanitizeAttachmentName,
@@ -240,13 +242,13 @@ async function requestEmailApi<T extends Record<string, unknown>>(
     const response = await requestFetch(`${normalizeApiBaseUrl(config.apiBaseUrl ?? import.meta.env.VITE_API_BASE_URL)}${path}`, init)
     const body = await response.json().catch(() => ({
       ok: false,
-      error: { message: "邮件接口返回了无法识别的响应。" },
+      error: markLocalError({ message: "邮件接口返回了无法识别的响应。" }, { key: 'settings.email.malformedResponse' }),
     }))
     return body as EmailApiResponse<T>
   } catch {
     return {
       ok: false,
-      error: { message: "无法连接邮件服务，请确认服务正在运行后重试。" },
+      error: markLocalError({ message: "无法连接邮件服务，请确认服务正在运行后重试。" }, { key: 'settings.email.serviceUnavailable' }),
     } as EmailApiResponse<T>
   }
 }

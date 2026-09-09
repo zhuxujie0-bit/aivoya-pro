@@ -5,6 +5,7 @@ import { fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { useLanguage } from '@/i18n/LanguageProvider'
+import { dashboardFunnelDefinition, funnelStageLabel } from '@/lib/dashboard-analytics/funnel-presentation'
 
 /** 阶段色：pine-600 → amber-500 线性插值（阶段越深越金，design.md §7.6） */
 function stageColor(t: number): string {
@@ -17,6 +18,7 @@ function stageColor(t: number): string {
 export interface GrowthFunnelStage {
   key: string
   label: string
+  copySource?: string
   value: number
   rateFromPrev: number | null
   definition: string
@@ -54,6 +56,8 @@ export function GrowthFunnel({ stages, previous = {}, compare, loading = false, 
     <TooltipProvider delayDuration={150}>
       <div className={cn('flex flex-col', className)}>
         {stages.map((stage, i) => {
+          const label = funnelStageLabel(stage, t)
+          const definition = dashboardFunnelDefinition(stage, t)
           const progress = stages.length > 1 ? i / (stages.length - 1) : 0
           const widthPct = stage.value > 0 ? Math.max((Math.log(stage.value) / logMax) * 100, 10) : 10
           const prev = previous[stage.key]
@@ -76,14 +80,14 @@ export function GrowthFunnel({ stages, previous = {}, compare, loading = false, 
                 <TooltipTrigger asChild>
                   <motion.div
                     className="flex h-9 cursor-default items-center justify-between gap-2 rounded-md px-3"
-                    style={{ backgroundColor: stageColor(progress), minWidth: 64 }}
+                    style={{ backgroundColor: stageColor(progress), minWidth: 'fit-content' }}
                     initial={{ width: 0 }}
                     whileInView={{ width: `${widthPct}%` }}
                     viewport={{ once: true, amount: 0.3 }}
                     transition={{ duration: 0.7, delay: i * 0.09, ease: [0.16, 1, 0.3, 1] }}
                   >
                     <span className={cn('whitespace-nowrap text-caption font-medium', dark ? 'text-white' : 'text-pine-950')}>
-                      {stage.label}
+                      {label}
                     </span>
                     <span className={cn('whitespace-nowrap font-mono text-body-sm font-medium', dark ? 'text-white' : 'text-pine-950')}>
                       {fmtNum(stage.value)}
@@ -92,11 +96,11 @@ export function GrowthFunnel({ stages, previous = {}, compare, loading = false, 
                 </TooltipTrigger>
                 <TooltipContent side="right" className="bg-pine-950 text-caption text-white">
                   <p className="font-medium">
-                    {stage.label} · {fmtNum(stage.value)}
+                    {label} · {fmtNum(stage.value)}
                   </p>
                   {stage.rateFromPrev !== null && <p>{t('dashboard.conversionRateValue', { value: stage.rateFromPrev.toFixed(1) })}</p>}
                   {prev !== undefined && <p>{t('dashboard.previousPeriodSameWindow', { value: fmtNum(prev) })}</p>}
-                  <p className="text-pine-300">{stage.definition}</p>
+                  <p className="text-pine-300">{definition}</p>
                 </TooltipContent>
               </Tooltip>
               {/* 上月幻影条（dashboard.md §2：虚线 sand-300） */}

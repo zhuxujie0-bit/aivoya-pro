@@ -1,5 +1,5 @@
-import { task3ProfilePresentation } from './task3-profile-presentation'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { task3DossierEvidencePresentation, task3ProfilePresentation } from './task3-profile-presentation'
+import { useEffect, useRef, useState, type ReactNode, useLayoutEffect } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
@@ -15,6 +15,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { cn } from '@/lib/utils'
 import { evaluateCampaignEmailEligibility } from '@/lib/campaign-eligibility'
 import { useLanguage } from '@/i18n/LanguageProvider'
+import { localErrorMessage } from '@/i18n/local-error'
 import type { TranslationKey } from '@/i18n/types'
 import { RESULT_PROFILES, type ContactInfo, type ResultProfile } from './data'
 import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
@@ -158,6 +159,8 @@ export function CompanyDrawer({
   footer,
 }: CompanyDrawerProps) {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const navigate = useNavigate()
   const [busyAction, setBusyAction] = useState<'lead' | 'campaign' | null>(null)
   const [enrichingContact, setEnrichingContact] = useState<string | null>(null)
@@ -186,8 +189,11 @@ export function CompanyDrawer({
   const profile = customer ? profiles[customer.id] : null
   const profilePresentation = task3ProfilePresentation(profile, t)
   const dossier = customer ? dossiers?.[customer.id] : undefined
+  const dossierEvidencePresentation = task3DossierEvidencePresentation(dossier, t)
   const presentation = customer ? presentations?.get(customer.id) : undefined
   const dossierPresentation = customer ? dossierPresentations?.get(customer.id) : undefined
+  const dossierPresentationRef = useRef(dossierPresentation)
+  useLayoutEffect(() => { dossierPresentationRef.current = dossierPresentation }, [dossierPresentation])
   const tradeContacts = tradeDetail?.detail?.profile.contacts
   const displayWebsite = firstUsableValue(
     profile?.website,
@@ -282,11 +288,11 @@ export function CompanyDrawer({
         verified: contact.verificationStatus === 'verified',
       })))
       setTotalContacts(result.totalContacts)
-      if (result.skipped) toast.info(t('search.recentContactsNoQuota'))
-      else if (result.contacts.length > 0) toast.success(t('search.contactsUpdated'))
-      else toast.info(t('search.noUsableContacts'))
+      if (result.skipped) toast.info(tRef.current('search.recentContactsNoQuota'))
+      else if (result.contacts.length > 0) toast.success(tRef.current('search.contactsUpdated'))
+      else toast.info(tRef.current('search.noUsableContacts'))
     } catch (error) {
-      toast.error(t('search.contactRefreshFailed'), { description: localizedDrawerError(error, t, 'search.tryAgainLater') })
+      toast.error(tRef.current('search.contactRefreshFailed'), { description: localizedDrawerError(error, tRef.current, 'search.tryAgainLater') })
     } finally {
       setRefreshingContacts(false)
     }
@@ -344,9 +350,9 @@ export function CompanyDrawer({
       setSocialEnrichmentStatus(found ? 'found' : 'no_match')
       setSocialCheckedAt(new Date().toISOString())
       setSocialRetryAt(undefined)
-      toast.info(found ? t('search.socialDataUpdated') : t('search.socialRecheckedNoMatch'), { description: t('search.socialCheckCreditUsed') })
+      toast.info(found ? tRef.current('search.socialDataUpdated') : tRef.current('search.socialRecheckedNoMatch'), { description: tRef.current('search.socialCheckCreditUsed') })
     } catch (error) {
-      toast.error(t('search.socialCheckFailed'), { description: localizedDrawerError(error, t, 'search.tryAgainLater') })
+      toast.error(tRef.current('search.socialCheckFailed'), { description: localizedDrawerError(error, tRef.current, 'search.tryAgainLater') })
     } finally {
       setSocialRefreshing(false)
     }
@@ -424,11 +430,11 @@ export function CompanyDrawer({
           : null
       setTradeDetail(detail ? toTradeDetailEnvelope(detail) : null)
       setTradeDetailState(detail ? 'done' : 'error')
-      if (detail) toast.success(t('search.customsDataRefreshed'))
-      else toast.error(t('search.customsDataRefreshFailed'))
+      if (detail) toast.success(tRef.current('search.customsDataRefreshed'))
+      else toast.error(tRef.current('search.customsDataRefreshFailed'))
     } catch {
       setTradeDetailState('error')
-      toast.error(t('search.customsDataRefreshFailed'))
+      toast.error(tRef.current('search.customsDataRefreshFailed'))
     } finally {
       refreshIdempotencyKeyRef.current = null
       setRefreshingTradeDetail(false)
@@ -455,14 +461,14 @@ export function CompanyDrawer({
     }
   }, [linkedinContactUrl, submittedApprovals])
 
-  const copyText = (label: string, value: string) => {
+  const copyText = (getLabel: () => string, value: string) => {
     if (navigator.clipboard) {
       navigator.clipboard.writeText(value)
-        .then(() => toast.success(t('search.copiedLabel', { label })))
-        .catch(() => toast.info(t('search.manualCopyLabel', { label }), { description: value.slice(0, 120) }))
+        .then(() => toast.success(tRef.current('search.copiedLabel', { label: getLabel() })))
+        .catch(() => toast.info(tRef.current('search.manualCopyLabel', { label: getLabel() }), { description: value.slice(0, 120) }))
       return
     }
-    toast.info(label, { description: value.slice(0, 120) })
+    toast.info(getLabel(), { description: value.slice(0, 120) })
   }
 
   const handleEnrichContact = async (ct: ContactInfo) => {
@@ -473,9 +479,9 @@ export function CompanyDrawer({
       const result = await enrichLinkedInContact({ linkedinUrl })
       if (result.ok) {
         const enriched = result.profile as { fullName?: string; title?: string }
-        toast.success(t('search.contactEnriched', { name: enriched.fullName ?? ct.name, title: enriched.title ?? '' }))
+        toast.success(tRef.current('search.contactEnriched', { name: enriched.fullName ?? ct.name, title: enriched.title ?? '' }))
       } else {
-        toast.error(result.error.message)
+        toast.error(localErrorMessage(result.error, tRef.current))
       }
     } finally {
       setEnrichingContact(null)
@@ -489,9 +495,9 @@ export function CompanyDrawer({
       const result = await searchLinkedInPeople({ keywords: `${ct.name} ${customer.company}`, limit: 5 })
       if (result.ok) {
         setPeopleResults((prev) => ({ ...prev, [ct.name]: result.results }))
-        if (result.results.length === 0) toast.info(t('search.noMatchingPeople'))
+        if (result.results.length === 0) toast.info(tRef.current('search.noMatchingPeople'))
       } else {
-        toast.error(result.error.message)
+        toast.error(localErrorMessage(result.error, tRef.current))
       }
     } finally {
       setSearchingContact(null)
@@ -504,9 +510,9 @@ export function CompanyDrawer({
     try {
       const result = await saveLinkedInPerson({ ...person, companyName: customer.company })
       if (result.ok) {
-        toast.success(t('search.savedToLeadPool'))
+        toast.success(tRef.current('search.savedToLeadPool'))
       } else {
-        toast.error(result.error.message)
+        toast.error(localErrorMessage(result.error, tRef.current))
       }
     } finally {
       setSavingPerson(null)
@@ -524,10 +530,10 @@ export function CompanyDrawer({
         text: dossier?.outreachDrafts?.linkedin ?? '',
       })
       if (result.ok) {
-        toast.success(t('search.approvalSubmitted'), { description: t('search.approvalSubmittedDescription') })
+        toast.success(tRef.current('search.approvalSubmitted'), { description: tRef.current('search.approvalSubmittedDescription') })
         setSubmittedApprovals((prev) => ({ ...prev, [customer.id]: true }))
       } else {
-        toast.error(result.error.message)
+        toast.error(localErrorMessage(result.error, tRef.current))
       }
     } finally {
       setSubmittingApproval(false)
@@ -539,10 +545,10 @@ export function CompanyDrawer({
     try {
       const result = await approveLinkedInOutreach(item.id)
       if (result.ok) {
-        toast.success(t('search.approvedAndSent'))
+        toast.success(tRef.current('search.approvedAndSent'))
         setPendingOutreach((prev) => prev.filter((entry) => entry.id !== item.id))
       } else {
-        toast.error(result.error.message)
+        toast.error(localErrorMessage(result.error, tRef.current))
       }
     } finally {
       setOutreachActionId(null)
@@ -554,10 +560,10 @@ export function CompanyDrawer({
     try {
       const result = await rejectLinkedInOutreach(item.id)
       if (result.ok) {
-        toast.success(t('search.approvalRejected'))
+        toast.success(tRef.current('search.approvalRejected'))
         setPendingOutreach((prev) => prev.filter((entry) => entry.id !== item.id))
       } else {
-        toast.error(result.error.message)
+        toast.error(localErrorMessage(result.error, tRef.current))
       }
     } finally {
       setOutreachActionId(null)
@@ -670,7 +676,7 @@ export function CompanyDrawer({
                         <button
                           type="button"
                           onClick={() =>
-                            toast.info(t('search.verificationTaskDispatched'), { description: t('search.verifyingReachability', { value: ct.value }) })
+                            toast.info(tRef.current('search.verificationTaskDispatched'), { description: tRef.current('search.verifyingReachability', { value: ct.value }) })
                           }
                           className="mt-2 cursor-pointer rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700"
                         >
@@ -819,7 +825,7 @@ export function CompanyDrawer({
                     </Button>
                   )}
                 </div>
-                <p className="mt-2.5 text-body text-sand-700">{profile.intro}</p>
+                <p className="mt-2.5 text-body text-sand-700">{profilePresentation?.intro ?? profile.intro}</p>
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
                   {profile.tags.map((tag, index) => (
                     <span key={tag} className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{profilePresentation?.tags[index] ?? tag}</span>
@@ -976,7 +982,7 @@ export function CompanyDrawer({
                   actions={
                     <button
                       type="button"
-                      onClick={() => copyText(t('search.fullIntelligencePackage'), dossier.exportMarkdown)}
+                      onClick={() => copyText(() => tRef.current('search.fullIntelligencePackage'), dossier.exportMarkdown)}
                       className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-sand-300 px-2 py-1 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-600 hover:text-pine-700"
                     >
                       <Clipboard size={12} />
@@ -1001,8 +1007,8 @@ export function CompanyDrawer({
                       {t('search.buyerSignalEvidence')}
                     </div>
                     <ul className="space-y-1.5">
-                      {dossier.evidence.map((item) => (
-                        <li key={item} className="text-caption text-sand-700">{item}</li>
+                      {dossier.evidence.map((item, index) => (
+                        <li key={item} className="text-caption text-sand-700">{dossierEvidencePresentation?.[index] ?? item}</li>
                       ))}
                     </ul>
                   </div>
@@ -1016,7 +1022,7 @@ export function CompanyDrawer({
                         </span>
                         <button
                           type="button"
-                          onClick={() => copyText(t('search.contactFilterCriteria'), dossier.apolloFilters.titles.join(', '))}
+                          onClick={() => copyText(() => tRef.current('search.contactFilterCriteria'), dossier.apolloFilters.titles.join(', '))}
                           className="text-caption text-sand-500 hover:text-pine-700"
                         >
                           {t('search.copyTitles')}
@@ -1042,7 +1048,7 @@ export function CompanyDrawer({
                         </span>
                         <button
                           type="button"
-                          onClick={() => copyText(t('search.linkedInSearchQuery'), dossier.linkedin.titleQuery)}
+                          onClick={() => copyText(() => tRef.current('search.linkedInSearchQuery'), dossier.linkedin.titleQuery)}
                           className="text-caption text-sand-500 hover:text-pine-700"
                         >
                           {t('search.copy')}
@@ -1073,7 +1079,7 @@ export function CompanyDrawer({
                             <button
                               key={query.query}
                               type="button"
-                              onClick={() => copyText(groupLabel, query.query)}
+                              onClick={() => copyText(() => dossierPresentationRef.current?.googleGroups.get(group.key)?.label ?? group.label, query.query)}
                               className="block w-full cursor-pointer truncate rounded px-1.5 py-1 text-left font-mono text-[11px] text-sand-600 transition-colors duration-fast hover:bg-pine-50 hover:text-pine-700"
                               title={groupPresentation?.purposes[index] ?? query.purpose}
                             >
@@ -1104,7 +1110,7 @@ export function CompanyDrawer({
                           </span>
                           <button
                             type="button"
-                            onClick={() => copyText(t('search.emailDraft'), dossier.outreachDrafts?.email ?? '')}
+                            onClick={() => copyText(() => tRef.current('search.emailDraft'), dossier.outreachDrafts?.email ?? '')}
                             className="text-caption text-sand-500 hover:text-pine-700"
                           >
                             {t('search.copy')}
@@ -1123,7 +1129,7 @@ export function CompanyDrawer({
                           <div className="flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => copyText(t('search.linkedInDraft'), dossier.outreachDrafts?.linkedin ?? '')}
+                              onClick={() => copyText(() => tRef.current('search.linkedInDraft'), dossier.outreachDrafts?.linkedin ?? '')}
                               className="text-caption text-sand-500 hover:text-pine-700"
                             >
                               {t('search.copy')}
@@ -1181,7 +1187,7 @@ export function CompanyDrawer({
                           </span>
                           <button
                             type="button"
-                            onClick={() => copyText(t('search.whatsAppDraft'), dossier.outreachDrafts?.whatsapp ?? '')}
+                            onClick={() => copyText(() => tRef.current('search.whatsAppDraft'), dossier.outreachDrafts?.whatsapp ?? '')}
                             className="text-caption text-sand-500 hover:text-pine-700"
                           >
                             {t('search.copy')}
@@ -1221,7 +1227,7 @@ export function CompanyDrawer({
                         <span className={cn('h-[5px] w-[5px] rounded-full', i === 0 ? 'bg-amber-500' : 'bg-sand-300')} />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <p className="text-body-sm text-sand-800">{s.text}</p>
+                        <p className="text-body-sm text-sand-800">{profilePresentation?.signalTexts?.[i] ?? s.text}</p>
                         <p className="mt-0.5 font-mono text-[11px] text-sand-500">{profilePresentation?.signalDates[i] ?? s.date}</p>
                       </div>
                     </motion.li>
@@ -1237,10 +1243,10 @@ export function CompanyDrawer({
                   <Lightbulb size={16} className="mt-0.5 shrink-0 text-amber-500" />
                   <div className="min-w-0 flex-1">
                     <p className="text-body-sm text-sand-800">
-                      {t('search.entryValuePoint')}<span className="font-semibold">{profile.valuePoint}</span>
+                      {t('search.entryValuePoint')}<span className="font-semibold">{profilePresentation?.valuePoint ?? profile.valuePoint}</span>
                     </p>
                     <p className="mt-1 text-caption text-sand-600">
-                      {t('search.recommendedChannel')}<span className="font-medium text-pine-700">{profile.channelAdvice}</span>
+                      {t('search.recommendedChannel')}<span className="font-medium text-pine-700">{profilePresentation?.channelAdvice ?? profile.channelAdvice}</span>
                     </p>
                     {/*
                       这里原本挂着两条写死的证据（《精冲工艺产品手册.pdf》P.12 和
@@ -1273,13 +1279,13 @@ export function CompanyDrawer({
                   setBusyAction('lead')
                   try {
                     await onAddLead?.(customer.id)
-                    toast.success(t('search.addedAndVerificationStarted'), {
-                      description: t('search.intelligencePreprocessed', { company: customer.company }),
+                    toast.success(tRef.current('search.addedAndVerificationStarted'), {
+                      description: tRef.current('search.intelligencePreprocessed', { company: customer.company }),
                     })
                     onOpenChange(false)
                   } catch (error) {
-                    toast.error(t('search.addToLeadPoolFailed'), {
-                      description: localizedDrawerError(error, t, 'search.checkBackendAndRetry'),
+                    toast.error(tRef.current('search.addToLeadPoolFailed'), {
+                      description: localizedDrawerError(error, tRef.current, 'search.checkBackendAndRetry'),
                     })
                   } finally {
                     setBusyAction(null)
@@ -1303,12 +1309,12 @@ export function CompanyDrawer({
                   setBusyAction('campaign')
                   try {
                     await onCreateCampaignDraft?.(customer.id)
-                    toast.success(t('search.outreachDraftCreated'), { description: t('search.outreachDraftCreatedDescription') })
+                    toast.success(tRef.current('search.outreachDraftCreated'), { description: tRef.current('search.outreachDraftCreatedDescription') })
                     onOpenChange(false)
                     navigate('/campaigns')
                   } catch (error) {
-                    toast.error(t('search.createCampaignDraftFailed'), {
-                      description: localizedDrawerError(error, t, 'search.checkBackendAndRetry'),
+                    toast.error(tRef.current('search.createCampaignDraftFailed'), {
+                      description: localizedDrawerError(error, tRef.current, 'search.checkBackendAndRetry'),
                     })
                   } finally {
                     setBusyAction(null)

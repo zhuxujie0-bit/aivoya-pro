@@ -1,8 +1,9 @@
+import { localErrorMessage } from '@/i18n/local-error'
 /**
  * 创建活动向导（campaigns.md §B5）：Modal 880px，4 步——受众 → 内容 → 节奏 → 审核授权。
  * 最后一步突出"等待人工授权"合规话术：守衡 Agent 预检 → 逐批人工授权 → 未授权不外发。
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   Check, Database, FileUp, LayoutTemplate, Loader2, RefreshCw, Radar, ShieldCheck, Sparkles, Users,
@@ -84,6 +85,8 @@ interface CreateCampaignWizardProps {
 
 export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, preselectLeads }: CreateCampaignWizardProps) {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [step, setStep] = useState(0)
   const [source, setSource] = useState('pool')
   const [channels, setChannels] = useState<Outbound[]>(['email', 'linkedin'])
@@ -262,8 +265,8 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
 
   const generate = async () => {
     if (!audienceReady) {
-      toast.error(t('campaigns.selectAudienceFirst'), {
-        description: t('campaigns.selectAudienceFirstDescription'),
+      toast.error(tRef.current('campaigns.selectAudienceFirst'), {
+        description: tRef.current('campaigns.selectAudienceFirstDescription'),
       })
       return
     }
@@ -316,13 +319,14 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       }
       setPreviews(nextPreviews)
       if (failed.length > 0) {
-        toast.error(t('campaigns.partialGenerationFailed'), {
-          description: t('campaigns.channelsGenerationFailed', { channels: failed.map((c) => CHANNEL_MAP[c].label).join(' / ') }),
+        toast.error(tRef.current('campaigns.partialGenerationFailed'), {
+          description: tRef.current('campaigns.channelsGenerationFailed', { channels: failed.map((c) => CHANNEL_MAP[c].label).join(' / ') }),
         })
       }
     } catch {
+      // 只有仍是最新一次请求才报错；否则用户改了配置后还会收到上一轮的失败提示。
       if (requestVersion === previewInputVersion.current) {
-        toast.error(t('campaigns.contentGenerationFailed'), { description: t('campaigns.contentServiceUnavailable') })
+        toast.error(tRef.current('campaigns.contentGenerationFailed'), { description: tRef.current('campaigns.contentServiceUnavailable') })
       }
     } finally {
       setGenerating(false)
@@ -379,7 +383,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       tone,
     })
     setTemplateName('')
-    toast.success(t('cx-campaigns.templateSaved'), { description: t('cx-campaigns.templateSavedDescription', { name }) })
+    toast.success(tRef.current('cx-campaigns.templateSaved'), { description: tRef.current('cx-campaigns.templateSavedDescription', { name }) })
   }
 
   const submit = async () => {
@@ -459,18 +463,22 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       const result = await createCampaign({ name, channel: primaryChannel, steps, leadIds })
 
       if (!result.ok) {
-        toast.error(t('campaigns.creationFailed'), {
-          description: result.error?.message ?? t('campaigns.confirmServiceRunning'),
+        toast.error(tRef.current('campaigns.creationFailed'), {
+          description: localErrorMessage(result.error, tRef.current) ?? tRef.current('campaigns.confirmServiceRunning'),
         })
         return
       }
+
+      // main 上这里会统计被静默跳过的节点再事后告警。本分支改成硬拦截——内容没
+      // 全部生成就不创建活动（见上方 campaignIncompleteNodeContent 分支），所以
+      // 不存在"发出去了但少了几个节点"这种状态，那段告警在这里是死代码。
 
       // 关键闭环：把首轮内容落为可授权记录（Conversation + pending-approval Message），
       // 使其出现在 AI Agent 中心的「等待人工授权」队列。幂等，失败不阻断活动创建。
       const materialized = await materializeCampaign(result.campaign.id)
       if (!materialized.ok) {
-        toast.warning(t('campaigns.materializationFailed'), {
-          description: t('campaigns.materializationFailedDescription'),
+        toast.warning(tRef.current('campaigns.materializationFailed'), {
+          description: tRef.current('campaigns.materializationFailedDescription'),
         })
       }
 
@@ -479,7 +487,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       // 复位到首步，便于下次新建
       window.setTimeout(() => setStep(0), 300)
     } catch {
-      toast.error(t('campaigns.creationFailed'), { description: t('campaigns.serviceUnavailable') })
+      toast.error(tRef.current('campaigns.creationFailed'), { description: tRef.current('campaigns.serviceUnavailable') })
     } finally {
       setSubmitting(false)
       submitInFlight.current = false

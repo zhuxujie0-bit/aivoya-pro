@@ -62,6 +62,7 @@ export interface AnalyticsDto {
   funnel: Array<{
     key: FunnelKey
     label: string
+    copySource?: "analytics_funnel"
     value: number
     rateFromPrev: number | null
     deltaPt: number | null
@@ -475,6 +476,8 @@ function toFunnelDto(aggregate: FunnelAggregate, previous?: FunnelAggregate): An
     return {
       key,
       label,
+      copySource: "analytics_funnel",
+      // 合并后这个函数的形参是 aggregate；main 上那份写的 values[key] 在这里没有定义。
       value: aggregate.values[key],
       rateFromPrev: currentRate,
       deltaPt: currentRate !== null && previousRate !== null ? currentRate - previousRate : null,

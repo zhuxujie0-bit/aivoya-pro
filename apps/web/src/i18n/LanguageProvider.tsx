@@ -24,6 +24,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     localStorage.setItem(LOCALE_STORAGE_KEY, locale)
     document.documentElement.lang = locale === "zh" ? "zh-CN" : "en"
+    document.title = translate(locale, "core.documentTitle")
   }, [locale])
 
   const value = useMemo<LanguageContextValue>(() => ({

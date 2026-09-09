@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { History, Plus, Radar, Trash2 } from 'lucide-react'
@@ -107,6 +107,8 @@ type Task3SearchState = (
 /** 客户搜索（search.md：自然语言 → 策略 → 进度 → 可解释结果 → 详情抽屉） */
 export default function Search() {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [searchParams, setSearchParams] = useSearchParams()
   const [phase, setPhase] = useState<Phase>('idle')
   // Preset display follows the locale; requests keep the original query. Every
@@ -172,8 +174,8 @@ export default function Search() {
       const failure = task3FailureMessage(error, 'search.restoreSearchFailed')
       setTask3Search({ status: 'error', results: [], savedIds: new Set(), jobId, ...failure })
       setPhase('strategy')
-      toast.error(t('search.unableToRestoreSearch'), {
-        description: failure.message || t(failure.messageKey ?? 'search.restoreSearchFailed'),
+      toast.error(tRef.current('search.unableToRestoreSearch'), {
+        description: failure.message || tRef.current(failure.messageKey ?? 'search.restoreSearchFailed'),
       })
     })
   // Only a URL job change starts restoration; query is intentionally recovered from the server.
@@ -316,7 +318,7 @@ export default function Search() {
 
   const clearHistory = () => {
     setSearchHistory(clearStoredSearchHistory())
-    toast.info(t('search.historyCleared'))
+    toast.info(tRef.current('search.historyCleared'))
   }
 
   const startSearch = () => {
@@ -402,8 +404,8 @@ export default function Search() {
       }
       if (options.makePrimary && rows.length === 0) {
         setPhase('strategy')
-        toast.info(t('search.noMatchingCustomers'), {
-          description: t('search.noMatchingCustomersDescription'),
+        toast.info(tRef.current('search.noMatchingCustomers'), {
+          description: tRef.current('search.noMatchingCustomersDescription'),
         })
       }
       return rows.length > 0
@@ -417,8 +419,8 @@ export default function Search() {
       }))
       if (options.makePrimary) {
         setPhase('strategy')
-        toast.error(t('search.searchDidNotComplete'), {
-          description: failure.message || t(failure.messageKey ?? 'search.realDataSearchFailed'),
+        toast.error(tRef.current('search.searchDidNotComplete'), {
+          description: failure.message || tRef.current(failure.messageKey ?? 'search.realDataSearchFailed'),
         })
       }
       return false
@@ -435,10 +437,10 @@ export default function Search() {
         ...current,
         savedIds: new Set([...current.savedIds, row.id]),
       }))
-      toast.success(t('search.addedToLeadPoolToast'), { description: t('search.savedForVerificationAndOutreach', { company: row.company }) })
+      toast.success(tRef.current('search.addedToLeadPoolToast'), { description: tRef.current('search.savedForVerificationAndOutreach', { company: row.company }) })
     } catch (error) {
-      toast.error(t('search.addToLeadPoolFailed'), {
-        description: localizedErrorMessage(error, t, 'search.checkBackendConnection'),
+      toast.error(tRef.current('search.addToLeadPoolFailed'), {
+        description: localizedErrorMessage(error, tRef.current, 'search.checkBackendConnection'),
       })
     } finally {
       setTask3SavingIds((current) => {
@@ -459,7 +461,7 @@ export default function Search() {
     if (!row) return
     await addTask3ResultToLeadPool(row)
     setCampaignDraftBuyerIds((current) => new Set([...current, id]))
-    toast.success(t('search.campaignDraftPrepared'), { description: t('search.savedContinueToCampaign', { company: row.company }) })
+    toast.success(tRef.current('search.campaignDraftPrepared'), { description: tRef.current('search.savedContinueToCampaign', { company: row.company }) })
   }
 
   return (

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { localErrorMessage } from '@/i18n/local-error'
+import { useEffect, useState, useLayoutEffect, useRef } from 'react'
 import { Bot, Download, FileBadge, Loader2, Lock, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -29,6 +30,11 @@ const COMPLIANCE_SWITCH_COPY: Record<string, { titleKey: TranslationKey; descrip
 /** Section 3 — 合规与安全（外发管控 / 数据合规 / 审计日志） */
 export function ComplianceSection() {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
+  // 这些合规开关在本分支是 disabled 的：它们点了不会改变任何服务端状态，
+  // 保留一个可切换的本地 state 只会让界面假装自己在生效。
+
   // 主动回复·自动跟进 —— 真实后端开关（tenant_feature_flags / INBOX_AUTONOMOUS_REPLY）。
   const [autoReply, setAutoReply] = useState(false)
   const [autoReplyLoading, setAutoReplyLoading] = useState(true)
@@ -53,14 +59,14 @@ export function ComplianceSection() {
     setAutoReplySaving(false)
     if (res.ok && res.settings) {
       setAutoReply(res.settings.inboxAutonomousReply)
-      toast.success(t('settings.compliance.saved'), {
+      toast.success(tRef.current('settings.compliance.saved'), {
         description: v
-          ? t('settings.compliance.autoReplyEnabledToast')
-          : t('settings.compliance.autoReplyDisabledToast'),
+          ? tRef.current('settings.compliance.autoReplyEnabledToast')
+          : tRef.current('settings.compliance.autoReplyDisabledToast'),
       })
     } else {
       setAutoReply(prev) // rollback
-      toast.error(t('settings.compliance.notSaved'), { description: res.error?.message ?? t('settings.common.tryAgain') })
+      toast.error(tRef.current('settings.compliance.notSaved'), { description: localErrorMessage(res.error, tRef.current) ?? tRef.current('settings.common.tryAgain') })
     }
   }
 

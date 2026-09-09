@@ -26,6 +26,7 @@ import { LeadSearchPlansModule } from './lead-search-plans/lead-search-plans.mod
 import { LeadsModule } from './leads/leads.module.js'
 import { MembersModule } from './members/members.module.js'
 import { BillingAdminModule } from './admin/billing-admin.module.js'
+import { PaymentsModule } from './payments/payments.module.js'
 import { ContentAssetsModule } from './content-assets/content-assets.module.js'
 import { ProductionContentAssetWorkflow } from './content-assets/production-content-asset-workflow.js'
 import { AgentRunsModule } from './agent-runs/agent-runs.module.js'
@@ -80,6 +81,7 @@ export class AppModule implements NestModule {
         LeadsModule.register(config),
         MembersModule.register(config),
         BillingAdminModule.register(config),
+        PaymentsModule.register(config),
         HealthModule.register(healthDependencies, closeHealthResources),
         ...environmentImports,
       ],

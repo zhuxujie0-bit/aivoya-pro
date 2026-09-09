@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'sonner'
 
+import { MemoryRouter } from 'react-router'
+
 import { LanguageProvider } from '@/i18n/LanguageProvider'
 import { LanguageToggle } from '@/i18n/LanguageToggle'
 import { BillingSection } from './BillingSection'
@@ -51,6 +53,32 @@ afterEach(() => {
 })
 
 describe('settings merge preserves current flows in both languages', () => {
+  it.each([
+    ['free', '免费版', 'Free'],
+    ['pro', '专业版', 'Pro'],
+    ['team', '团队版', 'Team'],
+    ['enterprise', '企业版', 'Enterprise'],
+    ['custom-plan', '企业版', '企业版'],
+    ['constructor', '自定义方案', '自定义方案'],
+  ])('uses the %s subscription identity to localize the current plan without changing account data or refetching', async (planKey, planName, englishName) => {
+    localStorage.setItem('aivoya_locale', 'zh')
+    const fetcher = vi.fn(async () => json({
+      tenant: { accountManagerName: '张经理', accountManagerEmail: 'manager@example.com' },
+      subscription: { planKey, planName, endsAt: null },
+      entitlements: [],
+    }))
+    vi.stubGlobal('fetch', fetcher)
+    render(<MemoryRouter><LanguageProvider><LanguageToggle /><BillingSection readOnly /></LanguageProvider></MemoryRouter>)
+    expect(await screen.findByText(planName)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'English' }))
+    expect(screen.getByText(englishName)).toBeTruthy()
+    expect(screen.getByText('张经理')).toBeTruthy()
+    expect(screen.getByText('manager@example.com')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Chinese' }))
+    expect(screen.getByText(planName)).toBeTruthy()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps members read-only, displays live remaining credits, and preserves API plan and account names', async () => {
     const fetcher = vi.fn(async () => json({
       tenant: { accountManagerName: '张经理', accountManagerEmail: null },
@@ -58,7 +86,7 @@ describe('settings merge preserves current flows in both languages', () => {
       entitlements: [{ key: 'lead.search', kind: 'QUOTA', enabled: true, limit: '100', used: '95', reserved: '0' }],
     }))
     vi.stubGlobal('fetch', fetcher)
-    render(<LanguageProvider><LanguageToggle /><BillingSection readOnly /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><LanguageToggle /><BillingSection readOnly /></LanguageProvider></MemoryRouter>)
     expect(await screen.findByText('Overseas buyer search')).toBeTruthy()
     expect(screen.getByText('5')).toBeTruthy()
     expect(screen.getByText('(95/100)')).toBeTruthy()
@@ -79,7 +107,7 @@ describe('settings merge preserves current flows in both languages', () => {
       if (input === '/api/v1/me/billing-intent') { purchases.push(init!); return pendingIntent.promise }
       return json({ entitlements: [{ key: 'lead.search', kind: 'QUOTA', enabled: true, limit: '100', used: '95', reserved: '0' }] })
     })
-    render(<LanguageProvider><LanguageToggle /><BillingSection /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><LanguageToggle /><BillingSection /></LanguageProvider></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Running low · Buy credits →' }))
     expect(screen.getByText('Buy · Search pack')).toBeTruthy()
     expect(screen.getByText('Overseas buyer search · 100 credits per pack · ¥149')).toBeTruthy()
@@ -106,7 +134,7 @@ describe('settings merge preserves current flows in both languages', () => {
       if (input === '/api/v1/me/billing-intent') return pendingIntent.promise
       return json({ entitlements: [{ key: 'lead.search', kind: 'QUOTA', enabled: true, limit: '100', used: '95', reserved: '0' }] })
     })
-    render(<LanguageProvider><LanguageToggle /><BillingSection /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><LanguageToggle /><BillingSection /></LanguageProvider></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Running low · Buy credits →' }))
     fireEvent.click(screen.getByText('中文'))
     fireEvent.click(screen.getByRole('button', { name: '确认购买' }))
@@ -133,7 +161,7 @@ describe('settings merge preserves current flows in both languages', () => {
       }
       return json({ members: [member] })
     })
-    render(<LanguageProvider><TeamSection /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><TeamSection /></LanguageProvider></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Invite Member' }))
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'Colleague@example.com' } })
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: '李四' } })
@@ -153,7 +181,7 @@ describe('settings merge preserves current flows in both languages', () => {
       if (input.endsWith('/invites')) return json({ invites: [invite] })
       return json({ members: [member] })
     })
-    render(<LanguageProvider><TeamSection /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><TeamSection /></LanguageProvider></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }))
     expect(await screen.findByText('Invitation to colleague@example.com revoked')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }))
@@ -180,7 +208,7 @@ describe('settings merge preserves current flows in both languages', () => {
       }
       return json({ members: [member] })
     })
-    render(<LanguageProvider><LanguageToggle /><TeamSection /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><LanguageToggle /><TeamSection /></LanguageProvider></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Invite Member' }))
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'Colleague@example.com' } })
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: '李四' } })
@@ -214,7 +242,7 @@ describe('settings merge preserves current flows in both languages', () => {
       if (input.endsWith('/invites')) return json({ invites: [] })
       return json({ members: [member] })
     })
-    render(<LanguageProvider><LanguageToggle /><TeamSection /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><LanguageToggle /><TeamSection /></LanguageProvider></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Reset Password' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Copy Link' }))
     fireEvent.click(screen.getByText('中文'))

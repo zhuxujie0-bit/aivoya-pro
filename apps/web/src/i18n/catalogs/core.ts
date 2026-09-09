@@ -4,6 +4,7 @@ import { defineMessages } from "../types"
 // current app — no stale entries. Per-screen strings live in per-area catalogs.
 export default defineMessages({
   zh: {
+    "core.documentTitle": "Aivoya — AI驱动的全球客户增长操作系统",
     "core.reviewCount": "待审核 {count} 项",
     "core.languageLabel": "语言",
     "core.chinese": "中文",
@@ -58,6 +59,7 @@ export default defineMessages({
     "core.notFoundBackHome": "回到增长工作台",
   },
   en: {
+    "core.documentTitle": "Aivoya — AI-Powered Global Customer Growth OS",
     "core.reviewCount": "{count} items awaiting review",
     "core.languageLabel": "Language",
     "core.chinese": "Chinese",

@@ -442,6 +442,7 @@ model Tenant {
   name              String               @db.VarChar(160)
   accountManagerName  String?            @map("account_manager_name") @db.VarChar(160)
   accountManagerEmail String?            @map("account_manager_email") @db.VarChar(320)
+  seatLimitOverride Int?                 @map("seat_limit_override")
   status            TenantStatus         @default(ACTIVE)
   timezone          String               @default("Asia/Shanghai") @db.VarChar(64)
   locale            String               @default("zh-CN") @db.VarChar(16)
@@ -2959,4 +2960,25 @@ model BillingIntent {
 
   @@index([tenantId, status])
   @@map("billing_intents")
+}
+
+model Payment {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  kind         String    @db.VarChar(16) // 'plan' | 'topup'
+  planKey      String?   @map("plan_key") @db.VarChar(32)
+  cycle        String?   @db.VarChar(16) // 'monthly' | 'yearly'
+  packId       String?   @map("pack_id") @db.VarChar(64)
+  quantity     Int       @default(1)
+  method       String    @db.VarChar(16) // 'alipay' | 'wechat'
+  amountRmb    Int       @map("amount_rmb")
+  status       String    @default("pending") @db.VarChar(16) // pending | paid | failed | expired
+  providerRef  String?   @map("provider_ref") @db.VarChar(128)
+  qrContent    String?   @map("qr_content") @db.VarChar(2048)
+  createdById  String    @map("created_by_id") @db.Uuid
+  createdAt    DateTime  @default(dbgenerated("statement_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  paidAt       DateTime? @map("paid_at") @db.Timestamptz(6)
+
+  @@index([tenantId, status])
+  @@map("payments")
 }

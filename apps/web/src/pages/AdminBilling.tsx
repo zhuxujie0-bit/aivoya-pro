@@ -6,10 +6,15 @@ import {
   PACKS,
   PLAN_KEYS,
   PLANS,
+  UNLIMITED,
   type CreditKey,
   type PlanKey,
 } from '@aivoya/contracts/pricing/catalog'
 import type { BillingIntentView } from '@aivoya/contracts/billing/intents'
+import type { PaymentView } from '@aivoya/contracts/billing/checkout'
+// Subpath imports (never the barrel — it pulls node:crypto into the browser bundle).
+import { WORKSPACE_FUNCTION_IDS, type MemberView, type WorkspaceFunctionId } from '@aivoya/contracts/auth/members'
+import type { InvitePending } from '@aivoya/contracts/auth/invites'
 import { PageHeader } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -41,6 +46,8 @@ interface TenantRow {
   planKey: string | null
   planName: string | null
   subscriptionEndsAt: string | null
+  memberCount: number
+  seatLimitOverride: number | null
   buckets: Bucket[]
 }
 
@@ -49,6 +56,34 @@ const TENANT_STATUS_KEYS: Readonly<Record<string, string>> = {
   ACTIVE: 'admin.statusActive',
   SUSPENDED: 'admin.statusSuspended',
   CLOSED: 'admin.statusClosed',
+}
+
+/** 中文功能标签（与 WORKSPACE_FUNCTION_IDS 对应，运营后台内部展示用）。 */
+const FUNCTION_LABELS: Record<WorkspaceFunctionId, string> = {
+  leads: originalText('线索池'),
+  discovery: originalText('客户发现'),
+  campaigns: originalText('触达活动'),
+  inbox: originalText('统一收件箱'),
+  content: originalText('内容创作'),
+  analytics: originalText('数据分析'),
+  integrations: originalText('集成'),
+  billing: originalText('账单'),
+  compliance: originalText('合规'),
+  team: originalText('团队'),
+}
+
+/** 有效席位上限：优先用手动覆盖，否则用套餐默认；返回 null 表示无套餐/未知，-1 表示不限。 */
+function effectiveSeatLimit(tenant: Pick<TenantRow, 'planKey' | 'seatLimitOverride'>): number | null {
+  if (tenant.seatLimitOverride != null) return tenant.seatLimitOverride
+  if (tenant.planKey && tenant.planKey in PLANS) return PLANS[tenant.planKey as PlanKey].seats
+  return null
+}
+
+/** 席位上限展示：不限 / 数字 / —。 */
+function seatLimitLabel(limit: number | null): string {
+  if (limit === null) return '—'
+  if (limit === UNLIMITED) return originalText('不限')
+  return String(limit)
 }
 
 /** Resolve local catalog labels for stable intent IDs while preserving source notes and names. */
@@ -83,9 +118,13 @@ export default function AdminBilling() {
   const [error, setError] = useState<string | null>(null)
   const [adjustFor, setAdjustFor] = useState<TenantRow | null>(null)
   const [planFor, setPlanFor] = useState<TenantRow | null>(null)
+  const [membersFor, setMembersFor] = useState<TenantRow | null>(null)
   const [creating, setCreating] = useState(false)
+  const [search, setSearch] = useState('')
   const [intents, setIntents] = useState<BillingIntentView[] | null>(null)
   const [busyIntent, setBusyIntent] = useState<string | null>(null)
+  const [payments, setPayments] = useState<PaymentView[] | null>(null)
+  const [busyPayment, setBusyPayment] = useState<string | null>(null)
 
   const reload = useCallback(() => {
     setError(null)
@@ -100,8 +139,29 @@ export default function AdminBilling() {
       .catch(() => setIntents([]))
   }, [])
 
+  const reloadPayments = useCallback(() => {
+    api<{ payments: PaymentView[] }>('/admin/payments')
+      .then((data) => setPayments(data.payments))
+      .catch(() => setPayments([]))
+  }, [])
+
   useEffect(reload, [reload])
   useEffect(reloadIntents, [reloadIntents])
+  useEffect(reloadPayments, [reloadPayments])
+
+  const markPaymentPaid = async (id: string) => {
+    setBusyPayment(id)
+    try {
+      await api(`/admin/payments/${id}/mark-paid`, { method: 'POST' })
+      toast.success(originalText('已标记为已支付并开通'))
+      reloadPayments()
+      reload()
+    } catch {
+      toast.error(originalText('操作失败'))
+    } finally {
+      setBusyPayment(null)
+    }
+  }
 
   const approveIntent = async (id: string) => {
     setBusyIntent(id)
@@ -129,6 +189,11 @@ export default function AdminBilling() {
       setBusyIntent(null)
     }
   }
+
+  const q = search.trim().toLowerCase()
+  const filtered = tenants?.filter(
+    (tenant) => !q || tenant.name.toLowerCase().includes(q) || tenant.slug.toLowerCase().includes(q),
+  ) ?? null
 
   return (
     <div className="flex flex-col gap-6">
@@ -173,23 +238,76 @@ export default function AdminBilling() {
         )}
       </div>
 
+      {/* 支付记录 / Payments */}
+      <div className="rounded-xl border border-sand-200 bg-white p-5 shadow-card">
+        <h2 className="text-body font-semibold text-sand-900">{originalText('支付记录')}</h2>
+        {payments === null ? (
+          <p className="mt-3 text-body-sm text-sand-500">{originalText('正在读取…')}</p>
+        ) : payments.length === 0 ? (
+          <p className="mt-3 text-body-sm text-sand-500">{originalText('暂无支付记录')}</p>
+        ) : (
+          <ul className="mt-3 flex flex-col divide-y divide-sand-100">
+            {payments.slice(0, 20).map((p) => (
+              <li key={p.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-body-sm font-medium text-sand-900">{p.tenantName}</span>
+                    <Badge variant="secondary">
+                      {p.kind === 'plan' ? originalText(`套餐 ${p.planKey ?? ''} · ${p.cycle ?? ''}`) : originalText(`加购 ${p.packId ?? ''} ×${p.quantity}`)}
+                    </Badge>
+                    <Badge variant={p.status === 'paid' ? 'default' : p.status === 'pending' ? 'secondary' : 'destructive'}>
+                      {p.status === 'paid' ? originalText('已支付') : p.status === 'pending' ? originalText('待支付') : p.status}
+                    </Badge>
+                  </div>
+                  <p className="mt-0.5 text-caption text-sand-500">
+                    ¥{p.amountRmb} · {p.method === 'alipay' ? originalText('支付宝') : originalText('微信')}
+                  </p>
+                </div>
+                {p.status === 'pending' && (
+                  <Button size="sm" variant="outline" disabled={busyPayment === p.id} onClick={() => { void markPaymentPaid(p.id) }}>
+                    {originalText('标记已支付')}
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
       {!tenants && !error && <p className="text-body-sm text-sand-500">{t('admin.loadingTenants')}</p>}
 
-      {tenants?.map((tenant) => (
+      {tenants && tenants.length > 0 && (
+        <Input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder={originalText('搜索公司名称或标识…')}
+          className="max-w-sm"
+        />
+      )}
+      {filtered && filtered.length === 0 && (
+        <p className="text-body-sm text-sand-500">{originalText('没有匹配的租户。')}</p>
+      )}
+
+      {filtered?.map((tenant) => {
+        const seatLimit = effectiveSeatLimit(tenant)
+        return (
         <div key={tenant.tenantId} className="rounded-xl border border-sand-200 bg-white p-5 shadow-card">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-body font-semibold text-sand-900">{tenant.name}</span>
                 <Badge variant="secondary">{tenant.slug}</Badge>
-                <Badge>{tenant.planName ?? t('admin.noPlan')}</Badge>
+                <Badge>{pricingPlanName(tenant.planKey ?? '', t, tenant.planName ?? t('admin.noPlan'))}</Badge>
                 {tenant.status !== 'ACTIVE' && <Badge variant="destructive">{t(Object.hasOwn(TENANT_STATUS_KEYS, tenant.status) ? TENANT_STATUS_KEYS[tenant.status] : 'admin.statusUnknown')}</Badge>}
               </div>
               <p className="mt-0.5 text-caption text-sand-500">
                 {t('admin.expires', { date: tenant.subscriptionEndsAt ? date(new Date(tenant.subscriptionEndsAt)) : t('admin.noExpiry') })}
+                <span className="mx-1.5 text-sand-300">·</span>
+                {originalText('成员')} {tenant.memberCount} / {originalText('席位')} {seatLimitLabel(seatLimit)}
               </p>
             </div>
             <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={() => setMembersFor(tenant)}>{originalText('用户/成员')}</Button>
               <Button variant="outline" size="sm" onClick={() => setPlanFor(tenant)}>{t('admin.changePlan')}</Button>
               <Button size="sm" onClick={() => setAdjustFor(tenant)}>{t('admin.adjustCredits')}</Button>
             </div>
@@ -213,13 +331,17 @@ export default function AdminBilling() {
             })}
           </div>
         </div>
-      ))}
+        )
+      })}
 
       {adjustFor && (
         <AdjustDialog tenant={adjustFor} onClose={() => setAdjustFor(null)} onDone={() => { setAdjustFor(null); reload() }} />
       )}
       {planFor && (
         <ChangePlanDialog tenant={planFor} onClose={() => setPlanFor(null)} onDone={() => { setPlanFor(null); reload() }} />
+      )}
+      {membersFor && (
+        <MembersDialog tenant={membersFor} onClose={() => setMembersFor(null)} onChanged={reload} />
       )}
       {creating && (
         <CreateTenantDialog onClose={() => setCreating(false)} onDone={() => { setCreating(false); reload() }} />
@@ -444,5 +566,354 @@ function ChangePlanDialog({ tenant, onClose, onDone }: { tenant: TenantRow; onCl
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+interface SeatInfo {
+  used: number
+  limit: number | null
+  planKey: string | null
+  planDefault: number | null
+  override: number | null
+}
+interface MembersData {
+  members: MemberView[]
+  seats: SeatInfo
+  invites: InvitePending[]
+}
+
+/** 用户与席位：跨租户管理某组织的成员、权限、席位、邀请与加额度（内部运营，中文界面）。 */
+function MembersDialog({ tenant, onClose, onChanged }: { tenant: TenantRow; onClose: () => void; onChanged: () => void }) {
+  const [data, setData] = useState<MembersData | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [editing, setEditing] = useState<string | null>(null)
+  const [showAdd, setShowAdd] = useState(false)
+  const [link, setLink] = useState<{ label: string; url: string } | null>(null)
+  const [seatInput, setSeatInput] = useState(tenant.seatLimitOverride == null ? '' : String(tenant.seatLimitOverride))
+
+  const load = useCallback(() => {
+    setError(null)
+    api<MembersData>(`/admin/tenants/${tenant.tenantId}/members`)
+      .then(setData)
+      .catch(() => setError(originalText('无法读取成员列表')))
+  }, [tenant.tenantId])
+  useEffect(load, [load])
+
+  const refresh = () => { load(); onChanged() }
+  const copy = async (url: string) => {
+    try { await navigator.clipboard.writeText(url); toast.success(originalText('链接已复制')) }
+    catch { toast.error(originalText('复制失败，请手动复制')) }
+  }
+
+  const saveSeats = async () => {
+    const raw = seatInput.trim()
+    const seatLimit = raw === '' ? null : Number(raw)
+    if (seatLimit !== null && (!Number.isInteger(seatLimit) || seatLimit < 1)) {
+      toast.error(originalText('席位需为 ≥1 的整数，或留空恢复套餐默认')); return
+    }
+    setBusy(true)
+    try {
+      await api(`/admin/tenants/${tenant.tenantId}/seat-limit`, { method: 'POST', body: JSON.stringify({ seatLimit }) })
+      toast.success(seatLimit === null ? originalText('已恢复套餐默认席位') : originalText(`席位上限已设为 ${seatLimit}`))
+      refresh()
+    } catch { toast.error(originalText('设置席位失败')) } finally { setBusy(false) }
+  }
+
+  const remove = async (m: MemberView) => {
+    setBusy(true)
+    try {
+      await api(`/admin/tenants/${tenant.tenantId}/members/${m.membershipId}`, { method: 'DELETE' })
+      toast.success(originalText(`已移除 ${m.displayName}`)); refresh()
+    } catch { toast.error(originalText('移除失败')) } finally { setBusy(false) }
+  }
+
+  const toggleSuspend = async (m: MemberView) => {
+    const next = m.status === 'SUSPENDED' ? 'ACTIVE' : 'SUSPENDED'
+    setBusy(true)
+    try {
+      await api(`/admin/tenants/${tenant.tenantId}/members/${m.membershipId}`, { method: 'PATCH', body: JSON.stringify({ status: next }) })
+      toast.success(next === 'SUSPENDED' ? originalText(`已停用 ${m.displayName}`) : originalText(`已启用 ${m.displayName}`)); refresh()
+    } catch { toast.error(originalText('操作失败')) } finally { setBusy(false) }
+  }
+
+  const resetPassword = async (m: MemberView) => {
+    setBusy(true)
+    try {
+      const inv = await api<{ acceptUrl: string }>(`/admin/tenants/${tenant.tenantId}/members/${m.membershipId}/reset-password`, { method: 'POST' })
+      setLink({ label: originalText(`${m.displayName} 的重置密码链接`), url: inv.acceptUrl })
+      toast.success(originalText('已生成重置链接（该用户旧会话已失效）')); refresh()
+    } catch { toast.error(originalText('生成重置链接失败')) } finally { setBusy(false) }
+  }
+
+  const revokeInvite = async (inv: InvitePending) => {
+    setBusy(true)
+    try {
+      await api(`/admin/tenants/${tenant.tenantId}/invites/${inv.id}`, { method: 'DELETE' })
+      toast.success(originalText(`已撤销 ${inv.email} 的邀请`)); refresh()
+    } catch { toast.error(originalText('撤销失败')) } finally { setBusy(false) }
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-[680px]">
+        <DialogHeader>
+          <DialogTitle>{originalText(`用户与席位 · ${tenant.name}`)}</DialogTitle>
+          <DialogDescription>{originalText('管理该组织的成员、权限、席位、邀请与额度。')}</DialogDescription>
+        </DialogHeader>
+
+        {/* Scroll lives on this inner div (not DialogContent, the scroll-lock boundary) so the
+            mouse wheel works; header + footer stay fixed. */}
+        <div className="-mr-3 flex max-h-[65vh] flex-col gap-4 overflow-y-auto pr-3">
+        {error && <p className="text-body-sm text-danger">{error}</p>}
+
+        <div className="flex flex-wrap items-center gap-2 rounded-md bg-sand-50 px-3 py-2">
+          <span className="text-caption text-sand-600">{originalText('席位使用：')}</span>
+          <span className="font-mono text-body-sm text-sand-900">
+            {data ? `${data.seats.used} / ${seatLimitLabel(data.seats.limit)}` : '…'}
+          </span>
+          <span className="ml-auto flex items-center gap-2">
+            <Input value={seatInput} onChange={(e) => setSeatInput(e.target.value)} placeholder={originalText('上限')} className="h-8 w-20" />
+            <Button size="sm" variant="outline" onClick={() => { void saveSeats() }} disabled={busy}>{originalText('设置席位')}</Button>
+          </span>
+        </div>
+
+        {link && (
+          <div className="rounded-md border border-pine-200 bg-pine-50 p-3">
+            <p className="mb-1 text-caption text-sand-700">{link.label}{originalText('（仅显示一次）')}</p>
+            <div className="flex items-center gap-2">
+              <Input readOnly value={link.url} onFocus={(e) => e.currentTarget.select()} className="font-mono text-caption" />
+              <Button size="sm" onClick={() => { void copy(link.url) }}>{originalText('复制')}</Button>
+            </div>
+          </div>
+        )}
+
+        {!data ? (
+          <p className="text-body-sm text-sand-500">{originalText('正在读取成员…')}</p>
+        ) : (
+          <div className="flex flex-col divide-y divide-sand-100">
+            {data.members.length === 0 && <p className="py-2 text-body-sm text-sand-500">{originalText('暂无成员。')}</p>}
+            {data.members.map((m) => (
+              <div key={m.membershipId} className="py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-body-sm font-medium text-sand-900">{m.displayName}</span>
+                      {m.isAdmin ? <Badge>{originalText('管理员')}</Badge> : <Badge variant="secondary">{originalText('成员')}</Badge>}
+                      {m.status === 'SUSPENDED' && <Badge variant="destructive">{originalText('已停用')}</Badge>}
+                    </div>
+                    <p className="text-caption text-sand-500">{m.email}</p>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap gap-1.5">
+                    <Button size="sm" variant="outline" onClick={() => setEditing(editing === m.membershipId ? null : m.membershipId)}>{originalText('编辑')}</Button>
+                    <Button size="sm" variant="outline" onClick={() => { void resetPassword(m) }} disabled={busy}>{originalText('重置密码')}</Button>
+                    <Button size="sm" variant="outline" onClick={() => { void toggleSuspend(m) }} disabled={busy}>{m.status === 'SUSPENDED' ? originalText('启用') : originalText('停用')}</Button>
+                    <Button size="sm" variant="outline" onClick={() => { void remove(m) }} disabled={busy}>{originalText('移除')}</Button>
+                  </div>
+                </div>
+                {editing === m.membershipId && (
+                  <EditMemberForm
+                    tenantId={tenant.tenantId}
+                    member={m}
+                    onSaved={() => { setEditing(null); refresh() }}
+                    onCancel={() => setEditing(null)}
+                  />
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {data && data.invites.length > 0 && (
+          <div>
+            <h3 className="mb-1 text-caption font-semibold text-sand-700">{originalText('待接受邀请')}（{data.invites.length}）</h3>
+            <div className="flex flex-col divide-y divide-sand-100">
+              {data.invites.map((inv) => (
+                <div key={inv.id} className="flex items-center justify-between gap-2 py-2">
+                  <div className="min-w-0">
+                    <span className="text-body-sm text-sand-900">{inv.displayName}</span>
+                    <span className="ml-2 text-caption text-sand-500">{inv.email}</span>
+                    {inv.isAdmin && <Badge className="ml-2">{originalText('管理员')}</Badge>}
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => { void revokeInvite(inv) }} disabled={busy}>{originalText('撤销')}</Button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {showAdd ? (
+          <AddMemberForm
+            tenantId={tenant.tenantId}
+            onCancel={() => setShowAdd(false)}
+            onCreated={() => { setShowAdd(false); refresh() }}
+            onInvite={(url) => { setShowAdd(false); setLink({ label: originalText('新成员邀请链接'), url }); refresh() }}
+          />
+        ) : (
+          <Button variant="outline" size="sm" onClick={() => setShowAdd(true)}>{originalText('添加成员')}</Button>
+        )}
+
+        <QuickCredits tenantId={tenant.tenantId} tenantName={tenant.name} onDone={onChanged} />
+        </div>
+
+        <DialogFooter>
+          <Button onClick={onClose}>{originalText('关闭')}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function FunctionCheckboxes({ functions, onToggle }: { functions: WorkspaceFunctionId[]; onToggle: (id: WorkspaceFunctionId) => void }) {
+  return (
+    <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+      {WORKSPACE_FUNCTION_IDS.map((id) => (
+        <label key={id} className="flex items-center gap-1.5 text-caption text-sand-700">
+          <input type="checkbox" checked={functions.includes(id)} onChange={() => onToggle(id)} />
+          {FUNCTION_LABELS[id]}
+        </label>
+      ))}
+    </div>
+  )
+}
+
+function EditMemberForm({ tenantId, member, onSaved, onCancel }: { tenantId: string; member: MemberView; onSaved: () => void; onCancel: () => void }) {
+  const [isAdmin, setIsAdmin] = useState(member.isAdmin)
+  const [functions, setFunctions] = useState<WorkspaceFunctionId[]>(member.functions)
+  const [busy, setBusy] = useState(false)
+  const toggle = (id: WorkspaceFunctionId) =>
+    setFunctions((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]))
+
+  const save = async () => {
+    setBusy(true)
+    try {
+      await api(`/admin/tenants/${tenantId}/members/${member.membershipId}`, { method: 'PATCH', body: JSON.stringify({ isAdmin, functions }) })
+      toast.success(originalText(`已更新 ${member.displayName} 的权限`)); onSaved()
+    } catch { toast.error(originalText('保存失败')) } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="mt-2 rounded-md border border-sand-200 bg-sand-50 p-3">
+      <label className="flex items-center gap-2 text-body-sm text-sand-800">
+        <input type="checkbox" checked={isAdmin} onChange={(e) => setIsAdmin(e.target.checked)} />
+        {originalText('管理员（拥有全部功能）')}
+      </label>
+      {!isAdmin && <FunctionCheckboxes functions={functions} onToggle={toggle} />}
+      <div className="mt-3 flex gap-2">
+        <Button size="sm" onClick={() => { void save() }} disabled={busy}>{originalText('保存')}</Button>
+        <Button size="sm" variant="outline" onClick={onCancel} disabled={busy}>{originalText('取消')}</Button>
+      </div>
+    </div>
+  )
+}
+
+function AddMemberForm({
+  tenantId, onCancel, onCreated, onInvite,
+}: { tenantId: string; onCancel: () => void; onCreated: () => void; onInvite: (url: string) => void }) {
+  const [email, setEmail] = useState('')
+  const [displayName, setDisplayName] = useState('')
+  const [password, setPassword] = useState('')
+  const [isAdmin, setIsAdmin] = useState(false)
+  const [functions, setFunctions] = useState<WorkspaceFunctionId[]>([])
+  const [busy, setBusy] = useState(false)
+  const toggle = (id: WorkspaceFunctionId) =>
+    setFunctions((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]))
+
+  const validBase = (): boolean => {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { toast.error(originalText('请填写有效邮箱')); return false }
+    if (!displayName.trim()) { toast.error(originalText('请填写姓名')); return false }
+    return true
+  }
+  const seatError = (e: unknown): string =>
+    e instanceof Error && e.message === '403' ? originalText('席位已满，请先增加席位')
+      : e instanceof Error && e.message === '409' ? originalText('该邮箱已在其他租户使用')
+        : originalText('操作失败')
+
+  const createAccount = async () => {
+    if (!validBase()) return
+    if (password.length < 12) { toast.error(originalText('密码至少 12 位')); return }
+    setBusy(true)
+    try {
+      await api(`/admin/tenants/${tenantId}/members`, {
+        method: 'POST',
+        body: JSON.stringify({ email: email.trim().toLowerCase(), displayName: displayName.trim(), password, isAdmin, functions }),
+      })
+      toast.success(originalText('已创建成员账号')); onCreated()
+    } catch (e) { toast.error(seatError(e)) } finally { setBusy(false) }
+  }
+
+  const invite = async () => {
+    if (!validBase()) return
+    setBusy(true)
+    try {
+      const inv = await api<{ acceptUrl: string }>(`/admin/tenants/${tenantId}/invites`, {
+        method: 'POST',
+        body: JSON.stringify({ email: email.trim().toLowerCase(), displayName: displayName.trim(), isAdmin, functions }),
+      })
+      onInvite(inv.acceptUrl)
+    } catch (e) { toast.error(seatError(e)) } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="rounded-md border border-sand-200 bg-sand-50 p-3">
+      <h3 className="mb-2 text-caption font-semibold text-sand-700">{originalText('添加成员')}</h3>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <Input value={email} onChange={(e) => setEmail(e.target.value)} placeholder={originalText('邮箱')} type="email" />
+        <Input value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder={originalText('姓名')} />
+      </div>
+      <Input
+        className="mt-2"
+        type="password"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        placeholder={originalText('初始密码（至少 12 位）— 或改用邀请链接')}
+      />
+      <label className="mt-2 flex items-center gap-2 text-body-sm text-sand-800">
+        <input type="checkbox" checked={isAdmin} onChange={(e) => setIsAdmin(e.target.checked)} />
+        {originalText('管理员（拥有全部功能）')}
+      </label>
+      {!isAdmin && <FunctionCheckboxes functions={functions} onToggle={toggle} />}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button size="sm" onClick={() => { void createAccount() }} disabled={busy}>{originalText('创建账号')}</Button>
+        <Button size="sm" variant="outline" onClick={() => { void invite() }} disabled={busy}>{originalText('改为发邀请链接')}</Button>
+        <Button size="sm" variant="ghost" onClick={onCancel} disabled={busy}>{originalText('取消')}</Button>
+      </div>
+    </div>
+  )
+}
+
+function QuickCredits({ tenantId, tenantName, onDone }: { tenantId: string; tenantName: string; onDone: () => void }) {
+  const [creditKey, setCreditKey] = useState<CreditKey>('lead.enrich')
+  const [amount, setAmount] = useState('100')
+  const [busy, setBusy] = useState(false)
+
+  const add = async () => {
+    const n = Number(amount)
+    if (!Number.isInteger(n) || n <= 0) { toast.error(originalText('数量需为正整数')); return }
+    setBusy(true)
+    try {
+      await api(`/admin/tenants/${tenantId}/credits/adjust`, {
+        method: 'POST',
+        body: JSON.stringify({ entitlementKey: creditKey, periodKey: 'wallet', delta: n, reason: originalText('运营后台加额度') }),
+      })
+      toast.success(originalText(`已为 ${tenantName} 增加 ${n} ${CREDITS[creditKey].label}（加购钱包·不过期）`)); onDone()
+    } catch { toast.error(originalText('加额度失败')) } finally { setBusy(false) }
+  }
+
+  return (
+    <div className="rounded-md border border-sand-200 p-3">
+      <h3 className="mb-2 text-caption font-semibold text-sand-700">{originalText('快速加额度（加购钱包·不过期）')}</h3>
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          className="h-8 rounded-md border border-sand-200 bg-white px-2 text-body-sm"
+          value={creditKey}
+          onChange={(e) => setCreditKey(e.target.value as CreditKey)}
+        >
+          {CREDIT_DISPLAY_ORDER.map((k) => <option key={k} value={k}>{CREDITS[k].label}</option>)}
+        </select>
+        <Input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} className="h-8 w-24" />
+        <Button size="sm" onClick={() => { void add() }} disabled={busy}>{originalText('发放')}</Button>
+      </div>
+    </div>
   )
 }

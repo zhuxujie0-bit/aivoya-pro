@@ -1,4 +1,4 @@
-import { setTask3ProfileCopy } from './task3-profile-presentation'
+import { setTask3DossierEvidenceCopy, setTask3ProfileCopy, type ProfileText } from './task3-profile-presentation'
 import type { Task3LeadInput } from "@/lib/search-leads/client"
 import type { Customer } from "@/data/mock"
 import { publicProviderLabels, redactProviderNameList, redactProviderNames } from "@/lib/user-facing-provider-labels"
@@ -60,6 +60,7 @@ export interface Task3DisplayResult {
 
 // Records the actual location-fallback branch before it becomes a display string.
 const LOCAL_LOCATION = new WeakSet<Task3DisplayResult>()
+const LOCAL_CONTACT_TITLE = new WeakSet<Task3DisplayResult>()
 
 /** Derive an ImportYeti-shaped slug (e.g. "exxpress-tire-delivery") from a domain or company
  * name when the API doesn't supply one, so the trade-detail drawer still has something to fetch. */
@@ -144,6 +145,7 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
     dataSources: arrayOfStrings(intelligence.dataSources),
   }
   if (![city, state, country].some(Boolean)) LOCAL_LOCATION.add(result)
+  if (!stringValue(contact.title)) LOCAL_CONTACT_TITLE.add(result)
   return result
 }
 
@@ -218,6 +220,21 @@ function employeeSizeKey(count: number): string {
 export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[]): Record<string, ResultProfile> {
   return Object.fromEntries(rows.map((row) => {
     const reasons = toReasonTuple(buildCardReasons(row))
+    const reasonsCopy: readonly ProfileText[] = [
+      { key: 'search.profileCompanyMatch', localVars: { reason: cleanCardSentence(row.fitSummary)
+        ? { original: cleanCardSentence(row.fitSummary) }
+        : { key: 'search.profileCompanyMatchesTarget', vars: { company: row.company } } } },
+      hasKnownContact(row)
+        ? { key: 'search.profileContactReason', vars: { contact: row.contact }, localVars: { title: LOCAL_CONTACT_TITLE.has(row)
+          ? { key: 'search.procurementOwnerFallback' }
+          : row.title
+          ? { original: row.title }
+          : { key: 'search.profileProcurementRole' } } }
+        : { key: 'search.profileContactReasonPending' },
+      { key: 'search.profileNextStep', localVars: { action: cleanCardSentence(row.outreachAngle)
+        ? { original: cleanCardSentence(row.outreachAngle) }
+        : { key: 'search.profileFindProcurementLead' } } },
+    ]
     const website = row.domain || row.website || "官网待确认"
     const publicSources = publicProviderLabels(row.dataSources)
     const pending = "待企业资料 / 官网确认"
@@ -285,6 +302,17 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
       PROFILE_SOURCE_KEYS.get(source.trim().toLowerCase()) ?? 'search.dossierDataCapability',
     )))
     setTask3ProfileCopy(profile, {
+      reasons: reasonsCopy,
+      ...(!row.outreachAngle && !row.fitSummary ? { entryPoint: reasonsCopy[0] } : {}),
+      ...(!row.outreachAngle ? { valuePoint: reasonsCopy[0] } : {}),
+      intro: {
+        parts: [
+          row.companyOverview ? { original: row.companyOverview } : companyProfileBlurbCopy(row),
+          row.fitSummary ? { original: row.fitSummary } : { key: 'search.profileCompanyDiscovered', vars: { company: row.company } },
+        ],
+        separator: ' ', trimParts: true,
+      },
+      ...(!row.email && !row.drafts.linkedin && !row.drafts.whatsapp ? { channelAdvice: { key: 'search.profileCompleteContactBeforeOutreach' } } : {}),
       employees: row.employees > 0
         ? { key: employeeSizeKey(row.employees), vars: { count: row.employees } }
         : { key: 'search.profilePending' },
@@ -298,12 +326,17 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
           vars: { count: row.tradeStats.shipments.toLocaleString('en-US') },
         }] : []),
         ...(row.tradeStats.products?.slice(0, 2).map(() => undefined) ?? []),
-        ...(row.buyingLikelihood ? [undefined] : []),
+        ...(row.buyingLikelihood ? [{ key: 'search.profileLikelihoodTag', vars: { likelihood: row.buyingLikelihood } }] : []),
       ],
       signalDates: [
         ...row.evidenceSummary.map((_, index) => ({ key: index === 0 ? 'search.profileEvidenceDate' : 'search.profileExtraDate' })),
         { key: 'search.profileOutreachDate' },
         { key: 'search.profileChannelDate' },
+      ].slice(0, 5),
+      signalTexts: [
+        ...row.evidenceSummary.map(() => undefined),
+        !row.drafts.email && !row.outreachAngle ? { key: 'search.profileOutreachDraftPending' } : undefined,
+        !row.drafts.whatsapp ? { key: 'search.profileWhatsAppDraftPending' } : undefined,
       ].slice(0, 5),
     })
     return [row.id, profile]
@@ -412,6 +445,9 @@ export function task3DisplayResultsToDossiers(rows: readonly Task3DisplayResult[
       outreachDrafts: row.drafts,
       exportMarkdown: "",
     }
+    setTask3DossierEvidenceCopy(dossier, evidence.length > 0
+      ? dossier.evidence.map((_, index) => index === 0 && tradeEvidenceLine ? tradeEvidenceCopy(row.tradeStats) : undefined)
+      : [{ key: 'search.dossierCompanyDiscovered', vars: { company: row.company } }])
     dossier.exportMarkdown = formatTask3DossierMarkdown(dossier, row)
     return [row.id, dossier]
   }))
@@ -669,6 +705,16 @@ export function hasTradeStats(trade: Task3DisplayResult['tradeStats']): boolean 
 }
 
 /** 由真实海关进口数据拼装的中文证据行 */
+function tradeEvidenceCopy(trade: Task3DisplayResult['tradeStats']): ProfileText {
+  const parts: ProfileText[] = []
+  if (trade.shipments) parts.push({ key: 'search.dossierTradeShipments', vars: { count: trade.shipments.toLocaleString('en-US') } })
+  if (trade.matchedShipments) parts.push({ key: 'search.dossierTradeMatched', vars: { count: trade.matchedShipments } })
+  if (trade.products?.length) parts.push({ key: 'search.dossierTradeProducts', vars: { products: redactProviderNames(trade.products.slice(0, 3).join('、')) } })
+  if (trade.originPorts?.length) parts.push({ key: 'search.dossierTradeOriginPorts', vars: { ports: redactProviderNames(trade.originPorts.slice(0, 3).join('、')) } })
+  if (trade.hsCodes?.length) parts.push({ key: 'search.dossierTradeHsCodes', vars: { codes: trade.hsCodes.slice(0, 3).join('、') } })
+  return { key: 'search.dossierTradeSummary', localVars: { parts: { parts, separatorKey: 'search.dossierTradeSeparator' } } }
+}
+
 function tradeEvidenceZh(trade: Task3DisplayResult['tradeStats']): string {
   const parts: string[] = []
   if (trade.shipments) parts.push(`美国海关进口提单 ${trade.shipments.toLocaleString('en-US')} 票`)
@@ -718,6 +764,52 @@ function industryZh(industry: string): string {
 }
 
 /** 由结构化字段拼装的中文公司简介（行业 / 规模 / 营收 / 成立年份，均为语言无关或已本地化的字段） */
+const INDUSTRY_KEYS = new Map<string, string>([
+  ["automotive", "search.profileIndustryAutomotive"],
+  ["building materials", "search.profileIndustryBuildingMaterials"],
+  ["construction", "search.profileIndustryConstruction"],
+  ["consumer electronics", "search.profileIndustryConsumerElectronics"],
+  ["consumer goods", "search.profileIndustryConsumerGoods"],
+  ["electronics", "search.profileIndustryElectronics"],
+  ["food & beverages", "search.profileIndustryFoodBeverages"],
+  ["furniture", "search.profileIndustryFurniture"],
+  ["health, wellness & fitness", "search.profileIndustryHealth"],
+  ["industrial automation", "search.profileIndustryAutomation"],
+  ["import & export", "search.profileIndustryImportExport"],
+  ["logistics & supply chain", "search.profileIndustryLogistics"],
+  ["machinery", "search.profileIndustryMachinery"],
+  ["manufacturing", "search.profileIndustryManufacturing"],
+  ["mechanical or industrial engineering", "search.profileIndustryEngineering"],
+  ["retail", "search.profileIndustryRetail"],
+  ["sporting goods", "search.profileIndustrySportingGoods"],
+  ["textiles", "search.profileIndustryTextiles"],
+  ["wholesale", "search.profileIndustryWholesale"],
+  ["wholesale & distribution", "search.profileIndustryDistribution"],
+])
+
+function companyProfileBlurbCopy(row: Task3DisplayResult): ProfileText {
+  const facts: ProfileText[] = []
+  const industryKey = INDUSTRY_KEYS.get(row.industry.trim().toLowerCase())
+  if (industryKey) facts.push({ key: 'search.profileIndustryFact', localVars: { industry: { key: industryKey } } })
+  if (formatEmployeesZh(row.employees)) facts.push({ key: 'search.profileEmployeesFact', localVars: {
+    employees: { key: employeeSizeKey(row.employees), vars: { count: row.employees } },
+  } })
+  if (row.revenue) facts.push({ key: 'search.profileRevenueFact', vars: { revenue: row.revenue } })
+  if (row.foundedYear) facts.push({ key: 'search.profileFoundedFact', vars: { year: row.foundedYear } })
+  const identity: ProfileText = facts.length ? {
+    key: 'search.profileIdentity', vars: { company: row.company }, localVars: {
+      location: LOCAL_LOCATION.has(row) ? { key: 'search.profileLocationPending' } : { original: row.location },
+      facts: { parts: facts, separatorKey: 'search.profileFactSeparator' },
+    },
+  } : { original: '' }
+  const trade: ProfileText = row.tradeStats.shipments ? {
+    key: row.tradeStats.products?.length ? 'search.profileImportProductsBlurb' : 'search.profileImportBlurb',
+    vars: { count: row.tradeStats.shipments.toLocaleString('en-US') },
+    localVars: { products: { parts: (row.tradeStats.products ?? []).slice(0, 2).map((original) => ({ original })), separatorKey: 'search.profileProductSeparator' } },
+  } : { original: '' }
+  return { parts: [identity, trade], separator: ' ', trimParts: true }
+}
+
 function companyProfileBlurbZh(row: Task3DisplayResult): string {
   const scale = formatEmployeesZh(row.employees)
   const industry = industryZh(row.industry)

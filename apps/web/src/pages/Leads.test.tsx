@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router"
 import { toast } from "sonner"
 
 import Leads from "./Leads"
+import { LanguageProvider, useLanguage } from "@/i18n/LanguageProvider"
+
+function LocaleSwitch() {
+  const { setLocale } = useLanguage()
+  return <button onClick={() => setLocale("en")}>Switch to English</button>
+}
 
 vi.mock("framer-motion", async () => {
   const React = await import("react")
@@ -28,6 +34,7 @@ vi.mock("sonner", () => ({
 
 beforeEach(() => {
   vi.stubEnv("VITE_API_BASE_URL", "")
+  localStorage.clear()
 })
 
 afterEach(() => {
@@ -63,6 +70,29 @@ describe("Leads", () => {
     await screen.findByRole("button", { name: "发起触达" })
     expect(screen.queryByRole("button", { name: "转交同事" })).toBeNull()
     expect((screen.getByRole("button", { name: "生成报价资料" }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it.each([
+    { button: "认领", title: "Claim failed", description: "Claim failed" },
+    { button: "批量验证", title: "Three-level verification failed", description: "The three-level verification service is temporarily unavailable" },
+    { button: "同步真实数据", title: "Live data sync failed", description: "Live lead data sync failed" },
+  ])("uses the active locale for a delayed $button response without an error message", async ({ button, title, description }) => {
+    let resolve!: (response: Response) => void
+    const pending = new Promise<Response>((done) => { resolve = done })
+    const target = persistedManualLead({ claimState: "AVAILABLE" })
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).startsWith("/api/v1/leads/page?")) return json(pageResponse([target]))
+      return pending
+    })
+    vi.stubGlobal("fetch", fetcher)
+    render(<LanguageProvider><LocaleSwitch /><MemoryRouter><Leads /></MemoryRouter></LanguageProvider>)
+    await screen.findByText("Nordwind Automotive GmbH")
+    fireEvent.click(screen.getByRole("button", { name: button }))
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByRole("button", { name: "Switch to English" }))
+    await act(async () => { resolve(json({ ok: false })) })
+    expect(toast.error).toHaveBeenCalledWith(title, { description })
+    expect(fetcher).toHaveBeenCalledTimes(2)
   })
 
   it("opens and highlights the tenant-visible lead from a refreshable leadId deep link", async () => {

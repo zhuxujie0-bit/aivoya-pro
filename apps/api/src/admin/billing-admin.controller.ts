@@ -1,5 +1,6 @@
-import { BadRequestException, Body, Controller, Get, Inject, Param, Post, Req, UseGuards } from '@nestjs/common'
+import { BadRequestException, Body, Controller, Delete, Get, Inject, Param, Patch, Post, Req, UseGuards } from '@nestjs/common'
 import { z } from 'zod'
+import { createInviteRequestSchema, createMemberRequestSchema, updateMemberRequestSchema } from '@aivoya/contracts'
 import type { Request } from 'express'
 
 import type { AuthContext } from '../auth/auth-context.js'
@@ -24,6 +25,10 @@ const changePlanSchema = z.object({
 }).strict()
 
 const uuidSchema = z.string().uuid()
+
+const seatLimitSchema = z.object({
+  seatLimit: z.number().int().min(1).max(100000).nullable(),
+}).strict()
 
 const createTenantSchema = z.object({
   tenantName: z.string().min(1).max(160),
@@ -68,6 +73,100 @@ export class BillingAdminController {
       requestId: req.requestId,
       ...parsed.data,
     })
+  }
+
+  /* ---- cross-tenant user management ---- */
+
+  @Get('tenants/:tenantId/members')
+  async listMembers(@Req() req: AuthRequest, @Param('tenantId') tenantId: string) {
+    this.requireUuid(tenantId)
+    return this.service.listMembers(tenantId, req.auth.actorId, req.requestId)
+  }
+
+  @Post('tenants/:tenantId/members')
+  async createMember(@Req() req: AuthRequest, @Param('tenantId') tenantId: string, @Body() body: unknown) {
+    this.requireUuid(tenantId)
+    const parsed = createMemberRequestSchema.safeParse(body)
+    if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+    return this.service.createMember(tenantId, req.auth.actorId, req.requestId, parsed.data)
+  }
+
+  @Patch('tenants/:tenantId/members/:membershipId')
+  async updateMember(
+    @Req() req: AuthRequest,
+    @Param('tenantId') tenantId: string,
+    @Param('membershipId') membershipId: string,
+    @Body() body: unknown,
+  ) {
+    this.requireUuid(tenantId)
+    this.requireUuid(membershipId)
+    const parsed = updateMemberRequestSchema.safeParse(body)
+    if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+    return this.service.updateMember(tenantId, req.auth.actorId, req.requestId, membershipId, parsed.data)
+  }
+
+  @Delete('tenants/:tenantId/members/:membershipId')
+  async removeMember(
+    @Req() req: AuthRequest,
+    @Param('tenantId') tenantId: string,
+    @Param('membershipId') membershipId: string,
+  ) {
+    this.requireUuid(tenantId)
+    this.requireUuid(membershipId)
+    return this.service.removeMember(tenantId, req.auth.actorId, req.requestId, membershipId)
+  }
+
+  @Post('tenants/:tenantId/members/:membershipId/reset-password')
+  async resetMemberPassword(
+    @Req() req: AuthRequest,
+    @Param('tenantId') tenantId: string,
+    @Param('membershipId') membershipId: string,
+  ) {
+    this.requireUuid(tenantId)
+    this.requireUuid(membershipId)
+    return this.service.resetMemberPassword(tenantId, req.auth.actorId, req.requestId, membershipId)
+  }
+
+  @Post('tenants/:tenantId/seat-limit')
+  async setSeatLimit(@Req() req: AuthRequest, @Param('tenantId') tenantId: string, @Body() body: unknown) {
+    this.requireUuid(tenantId)
+    const parsed = seatLimitSchema.safeParse(body)
+    if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+    return this.service.setSeatLimit(tenantId, req.auth.actorId, req.requestId, parsed.data.seatLimit)
+  }
+
+  @Post('tenants/:tenantId/invites')
+  async createInvite(@Req() req: AuthRequest, @Param('tenantId') tenantId: string, @Body() body: unknown) {
+    this.requireUuid(tenantId)
+    const parsed = createInviteRequestSchema.safeParse(body)
+    if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+    return this.service.createMemberInvite(tenantId, req.auth.actorId, req.requestId, parsed.data)
+  }
+
+  @Delete('tenants/:tenantId/invites/:inviteId')
+  async revokeInvite(
+    @Req() req: AuthRequest,
+    @Param('tenantId') tenantId: string,
+    @Param('inviteId') inviteId: string,
+  ) {
+    this.requireUuid(tenantId)
+    this.requireUuid(inviteId)
+    return this.service.revokeMemberInvite(tenantId, inviteId, req.auth.actorId, req.requestId)
+  }
+
+  private requireUuid(value: string): void {
+    if (!uuidSchema.safeParse(value).success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+  }
+
+  @Get('payments')
+  async listPayments() {
+    return { payments: await this.service.listPayments() }
+  }
+
+  @Post('payments/:id/mark-paid')
+  async markPaymentPaid(@Param('id') id: string) {
+    this.requireUuid(id)
+    return this.service.markPaymentPaid(id)
   }
 
   @Get('billing-intents')

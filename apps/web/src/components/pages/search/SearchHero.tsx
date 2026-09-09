@@ -35,7 +35,7 @@ export const SearchHero = forwardRef<HTMLInputElement, SearchHeroProps>(function
       transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
       className="rounded-lg border border-sand-200 bg-white shadow-card"
     >
-      <motion.div layout="position" className={cn('mx-auto w-full max-w-[760px]', compact ? 'px-5 py-3' : 'px-8 py-8')}>
+      <motion.div layout="position" className={cn('mx-auto w-full max-w-[760px]', compact ? 'px-4 py-3 sm:px-5' : 'px-4 py-6 sm:px-8 sm:py-8')}>
         {!compact && (
           <motion.p
             initial={{ opacity: 0 }}
@@ -52,8 +52,8 @@ export const SearchHero = forwardRef<HTMLInputElement, SearchHeroProps>(function
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
           className={cn(
-            'flex items-center gap-2 rounded-lg border border-sand-300 bg-white pl-3 pr-2 transition-shadow focus-within:border-pine-600 focus-within:ring-2 focus-within:ring-pine-600/20',
-            compact ? 'h-11' : 'h-16',
+            'grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2 rounded-lg border border-sand-300 bg-white p-2 transition-shadow focus-within:border-pine-600 focus-within:ring-2 focus-within:ring-pine-600/20 sm:flex sm:py-0 sm:pl-3',
+            compact ? 'sm:h-11' : 'sm:h-16',
           )}
         >
           <Sparkles size={compact ? 15 : 18} className="shrink-0 text-amber-500" />
@@ -65,8 +65,8 @@ export const SearchHero = forwardRef<HTMLInputElement, SearchHeroProps>(function
             onKeyDown={(e) => e.key === 'Enter' && !disabled && onGenerate()}
             placeholder={t('search.heroPlaceholder')}
             className={cn(
-              'min-w-0 flex-1 bg-transparent text-sand-800 placeholder:text-sand-400 focus:outline-none',
-              compact ? 'text-body-sm' : 'text-[15px]',
+              'min-h-8 min-w-0 flex-1 bg-transparent text-sand-800 placeholder:text-sand-400 focus:outline-none',
+              compact ? 'text-sm' : 'text-[15px]',
             )}
           />
           <button
@@ -74,12 +74,12 @@ export const SearchHero = forwardRef<HTMLInputElement, SearchHeroProps>(function
             onClick={onGenerate}
             disabled={disabled || value.trim().length === 0}
             className={cn(
-              'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md bg-pine-800 font-medium text-white transition-colors duration-fast hover:bg-pine-700 disabled:cursor-not-allowed disabled:bg-stone-300 disabled:text-stone-600',
-              compact ? 'h-8 px-3 text-body-sm' : 'h-11 px-4 text-body-sm',
+              'group col-span-2 inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-pine-700 bg-pine-800 text-sm font-semibold text-white shadow-sm transition-colors duration-fast hover:border-pine-600 hover:bg-pine-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine-600 focus-visible:ring-offset-2 active:bg-pine-900 disabled:cursor-not-allowed disabled:border-sand-300 disabled:bg-sand-200 disabled:text-sand-600 disabled:shadow-none sm:w-auto',
+              compact ? 'h-9 px-3 sm:h-8' : 'h-11 px-5',
             )}
           >
             {t('search.generateStrategy')}
-            <ArrowRight size={14} />
+            <ArrowRight size={16} className="shrink-0 transition-transform duration-fast motion-safe:group-hover:translate-x-0.5" />
           </button>
         </motion.div>
 

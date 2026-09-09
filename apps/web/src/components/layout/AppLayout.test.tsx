@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AppLayout from './AppLayout'
 import { useNotifications } from './useNotifications'
 import { getSession, setSession, type WorkspaceSession } from '@/lib/team/session'
+import { LanguageProvider } from '@/i18n/LanguageProvider'
 
 vi.mock('@/lib/products/client', () => ({ getGrowthRunAgentStats: vi.fn() }))
 import { getGrowthRunAgentStats } from '@/lib/products/client'
@@ -57,21 +58,64 @@ afterEach(() => {
 
 function renderLayout() {
   return render(
-    <MemoryRouter initialEntries={['/settings']}>
-      <Routes>
-        <Route element={<AppLayout />}>
-          <Route path="settings" element={<div>Settings body</div>} />
-          <Route path="campaigns" element={<div>Campaigns body</div>} />
-          <Route path="agents" element={<div>Agents body</div>} />
-          <Route path="pricing" element={<div>Pricing body</div>} />
-        </Route>
-        <Route path="login" element={<div>Login destination</div>} />
-      </Routes>
-    </MemoryRouter>,
+    <LanguageProvider>
+      <MemoryRouter initialEntries={['/settings']}>
+        <Routes>
+          <Route element={<AppLayout />}>
+            <Route path="settings" element={<div>Settings body</div>} />
+            <Route path="campaigns" element={<div>Campaigns body</div>} />
+            <Route path="agents" element={<div>Agents body</div>} />
+            <Route path="pricing" element={<div>Pricing body</div>} />
+          </Route>
+          <Route path="login" element={<div>Login destination</div>} />
+        </Routes>
+      </MemoryRouter>
+    </LanguageProvider>,
   )
 }
 
 describe('authenticated application shell', () => {
+  it.each([
+    ['free', '免费版', 'Free'],
+    ['pro', '专业版', 'Pro'],
+    ['team', '团队版', 'Team'],
+    ['enterprise', '企业版', 'Enterprise'],
+    ['custom-plan', '企业版', '企业版'],
+    ['__proto__', '自定义方案', '自定义方案'],
+    [undefined, '旧版方案', '旧版方案'],
+  ])('translates the %s subscription after refreshing a cached session without changing identity or refetching on toggle', async (planKey, planName, englishName) => {
+    const displayName = '王测试'
+    setSession({ ...WORKSPACE_ADMIN, displayName, planName })
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      if (String(input) !== '/api/v1/me') return new Response('{}', { status: 404 })
+      return new Response(JSON.stringify({
+        user: { id: WORKSPACE_ADMIN.userId, email: WORKSPACE_ADMIN.email, displayName },
+        membership: { roles: ['tenant_admin'] },
+        subscription: { planKey, planName, endsAt: null },
+      }), { headers: { 'Content-Type': 'application/json' } })
+    })
+    const user = userEvent.setup()
+    renderLayout()
+
+    await waitFor(() => expect(getSession()?.planKey).toBe(planKey))
+    expect(screen.getByRole('button', { name: '账号菜单' }).textContent).toContain(`管理员 · ${planName}`)
+    const requests = fetcher.mock.calls.length
+
+    await user.click(screen.getByRole('button', { name: 'English' }))
+    expect(screen.getByRole('button', { name: 'Account menu' }).textContent).toContain(`Admin · ${englishName}`)
+    expect(screen.getByText(displayName)).toBeTruthy()
+    expect(getSession()?.planName).toBe(planName)
+
+    for (const menu of ['Account menu', 'User menu']) {
+      await user.click(screen.getByRole('button', { name: menu }))
+      expect(screen.getByText(`${displayName} · Admin · ${englishName}`)).toBeTruthy()
+      await user.keyboard('{Escape}')
+    }
+    await user.click(screen.getByRole('button', { name: 'Chinese' }))
+    expect(screen.getByRole('button', { name: '账号菜单' }).textContent).toContain(`管理员 · ${planName}`)
+    expect(fetcher.mock.calls).toHaveLength(requests)
+  })
+
   it('keeps protected routes behind the login entry', () => {
     renderLayout()
 
