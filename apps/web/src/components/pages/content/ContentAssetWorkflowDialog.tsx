@@ -589,7 +589,7 @@ export function ContentAssetWorkflowDialog({
               </div>
               {presentation !== 'FAILED' && (
                 job.checkpoints.length > 0
-                  ? <GenerationProgress checkpoints={job.checkpoints} startedAt={job.createdAt} />
+                  ? <GenerationProgress checkpoints={job.checkpoints} startedAt={job.createdAt} finishedAt={job.updatedAt} />
                   : <Progress value={job.progress} className="h-2" />
               )}
               {(presentation === 'QUEUED' || presentation === 'RUNNING') && (

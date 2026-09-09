@@ -98,6 +98,50 @@ describe('GenerationProgress', () => {
     expect(screen.queryByLabelText('已耗时')).toBeNull()
   })
 
+  it('reports how long a finished run took, not how long ago it was queued', () => {
+    // Reopening a completed job used to measure against the current clock: a manual that
+    // actually took 35s was reported as "95:55" when the dialog restored it 96 minutes later.
+    vi.useFakeTimers()
+    const startedAt = new Date('2026-09-09T03:32:54.000Z')
+    const finishedAt = new Date('2026-09-09T03:33:29.000Z')
+    vi.setSystemTime(new Date('2026-09-09T05:08:49.000Z'))
+
+    render(
+      <GenerationProgress
+        checkpoints={[
+          'EVIDENCE', 'IMAGE_GENERATION',
+          'REGIONAL_COPY_ZH_CN', 'REGIONAL_COPY_EN_US',
+          'BROCHURE_SPEC_ZH_CN', 'BROCHURE_SPEC_EN_US', 'HTML_ZH_CN', 'HTML_EN_US',
+          'PDF_ZH_CN', 'PDF_EN_US', 'MANIFEST',
+        ].map((step) => ({ step, status: 'SUCCEEDED' }))}
+        startedAt={startedAt}
+        finishedAt={finishedAt}
+      />,
+    )
+
+    expect(screen.getByLabelText('已耗时').textContent).toBe('已耗时 00:35')
+
+    vi.useRealTimers()
+  })
+
+  it('still measures against the clock while the run is unfinished', () => {
+    vi.useFakeTimers()
+    const now = new Date('2026-09-09T03:33:00.000Z')
+    vi.setSystemTime(now)
+
+    render(
+      <GenerationProgress
+        checkpoints={[{ step: 'EVIDENCE', status: 'RUNNING' }]}
+        startedAt={new Date(now.getTime() - 20_000)}
+        finishedAt={new Date('2026-09-09T00:00:00.000Z')}
+      />,
+    )
+
+    expect(screen.getByLabelText('已耗时').textContent).toBe('已耗时 00:20')
+
+    vi.useRealTimers()
+  })
+
   it('cleans up its interval on unmount without throwing', () => {
     vi.useFakeTimers()
     const clearSpy = vi.spyOn(window, 'clearInterval')
