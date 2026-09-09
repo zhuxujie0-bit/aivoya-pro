@@ -10,10 +10,10 @@
  */
 export interface ModelEgressProbeInput {
   /** 模型 base URL；未配置模型时传 undefined，探针直接跳过。 */
-  readonly baseUrl?: string
-  readonly apiKey?: string
+  readonly baseUrl?: string | undefined
+  readonly apiKey?: string | undefined
   readonly fetchImpl: typeof fetch
-  readonly timeoutMs?: number
+  readonly timeoutMs?: number | undefined
 }
 
 export type ModelEgressProbeResult =
