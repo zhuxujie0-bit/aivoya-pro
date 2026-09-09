@@ -624,7 +624,13 @@ function CanonicalProductDetail({
           <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">{t('products.productOverviewUnavailable')}</p>
         )}
         {!scoreLoading && dimensionScores && !dimensionScores.overview.hasData && (
-          <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">{t('products.noProductOverviewEvidence')}</p>
+          <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">
+            {/* 资料已经解析完却一条事实都没有，不等于「资料里没有证据」——提炼环节自己
+                失败时也是这个状态。断言前者会把一次真实故障讲成正常空态。 */}
+            {dimensionScores.materialSummary.parsed > 0
+              ? t('products.overviewParsedButEmpty', { parsed: dimensionScores.materialSummary.parsed })
+              : t('products.noProductOverviewEvidence')}
+          </p>
         )}
         {dimensionScores?.overview.hasData && (
           <>

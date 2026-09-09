@@ -320,4 +320,42 @@ describe('ProductDetail canonical product evidence', () => {
     // 旧文案承诺的是"选完就传"，那条行为已经改掉了。
     expect(document.body.textContent).not.toContain('资料会直接归入当前产品')
   })
+
+  describe('资料已解析但没有事实时的说法', () => {
+    async function renderWithOverview(materialSummary: { total: number; parsed: number }) {
+      vi.mocked(getProductDimensionScores).mockResolvedValue({
+        ok: true,
+        productId: PRODUCT_ID,
+        calculatedAt: NOW,
+        overview: { label: '产品简介 / 产品定位', hasData: false, items: [] },
+        materialSummary,
+        dimensions: [],
+      } as never)
+      render(
+        <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+          <Routes>
+            <Route path="/products/:id" element={<ProductDetail />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+      await screen.findByRole('button', { name: '生成内容资产' })
+    }
+
+    it('资料解析完却零事实时，不断言"资料里没有证据"', async () => {
+      // 提炼环节自己失败（模型不可用等）时也是这个状态。把它讲成正常空态，
+      // 等于用一句假话盖住一次真实故障——2026-09-09 就是这么藏了大半天。
+      await renderWithOverview({ total: 3, parsed: 3 })
+
+      await waitFor(() => expect(document.body.textContent).toContain('还没有从中提炼出可追溯的事实'))
+      expect(document.body.textContent).toContain('已解析 3 份资料')
+      expect(document.body.textContent).not.toContain('暂无已解析的产品简介或定位证据')
+    })
+
+    it('一份都还没解析时，保留原来的空态说法', async () => {
+      await renderWithOverview({ total: 1, parsed: 0 })
+
+      await waitFor(() => expect(document.body.textContent).toContain('暂无已解析的产品简介或定位证据'))
+      expect(document.body.textContent).not.toContain('还没有从中提炼出可追溯的事实')
+    })
+  })
 })
