@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { localErrorMessage } from '@/i18n/local-error'
+import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { useNavigate } from 'react-router'
 import { Inbox as InboxIcon, Sparkles, UserPlus } from 'lucide-react'
 import { motion } from 'framer-motion'
@@ -53,7 +54,7 @@ type AutonomousReplyRunsState = {
   conversationId: string | null
   status: 'idle' | 'loading' | 'success' | 'error'
   runs: AutonomousReplyRunDto[]
-  errorMessage?: string
+  error?: { message?: string }
 }
 
 function nowTime(): string {
@@ -73,6 +74,8 @@ function replySubject(subject: string): string {
 
 export default function Inbox() {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const navigate = useNavigate()
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [conversationCounts, setConversationCounts] = useState<LiveConversationCountsDto | null>(null)
@@ -163,7 +166,7 @@ export default function Inbox() {
           conversationId: selectedConversationId,
           status: 'error',
           runs: [],
-          errorMessage: result.error?.message,
+          error: result.error,
         })
         return
       }
@@ -232,7 +235,7 @@ export default function Inbox() {
             })
           : item))
       }
-      toast.error(t('inbox.conversationStateNotSaved'), { description: result.error?.message ?? t('inbox.tryAgainLater') })
+      toast.error(tRef.current('inbox.conversationStateNotSaved'), { description: localErrorMessage(result.error, tRef.current) ?? tRef.current('inbox.tryAgainLater') })
       return false
     }
     setConversations((items) => items.map((item) => item.conversationId === conversationId
@@ -269,17 +272,17 @@ export default function Inbox() {
     if (!result.ok || directSendFailed) {
       setSendingReply(false)
       const failureTitle = selectedConv.channel === 'email'
-        ? t('inbox.emailNotSent')
+        ? tRef.current('inbox.emailNotSent')
         : selectedConv.channel === 'linkedin'
-          ? t('inbox.linkedinMessageNotSent')
-          : t('inbox.whatsappReplyNotSubmitted')
+          ? tRef.current('inbox.linkedinMessageNotSent')
+          : tRef.current('inbox.whatsappReplyNotSubmitted')
       const fallbackMessage = selectedConv.channel === 'email'
-        ? t('inbox.connectBusinessEmail')
+        ? tRef.current('inbox.connectBusinessEmail')
         : selectedConv.channel === 'linkedin'
-          ? t('inbox.connectLinkedinAccount')
-          : t('inbox.checkWhatsappConnection')
-      toast.error(result.error?.code === 'conversation_recipient_missing' ? t('inbox.noUsableEmail') : failureTitle, {
-        description: result.error?.message ?? fallbackMessage,
+          ? tRef.current('inbox.connectLinkedinAccount')
+          : tRef.current('inbox.checkWhatsappConnection')
+      toast.error(result.error?.code === 'conversation_recipient_missing' ? tRef.current('inbox.noUsableEmail') : failureTitle, {
+        description: localErrorMessage(result.error, tRef.current) ?? fallbackMessage,
       })
       return
     }
@@ -307,8 +310,8 @@ export default function Inbox() {
       await refreshConversations()
     }
     setSendingReply(false)
-    toast.success(t(selectedConv.channel === 'whatsapp' ? 'inbox.whatsappReplySubmitted' : 'inbox.sent'), {
-      description: t('inbox.sentViaChannelToRecipient', {
+    toast.success(tRef.current(selectedConv.channel === 'whatsapp' ? 'inbox.whatsappReplySubmitted' : 'inbox.sent'), {
+      description: tRef.current('inbox.sentViaChannelToRecipient', {
         channel: CHANNEL_MAP[selectedConv.channel].label,
         recipient: customerOf(selectedConv).contact.name,
       }),
@@ -317,11 +320,11 @@ export default function Inbox() {
 
   const requestSend = (text: string) => {
     if (selectedConv?.canReply === false) {
-      toast.info(t('inbox.conversationCannotReply'))
+      toast.info(tRef.current('inbox.conversationCannotReply'))
       return
     }
     if (!text.trim() && pendingAttachments.length === 0) {
-      toast.info(t('inbox.enterReplyOrAddAttachment'))
+      toast.info(tRef.current('inbox.enterReplyOrAddAttachment'))
       return
     }
     if (aiMode) setConfirmText(text)
@@ -331,7 +334,7 @@ export default function Inbox() {
   const addAttachments = (files: File[], kind: AttachmentKind) => {
     const result = selectComposerAttachmentsWithValidation(pendingAttachments, files, kind)
     if (result.error) {
-      toast.error(t('inbox.cannotAddAttachment'), { description: attachmentErrorText(result.error, t) })
+      toast.error(tRef.current('inbox.cannotAddAttachment'), { description: attachmentErrorText(result.error, t) })
       return
     }
     setPendingAttachments(result.files)
@@ -379,8 +382,8 @@ export default function Inbox() {
     const failure = results.find((item) => !item.result.ok || !item.result.translation)
     if (failure || incoming.length === 0) {
       setTranslationStates((states) => ({ ...states, [conversationId]: 'error' }))
-      toast.error(t('inbox.translationFailed'), {
-        description: failure?.result.error?.message ?? t('inbox.noTranslatableCustomerMessages'),
+      toast.error(tRef.current('inbox.translationFailed'), {
+        description: localErrorMessage(failure?.result.error, tRef.current) ?? tRef.current('inbox.noTranslatableCustomerMessages'),
       })
       return
     }
@@ -400,8 +403,8 @@ export default function Inbox() {
     const result = await generateConversationDraft(selectedConv.conversationId)
     setRegenerating(false)
     if (!result.ok || !result.draft) {
-      toast.info(t('inbox.cannotGenerateSuggestedReply'), {
-        description: result.error?.message ?? t('inbox.tryAgainLater'),
+      toast.info(tRef.current('inbox.cannotGenerateSuggestedReply'), {
+        description: localErrorMessage(result.error, tRef.current) ?? tRef.current('inbox.tryAgainLater'),
       })
       return
     }
@@ -436,7 +439,7 @@ export default function Inbox() {
     setSugStates((states) => ({ ...states, [selectedConv.conversationId]: 'visible' }))
     setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.conversationId]: false }))
     setNonces((values) => ({ ...values, [selectedConv.conversationId]: (values[selectedConv.conversationId] ?? 0) + 1 }))
-    toast.success(t(force ? 'inbox.suggestedReplyRegenerated' : 'inbox.suggestedReplyGenerated'))
+    toast.success(tRef.current(force ? 'inbox.suggestedReplyRegenerated' : 'inbox.suggestedReplyGenerated'))
   }
 
   return (
@@ -582,7 +585,7 @@ export default function Inbox() {
                 ? autonomousReplyRunsState.status === 'idle' ? 'loading' : autonomousReplyRunsState.status
                 : 'loading'}
               autonomousReplyRunsError={autonomousReplyRunsState.conversationId === selectedConv.conversationId
-                ? autonomousReplyRunsState.errorMessage
+                ? localErrorMessage(autonomousReplyRunsState.error, t)
                 : undefined}
               showTranslated={translationState === 'translated'}
               translationStatus={translationState === 'loading' ? 'loading' : translationState === 'error' ? 'error' : 'idle'}
@@ -594,7 +597,7 @@ export default function Inbox() {
               onAssign={leaveCrmMutationUnwired}
               onMarkUnread={() => {
                 void persistConversationState(selectedConv.conversationId, { read: false }).then((saved) => {
-                  if (saved) toast.info(t('inbox.markedUnread'))
+                  if (saved) toast.info(tRef.current('inbox.markedUnread'))
                 })
               }}
               onArchive={() => {
@@ -603,9 +606,9 @@ export default function Inbox() {
                   if (!saved) return
                   setSelectedId(null)
                   setPendingAttachments([])
-                  toast.success(t('inbox.conversationArchived'), {
+                  toast.success(tRef.current('inbox.conversationArchived'), {
                     action: {
-                      label: t('inbox.undo'),
+                      label: tRef.current('inbox.undo'),
                       onClick: () => void persistConversationState(conversationId, { archived: false }),
                     },
                   })
