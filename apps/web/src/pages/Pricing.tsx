@@ -20,6 +20,7 @@ import { Toaster } from '@/components/ui/sonner'
 import { CreditPurchaseDialog } from '@/components/pages/settings/CreditPurchaseDialog'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { pricingCreditLabel, pricingPackLabel, pricingPlanName, pricingPlanSupport } from '@/lib/pricing/presentation'
+import { createBillingIntent } from '@/lib/billing/intents-client'
 
 type PricingLanguage = ReturnType<typeof useLanguage>
 
@@ -48,9 +49,22 @@ function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { 
   if (plan.custom) {
     return <div className={base}><Button className="w-full" onClick={() => toast.success(t('pricing.accountManagerNotified'), { description: t('pricing.customPlanContact') })}>{t('pricing.contactManager')}</Button></div>
   }
-  // "Start free" only when free isn't a downgrade from a paid plan you already hold.
-  if (plan.annualRmb === 0 && !isDowngrade) {
-    return <div className={base}><Button className="w-full" variant="outline" onClick={() => toast.success(t('pricing.freeAvailable'), { description: t('pricing.signInToStart') })}>{t('pricing.startFree')}</Button></div>
+  // Free is ¥0 — never route it to the paid checkout.
+  if (plan.annualRmb === 0) {
+    if (!isDowngrade) {
+      return <div className={base}><Button className="w-full" variant="outline" onClick={() => toast.success(t('pricing.freeAvailable'), { description: t('pricing.signInToStart') })}>{t('pricing.startFree')}</Button></div>
+    }
+    // Downgrading to Free cancels the paid plan — nothing to pay, so file a request for the
+    // 客户经理 to process rather than sending the customer through checkout.
+    const requestFreeDowngrade = async () => {
+      try {
+        await createBillingIntent({ kind: 'upgrade', targetPlanKey: planKey, quantity: 1 })
+        toast.success(t('pricing.downgradeSubmitted'), { description: t('pricing.upgradeFollowup') })
+      } catch {
+        toast.error(t('pricing.submissionFailed'))
+      }
+    }
+    return <div className={base}><Button className="w-full" variant="outline" onClick={() => { void requestFreeDowngrade() }}>{t('pricing.downgradeTo', { plan: planName })}</Button></div>
   }
   return (
     <div className={base}>
