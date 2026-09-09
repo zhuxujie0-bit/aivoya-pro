@@ -53,6 +53,9 @@ export default defineMessages({
     "core.noNewNotifications": "暂无新通知",
     "core.notificationsEmptyHint": "收到新询盘、新增线索或活动发送后会出现在这里",
     "core.goToInbox": "进入统一回复",
+    "core.notFoundTitle": "找不到这个页面",
+    "core.notFoundBody": "地址 {path} 不存在。可能是链接已经改动，或者收藏的地址过期了。",
+    "core.notFoundBackHome": "回到增长工作台",
   },
   en: {
     "core.reviewCount": "{count} items awaiting review",
@@ -104,5 +107,8 @@ export default defineMessages({
     "core.noNewNotifications": "No new notifications",
     "core.notificationsEmptyHint": "New inquiries, new leads, and sent campaigns will appear here",
     "core.goToInbox": "Go to Unified Inbox",
+    "core.notFoundTitle": "This page does not exist",
+    "core.notFoundBody": "The address {path} was not found. The link may have changed, or a bookmark may be out of date.",
+    "core.notFoundBackHome": "Back to the growth workspace",
   },
 })
