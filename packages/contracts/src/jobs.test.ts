@@ -65,7 +65,13 @@ describe('job list read contract', () => {
     expect(jobListItemSchema.safeParse({
       id: '11111111-1111-4111-8111-111111111111', type: 'product.parse.v1', status: 'RUNNING', progress: 10,
       errorCode: null, createdAt: '2026-09-08T10:00:00.000Z', updatedAt: '2026-09-08T10:00:00.000Z',
-      productId: null, productFileId: null, assetId: null, input: { secret: true },
+      productId: null, productName: null, productFileId: null, sourceFileName: null, assetId: null, input: { secret: true },
     }).success).toBe(false)
+    expect(jobListItemSchema.parse({
+      id: '11111111-1111-4111-8111-111111111111', type: 'product.parse.v1', status: 'SUCCEEDED', progress: 100,
+      errorCode: null, createdAt: '2026-09-08T10:00:00.000Z', updatedAt: '2026-09-08T10:01:00.000Z',
+      productId: '22222222-2222-4222-8222-222222222222', productName: '智能传感器',
+      productFileId: '33333333-3333-4333-8333-333333333333', sourceFileName: 'manual.pdf', assetId: null,
+    })).toMatchObject({ productName: '智能传感器', sourceFileName: 'manual.pdf' })
   })
 })

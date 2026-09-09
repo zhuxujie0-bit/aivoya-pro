@@ -3,7 +3,9 @@ import { defineMessages } from '../types'
 export default defineMessages({
   zh: {
     'cx-observability.relatedJobsTitle': '资料与资产任务',
-    'cx-observability.relatedJobsDescription': '来自持久化 BackgroundJob 的最近任务，和 AgentRun 汇总分开统计。',
+    'cx-observability.relatedJobsDescription': '查看最近的产品资料处理与内容生成进度，可直接打开对应产品或资产。',
+    'cx-observability.agentTasksToday': 'Agent 今日任务',
+    'cx-observability.agentTaskSuccessRate': 'Agent 任务成功率',
     'cx-observability.dataStale': '数据可能非最新',
     'cx-observability.loadingRelatedJobs': '正在加载资料与资产任务…',
     'cx-observability.relatedJobsLoadFailed': '任务列表加载失败，请稍后重试',
@@ -37,7 +39,9 @@ export default defineMessages({
   },
   en: {
     'cx-observability.relatedJobsTitle': 'Material and asset jobs',
-    'cx-observability.relatedJobsDescription': 'Recent persisted BackgroundJobs, counted separately from AgentRun summaries.',
+    'cx-observability.relatedJobsDescription': 'Track recent product material processing and content generation, then open the related product or asset.',
+    'cx-observability.agentTasksToday': 'Agent tasks today',
+    'cx-observability.agentTaskSuccessRate': 'Agent task success rate',
     'cx-observability.dataStale': 'Data may be stale',
     'cx-observability.loadingRelatedJobs': 'Loading material and asset jobs…',
     'cx-observability.relatedJobsLoadFailed': 'Could not load the job list. Try again later.',

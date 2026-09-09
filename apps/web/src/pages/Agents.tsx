@@ -316,6 +316,19 @@ export default function Agents() {
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.5, delay: 0.08, ease: EASE }}
+        >
+          <RelatedJobsPanel
+            jobs={relatedJobs.jobs}
+            loading={relatedJobs.loading}
+            error={relatedJobs.error}
+            stale={relatedJobs.stale}
+          />
+        </motion.div>
+
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.5, delay: 0.1, ease: EASE }}
         >
           <OrchestrationCanvas
@@ -348,19 +361,6 @@ export default function Agents() {
             error={agentRuns.error}
             stale={agentRuns.stale}
             onGoReview={scrollToReview}
-          />
-        </motion.div>
-
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.5, delay: 0.15, ease: EASE }}
-        >
-          <RelatedJobsPanel
-            jobs={relatedJobs.jobs}
-            loading={relatedJobs.loading}
-            error={relatedJobs.error}
-            stale={relatedJobs.stale}
           />
         </motion.div>
 

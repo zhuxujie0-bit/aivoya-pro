@@ -40,7 +40,7 @@ vi.mock('@/lib/campaigns/client', () => ({
   rejectCampaignReview: vi.fn(),
 }))
 
-vi.mock('@/components/pages/agents/StatusBar', () => ({ StatusBar: () => null }))
+vi.mock('@/components/pages/agents/StatusBar', () => ({ StatusBar: () => <div data-testid="status-bar" /> }))
 vi.mock('@/components/pages/agents/AgentGrid', () => ({ AgentGrid: (props: { stats: readonly { agentKey: string; latest: { summary: string | null } | null }[]; loading: boolean; error: boolean }) => (
   <div data-testid="agent-grid-state">
     {props.loading ? '正在加载运行统计' : props.error ? '运行统计加载失败' : props.stats.find((item) => item.agentKey === 'xiwei')?.latest?.summary ?? '近期暂无运行记录'}
@@ -181,6 +181,15 @@ afterEach(() => {
 })
 
 describe('Agents growth-run orchestration canvas', () => {
+  it('places material and asset progress immediately after the status bar, before the orchestration canvas', async () => {
+    renderAgents()
+    const status = screen.getByTestId('status-bar')
+    const panel = await screen.findByLabelText('资料与资产任务')
+    const canvas = await screen.findByTestId('growth-run-product')
+    expect(status.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(panel.compareDocumentPosition(canvas) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('renders each node from the persisted step status and identifies the persisted run', async () => {
     renderAgents()
 

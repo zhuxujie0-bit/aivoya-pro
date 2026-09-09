@@ -21,7 +21,9 @@ export const jobListItemSchema = z.object({
   createdAt: dateTimeSchema,
   updatedAt: dateTimeSchema,
   productId: z.string().uuid().nullable(),
+  productName: z.string().trim().min(1).max(240).nullable(),
   productFileId: z.string().uuid().nullable(),
+  sourceFileName: z.string().trim().min(1).max(512).nullable(),
   assetId: z.string().uuid().nullable(),
 }).strict()
 export const jobListResponseSchema = z.object({ items: z.array(jobListItemSchema) }).strict()

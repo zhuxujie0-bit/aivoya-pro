@@ -53,7 +53,7 @@ export function StatusBar({ runningCount, today, pendingCount, onGoReview, loadi
     {
       key: 'tasks',
       icon: Timer,
-      label: t('agents.todayTasks'),
+      label: t('cx-observability.agentTasksToday'),
       value: <span className="font-display text-data-md text-sand-900">{today ? today.executionCount : '—'}</span>,
       note: unavailable ? unavailableNote : today ? t('agents.averageDuration', { duration: formatAgentDurationLocalized(today.averageDurationMs, t) }) : t('agents.dataUnavailable'),
       noteClass: unavailable || !today ? 'text-danger' : 'text-sand-500',
@@ -61,7 +61,7 @@ export function StatusBar({ runningCount, today, pendingCount, onGoReview, loadi
     {
       key: 'rate',
       icon: CircleCheck,
-      label: t('agents.taskSuccessRate'),
+      label: t('cx-observability.agentTaskSuccessRate'),
       value: <span className="font-display text-data-md text-sand-900">{formatAgentSuccessRate(today?.successRate)}</span>,
       note: unavailable ? unavailableNote : today ? t('agents.averageDuration', { duration: formatAgentDurationLocalized(today.averageDurationMs, t) }) : t('agents.dataUnavailable'),
       noteClass: unavailable || !today ? 'text-danger' : 'text-sand-500',

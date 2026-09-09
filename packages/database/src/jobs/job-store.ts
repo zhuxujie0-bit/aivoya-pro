@@ -216,11 +216,32 @@ export class JobStore {
         generationRecord: { select: { requestSnapshot: true, assetVersion: { select: { assetId: true, asset: { select: { productId: true } } } } } },
       },
     })
-    return jobListResponseSchema.parse({ items: rows.map((row) => {
+    const identities = rows.map((row) => {
       const result = jsonRecord(row.result)
       const generationAsset = row.generationRecord?.assetVersion
       const generationRequest = jsonRecord(jsonRecord(row.generationRecord?.requestSnapshot).request)
       return {
+        row,
+        productId: row.parseJob?.productId ?? generationAsset?.asset.productId ?? uuidValue(generationRequest.productId),
+        productFileId: row.parseJob?.productFileId ?? null,
+        assetId: generationAsset?.assetId ?? uuidValue(result.contentAssetId),
+      }
+    })
+    const productIds = [...new Set(identities.flatMap(({ productId }) => productId ? [productId] : []))]
+    const productFileIds = [...new Set(identities.flatMap(({ productFileId }) => productFileId ? [productFileId] : []))]
+    const [products, productFiles] = await Promise.all([
+      productIds.length > 0 ? tx.product.findMany({
+        where: { tenantId, id: { in: productIds } },
+        select: { id: true, name: true },
+      }) : [],
+      productFileIds.length > 0 ? tx.productFile.findMany({
+        where: { tenantId, id: { in: productFileIds } },
+        select: { id: true, originalName: true },
+      }) : [],
+    ])
+    const productNames = new Map(products.map((product) => [product.id, product.name] as const))
+    const sourceFileNames = new Map(productFiles.map((file) => [file.id, file.originalName] as const))
+    return jobListResponseSchema.parse({ items: identities.map(({ row, productId, productFileId, assetId }) => ({
         id: row.id,
         type: row.type,
         status: row.status,
@@ -228,11 +249,12 @@ export class JobStore {
         errorCode: row.errorCode,
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
-        productId: row.parseJob?.productId ?? generationAsset?.asset.productId ?? uuidValue(generationRequest.productId),
-        productFileId: row.parseJob?.productFileId ?? null,
-        assetId: generationAsset?.assetId ?? uuidValue(result.contentAssetId),
-      }
-    }) })
+        productId,
+        productName: productId ? productNames.get(productId) ?? null : null,
+        productFileId,
+        sourceFileName: productFileId ? sourceFileNames.get(productFileId) ?? null : null,
+        assetId,
+      })) })
   }
 
   /** Read the latest valid visual-image checkpoint emitted by the worker. */

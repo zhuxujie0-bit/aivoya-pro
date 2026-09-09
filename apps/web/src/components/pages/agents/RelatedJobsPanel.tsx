@@ -28,7 +28,7 @@ export function RelatedJobsPanel({ jobs, loading, error, stale }: {
   error: boolean
   stale: boolean
 }) {
-  const { t } = useLanguage()
+  const { t, locale } = useLanguage()
   return (
     <section className="rounded-lg border border-sand-200 bg-white shadow-card" aria-label={t('cx-observability.relatedJobsTitle')}>
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-sand-200 px-5 py-3.5">
@@ -43,16 +43,33 @@ export function RelatedJobsPanel({ jobs, loading, error, stale }: {
         {!loading && error && jobs.length === 0 && <p className="py-8 text-center text-caption text-danger">{t('cx-observability.relatedJobsLoadFailed')}</p>}
         {!loading && !error && jobs.length === 0 && <p className="py-8 text-center text-caption text-sand-500">{t('cx-observability.noRelatedJobs')}</p>}
         {jobs.map((job) => (
-          <div key={job.id} className="flex flex-wrap items-center gap-2 border-b border-sand-100 py-2.5 last:border-0">
-            <span className="min-w-[132px] text-body-sm font-medium text-sand-800">{typeLabel(job.type, t)}</span>
-            <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{t(STATUS_KEYS[job.status])}</span>
-            <span className="font-mono text-caption text-sand-500">{job.progress}%</span>
-            <span className="min-w-0 flex-1 text-caption text-sand-500">{job.errorCode ? `${t('cx-observability.failureCode')}: ${job.errorCode}` : t('cx-observability.noFailureCode')}</span>
-            {job.productId && <Link className="text-caption text-pine-700 hover:underline" to={`/products/${job.productId}`}>{t('cx-observability.openProduct')}</Link>}
-            {job.assetId && <Link className="text-caption text-pine-700 hover:underline" to={`/content?assetId=${encodeURIComponent(job.assetId)}`}>{t('cx-observability.openAsset')}</Link>}
+          <div key={job.id} className="grid gap-2 border-b border-sand-100 py-3 last:border-0 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-body-sm font-semibold text-sand-900">{job.productName ?? typeLabel(job.type, t)}</span>
+                <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{t(STATUS_KEYS[job.status])}</span>
+                <span className="font-mono text-caption text-sand-500">{job.progress}%</span>
+              </div>
+              <p className="mt-1 truncate text-caption text-sand-500">
+                {job.sourceFileName ? `${job.sourceFileName} · ` : ''}{typeLabel(job.type, t)} · {formatJobTime(job.updatedAt, locale)}
+              </p>
+              {job.errorCode ? <p className="mt-1 text-caption text-danger">{t('cx-observability.failureCode')}: {job.errorCode}</p> : null}
+            </div>
+            <div className="flex items-center gap-3">
+              {job.productId && <Link className="text-caption text-pine-700 hover:underline" to={`/products/${job.productId}`}>{t('cx-observability.openProduct')}</Link>}
+              {job.assetId && <Link className="text-caption text-pine-700 hover:underline" to={`/content?assetId=${encodeURIComponent(job.assetId)}`}>{t('cx-observability.openAsset')}</Link>}
+            </div>
           </div>
         ))}
       </div>
     </section>
   )
+}
+
+function formatJobTime(value: string, locale: 'zh' | 'en'): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+  }).format(date)
 }

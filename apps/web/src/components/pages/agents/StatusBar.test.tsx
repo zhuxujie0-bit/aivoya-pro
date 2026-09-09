@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { cleanup, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import { StatusBar } from './StatusBar'
+
+afterEach(cleanup)
 
 describe('Agent status bar', () => {
   it('shows an unavailable state instead of zero when the summary request failed', () => {
@@ -32,6 +34,8 @@ describe('Agent status bar', () => {
     )
 
     expect(screen.getByText('7')).toBeTruthy()
+    expect(screen.getByText('Agent 今日任务')).toBeTruthy()
+    expect(screen.getByText('Agent 任务成功率')).toBeTruthy()
     expect(screen.getByText('75%')).toBeTruthy()
     expect(screen.getAllByText(/平均耗时 1\.5s/).length).toBeGreaterThan(0)
   })
