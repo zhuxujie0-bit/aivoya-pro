@@ -98,7 +98,16 @@ export async function bootstrapApi(options: BootstrapApiOptions = {}): Promise<I
   // "Internal server error"，服务端日志里连这条请求都看不到）。
   // 上限同时覆盖 60MiB 的应用层上传契约；大文件本身仍走对象存储分片，
   // 不经过这个 JSON parser。受影响的端点均需登录及显式权限，非匿名可达。
-  app.use(json({ limit: '60mb' }))
+  // Capture the raw body so payment-webhook signature verification (Alipay RSA2 / WeChat Pay V3)
+  // can validate the exact bytes the provider signed — the parsed/re-serialized body won't match.
+  app.use(
+    json({
+      limit: '60mb',
+      verify: (req, _res, buf) => {
+        ;(req as unknown as { rawBody?: Buffer }).rawBody = Buffer.from(buf)
+      },
+    }),
+  )
   app.use(cookieParser())
   app.enableCors({ origin: config.webOrigin, credentials: true })
   app.setGlobalPrefix('api/v1', {

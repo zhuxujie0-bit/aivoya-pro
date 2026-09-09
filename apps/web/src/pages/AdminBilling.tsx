@@ -11,6 +11,7 @@ import {
   type PlanKey,
 } from '@aivoya/contracts/pricing/catalog'
 import type { BillingIntentView } from '@aivoya/contracts/billing/intents'
+import type { PaymentView } from '@aivoya/contracts/billing/checkout'
 // Subpath imports (never the barrel — it pulls node:crypto into the browser bundle).
 import { WORKSPACE_FUNCTION_IDS, type MemberView, type WorkspaceFunctionId } from '@aivoya/contracts/auth/members'
 import type { InvitePending } from '@aivoya/contracts/auth/invites'
@@ -122,6 +123,8 @@ export default function AdminBilling() {
   const [search, setSearch] = useState('')
   const [intents, setIntents] = useState<BillingIntentView[] | null>(null)
   const [busyIntent, setBusyIntent] = useState<string | null>(null)
+  const [payments, setPayments] = useState<PaymentView[] | null>(null)
+  const [busyPayment, setBusyPayment] = useState<string | null>(null)
 
   const reload = useCallback(() => {
     setError(null)
@@ -136,8 +139,29 @@ export default function AdminBilling() {
       .catch(() => setIntents([]))
   }, [])
 
+  const reloadPayments = useCallback(() => {
+    api<{ payments: PaymentView[] }>('/admin/payments')
+      .then((data) => setPayments(data.payments))
+      .catch(() => setPayments([]))
+  }, [])
+
   useEffect(reload, [reload])
   useEffect(reloadIntents, [reloadIntents])
+  useEffect(reloadPayments, [reloadPayments])
+
+  const markPaymentPaid = async (id: string) => {
+    setBusyPayment(id)
+    try {
+      await api(`/admin/payments/${id}/mark-paid`, { method: 'POST' })
+      toast.success(originalText('已标记为已支付并开通'))
+      reloadPayments()
+      reload()
+    } catch {
+      toast.error(originalText('操作失败'))
+    } finally {
+      setBusyPayment(null)
+    }
+  }
 
   const approveIntent = async (id: string) => {
     setBusyIntent(id)
@@ -208,6 +232,42 @@ export default function AdminBilling() {
                   <Button size="sm" onClick={() => { void approveIntent(intent.id) }} disabled={busyIntent === intent.id}>{t('admin.approveIntent')}</Button>
                   <Button size="sm" variant="outline" onClick={() => { void rejectIntent(intent.id) }} disabled={busyIntent === intent.id}>{t('admin.rejectIntent')}</Button>
                 </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {/* 支付记录 / Payments */}
+      <div className="rounded-xl border border-sand-200 bg-white p-5 shadow-card">
+        <h2 className="text-body font-semibold text-sand-900">{originalText('支付记录')}</h2>
+        {payments === null ? (
+          <p className="mt-3 text-body-sm text-sand-500">{originalText('正在读取…')}</p>
+        ) : payments.length === 0 ? (
+          <p className="mt-3 text-body-sm text-sand-500">{originalText('暂无支付记录')}</p>
+        ) : (
+          <ul className="mt-3 flex flex-col divide-y divide-sand-100">
+            {payments.slice(0, 20).map((p) => (
+              <li key={p.id} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-body-sm font-medium text-sand-900">{p.tenantName}</span>
+                    <Badge variant="secondary">
+                      {p.kind === 'plan' ? originalText(`套餐 ${p.planKey ?? ''} · ${p.cycle ?? ''}`) : originalText(`加购 ${p.packId ?? ''} ×${p.quantity}`)}
+                    </Badge>
+                    <Badge variant={p.status === 'paid' ? 'default' : p.status === 'pending' ? 'secondary' : 'destructive'}>
+                      {p.status === 'paid' ? originalText('已支付') : p.status === 'pending' ? originalText('待支付') : p.status}
+                    </Badge>
+                  </div>
+                  <p className="mt-0.5 text-caption text-sand-500">
+                    ¥{p.amountRmb} · {p.method === 'alipay' ? originalText('支付宝') : originalText('微信')}
+                  </p>
+                </div>
+                {p.status === 'pending' && (
+                  <Button size="sm" variant="outline" disabled={busyPayment === p.id} onClick={() => { void markPaymentPaid(p.id) }}>
+                    {originalText('标记已支付')}
+                  </Button>
+                )}
               </li>
             ))}
           </ul>
@@ -596,12 +656,15 @@ function MembersDialog({ tenant, onClose, onChanged }: { tenant: TenantRow; onCl
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[680px]">
+      <DialogContent className="sm:max-w-[680px]">
         <DialogHeader>
           <DialogTitle>{originalText(`用户与席位 · ${tenant.name}`)}</DialogTitle>
           <DialogDescription>{originalText('管理该组织的成员、权限、席位、邀请与额度。')}</DialogDescription>
         </DialogHeader>
 
+        {/* Scroll lives on this inner div (not DialogContent, the scroll-lock boundary) so the
+            mouse wheel works; header + footer stay fixed. */}
+        <div className="-mr-3 flex max-h-[65vh] flex-col gap-4 overflow-y-auto pr-3">
         {error && <p className="text-body-sm text-danger">{error}</p>}
 
         <div className="flex flex-wrap items-center gap-2 rounded-md bg-sand-50 px-3 py-2">
@@ -691,6 +754,7 @@ function MembersDialog({ tenant, onClose, onChanged }: { tenant: TenantRow; onCl
         )}
 
         <QuickCredits tenantId={tenant.tenantId} tenantName={tenant.name} onDone={onChanged} />
+        </div>
 
         <DialogFooter>
           <Button onClick={onClose}>{originalText('关闭')}</Button>

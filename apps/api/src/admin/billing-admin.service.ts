@@ -5,11 +5,14 @@ import {
   BillingIntentError,
   createTenantWithRoles,
   listBillingIntents,
+  listPayments,
   listTenantsWithBilling,
+  markPaymentPaidById,
   resolveBillingIntent,
   TenantProvisionError,
   type AdjustCreditResult,
   type AssignPlanResult,
+  type PaymentView,
   type TenantBillingView,
 } from '@aivoya/database'
 import type {
@@ -20,6 +23,7 @@ import type {
 } from '@aivoya/contracts'
 import { PACKS } from '@aivoya/contracts/pricing/catalog'
 
+import { fulfillPurchase } from '../billing/fulfillment.js'
 import { InvitesService } from '../members/invites.service.js'
 import { MembersService } from '../members/members.service.js'
 
@@ -114,6 +118,27 @@ export class BillingAdminService {
 
   listTenants(): Promise<TenantBillingView[]> {
     return listTenantsWithBilling(this.databaseUrl)
+  }
+
+  /** Cross-tenant payments (operator visibility). */
+  listPayments(): Promise<PaymentView[]> {
+    return listPayments(this.databaseUrl, {})
+  }
+
+  /** Manually mark a pending payment paid (mock/interim fallback) and provision it. */
+  async markPaymentPaid(paymentId: string): Promise<{ ok: true }> {
+    const paid = await markPaymentPaidById(this.databaseUrl, paymentId, new Date().toISOString())
+    if (paid) {
+      await fulfillPurchase(this.databaseUrl, {
+        tenantId: paid.tenantId,
+        kind: paid.kind,
+        planKey: paid.planKey,
+        packId: paid.packId,
+        quantity: paid.quantity,
+        reason: `payment:${paid.id}`,
+      })
+    }
+    return { ok: true }
   }
 
   adjustCredit(input: AdminAdjustInput): Promise<AdjustCreditResult> {

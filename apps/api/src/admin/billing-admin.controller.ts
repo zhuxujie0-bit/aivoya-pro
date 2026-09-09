@@ -158,6 +158,17 @@ export class BillingAdminController {
     if (!uuidSchema.safeParse(value).success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
   }
 
+  @Get('payments')
+  async listPayments() {
+    return { payments: await this.service.listPayments() }
+  }
+
+  @Post('payments/:id/mark-paid')
+  async markPaymentPaid(@Param('id') id: string) {
+    this.requireUuid(id)
+    return this.service.markPaymentPaid(id)
+  }
+
   @Get('billing-intents')
   async listBillingIntents() {
     return { intents: await this.service.listBillingIntents() }

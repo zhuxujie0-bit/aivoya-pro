@@ -19,6 +19,7 @@ import Agents from '@/pages/Agents'
 import Settings from '@/pages/Settings'
 import AdminBilling from '@/pages/AdminBilling'
 import Pricing from '@/pages/Pricing'
+import Checkout from '@/pages/Checkout'
 
 export default function App() {
   useLenis()
@@ -47,6 +48,7 @@ export default function App() {
         <Route path="agents" element={<Agents />} />
         <Route path="settings" element={<Settings />} />
         <Route path="pricing" element={<Pricing />} />
+        <Route path="checkout" element={<Checkout />} />
       </Route>
     </Routes>
   )
