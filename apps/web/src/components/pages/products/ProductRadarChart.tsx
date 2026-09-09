@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText } from '@/i18n/types'
@@ -68,6 +68,8 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
   }))
   const axes = useMemo(() => computeRadarAxes(KEYS, scores ?? {}), [scores])
   const hasAnyValue = axes.some((axis) => axis.value !== null)
+  // 图上只有形状，读不出具体分数。悬停（或键盘聚焦）时才显示，平时保持原样。
+  const [hovered, setHovered] = useState<string | null>(null)
   const center = size / 2
   const marginX = showLabels ? Math.max(...dimensions.map((dimension) => dimension.label.length)) * LABEL_FONT_PX : 0
   const marginY = showLabels ? LABEL_MARGIN_Y : 0
@@ -196,6 +198,67 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
             </text>
           )
         })}
+        {/*
+          命中区：透明的大圆，落在数据点上（缺失维度落在轴末端），只负责接收指针与键盘
+          焦点。半径比可见圆点大得多，否则 2.5px 的点根本瞄不准。
+        */}
+        {axes.map((axis, index) => {
+          const anchor = axis.value === null
+            ? toPoint(axis.outerX, axis.outerY)
+            : toPoint(axis.x!, axis.y!)
+          const readout = axis.value === null
+            ? t('products.radarDimensionNoScore', { label: dimensions[index].label })
+            : t('products.radarDimensionScore', { label: dimensions[index].label, score: axis.value })
+          // 读数只走 aria-label，不额外挂 <title>：那会让同一句话常驻 DOM，
+          // 「平时不显示分值」就成了假的。
+          return (
+            <circle
+              key={`hit-${axis.key}`}
+              cx={anchor.x}
+              cy={anchor.y}
+              r={Math.max(10, size * 0.11)}
+              fill="transparent"
+              tabIndex={0}
+              role="img"
+              aria-label={readout}
+              className="cursor-pointer outline-none"
+              onMouseEnter={() => setHovered(axis.key)}
+              onMouseLeave={() => setHovered((current) => (current === axis.key ? null : current))}
+              onFocus={() => setHovered(axis.key)}
+              onBlur={() => setHovered((current) => (current === axis.key ? null : current))}
+            />
+          )
+        })}
+        {hovered !== null && (() => {
+          const index = axes.findIndex((axis) => axis.key === hovered)
+          if (index < 0) return null
+          const axis = axes[index]!
+          const anchor = axis.value === null
+            ? toPoint(axis.outerX, axis.outerY)
+            : toPoint(axis.x!, axis.y!)
+          const readout = axis.value === null
+            ? t('products.radarDimensionNoScore', { label: dimensions[index].label })
+            : t('products.radarDimensionScore', { label: dimensions[index].label, score: axis.value })
+          // 气泡朝圆心一侧展开：贴着外圈的点如果朝外弹，会被 viewBox 裁掉。
+          const inward = axis.outerX > 0.15 ? -1 : axis.outerX < -0.15 ? 1 : 0
+          const width = readout.length * 7.4 + 12
+          const x = anchor.x + inward * (width / 2 + 6) - width / 2
+          const y = anchor.y - (axis.outerY > 0.15 ? -8 : 22)
+          return (
+            <g pointerEvents="none">
+              <rect x={x} y={y} width={width} height={18} rx={4} className="fill-sand-900/90" />
+              <text
+                x={x + width / 2}
+                y={y + 9}
+                textAnchor="middle"
+                dominantBaseline="middle"
+                className="fill-white text-[10px]"
+              >
+                {readout}
+              </text>
+            </g>
+          )
+        })()}
       </svg>
     </div>
   )

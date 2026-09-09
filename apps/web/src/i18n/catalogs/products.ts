@@ -96,6 +96,8 @@ export default defineMessages({
     "products.generationFailed": "生成失败",
     "products.radarNoDataAria": "六维评分暂无数据",
     "products.noScoreData": "暂无评分数据",
+    "products.radarDimensionScore": "{label} {score} 分",
+    "products.radarDimensionNoScore": "{label} · 暂无数据",
     "products.radarChartAria": "六维评分雷达图",
 
     "products.evidenceTypeText": "文本",
@@ -425,6 +427,8 @@ export default defineMessages({
     "products.generationFailed": "Generation failed",
     "products.radarNoDataAria": "No scores across six dimensions",
     "products.noScoreData": "No score data",
+    "products.radarDimensionScore": "{label}: {score}",
+    "products.radarDimensionNoScore": "{label}: no data",
     "products.radarChartAria": "Score radar chart across six dimensions",
 
     "products.evidenceTypeText": "Text",

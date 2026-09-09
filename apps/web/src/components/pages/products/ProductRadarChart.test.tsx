@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ProductRadarChart } from './ProductRadarChart'
 
@@ -97,5 +97,37 @@ describe('ProductRadarChart', () => {
       expect(top).toBeGreaterThanOrEqual(minY)
       expect(bottom).toBeLessThanOrEqual(minY + height)
     }
+  })
+
+  describe('悬停读数', () => {
+    it('平时不显示任何分值，悬停到某一维才显示那一维的分数', () => {
+      // 图上只有形状，读不出具体分数；但常驻数字会把这张小图挤成表格。
+      render(<ProductRadarChart scores={ALL_SCORES} showLabels size={220} />)
+      expect(screen.queryByText('能力优势 80 分')).toBeNull()
+
+      const hit = screen.getByLabelText('能力优势 80 分')
+      fireEvent.mouseEnter(hit)
+      expect(screen.getByText('能力优势 80 分')).toBeTruthy()
+
+      fireEvent.mouseLeave(hit)
+      expect(screen.queryByText('能力优势 80 分')).toBeNull()
+    })
+
+    it('缺数据的维度也可悬停，明说暂无数据而不是显示 0', () => {
+      render(<ProductRadarChart scores={{ ...ALL_SCORES, roles: null }} showLabels size={220} />)
+      const hit = screen.getByLabelText('适用角色 · 暂无数据')
+      fireEvent.mouseEnter(hit)
+      expect(screen.getByText('适用角色 · 暂无数据')).toBeTruthy()
+      expect(screen.queryByText('适用角色 0 分')).toBeNull()
+    })
+
+    it('键盘聚焦与悬停等价，不靠鼠标也读得到', () => {
+      render(<ProductRadarChart scores={ALL_SCORES} showLabels size={220} />)
+      const hit = screen.getByLabelText('客户收益 60 分')
+      fireEvent.focus(hit)
+      expect(screen.getByText('客户收益 60 分')).toBeTruthy()
+      fireEvent.blur(hit)
+      expect(screen.queryByText('客户收益 60 分')).toBeNull()
+    })
   })
 })
