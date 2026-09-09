@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { LanguageProvider, useLanguage } from '@/i18n/LanguageProvider'
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter } from "react-router"
 import userEvent from "@testing-library/user-event"
 
@@ -8,6 +9,8 @@ import type { Customer } from "@/data/mock"
 import type { CompanyTradeDetailEnvelopeDto } from "@/lib/search-leads/client"
 import type { ResultProfile } from "./data"
 import { CompanyDrawer } from "./CompanyDrawer"
+import { ResultList } from './ResultList'
+import { task3DisplayResultsToProfiles, task3DisplayResultsToDossiers, task3SearchResultToDisplayResult } from './task3-real-data-workflow'
 import { toast } from "sonner"
 
 vi.mock("framer-motion", async () => {
@@ -18,13 +21,14 @@ vi.mock("framer-motion", async () => {
       return React.createElement(String(tag), props, children as React.ReactNode)
     },
   })
-  return { motion: Motion }
+  return { motion: Motion, useInView: () => false }
 })
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
 afterEach(() => {
   cleanup()
+  localStorage.removeItem('aivoya_locale')
   vi.unstubAllGlobals()
 })
 
@@ -412,3 +416,58 @@ const tradeDetail: CompanyTradeDetailEnvelopeDto = {
   fetchedAt: "2026-09-01T12:00:00.000Z",
   requestCost: 0,
 }
+
+function LocaleControl() {
+  const { setLocale } = useLanguage()
+  return <button data-testid="locale-en" onClick={() => setLocale('en')}>English</button>
+}
+
+it('uses the completion locale for contact acquisition while preserving returned contact text', async () => {
+  vi.clearAllMocks()
+  const pending = Promise.withResolvers<{ contacts: Array<{ id: string; fullName: string; title: string; email: string; verificationStatus: 'verified' }>; totalContacts: number }>()
+  const loadContacts = vi.fn().mockResolvedValue({ contacts: [], totalContacts: 0 })
+  const refreshContacts = vi.fn().mockReturnValue(pending.promise)
+  render(<MemoryRouter><LanguageProvider><LocaleControl /><CompanyDrawer customer={customer} open onOpenChange={() => undefined} profiles={{ [customer.id]: { ...profile, leadId: 'lead-current-locale', contacts: [] } }} loadContacts={loadContacts} onRefreshContacts={refreshContacts} /></LanguageProvider></MemoryRouter>)
+  fireEvent.click(await screen.findByRole('button', { name: '获取联系人数据（消耗配额）' }))
+  fireEvent.click(screen.getByTestId('locale-en'))
+  await act(async () => pending.resolve({ contacts: [{ id: 'source-contact', fullName: '采购联系人原名', title: '采购原文', email: 'buyer@example.com', verificationStatus: 'verified' }], totalContacts: 1 }))
+  expect(toast.success).toHaveBeenCalledWith('Contact data updated')
+  expect(screen.getByText('采购联系人原名')).toBeTruthy()
+  expect(loadContacts).toHaveBeenCalledOnce()
+  expect(refreshContacts).toHaveBeenCalledExactlyOnceWith('lead-current-locale')
+  // A supplied profile with the same text as the app's fallback remains source text.
+  expect(screen.getByText('先补全联系人再触达')).toBeTruthy()
+})
+
+it('switches producer-owned list and drawer text while preserving explicit source profile fields', () => {
+  const row = {
+    ...task3SearchResultToDisplayResult({ id: customer.id, company: { name: customer.company }, contact: { fullName: 'Morgan Chen', title: '用户职位' } }),
+    companyOverview: '用户公司介绍', fitSummary: '用户匹配说明', outreachAngle: '', buyingLikelihood: '用户级别', evidenceSummary: ['等待生成触达文案'], drafts: { email: '', linkedin: '', whatsapp: '' },
+  }
+  const profiles = task3DisplayResultsToProfiles([row])
+  render(<MemoryRouter><LanguageProvider><LocaleControl /><ResultList results={[customer]} profiles={profiles} onDetail={() => undefined} /><CompanyDrawer customer={customer} open profiles={profiles} onOpenChange={() => undefined} /></LanguageProvider></MemoryRouter>)
+  expect(screen.getAllByText('公司匹配：用户匹配说明')).toHaveLength(2)
+  fireEvent.click(screen.getByTestId('locale-en'))
+  expect(screen.getAllByText('Company match: 用户匹配说明')).toHaveLength(2)
+  expect(screen.getByText('Contact: Morgan Chen · 用户职位')).toBeTruthy()
+  expect(screen.getByText('Purchase likelihood: 用户级别')).toBeTruthy()
+  expect(screen.getByText('Outreach draft pending')).toBeTruthy()
+  expect(screen.getByText('等待生成触达文案')).toBeTruthy()
+  expect(screen.getByText('用户公司介绍 用户匹配说明')).toBeTruthy()
+  expect(screen.getByText('Complete the contact details before outreach')).toBeTruthy()
+})
+
+it('resolves both clipboard notice and local label after an in-flight locale change', async () => {
+  vi.clearAllMocks()
+  const row = task3SearchResultToDisplayResult({ id: customer.id, company: { name: customer.company }, contact: { fullName: customer.contact.name } })
+  const dossiers = task3DisplayResultsToDossiers([row])
+  const pending = Promise.withResolvers<void>()
+  const writeText = vi.fn().mockReturnValue(pending.promise)
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  render(<MemoryRouter><LanguageProvider><LocaleControl /><CompanyDrawer customer={customer} profiles={{ [customer.id]: profile }} dossiers={dossiers} open onOpenChange={() => undefined} /></LanguageProvider></MemoryRouter>)
+  fireEvent.click(screen.getAllByRole('button', { name: '复制' })[0])
+  fireEvent.click(screen.getByTestId('locale-en'))
+  await act(async () => pending.resolve())
+  expect(toast.success).toHaveBeenCalledWith('Full intelligence package copied')
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(dossiers[customer.id].exportMarkdown)
+})
