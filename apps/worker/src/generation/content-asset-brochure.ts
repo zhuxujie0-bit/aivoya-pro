@@ -101,6 +101,7 @@ img.doc{object-fit:contain;background:#EDECE7}
 .cover-t{left:20mm;top:246mm;width:170mm;font-size:21pt;font-weight:700;letter-spacing:.02em;line-height:1.25}
 .cover-s{left:20mm;top:266mm;width:170mm;font-family:'Instrument','PingFang SC',sans-serif;font-size:10pt;color:var(--grey);line-height:1.5}
 .cover-k{left:20mm;top:238mm;font-size:6pt;letter-spacing:.26em;color:var(--mark)}
+.cover-disc{left:20mm;top:281mm;width:170mm;font-family:'Instrument','PingFang SC',sans-serif;font-size:6pt;line-height:1.4;color:var(--grey)}
 
 /* Template ② two-column proof page */
 .col-l{left:20mm;top:36mm;width:88mm}
@@ -162,6 +163,7 @@ img.doc{object-fit:contain;background:#EDECE7}
 export function renderContentAssetBrochureHtml(
   input: ContentAssetBrochureSpec,
   images: BrochureImageSources,
+  options: Readonly<{ conceptualVisuals?: boolean }> = {},
 ): BrochureRenderResult {
   const spec = contentAssetBrochureSpecSchema.parse(input)
   const decisions: ContentAssetBrochureImageDecision[] = []
@@ -192,6 +194,7 @@ export function renderContentAssetBrochureHtml(
   const sheets = merged.map((entry, index) =>
     renderSheet(spec, entry.page, images, decisions, {
       index, total, productMark, extraFeatures: entry.extraFeatures,
+      ...(options.conceptualVisuals ? { conceptualVisuals: true } : {}),
       ...(entry.boundary ? { boundary: entry.boundary } : {}),
     }))
   const html = `<!doctype html>
@@ -240,6 +243,7 @@ type SheetContext = Readonly<{
   index: number
   total: number
   productMark: string
+  conceptualVisuals?: boolean
   extraFeatures?: readonly ContentAssetBrochureBlock[]
   boundary?: ContentAssetBrochurePage
 }>
@@ -289,7 +293,21 @@ function coverSheet(
 <div class="l cover-band"></div>
 <div class="l cover-k">PRODUCT BROCHURE · ${pageNumber(context)}</div>
 <div class="l cover-t">${escapeHtml(title)}</div>
-${subtitle ? `<div class="l cover-s">${escapeHtml(subtitle)}</div>` : ''}`
+${subtitle ? `<div class="l cover-s">${escapeHtml(subtitle)}</div>` : ''}${
+  context.conceptualVisuals
+    ? `\n<div class="l cover-disc">${escapeHtml(conceptualVisualNotice(spec.locale))}</div>`
+    : ''}`
+}
+
+/**
+ * 纯文字资料模式下封面图由模型按知识生成，观感与实拍难以区分。生成对话框里已经声明了
+ * 这一点，但客户手里只有这份 PDF——声明必须跟着交付物走，否则手册正文那句"只含制造商
+ * 声明、未附第三方认证"就被一张看起来像实拍的图推翻了。
+ */
+function conceptualVisualNotice(locale: string): string {
+  return locale.startsWith('zh')
+    ? '本手册中的产品图为 AI 概念视觉，依据资料文字生成，不代表产品实拍、认证或已核验外观。'
+    : 'Product images in this brochure are AI conceptual visuals generated from the supplied text. They do not represent product photography, certification, or verified appearance.'
 }
 
 /**

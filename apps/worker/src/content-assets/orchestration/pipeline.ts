@@ -663,7 +663,11 @@ async function runHtmlStage(
     signal,
     retryableOnFailure: true,
     produce: async () => {
-      const rendered = renderContentAssetBrochureHtml(spec, imageDataUris)
+      // 纯文字资料模式下封面图是按知识生成的概念视觉。声明必须印在交付物上——
+      // 客户手里只有这份手册，看不到生成对话框里的那句说明。
+      const rendered = renderContentAssetBrochureHtml(spec, imageDataUris, {
+        conceptualVisuals: input.inputMode === 'TEXT_GROUNDED',
+      })
       // Only slots that actually carry a GENERATED candidate are held to "the generated image must
       // win, never the upload" — PRODUCT_OVERVIEW's gallery slots are UPLOADED-only by design (see
       // brochure-spec.ts) and are not a fallback at all, so they must not trip this check.
