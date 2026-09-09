@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { LanguageProvider, useLanguage } from '@/i18n/LanguageProvider'
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProductView } from '@aivoya/contracts/products'
 
@@ -36,6 +37,8 @@ vi.mock('@/lib/products/analyzed-store', () => ({
 vi.mock('@/lib/products/growth-run-store', () => ({ setGrowthRunRef: vi.fn() }))
 
 import { UploadPanel } from './UploadPanel'
+import { toast } from 'sonner'
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
 
 function chooseFiles(input: HTMLInputElement, files: File[]) {
   fireEvent.change(input, { target: { files } })
@@ -43,7 +46,7 @@ function chooseFiles(input: HTMLInputElement, files: File[]) {
 }
 
 describe('UploadPanel canonical material ingestion', () => {
-  afterEach(() => cleanup())
+  afterEach(() => { cleanup(); localStorage.removeItem('aivoya_locale') })
   beforeEach(() => {
     vi.clearAllMocks()
     // jsdom 没有实现 scrollIntoView，而确认条一出现就会调它。
@@ -65,6 +68,23 @@ describe('UploadPanel canonical material ingestion', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 'LEGACY_PATH_USED' }), {
       status: 500, headers: { 'Content-Type': 'application/json' },
     })))
+  })
+
+  it('uses the completion locale for a deferred parse without re-uploading the material', async () => {
+    const pending = Promise.withResolvers<unknown>()
+    mocks.getProductJob.mockReturnValueOnce(pending.promise)
+    render(<LanguageProvider><LocaleControl /><UploadPanel /></LanguageProvider>)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    chooseFiles(input, [new File(['pdf'], '中文资料.pdf', { type: 'application/pdf' })])
+    await waitFor(() => expect(mocks.getProductJob).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByTestId('locale-en'))
+    await act(async () => pending.resolve({
+      id: '33333333-3333-4333-8333-333333333333', type: 'product.prepare-evidence.v2', status: 'SUCCEEDED', progress: 100,
+      result: { productId: '11111111-1111-4111-8111-111111111111', productFileId: '22222222-2222-4222-8222-222222222222', businessOutcome: 'COMPLETE', blocks: [] },
+    }))
+    expect(toast.success).toHaveBeenCalledWith('Material read', { description: '中文资料.pdf' })
+    expect(mocks.uploadProductMaterial).toHaveBeenCalledOnce()
+    expect(mocks.getProductJob).toHaveBeenCalledOnce()
   })
 
   it('offers only honestly supported required formats and excludes RAR/PPT', () => {
@@ -537,3 +557,8 @@ describe('UploadPanel canonical material ingestion', () => {
     await waitFor(() => expect(mocks.uploadProductMaterial).toHaveBeenCalledTimes(4))
   })
 })
+
+function LocaleControl() {
+  const { setLocale } = useLanguage()
+  return <button data-testid="locale-en" onClick={() => setLocale('en')}>English</button>
+}
