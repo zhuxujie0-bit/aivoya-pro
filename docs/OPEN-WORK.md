@@ -427,6 +427,36 @@ Web 库 8 处引用、canonical 24 处。用户实际看到的线索池在 Web �
 **与 F2 强相关**：评分机制一旦建立，冲突消解就有了依据，
 这条应该在 F2 之后重新评估，可能会被 F2/F4 顺带解决。
 
+### E6 · 出网代理改用 Node 内置 API（2026-09-09 铭哥拍板推迟，别忘）
+
+**现状**：`apps/web/src/server/openai-outbound-fetch.ts` 用 userland undici `ProxyAgent`，
+按目标主机分流（回环/私网直连，其余走代理）。worker 侧
+`apps/worker/src/content-assets/runtime/providers.ts` 也是 undici，两边机制一致。
+
+**要换成什么**：Node 内置 `require('node:http').setGlobalProxyFromEnv({ HTTPS_PROXY: url })`。
+Node ≥ 24.14.0 可用，本仓库 pin 26.8.1（`.nvmrc` / `engines.node ">=26 <27"`），
+已在本机真实 Node 26.8.1 上用真 key 实测：**200 / 990ms，运行时调用即生效，不需要启动标志，
+可直接传参不必污染 `process.env`，同时接管 `fetch` 和 `node:https`**。
+
+**为什么要换**：userland undici 与运行时内置 undici **版本错配会让 dispatcher 静默失效**
+（openai-node#1886，OpenAI SDK 后来专门加了诊断文案）。当前组合是通的，但那是"版本恰好兼容"，
+不是契约。另外只要有人为了调超时写个裸 `setGlobalDispatcher(new Agent({...}))`，
+会把已生效的代理**静默顶掉**（webdriverio#14582）。**静默失效正是 2026-09-09 那起事故的主题。**
+
+**为什么 2026-09-09 当时没换**（三条，换之前要逐条重新评估）：
+
+1. 本机全局出网方案当时在另一个会话调研中（交接件
+   `~/.claude/docs/multi-vpn-egress-20260909/HANDOFF.md`）。若最终在 shell / launchd 层统一注入，
+   应用层这一层可能整个不需要，先换等于白做一遍。
+2. `setGlobalProxyFromEnv` 是**进程级全局**，影响面从当前 6 个注入点扩到整个 web 进程。
+   必须同时把 `NO_PROXY` 配对好（canonical API 127.0.0.1、MinIO localhost:9000、私网段），
+   否则本机调用会被塞进代理。当时没有对应的回归覆盖。
+3. worker 侧走的也是 undici。只换 web 会变成两套机制并存，比统一用 undici 更难维护。
+   要换就两边一起换。
+
+**换的时候记得**：`openai-outbound-fetch.test.ts` 里那 5 条用例（优先级、回环绕过、
+不可解析输入）是行为契约，换实现后要保证等价语义仍然成立。
+
 ---
 
 ## F 评分体系与解析体验（2026-09-07 铭哥提出）
