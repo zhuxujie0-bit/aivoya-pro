@@ -596,12 +596,15 @@ function MembersDialog({ tenant, onClose, onChanged }: { tenant: TenantRow; onCl
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[680px]">
+      <DialogContent className="sm:max-w-[680px]">
         <DialogHeader>
           <DialogTitle>{originalText(`用户与席位 · ${tenant.name}`)}</DialogTitle>
           <DialogDescription>{originalText('管理该组织的成员、权限、席位、邀请与额度。')}</DialogDescription>
         </DialogHeader>
 
+        {/* Scroll lives on this inner div (not DialogContent, the scroll-lock boundary) so the
+            mouse wheel works; header + footer stay fixed. */}
+        <div className="-mr-3 flex max-h-[65vh] flex-col gap-4 overflow-y-auto pr-3">
         {error && <p className="text-body-sm text-danger">{error}</p>}
 
         <div className="flex flex-wrap items-center gap-2 rounded-md bg-sand-50 px-3 py-2">
@@ -691,6 +694,7 @@ function MembersDialog({ tenant, onClose, onChanged }: { tenant: TenantRow; onCl
         )}
 
         <QuickCredits tenantId={tenant.tenantId} tenantName={tenant.name} onDone={onChanged} />
+        </div>
 
         <DialogFooter>
           <Button onClick={onClose}>{originalText('关闭')}</Button>
