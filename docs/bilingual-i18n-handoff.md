@@ -4,7 +4,7 @@ The bilingual UI rollout covers all 13 application areas on `feat/bilingual-comp
 
 ## Runtime and catalog structure
 
-- `apps/web/src/i18n/LanguageProvider.tsx` owns the active `zh | en` locale, persists it under `aivoya_locale`, updates `<html lang>`, and exposes `t`, `number`, `date`, and `percent` formatters. Its provider-free fallback renders Chinese so isolated component tests retain their prior default.
+- `apps/web/src/i18n/LanguageProvider.tsx` owns the active `zh | en` locale, persists it under `aivoya_locale`, updates `<html lang>` and the browser title, and exposes `t`, `number`, `date`, and `percent` formatters. Its provider-free fallback renders Chinese so isolated component tests retain their prior default.
 - `apps/web/src/i18n/LanguageToggle.tsx` is available in the authenticated shell and signed-out auth UI, so a first-time user can select English before logging in.
 - `apps/web/src/i18n/catalog.ts` eagerly merges every `catalogs/*.ts` default export. Catalogs remain independent and namespaced; adding an area catalog does not require editing a shared key union or catalog index.
 - `translate()` interpolates `{placeholder}` variables. An unknown key falls back to its Chinese entry when available and then to the key itself.
@@ -233,3 +233,65 @@ cached-member recovery through the real AppLayout. They now pass, alongside a
 negative case without the required permission. The Node 24 focused auth/team/layout
 run passed 75 tests with only the two established AppLayout Agent-stat failures;
 Web typecheck and scoped lint passed. The scoped final review found no issues.
+
+### Website audit follow-up (2026-09-09)
+
+The follow-up starts from deployed main `98e60eac` on the isolated
+`fix/bilingual-audit-20260909` branch. It adds 98 catalog keys for missed app-owned
+presentation and keeps exported business values, request payloads, source text,
+and the original Chinese copy intact.
+
+- The browser title follows the selected and restored language. Switching does
+  not remount the app or clear unsaved inputs.
+- Search and the shared Leads company drawer translate producer-owned reason
+  framing, profile facts, missing-state hints, and constructed customs summaries.
+  Their existing presentation sidecars preserve supplied descriptions, contacts,
+  evidence, generated drafts, and serialized helper output.
+- Notification titles and relative times translate when rendered. Known intent
+  classifications use guarded display keys; company, campaign, and country values
+  remain source content. Untagged notification titles remain unchanged.
+- `i18n/local-error.ts` carries explicit metadata for client-authored fallback
+  errors. Growth, campaigns, email, inbox assets, LinkedIn, WhatsApp, and settings
+  consumers translate these errors without translating arbitrary API messages or
+  changing the public error objects. Missing and explicitly empty source messages
+  remain distinguishable.
+- Email-provider preset names and instructions have guarded presentation mappings
+  for the fixed presets returned by the app. Unknown presets retain their supplied
+  copy, and SMTP settings, provider IDs, authorization fields, and requests are
+  unchanged.
+- Notices emitted after requests, clipboard operations, and review timers use the
+  current translator. The final review found three remaining Leads fallbacks for
+  verification, claim, and sync; all three were reproduced and corrected, and the
+  reviewer confirmed closure.
+
+Read-only browser inspection covered every main navigation page on the deployed
+app, plus CSV import, manual customer entry, campaign setup and its country menu,
+team invitations, credit purchase, and email connection/provider menus. Locale
+switches preserved an unsaved invitation name. The earlier search preset, CSV,
+and dashboard fixes were visible in English. The email-provider menu and browser
+title misses were reproduced live; the updated title was verified locally in both
+languages. Local signed-out login, staff login, and invalid-invitation states were
+also checked. These checks do not cover every populated record or action outcome:
+the available tenant had empty product/lead/campaign lists, and authenticated
+operator-console actions were not exercised. Deferred operations and populated
+presentation boundaries are covered by component/client tests.
+
+Final verification used Node 24.20.0 / npm 11.19.0 through `scripts/use-node24`:
+
+- Interface-copy guard: **3,345 keys**, passed.
+- Web typecheck and production build: passed; **3,170 modules**, 2,940.02 kB output
+  (775.94 kB gzip). The existing stale Browserslist advisory remains.
+- Combined frontend and affected client/presentation suites: **598 passed,
+  6 failed, 604 tests across 90 files**. The failures are exactly the documented
+  two AppLayout cases, three Search adapter cases, and one BillingSection case.
+- Full Web lint: **11 errors / 10 warnings**, matching the prior baseline. New
+  test lint findings were corrected; scoped lint of the final Leads correction
+  passed. `git diff --check` passed.
+- Backend/root/database suites were not rerun for this UI-only follow-up.
+  No server, schema, migration, authentication, permission, or provider-behavior
+  changes were made.
+
+Customer/company/plan names, legal registration text, Agent brand glyphs, template
+variable tokens, user inputs, generated narratives, and untagged API/provider
+messages can still contain Chinese by design. They are preserved content, not
+translated interface copy.
