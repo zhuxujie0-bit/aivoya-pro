@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   Check, ChevronDown, CircleAlert, FileDown, Loader2, ShieldCheck, Undo2, X,
@@ -37,6 +37,8 @@ interface ReviewQueueProps {
 /** 人机协同审核队列（agents.md §Section 4：12 条待审核，操作实时更新 + Toast） */
 export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResolve }: ReviewQueueProps) {
   const { locale, t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const isReal = (id: string) => realItemIds?.has(id) ?? false
   const [tab, setTab] = useState<ReviewType>('content')
   const [processing, setProcessing] = useState<Record<string, 'approve' | 'rollback' | null>>({})
@@ -63,27 +65,29 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
     if (isReal(item.id) && onRealResolve) {
       setProcessing((p) => ({ ...p, [item.id]: 'approve' }))
       void onRealResolve(item.id, 'approve').then((ok) => {
+        const currentT = tRef.current
         setProcessing((p) => ({ ...p, [item.id]: null }))
         if (ok) {
           onResolve(item.id, 'approved')
-          toast.success(t('agents.authorized'), { description: t('agents.feishuExecutesNextWindow') })
+          toast.success(currentT('agents.authorized'), { description: currentT('agents.feishuExecutesNextWindow') })
         } else {
-          toast.error(t('agents.authorizationFailed'), { description: t('agents.backendNotConfirmed') })
+          toast.error(currentT('agents.authorizationFailed'), { description: currentT('agents.backendNotConfirmed') })
         }
       })
       return
     }
     setProcessing((p) => ({ ...p, [item.id]: 'approve' }))
     window.setTimeout(() => {
+      const currentT = tRef.current
       onResolve(item.id, 'approved')
       setProcessing((p) => ({ ...p, [item.id]: null }))
-      toast.success(t('agents.authorized'), {
+      toast.success(currentT('agents.authorized'), {
         description:
           item.type === 'content'
-            ? t('agents.shijieExecutesNextWindow')
+            ? currentT('agents.shijieExecutesNextWindow')
             : item.type === 'strategy'
-              ? t('agents.fupanAppliedStrategy')
-              : t('agents.operationAuditLogged'),
+              ? currentT('agents.fupanAppliedStrategy')
+              : currentT('agents.operationAuditLogged'),
       })
     }, 600)
   }
@@ -91,9 +95,10 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
   const rollback = (item: ReviewItem) => {
     setProcessing((p) => ({ ...p, [item.id]: 'rollback' }))
     window.setTimeout(() => {
+      const currentT = tRef.current
       onResolve(item.id, 'rolledback')
       setProcessing((p) => ({ ...p, [item.id]: null }))
-      toast.success(t('agents.rolledBackManual'), { description: t('agents.rollbackToastDescription', { title: item.title }) })
+      toast.success(currentT('agents.rolledBackManual'), { description: currentT('agents.rollbackToastDescription', { title: item.title }) })
     }, 600)
   }
 
@@ -106,12 +111,13 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
     if (isReal(target.id) && onRealResolve) {
       setProcessing((p) => ({ ...p, [target.id]: 'approve' }))
       void onRealResolve(target.id, 'reject').then((ok) => {
+        const currentT = tRef.current
         setProcessing((p) => ({ ...p, [target.id]: null }))
         if (ok) {
           onResolve(target.id, 'rejected')
-          toast.success(t('agents.rejected'), { description: reason ? t('agents.reason', { reason }) : t('agents.sentToManualReview') })
+          toast.success(currentT('agents.rejected'), { description: reason ? currentT('agents.reason', { reason }) : currentT('agents.sentToManualReview') })
         } else {
-          toast.error(t('agents.rejectionFailed'), { description: t('agents.backendNotConfirmed') })
+          toast.error(currentT('agents.rejectionFailed'), { description: currentT('agents.backendNotConfirmed') })
         }
       })
       return
