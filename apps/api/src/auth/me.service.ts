@@ -81,7 +81,7 @@ export class MeService {
       membership: { id: current.membership.id, roles: [...principal.roles] },
       permissions: [...principal.permissions],
       subscription: current.subscription
-        ? { planName: current.subscription.plan.name, endsAt: current.subscription.endsAt?.toISOString() ?? null }
+        ? { planKey: current.subscription.plan.key, planName: current.subscription.plan.name, endsAt: current.subscription.endsAt?.toISOString() ?? null }
         : null,
       entitlements,
       sessionExpiresAt: principal.expiresAt.toISOString(),

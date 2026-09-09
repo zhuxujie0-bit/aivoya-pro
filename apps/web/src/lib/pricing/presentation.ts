@@ -3,7 +3,8 @@ import type { TranslationKey } from '@/i18n/types'
 type PricingTranslator = (key: TranslationKey) => string
 
 // These keys identify labels owned by the canonical static pricing catalog.
-// API-provided plan names, tenant names, and custom labels remain source data.
+// Standard plan identities use these labels even when supplied by the API.
+// Unknown/custom plan names and tenant names remain source data.
 const creditLabels: Readonly<Record<string, TranslationKey>> = {
   "lead.search": "pricing.credit.search",
   "lead.enrich": "pricing.credit.enrich",

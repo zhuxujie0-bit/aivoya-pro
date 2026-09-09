@@ -183,7 +183,7 @@ describe('authenticated session endpoints', () => {
       { key: featureKey, kind: 'FEATURE', enabled: true, limit: null, used: null, reserved: null },
       { key: quotaKey, kind: 'QUOTA', enabled: true, limit: '10', used: '2', reserved: '3' },
     ]))
-    expect(response.body.subscription).toEqual({ planName: 'Entitlement plan', endsAt: null })
+    expect(response.body.subscription).toEqual({ planKey: plan.key, planName: 'Entitlement plan', endsAt: null })
     expect(response.body.tenant).toMatchObject({
       accountManagerName: 'Account Manager', accountManagerEmail: 'manager@example.com',
     })

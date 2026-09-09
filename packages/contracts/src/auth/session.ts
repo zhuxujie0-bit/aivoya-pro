@@ -86,6 +86,7 @@ export const MeResponseSchema = z.object({
   }),
   permissions: z.array(z.enum(PERMISSION_KEYS)),
   subscription: z.object({
+    planKey: z.string().optional(),
     planName: z.string().min(1),
     endsAt: z.string().datetime().nullable(),
   }).nullable(),

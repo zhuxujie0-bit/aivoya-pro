@@ -51,6 +51,32 @@ afterEach(() => {
 })
 
 describe('settings merge preserves current flows in both languages', () => {
+  it.each([
+    ['free', '免费版', 'Free'],
+    ['pro', '专业版', 'Pro'],
+    ['team', '团队版', 'Team'],
+    ['enterprise', '企业版', 'Enterprise'],
+    ['custom-plan', '企业版', '企业版'],
+    ['constructor', '自定义方案', '自定义方案'],
+  ])('uses the %s subscription identity to localize the current plan without changing account data or refetching', async (planKey, planName, englishName) => {
+    localStorage.setItem('aivoya_locale', 'zh')
+    const fetcher = vi.fn(async () => json({
+      tenant: { accountManagerName: '张经理', accountManagerEmail: 'manager@example.com' },
+      subscription: { planKey, planName, endsAt: null },
+      entitlements: [],
+    }))
+    vi.stubGlobal('fetch', fetcher)
+    render(<LanguageProvider><LanguageToggle /><BillingSection readOnly /></LanguageProvider>)
+    expect(await screen.findByText(planName)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'English' }))
+    expect(screen.getByText(englishName)).toBeTruthy()
+    expect(screen.getByText('张经理')).toBeTruthy()
+    expect(screen.getByText('manager@example.com')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Chinese' }))
+    expect(screen.getByText(planName)).toBeTruthy()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps members read-only, displays live remaining credits, and preserves API plan and account names', async () => {
     const fetcher = vi.fn(async () => json({
       tenant: { accountManagerName: '张经理', accountManagerEmail: null },

@@ -64,7 +64,7 @@ export interface MeSnapshot {
   tenant?: { name: string }
   membership: { roles: string[] }
   permissions?: string[]
-  subscription?: { planName: string; endsAt: string | null } | null
+  subscription?: { planKey?: string; planName: string; endsAt: string | null } | null
 }
 
 /**
@@ -88,6 +88,7 @@ export function sessionFromMe(me: MeSnapshot): WorkspaceSession {
       : sanitizeGrantedFunctions(functionsForPermissions(me.permissions ?? [])),
     authMethod: "password",
     ...(me.tenant?.name ? { tenantName: me.tenant.name } : {}),
+    ...(me.subscription?.planKey ? { planKey: me.subscription.planKey } : {}),
     ...(me.subscription?.planName ? { planName: me.subscription.planName } : {}),
   }
 }
