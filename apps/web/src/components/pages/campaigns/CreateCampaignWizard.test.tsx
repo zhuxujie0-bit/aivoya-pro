@@ -240,7 +240,7 @@ describe('CreateCampaignWizard 内容与提交准入', () => {
 
   it('提交时任一节奏节点生成失败会保留全部节点并拒绝创建活动', async () => {
     contentClientMocks.generateCampaignContent.mockImplementation(async (input: { sequenceIndex?: number }) => (
-      input.sequenceIndex === 2
+      input.sequenceIndex === 1
         ? { ok: false, error: { category: 'provider_error', message: 'generation failed', retryable: true } }
         : generatedContent
     ))
@@ -273,10 +273,40 @@ describe('CreateCampaignWizard 内容与提交准入', () => {
       steps: Array<{ channel: string; body: string }>
     }
     expect(input.leadIds).toEqual(['lead-verified-1'])
-    expect(input.steps).toHaveLength(3)
-    expect(input.steps.map((step) => step.channel)).toEqual(['email', 'linkedin', 'whatsapp'])
+    // 节奏只覆盖已勾选的渠道；默认是 Email + LinkedIn。
+    expect(input.steps).toHaveLength(2)
+    expect(input.steps.map((step) => step.channel)).toEqual(['email', 'linkedin'])
     expect(input.steps.every((step) => step.body.trim().length > 0)).toBe(true)
     resolveCreate({ ok: true, campaign: { id: 'campaign-1' } })
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
+  })
+
+  it('发送节奏只包含已勾选的渠道', async () => {
+    // 默认节奏曾经固定 Email→LinkedIn→WhatsApp，而默认渠道只有前两个。新建出来的活动
+    // 因此天生带一个用户没选过的 WhatsApp 节点，执行器跑不了它，活动详情一直显示
+    // 「当前发送节奏不可执行」、启动按钮永远点不动——而问题出在一个他从没碰过的渠道上。
+    render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
+    await reachContentStep()
+    fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
+    await waitFor(() => expect(screen.getAllByText(/已生成预览/)).toHaveLength(2))
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+
+    expect(screen.getByText('Email 首轮')).toBeTruthy()
+    expect(screen.getByText('LinkedIn 连接')).toBeTruthy()
+    expect(screen.queryByText('WhatsApp 跟进')).toBeNull()
+  })
+
+  it('取消勾选某个渠道时，它的节点从节奏里消失', async () => {
+    render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
+    await reachContentStep()
+    // 只留 Email
+    fireEvent.click(screen.getByRole('button', { name: /LinkedIn/ }))
+    fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
+    await waitFor(() => expect(screen.getAllByText(/已生成预览/)).toHaveLength(1))
+    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+
+    expect(screen.getByText('Email 首轮')).toBeTruthy()
+    expect(screen.queryByText('LinkedIn 连接')).toBeNull()
+    expect(screen.queryByText('WhatsApp 跟进')).toBeNull()
   })
 })

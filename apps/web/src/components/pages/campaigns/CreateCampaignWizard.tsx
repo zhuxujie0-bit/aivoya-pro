@@ -51,16 +51,21 @@ interface ChannelPreview {
   company: string
 }
 
+const DEFAULT_CHANNELS: Outbound[] = ['email', 'linkedin']
+
+/**
+ * 默认节奏必须只覆盖默认勾选的渠道。曾经它固定是 Email→LinkedIn→WhatsApp，而默认渠道
+ * 只有前两个：新建出来的活动天生带一个用户从没选过的 WhatsApp 节点，执行器跑不了它，
+ * 于是活动详情一直显示「当前发送节奏不可执行」、启动按钮永远灰着。
+ */
 const DEFAULT_RHYTHM: RhythmStep[] = [
   { day: 'D0', waitDays: 0, channel: 'email', label: originalText('Email 首轮'), done: false },
   { day: 'D3', waitDays: 3, channel: 'linkedin', label: originalText('LinkedIn 连接'), done: false },
-  { day: 'D7', waitDays: 4, channel: 'whatsapp', label: originalText('WhatsApp 跟进'), done: false },
 ]
 
 const DEFAULT_RHYTHM_LABEL_KEYS: TranslationKey[] = [
   'campaigns.rhythmEmailFirst',
   'campaigns.rhythmLinkedinConnect',
-  'campaigns.rhythmWhatsappFollowUp',
 ]
 
 const BUILTIN_TEMPLATE_IDS = new Set([
@@ -89,7 +94,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   useLayoutEffect(() => { tRef.current = t }, [t])
   const [step, setStep] = useState(0)
   const [source, setSource] = useState('pool')
-  const [channels, setChannels] = useState<Outbound[]>(['email', 'linkedin'])
+  const [channels, setChannels] = useState<Outbound[]>(DEFAULT_CHANNELS)
   const [product, setProduct] = useState('')
   const [productOptions, setProductOptions] = useState<readonly ProductView[]>([])
   const [productsLoading, setProductsLoading] = useState(false)
@@ -259,8 +264,37 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   }
 
   const toggleChannel = (ch: Outbound) => {
-    setChannels((prev) => (prev.includes(ch) ? prev.filter((c) => c !== ch) : [...prev, ch]))
+    setChannels((prev) => {
+      const next = prev.includes(ch) ? prev.filter((c) => c !== ch) : [...prev, ch]
+      // 节奏必须跟着渠道走。默认节奏写死 Email→LinkedIn→WhatsApp，所以只勾 Email 的活动
+      // 仍然带着两个执行器跑不了的节点，创建出来就是「当前发送节奏不可执行」、启动按钮
+      // 永远灰着——用户看不出问题出在一个他从没选过的渠道上。
+      syncRhythmToChannels(next)
+      return next
+    })
     invalidatePreviews()
+  }
+
+  /** 删掉未选渠道的节点；一个都不剩时按第一个已选渠道补一个首轮节点。 */
+  const syncRhythmToChannels = (selected: readonly Outbound[]) => {
+    // rhythm 取自当前渲染的闭包，和 rhythmLabelKeys 下标一一对应，所以两者用同一组
+    // 保留下标裁剪，标签不会错位。
+    const keptIndexes = rhythm
+      .map((step, index) => (selected.includes(step.channel as Outbound) ? index : -1))
+      .filter((index) => index >= 0)
+    const first = selected[0]
+    if (keptIndexes.length > 0) {
+      setRhythm(recomputeDays(keptIndexes.map((index) => rhythm[index]!)))
+      setRhythmLabelKeys(keptIndexes.map((index) => rhythmLabelKeys[index] ?? null))
+      return
+    }
+    if (!first) {
+      setRhythm([])
+      setRhythmLabelKeys([])
+      return
+    }
+    setRhythm(recomputeDays([{ day: 'D0', waitDays: 0, channel: first, label: channelStepLabel(first, 0), done: false }]))
+    setRhythmLabelKeys([null])
   }
 
   const generate = async () => {
