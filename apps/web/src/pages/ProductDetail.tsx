@@ -790,6 +790,7 @@ function CanonicalProductDetail({
           openPickerRef={addMaterialPicker}
           targetProductId={product.id}
           targetProductName={displayName}
+          existingFiles={files}
           onCanonicalProductChanged={() => void refreshFiles()}
         />
       </div>

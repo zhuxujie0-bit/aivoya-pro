@@ -87,6 +87,34 @@ describe('UploadPanel canonical material ingestion', () => {
     expect(mocks.getProductJob).toHaveBeenCalledOnce()
   })
 
+  it('refuses to re-parse a byte-identical material and says which file it skipped', async () => {
+    // 静默重复的代价是双份：解析费付两次，知识里多出一条一模一样的条目。
+    const bytes = new TextEncoder().encode('identical-manual')
+    const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
+      .map((byte) => byte.toString(16).padStart(2, '0')).join('')
+    render(<LanguageProvider><UploadPanel targetProductId="11111111-1111-4111-8111-111111111111" targetProductName="真实产品" existingFiles={[{ originalName: '手册.pdf', sha256 }]} /></LanguageProvider>)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+
+    fireEvent.change(input, { target: { files: [new File([bytes], '手册副本.pdf', { type: 'application/pdf' })] } })
+
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('已跳过重复的文件', expect.objectContaining({
+      description: expect.stringContaining('手册副本.pdf'),
+    })))
+    expect(screen.queryByRole('button', { name: '开始上传' })).toBeNull()
+    expect(mocks.uploadProductMaterial).not.toHaveBeenCalled()
+  })
+
+  it('lets a genuinely different file through even when the name matches', async () => {
+    // 同名修订版是正常的；按名字挡才是错的。
+    const sha256 = 'b'.repeat(64)
+    render(<LanguageProvider><UploadPanel targetProductId="11111111-1111-4111-8111-111111111111" targetProductName="真实产品" existingFiles={[{ originalName: '手册.pdf', sha256 }]} /></LanguageProvider>)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+
+    fireEvent.change(input, { target: { files: [new File(['revised'], '手册.pdf', { type: 'application/pdf' })] } })
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '开始上传' })).toBeTruthy())
+  })
+
   it('offers only honestly supported required formats and excludes RAR/PPT', () => {
     render(<UploadPanel />)
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]')

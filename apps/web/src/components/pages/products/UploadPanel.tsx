@@ -119,12 +119,17 @@ interface UploadPanelProps {
   targetProductId?: string
   /** 确认条上显示的目标产品名；没传就退化成中性文案。 */
   targetProductName?: string
+  /**
+   * 该产品已有的资料。用来挡住字节完全相同的重复上传——重复解析一份一模一样的
+   * 文件既要付费，又会在知识里造出两条同样的条目，而界面此前一声不吭。
+   */
+  existingFiles?: readonly { originalName: string; sha256: string }[]
   compact?: boolean
 }
 
 export function UploadPanel({
   openPickerRef, onCanonicalProductChanged, clientOptions, products = [],
-  targetProductId, targetProductName, compact = false,
+  targetProductId, targetProductName, existingFiles = [], compact = false,
 }: UploadPanelProps = {}) {
   const { t } = useLanguage()
   const tRef = useRef(t)
@@ -394,30 +399,46 @@ export function UploadPanel({
     })
   }
 
+  const openConfirmation = (accepted: readonly File[]) => {
+    if (accepted.length === 0) return
+    // 两个入口都要停在确认这一步：选完文件绝不自动开传。
+    // 产品详情页进来时归属已经定死（当前产品），所以不给选项，只让人确认一下。
+    setPendingFiles(accepted)
+    if (targetProductId) {
+      setAssignmentMode('append')
+      setAppendProductId(targetProductId)
+    } else {
+      setAssignmentMode('new')
+      setPendingProductName(suggestProductName(accepted))
+      setAppendSearch('')
+      setAppendProductId('')
+    }
+  }
+
   const handleFiles = (files: FileList | null) => {
     if (!files || files.length === 0 || busy) return
-    const accepted: File[] = []
+    const candidates: File[] = []
     let rejected = 0
     for (const file of Array.from(files)) {
       const extension = file.name.split('.').pop()?.toLowerCase()
       if (!extension || !ACCEPTED_EXTENSIONS.includes(extension as typeof ACCEPTED_EXTENSIONS[number]) || file.size === 0) rejected += 1
-      else accepted.push(file)
+      else candidates.push(file)
     }
     if (rejected > 0) toast.warning(tRef.current('products.someFilesNotUploaded'), { description: tRef.current('products.acceptedFileTypes') })
-    if (accepted.length > 0) {
-      // 两个入口都要停在确认这一步：选完文件绝不自动开传。
-      // 产品详情页进来时归属已经定死（当前产品），所以不给选项，只让人确认一下。
-      setPendingFiles(accepted)
-      if (targetProductId) {
-        setAssignmentMode('append')
-        setAppendProductId(targetProductId)
-      } else {
-        setAssignmentMode('new')
-        setPendingProductName(suggestProductName(accepted))
-        setAppendSearch('')
-        setAppendProductId('')
-      }
+    // 没有已有资料可比时不进异步分支：确认条应当在同一拍出现，别为查重平白拖一帧。
+    if (existingFiles.length === 0) {
+      openConfirmation(candidates)
+      return
     }
+    void partitionDuplicates(candidates, existingFiles).then(({ accepted, duplicates }) => {
+      if (!mounted.current) return
+      if (duplicates.length > 0) {
+        toast.warning(tRef.current('products.duplicateFileSkipped'), {
+          description: tRef.current('products.duplicateFileSkippedDetail', { files: duplicates.join('、') }),
+        })
+      }
+      openConfirmation(accepted)
+    })
   }
 
   const onPick = (event: ChangeEvent<HTMLInputElement>) => {
@@ -1006,4 +1027,35 @@ async function retryTransientCommand<T>(operation: () => Promise<T>): Promise<T>
     }
   }
   throw lastError
+}
+
+/**
+ * 按 SHA-256 挑出与已有资料字节完全相同的文件。
+ *
+ * 不按文件名判断：同名的修订版是常见且合法的，挡掉才是错的；反过来改了名的同一份
+ * 文件仍然是重复。摘要算不出来时（非安全上下文没有 crypto.subtle）一律放行——
+ * 宁可漏挡一次，也不能因为环境差异把正常上传拦下来。
+ */
+async function partitionDuplicates(
+  files: readonly File[],
+  existing: readonly { originalName: string; sha256: string }[],
+): Promise<{ accepted: File[]; duplicates: string[] }> {
+  if (files.length === 0 || existing.length === 0) return { accepted: [...files], duplicates: [] }
+  const digest = globalThis.crypto?.subtle?.digest
+  if (typeof digest !== 'function') return { accepted: [...files], duplicates: [] }
+  const known = new Set(existing.map((file) => file.sha256.toLowerCase()))
+  const accepted: File[] = []
+  const duplicates: string[] = []
+  for (const file of files) {
+    let hash: string | null = null
+    try {
+      const buffer = await globalThis.crypto.subtle.digest('SHA-256', await file.arrayBuffer())
+      hash = Array.from(new Uint8Array(buffer)).map((byte) => byte.toString(16).padStart(2, '0')).join('')
+    } catch {
+      hash = null
+    }
+    if (hash && known.has(hash)) duplicates.push(file.name)
+    else accepted.push(file)
+  }
+  return { accepted, duplicates }
 }
