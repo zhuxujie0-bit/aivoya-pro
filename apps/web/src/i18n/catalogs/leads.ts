@@ -282,7 +282,7 @@ export default defineMessages({
     "leads.sourceImport": "导入",
     "leads.sourceReferral": "转介绍",
     "leads.sourceBuyerIntelligence": "买家情报",
-    "leads.sourceManual": "手动添加",
+    "leads.sourceManual": "人工录入",
     "leads.sourceDesktopImport": "桌面端导入",
     "leads.sourceOverseas": "海外线索",
     "leads.manualCustomerJustNow": "人工录入",
