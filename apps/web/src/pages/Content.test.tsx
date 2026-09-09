@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { LanguageProvider, useLanguage } from '@/i18n/LanguageProvider'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import type { AssetView, AssetFolderView } from '@aivoya/contracts/assets'
@@ -159,6 +160,7 @@ async function renderContent(fetchImpl: typeof fetch, expectedTitle: string | nu
 
 afterEach(() => {
   cleanup()
+  localStorage.removeItem('aivoya_locale')
   vi.unstubAllGlobals()
   vi.clearAllMocks()
 })
@@ -358,4 +360,29 @@ describe('Content canonical asset library', () => {
       path: `/api/v1/asset-folders/${folderId}`, method: 'DELETE', body: { version: 2 },
     }))
   })
+})
+
+function LocaleControl() {
+  const { setLocale } = useLanguage()
+  return <button data-testid="locale-en" onClick={() => setLocale('en')}>English</button>
+}
+
+it('uses the completion locale when a folder is created and leaves its name untouched', async () => {
+  const api = createCanonicalFetch()
+  const pending = Promise.withResolvers<void>()
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/api/v1/asset-folders') && init?.method === 'POST') await pending.promise
+    return api.fetchImpl(input, init)
+  }))
+  render(<MemoryRouter><LanguageProvider><LocaleControl /><Content /></LanguageProvider></MemoryRouter>)
+  await screen.findByText('海报资产')
+  fireEvent.click(screen.getByRole('button', { name: '新建文件夹' }))
+  fireEvent.change(screen.getByPlaceholderText('如:Q1 德国活动素材'), { target: { value: '客户中文文件夹' } })
+  fireEvent.click(screen.getByRole('button', { name: '创建' }))
+  fireEvent.click(screen.getByTestId('locale-en'))
+  await act(async () => pending.resolve())
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Created folder “客户中文文件夹”'))
+  expect(api.calls.filter(({ method, path }) => method === 'POST' && path === '/api/v1/asset-folders')).toEqual([
+    { path: '/api/v1/asset-folders', method: 'POST', body: { name: '客户中文文件夹', parentId: null } },
+  ])
 })
