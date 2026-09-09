@@ -41,6 +41,7 @@ import {
 } from "./email-service"
 import type { RequestActor } from "./request-actor"
 import { reserveCredit, QuotaExceededError, type QuotaReservation } from "./quota-gate"
+import { getTenantEmailSignature } from "./brand-signature"
 import { stagedConversationReply } from "./conversation-reply-multipart"
 import { WhatsAppSendConflictError } from "./whatsapp-prisma-repository"
 
@@ -846,6 +847,12 @@ async function executeSend(input: {
   }
 
   const transport = input.context.transportFactory(connection, input.context.env.EMAIL_CREDENTIAL_KEY)
+  // Append the tenant's brand signature to the body ONCE, here — before buildEmailPreview computes
+  // the per-recipient content that gets fingerprinted + sent, so the signature is part of the
+  // approved+delivered body (never a send-time mutation the SMTP content-binding gate would reject).
+  // Fail-open: getTenantEmailSignature returns null on any error, so sends are never blocked.
+  const signature = await getTenantEmailSignature(tenantId, input.actorId)
+  const composedBody = signature ? `${input.body.trimEnd()}\n\n${signature}` : input.body
   let sent = 0
   let skipped = input.recipients.length - emailRecipients.length
   let failed = 0
@@ -882,7 +889,7 @@ async function executeSend(input: {
 
     const preview = buildEmailPreview({
       subject: input.subject,
-      body: input.body,
+      body: composedBody,
       recipient,
     })
     const trackingLeadId = recipient.leadId ?? stableHash(recipient.email)
