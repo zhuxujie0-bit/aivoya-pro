@@ -54,6 +54,7 @@ describe("email API runtime", () => {
       providers: [
         { id: "alibaba-mail", status: "supported", authMode: "app-password" },
         { id: "tencent-exmail", status: "supported", authMode: "app-password" },
+        { id: "tencent-qq-mail", status: "supported", authMode: "app-password" },
         { id: "netease-mail", status: "supported", authMode: "app-password" },
         { id: "gmail", status: "supported", authMode: "app-password" },
         { id: "outlook", status: "unsupported", authMode: "app-password" },

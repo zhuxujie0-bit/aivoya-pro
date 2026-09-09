@@ -8,7 +8,7 @@ import { localErrorMessage } from '@/i18n/local-error'
 import { useEffect, useState, useLayoutEffect, useRef } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowRight, CalendarClock, Check, ChevronRight, Loader2, MailOpen, Pause, Pencil, Play, RefreshCw, Reply, ShieldCheck, X } from 'lucide-react'
+import { ArrowRight, CalendarClock, Check, ChevronRight, Loader2, MailOpen, Pause, Pencil, Play, RefreshCw, Reply, ShieldCheck, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -247,6 +247,21 @@ export default function CampaignDetail() {
 
   function patchDraft(index: number, patch: Partial<Pick<CampaignStepDto, 'subject' | 'body' | 'dayOffset' | 'channel'>>) {
     setRhythmDraft((prev) => prev.map((s, i) => (i === index ? { ...s, ...patch } : s)))
+  }
+
+  /** 删掉一个节点并把其后节点的间隔原样平移，避免删完出现负的或重复的天数。 */
+  function removeDraftStep(index: number) {
+    setRhythmDraft((prev) => {
+      if (prev.length <= 1) return prev
+      const gaps = prev.map((step, i) => (i === 0 ? 0 : Math.max(1, step.dayOffset - (prev[i - 1]?.dayOffset ?? 0))))
+      const kept = prev.filter((_, i) => i !== index)
+      const keptGaps = gaps.filter((_, i) => i !== index)
+      let offset = 0
+      return kept.map((step, i) => {
+        if (i > 0) offset += keptGaps[i] ?? 1
+        return { ...step, position: i, dayOffset: offset }
+      })
+    })
   }
 
   async function saveRhythm() {
@@ -589,6 +604,22 @@ export default function CampaignDetail() {
                       D{step.dayOffset}
                     </span>
                     <span className="text-caption text-sand-500">{t('campaigns.nodeNumber', { number: i + 1 })}</span>
+                    <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{CHANNEL_MAP[toChannelKey(step.channel)].label}</span>
+                    {/*
+                      向导里写着「节点可增删」，这里却只能改字：一个执行器跑不了的节点
+                      （比如只选了 Email 的活动里混进的 LinkedIn 节点）会让活动永远
+                      「不可执行」，而界面上没有任何办法把它拿掉，只能重建活动。
+                      最后一个节点不给删——没有节点的活动没有意义。
+                    */}
+                    <button
+                      type="button"
+                      disabled={rhythmDraft.length <= 1}
+                      title={rhythmDraft.length <= 1 ? t('campaigns.lastNodeCannotBeRemoved') : undefined}
+                      onClick={() => removeDraftStep(i)}
+                      className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-caption text-sand-500 transition-colors hover:bg-red-50 hover:text-red-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-sand-500"
+                    >
+                      <Trash2 size={13} /> {t('campaigns.removeNode')}
+                    </button>
                   </div>
                   <label className="mb-1 block text-caption text-sand-600">{t('campaigns.subject')}</label>
                   <input

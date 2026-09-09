@@ -174,6 +174,19 @@ export const EMAIL_PROVIDER_PRESETS: readonly EmailProviderPreset[] = [
     minDelayMinutes: 6,
   },
   {
+    // 腾讯企业邮指向 exmail.qq.com，@qq.com 个人邮箱连不上。国内起步阶段用个人邮箱
+    // 发信是最常见的情况，缺这一项客户只能自己猜出「自定义 SMTP + smtp.qq.com」。
+    id: "tencent-qq-mail",
+    label: "QQ 邮箱（个人）",
+    smtp: { host: "smtp.qq.com", port: 465, security: "ssl" },
+    imap: { host: "imap.qq.com", port: 993 },
+    authMode: "app-password",
+    status: "supported",
+    instructions: "在 QQ 邮箱「设置 → 账户」开启 IMAP/SMTP 服务，按短信提示生成 16 位授权码；登录密码不可用。",
+    dailyLimit: 40,
+    minDelayMinutes: 6,
+  },
+  {
     id: "netease-mail",
     label: "网易企业邮箱",
     smtp: { host: "smtp.qiye.163.com", port: 465, security: "ssl" },
