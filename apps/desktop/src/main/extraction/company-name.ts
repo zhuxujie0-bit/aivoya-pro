@@ -56,14 +56,100 @@ export function cleanCompanyName(raw: string): string {
   return value.length >= 2 ? value : firstLine(raw)
 }
 
+// 搜索结果卡片给的「名字」经常是商品标题而不是企业名——图片搜索尤其严重：
+// "PALONE MWS-035 Electric Insect Killer, Mosquito Trap" 被当成了 samstores.com 的公司名。
+// 这类串不是占位词，逃得过 looksLikeGarbageName，于是官网上真实的名字反而没资格顶替它。
+const productModel = /\b[A-Z]{2,}[- ]?\d{2,}\b|\b\d{2,}\s?(?:W|V|ML|L|KG|G|PCS|PACK)\b/u
+const productWords = /\b(?:killer|trap|lamp|zapper|repellent|spray|machine|device|kit|set|model|for sale|buy|price|sale|discount|free shipping|in stock)\b/iu
+
+/**
+ * 看起来是商品标题而不是企业名。
+ * 判据取交集而不是并集：单看长度会误伤 "Guangdong DP Electric Appliance Co., Ltd."，
+ * 单看关键词会误伤 "Mosquito Magnet"（真实品牌）。
+ */
+export function looksLikeProductTitle(name: string): boolean {
+  const value = name.trim()
+  if (value.length < 12) return false
+  const hasModel = productModel.test(value)
+  const hasProductWord = productWords.test(value)
+  const wordCount = value.split(/\s+/u).length
+  // 型号 + 商品词，或者又长又带商品词，都当成商品标题。
+  return (hasModel && hasProductWord) || (wordCount >= 6 && hasProductWord)
+}
+
+// og:site_name / <title> 里普遍夹着标语：
+//   "Advancing Healthy Environments | Envu U.S."  → Envu U.S.
+//   "Compostwerks | Products & Services for ..."  → Compostwerks
+// 取分隔符两侧里更短、更像品牌的那一段。只在整串明显偏长时才动手，
+// 免得把 "Smith | Jones Ltd" 这种本来就带分隔符的公司名切坏。
+// 法人后缀：判断某一段到底是不是公司名的最强信号。
+const legalEntity = /\b(?:inc|llc|ltd|limited|co|corp|corporation|gmbh|ag|bv|nv|sarl|srl|s\.?a\.?|pty|plc|kg|oy|ab|as)\b\.?/iu
+const TITLE_SEPARATOR = /\s+[|｜–—·•]\s+|\s+-\s+/u
+
+export function brandFromTitle(raw: string): string {
+  const value = cleanCompanyName(raw)
+  if (value.length <= 24 || !TITLE_SEPARATOR.test(value)) return value
+  const parts = value.split(TITLE_SEPARATOR).map((part) => part.trim())
+    .filter((part) => part.length >= 3 && !looksLikeGarbageName(part) && !looksLikeProductTitle(part))
+  if (parts.length === 0) return value
+  // 带法人后缀的那段一定是公司名，优先级高于「更短」：
+  // "Zapper | Acme Manufacturing Company Ltd" 按最短会取到 Zapper，把真名丢掉。
+  const incorporated = parts.find((part) => legalEntity.test(part))
+  if (incorporated) return incorporated
+  // 都没有法人后缀时取更短的那段——标语总是比品牌长
+  // （"Advancing Healthy Environments | Envu U.S." → Envu U.S.）。
+  return parts.reduce((shortest, part) => part.length < shortest.length ? part : shortest)
+}
+
+// 「Best Outdoor Mosquito Traps In The US & Canada」这类整句营销文案没有分隔符可切，
+// 但它带着明确的推销词，且不含任何法人后缀——判为标语，不能当公司名。
+// 只认这些证据、不单看长度：中文制造商的真名本来就长（"Shanghai … Industry And Trade"）。
+const marketingWords = /\b(?:best|top|leading|premium|#1|no\.?\s?1|official\s+(?:site|website)|welcome\s+to|buy|shop\s+(?:now|online)|free\s+shipping)\b/iu
+
+export function looksLikeTagline(name: string): boolean {
+  const value = name.trim()
+  if (value.split(/\s+/u).length < 5) return false
+  if (legalEntity.test(value)) return false
+  return marketingWords.test(value)
+}
+
+/**
+ * 用官网自报的名字覆盖现有名字。
+ *
+ * betterDisplayName 的口径是「现有名字不算垃圾就别动」，这对搜索阶段是对的——
+ * 那时没有更权威的来源。但富化打开官网之后就不一样了：og:site_name 和 JSON-LD 的
+ * Organization.name 是这家公司对自己的称呼，比搜索结果锚文本权威得多。
+ * 此前它们只被当作兜底候选，于是任何「长得像模像样但其实不对」的搜索标题
+ * （商品页标题、经销商页标题、目录站条目名）都会被永久固化，用户看到的公司名一直是错的。
+ *
+ * authoritative 只放官网自报的名字；pageTitle、域名反推这类仍走原来的保守规则。
+ */
+export function officialDisplayName(
+  current: string,
+  authoritative: readonly string[],
+  fallbacks: readonly string[],
+): string {
+  for (const value of authoritative) {
+    const cleaned = brandFromTitle(value)
+    if (!cleaned || looksLikeGarbageName(cleaned) || looksLikeProductTitle(cleaned)) continue
+    if (looksLikeTagline(cleaned)) continue
+    return cleaned
+  }
+  return betterDisplayName(current, fallbacks)
+}
+
 // 在若干候选名里挑一个可用的：现有名字不是占位就保留（避免无谓抖动），
 // 否则取第一个清洗后仍然像样的候选。
 export function betterDisplayName(current: string, candidates: readonly string[]): string {
   const cleanedCurrent = cleanCompanyName(current)
-  if (!looksLikeGarbageName(cleanedCurrent)) return cleanedCurrent
+  if (!looksLikeGarbageName(cleanedCurrent) && !looksLikeProductTitle(cleanedCurrent)) return cleanedCurrent
   for (const value of candidates) {
-    const cleaned = cleanCompanyName(value)
-    if (cleaned && !looksLikeGarbageName(cleaned)) return cleaned
+    // 候选多半是页面标题，同样要剥标语：兜底路径此前直接照收，
+    // 于是 "Advancing Healthy Environments | Envu U.S." 原样成了公司名。
+    const cleaned = brandFromTitle(value)
+    if (!cleaned || looksLikeGarbageName(cleaned) || looksLikeProductTitle(cleaned)) continue
+    if (looksLikeTagline(cleaned)) continue
+    return cleaned
   }
   return cleanedCurrent
 }

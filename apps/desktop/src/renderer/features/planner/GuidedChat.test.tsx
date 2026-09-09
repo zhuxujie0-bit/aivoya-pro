@@ -34,7 +34,7 @@ describe('GuidedChat', () => {
 
     expect(await screen.findByText('你希望寻找哪类企业？')).toBeTruthy()
     expect(screen.getByRole('button', { name: /采购商/ })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Google 地图/ }).hasAttribute('disabled')).toBe(true)
+    expect(screen.getByRole('button', { name: '地图' }).hasAttribute('disabled')).toBe(true)
   })
 
   it('does not generate or launch a browser before explicit plan confirmation', async () => {
@@ -46,7 +46,7 @@ describe('GuidedChat', () => {
     } as unknown as AivoyaDesktopBridge
     render(<GuidedChat bridge={bridge} onPlan={() => undefined} />)
 
-    expect(screen.getByText('浏览器启动前不会访问 Google/Bing')).toBeTruthy()
+    expect(screen.getByText('启动前不会联网')).toBeTruthy()
     expect(generate).not.toHaveBeenCalled()
     expect(browserStart).not.toHaveBeenCalled()
   })

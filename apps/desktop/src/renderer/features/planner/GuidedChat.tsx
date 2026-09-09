@@ -13,35 +13,41 @@ import { Bot, Check, LoaderCircle, Lock, Send, Wand2 } from 'lucide-react'
 import { useReducer, useState, type FormEvent, type ReactNode } from 'react'
 import type { AivoyaDesktopBridge } from '../../../shared/ipc.js'
 import { ChoiceChips } from './ChoiceChips.js'
+import { ModelPicker } from './ModelPicker.js'
 import { LocationFields } from './LocationFields.js'
 import { ImagePicker, type DisplayImage } from './ImagePicker.js'
 import { PlanEditor } from './PlanEditor.js'
 import { createGuidedState, reduceGuidedDraft } from './guided-draft-reducer.js'
+import { useT } from '../../i18n/use-locale.js'
 
 const roles = [
-  { value: 'buyer', label: '采购商', recommended: true },
-  { value: 'distributor', label: '经销商' },
-  { value: 'importer', label: '进口商' },
-  { value: 'manufacturer', label: '制造商' },
-  { value: 'all', label: '全部相关企业' },
+  { value: 'buyer', labelKey: 'gc.role.buyer', recommended: true },
+  { value: 'distributor', labelKey: 'gc.role.distributor' },
+  { value: 'importer', labelKey: 'gc.role.importer' },
+  { value: 'manufacturer', labelKey: 'gc.role.manufacturer' },
+  { value: 'all', labelKey: 'gc.role.all' },
 ] as const
 
 const channels = [
-  { value: 'google_search', label: 'Google 搜索' },
-  { value: 'bing_search', label: 'Bing 搜索' },
-  { value: 'google_maps', label: 'Google 地图' },
-  { value: 'bing_maps', label: 'Bing 地图' },
-  { value: 'google_lens', label: 'Google Lens' },
-  { value: 'bing_visual_search', label: 'Bing 视觉搜索' },
+  { value: 'google_search', labelKey: 'source.google_search' },
+  { value: 'bing_search', labelKey: 'source.bing_search' },
+  { value: 'google_maps', labelKey: 'source.google_maps' },
+  { value: 'bing_maps', labelKey: 'source.bing_maps' },
+  { value: 'google_lens', labelKey: 'channel.google_lens' },
+  { value: 'bing_visual_search', labelKey: 'channel.bing_visual_search' },
 ] as const
 
 export function GuidedChat({
   bridge,
   onPlan,
+  queueAhead = 0,
 }: {
   readonly bridge: AivoyaDesktopBridge
-  readonly onPlan: (plan: SearchPlan, draft: TaskDraft) => void
+  readonly onPlan: (plan: SearchPlan, draft: TaskDraft) => void | Promise<void>
+  /** 已有任务在跑时按钮说「加入队列」，见 PlanEditor。 */
+  readonly queueAhead?: number
 }) {
+  const t = useT()
   const [state, dispatch] = useReducer(reduceGuidedDraft, undefined, createGuidedState)
   const [message, setMessage] = useState('')
   const [guidance, setGuidance] = useState<InterpretDraftResponse>()
@@ -64,7 +70,7 @@ export function GuidedChat({
       dispatch({ type: 'server_draft_received', draft: value.draft })
       setGuidance(value)
     } catch {
-      setError('AI 规划暂时不可用，你仍可使用下方选项完善搜索条件。')
+      setError(t('gc.aiUnavailable'))
     } finally {
       setPending(false)
     }
@@ -87,7 +93,7 @@ export function GuidedChat({
       const value = SearchPlanSchema.parse({ ...generated, id: state.taskId })
       setPlan(value)
     } catch {
-      setError('还缺少必填条件，或搜索计划生成失败，请检查后再试。')
+      setError(t('gc.missingFields'))
     } finally {
       setPending(false)
     }
@@ -131,31 +137,31 @@ export function GuidedChat({
     <div className="conversation">
       <div className="assistant-message">
         <span className="assistant-avatar"><Bot size={16} /></span>
-        <p>告诉我产品或行业。输入可以很短，我会逐项帮你确认。</p>
+        <p>{t('gc.prompt')}</p>
       </div>
-      {!state.draft.originalInput && <button className="example-card" type="button" onClick={() => setMessage('汽车冲压件')}>
-        <span className="eyebrow">试试这样输入</span><strong>汽车冲压件</strong><small>无需一次写完整，后续会引导选择。</small>
+      {!state.draft.originalInput && <button className="example-card" type="button" onClick={() => setMessage(t('gc.example'))}>
+        <span className="eyebrow">{t('gc.tryThis')}</span><strong>{t('gc.example')}</strong><small>{t('gc.exampleHint')}</small>
       </button>}
       {state.draft.originalInput && <div className="user-message">{state.draft.originalInput}</div>}
       {pending && !plan && <div className="assistant-message thinking">
         <span className="assistant-avatar"><Bot size={16} /></span>
-        <p className="typing-dots" aria-label="AI 正在思考"><i /><i /><i /></p>
+        <p className="typing-dots" aria-label={t('gc.thinking')}><i /><i /><i /></p>
       </div>}
 
       {(guidance?.question || nextField === 'company_roles') && <StepCard
         index={1}
         done={confirmed.includes('company_roles')}
-        title={guidance?.question ?? '你希望寻找哪类企业？'}
+        title={guidance?.question ?? t('gc.whichCompanies')}
       >
-        <ChoiceChips choices={guidance?.nextField === 'company_roles' && guidance.choices.length > 0 ? guidance.choices : roles} selected={state.draft.companyRoles} onToggle={toggleRole} />
+        <ChoiceChips choices={guidance?.nextField === 'company_roles' && guidance.choices.length > 0 ? guidance.choices : roles.map((role) => ({ ...role, label: t(role.labelKey) }))} selected={state.draft.companyRoles} onToggle={toggleRole} />
       </StepCard>}
 
       {state.draft.originalInput && <StepCard
         index={2}
         done={confirmed.includes('market')}
-        title="目标市场与地图范围"
+        title={t('gc.marketTitle')}
       >
-        <ChoiceChips choices={[{ value: 'global', label: '全球 Web 搜索' }, { value: 'area', label: '指定国家/地区', recommended: true }]} selected={[locationEditorOpen ? 'area' : 'global']} onToggle={(value) => {
+        <ChoiceChips choices={[{ value: 'global', label: t('gc.globalWeb') }, { value: 'area', label: t('gc.specificArea'), recommended: true }]} selected={[locationEditorOpen ? 'area' : 'global']} onToggle={(value) => {
           setLocationEditorOpen(value === 'area')
           if (value === 'global') {
             dispatch({ type: 'market_changed', location: { mode: 'global' } })
@@ -184,9 +190,9 @@ export function GuidedChat({
       {state.draft.originalInput && <StepCard
         index={3}
         done={confirmed.includes('target_count')}
-        title="寻找多少家？"
+        title={t('gc.howMany')}
       >
-        <ChoiceChips choices={[20, 50, 100].map((value) => ({ value: String(value), label: `${value} 家`, recommended: value === 50 }))} selected={[String(state.draft.targetCount)]} onToggle={(value) => {
+        <ChoiceChips choices={[20, 50, 100].map((value) => ({ value: String(value), label: t('gc.countUnit', { n: value }), recommended: value === 50 }))} selected={[String(state.draft.targetCount)]} onToggle={(value) => {
           dispatch({ type: 'target_count_changed', targetCount: Number(value) })
           dispatch({ type: 'field_confirmed', field: 'target_count' })
         }} />
@@ -195,14 +201,15 @@ export function GuidedChat({
       {state.draft.originalInput && <StepCard
         index={4}
         done={confirmed.includes('channels')}
-        title="使用哪些搜索渠道？"
+        title={t('gc.channelsTitle')}
       >
         <ChoiceChips choices={channels.map((channel) => ({
           ...channel,
+          label: t(channel.labelKey),
           disabled: (channel.value.includes('maps') && !state.controls.mapChannelsEnabled)
             || ((channel.value === 'google_lens' || channel.value === 'bing_visual_search') && !state.controls.visualChannelsEnabled),
         }))} selected={state.draft.channels} onToggle={toggleChannel} />
-        {!state.controls.mapChannelsEnabled && <small className="step-hint">选择城市后才可启用地图搜索与公里范围。</small>}
+        {!state.controls.mapChannelsEnabled && <small className="step-hint">{t('gc.mapHint')}</small>}
         <ImagePicker bridge={bridge} taskId={state.taskId} images={displayImages} onChange={(next) => {
           setDisplayImages(next)
           dispatch({ type: 'images_changed', images: next.map((image) => ({
@@ -217,20 +224,30 @@ export function GuidedChat({
       </StepCard>}
 
       {state.draft.originalInput && !ready && !plan && <button type="button" className="quick-accept" disabled={pending} onClick={applyRecommended}>
-        <Wand2 size={15} /> 使用推荐并继续
-        <small aria-hidden="true">采购商 · {state.draft.location.mode === 'radius' ? '当前地图范围' : '全球'} · 50 家 · Google + Bing</small>
+        <Wand2 size={15} /> {t('gc.useRecommended')}
+        <small aria-hidden="true">{t('gc.recommendedSummary', { area: state.draft.location.mode === 'radius' ? t('gc.currentMapArea') : t('gc.global') })}</small>
       </button>}
 
       {error && <div role="alert" className="plan-error">{error}</div>}
-      {ready && !plan && <button type="button" className="generate-plan" disabled={pending} onClick={() => void generatePlan()}>{pending ? <LoaderCircle className="spin" /> : null} 生成英文搜索计划</button>}
-      {plan && <PlanEditor plan={plan} onChange={setPlan} onConfirm={(confirmedPlan) => onPlan(confirmedPlan, state.draft)} />}
-      {!plan && <small className="privacy-note"><Lock size={10} /> 浏览器启动前不会访问 Google/Bing</small>}
+      {ready && !plan && <button type="button" className="generate-plan" disabled={pending} onClick={() => void generatePlan()}>{pending ? <LoaderCircle className="spin" /> : null} {t('gc.generatePlan')}</button>}
+      {plan && <PlanEditor plan={plan} onChange={setPlan} pending={pending} queueAhead={queueAhead} onConfirm={async (confirmedPlan) => {
+        setPending(true)
+        setError(undefined)
+        try {
+          await onPlan(confirmedPlan, state.draft)
+        } catch {
+          setError(t('gc.submitFailed'))
+        } finally {
+          setPending(false)
+        }
+      }} />}
+      {!plan && <small className="privacy-note"><Lock size={10} /> {t('gc.privacy')}</small>}
     </div>
     <form className="composer" onSubmit={submit}>
-      <textarea aria-label="客户搜索描述" value={message} onChange={(event) => setMessage(event.target.value)} placeholder="例如：汽车冲压件" />
+      <textarea aria-label={t('gc.textareaLabel')} value={message} onChange={(event) => setMessage(event.target.value)} placeholder={t('gc.placeholder')} />
       <div className="composer-footer">
-        <small>描述越具体，关键词越准</small>
-        <button disabled={pending || !message.trim()}>{pending ? <LoaderCircle className="spin" /> : <Send />} {state.draft.originalInput ? '补充条件' : '开始规划'}</button>
+        <div className="composer-left"><ModelPicker bridge={bridge} /><small>{t('gc.hint')}</small></div>
+        <button disabled={pending || !message.trim()}>{pending ? <LoaderCircle className="spin" /> : <Send />} {state.draft.originalInput ? t('gc.addDetail') : t('gc.startPlanning')}</button>
       </div>
     </form>
   </div>
@@ -247,11 +264,12 @@ function StepCard({
   readonly title: string
   readonly children: ReactNode
 }) {
+  const t = useT()
   return <section className={`step-card ${done ? 'done' : ''}`}>
     <header>
       <span className="step-index">{done ? <Check size={12} /> : index}</span>
       <strong>{title}</strong>
-      <span className="step-state">{done ? '已确认' : '待确认'}</span>
+      <span className="step-state">{done ? t('gc.confirmed') : t('gc.pending')}</span>
     </header>
     {children}
   </section>

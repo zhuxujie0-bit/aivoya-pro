@@ -78,6 +78,16 @@ export class ImageAssetService {
     )))
   }
 
+  /**
+   * 只删指定任务的素材目录。「清除本地数据」现在按登录账号收窄，
+   * 不能再用 clearAll 把整个 task-assets 根目录连别的账号一起 rm 掉。
+   */
+  async clearTasks(taskIds: readonly string[]): Promise<void> {
+    await Promise.all(taskIds
+      .filter((taskId) => /^[0-9a-f-]{36}$/iu.test(taskId))
+      .map((taskId) => rm(join(this.options.assetRoot, taskId), { recursive: true, force: true })))
+  }
+
   async clearAll(): Promise<void> {
     await rm(this.options.assetRoot, { recursive: true, force: true })
   }

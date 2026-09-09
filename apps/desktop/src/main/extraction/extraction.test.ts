@@ -7,7 +7,9 @@ import { isExcludedHost, looksLikeListicle, rankOfficialSites } from './official
 import { prioritizedSameSiteLinks } from './site-crawl-policy.js'
 import { registrableDomain, sameRegistrableDomain } from './registrable-domain.js'
 import { dedupeForImport } from '../storage/import-batch.js'
-import { betterDisplayName, cleanCompanyName, looksLikeGarbageName, nameFromDomain } from './company-name.js'
+import { betterDisplayName, cleanCompanyName, looksLikeGarbageName, looksLikeProductTitle, looksLikeTagline, nameFromDomain, officialDisplayName, brandFromTitle } from './company-name.js'
+import { isMapsListingUrl } from './maps-listing.js'
+import { frontageMentionsProduct, hasEvidenceToExclude } from './industry-relevance.js'
 import { SiteEnricher } from './site-enricher.js'
 import type { BrowserHost } from '../automation/browser-host.js'
 
@@ -121,6 +123,98 @@ describe('official site and public contact extraction', () => {
       { href: 'http://example.de/impressum', text: 'Impressum' },
       { href: 'https://example.de/products', text: 'Products' },
     ])).toEqual(['https://example.de/kontakt'])
+  })
+
+  // 真实事故：samstores.com 命中的是商品详情页，那一页页脚没有 contact/about 链接，
+  // 于是一条联系方式都没抓到——而它首页上邮箱、电话、社媒全都有。
+  // 首页是命中率最稳的一页，必须排在最前面，不能只靠当前页里恰好有没有那几个词。
+  it('always visits the site root first when the hit was a deep page', () => {
+    expect(prioritizedSameSiteLinks('https://www.samstores.com/product-palone-mws-035-electric-insect-killer', [
+      { href: '/product-other', text: 'Other product' },
+      { href: '/about-us', text: 'About Us' },
+    ])).toEqual([
+      'https://www.samstores.com/',
+      'https://www.samstores.com/about-us',
+    ])
+  })
+
+  it('does not queue the root twice when the hit already is the root', () => {
+    expect(prioritizedSameSiteLinks('https://www.example.de/', [
+      { href: 'https://example.de/kontakt', text: 'Kontakt' },
+    ])).toEqual(['https://example.de/kontakt'])
+  })
+
+  it('also queues the apex when the hit is on a store subdomain', () => {
+    // shop./us./store. 这类子域常常不放公司联系方式，主站才放。
+    expect(prioritizedSameSiteLinks('https://shop.naturalwaterscapes.com/products/skeeter', []))
+      .toEqual(['https://shop.naturalwaterscapes.com/', 'https://naturalwaterscapes.com/'])
+  })
+
+  it('does not add an apex for www or for a bare two-label host', () => {
+    expect(prioritizedSameSiteLinks('https://www.example.de/a', [])).toEqual(['https://www.example.de/'])
+    expect(prioritizedSameSiteLinks('https://example.de/a', [])).toEqual(['https://example.de/'])
+  })
+
+  it('keeps three labels for two-part suffixes like co.uk', () => {
+    expect(prioritizedSameSiteLinks('https://shop.example.co.uk/a', []))
+      .toEqual(['https://shop.example.co.uk/', 'https://example.co.uk/'])
+  })
+
+  it.each([
+    ['/support', 'Support'],
+    ['/customer-service', 'Customer Service'],
+    ['/get-in-touch', 'Get in touch'],
+    ['/contatti', 'Contatti'],
+    ['/contacto', 'Contacto'],
+    ['/nous-contacter', 'Nous contacter'],
+    ['/imprint', 'Imprint'],
+  ])('recognises %s as a contact-bearing page', (path, text) => {
+    // 此前的关键词只有 contact|kontakt|about|company|legal|impressum 那一组，
+    // 上面这些同样常见的写法全部漏掉，对应站点一条联系方式都抓不到。
+    expect(prioritizedSameSiteLinks('https://example.com/product/1', [{ href: path, text }]))
+      .toContain(`https://example.com${path}`)
+  })
+
+  it('ranks a real contact page above a privacy page', () => {
+    // 隐私/条款页按法规通常也写公司邮箱，但常常只有 privacy@，只当兜底。
+    const [first] = prioritizedSameSiteLinks('https://example.com/product/1', [
+      { href: '/privacy', text: 'Privacy Policy' },
+      { href: '/contact', text: 'Contact' },
+    ]).filter((url) => url !== 'https://example.com/')
+    expect(first).toBe('https://example.com/contact')
+  })
+
+  it('collapses query strings so one contact page does not eat the page budget', () => {
+    expect(prioritizedSameSiteLinks('https://example.com/product/1', [
+      { href: '/contact?lang=en', text: 'Contact' },
+      { href: '/contact?utm_source=footer', text: 'Contact' },
+    ])).toEqual(['https://example.com/', 'https://example.com/contact'])
+  })
+
+  it('uses the official domain when a crawled page has an empty title', async () => {
+    const input = candidate({
+      websiteUrl: 'https://example.de/',
+      primaryDomain: 'example.de',
+      sources: [{
+        sourceId: crypto.randomUUID(), provider: 'google_search',
+        sourceUrl: 'https://example.de/', pageTitle: 'Google result', collectedAt: now,
+      }],
+    })
+    const browser = {
+      allowDiscoveredUrl: () => undefined,
+      allowDiscoveredOrigin: () => undefined,
+      navigate: async () => undefined,
+      publicPage: async () => ({
+        url: 'https://example.de/contact', title: '', collectedAt: now,
+        visibleText: 'Email sales@example.de', links: [], jsonLd: [],
+      }),
+    } as unknown as BrowserHost
+
+    const result = await new SiteEnricher(browser, async () => undefined).enrich(input)
+
+    expect(result.status).toBe('completed')
+    expect(result.candidate.sources.at(-1)?.pageTitle).toBe('example.de')
+    expect(result.candidate.evidence.every(({ pageTitle }) => pageTitle.length > 0)).toBe(true)
   })
 
   it('preserves the search candidate when official-site enrichment times out', async () => {
@@ -405,9 +499,16 @@ describe('company-like result filtering (2026-08-25 真实采集样本)', () => 
     expect(looksLikeListicle('Top Stamping Manufacturers and Suppliers in China')).toBe(true)
     expect(looksLikeListicle('Best 10 Sheet Metal Fabricators')).toBe(true)
     expect(looksLikeListicle('List of Metal Stamping Companies')).toBe(true)
+    expect(looksLikeListicle('The 10 Best Fastener Manufacturers in Germany 2026')).toBe(true)
+    expect(looksLikeListicle('Leading Fastener Factory List in Germany 2025')).toBe(true)
     // 真实公司名不能误伤
     expect(looksLikeListicle('Topcast Engineering Pty Ltd')).toBe(false)
     expect(looksLikeListicle('Best Bar Reinforcements')).toBe(false)
+  })
+
+  it('rejects the observed Fasten.it supplier directory without excluding normal company domains', () => {
+    expect(isExcludedHost('https://fasten.it/en/search/suppliers/783')).toBe(true)
+    expect(isExcludedHost('https://robustspecialmetals.example/fasteners')).toBe(false)
   })
 })
 
@@ -592,5 +693,217 @@ describe('import batch same-domain dedup (真实冲突样本)', () => {
     const result = dedupeForImport([make(undefined, 1), make(undefined, 2), make('x.com.au', 1)])
     expect(result.candidates).toHaveLength(3)
     expect(result.merged).toBe(0)
+  })
+})
+
+describe('大型零售商排除', () => {
+  // 2026-09-02 真实采集：tesco.com / dollargeneral.com 进了候选列表。
+  // 它们确实在卖这些产品，所以既不是目录站（躲过域名黑名单），
+  // 相关性判定也常认为「卖灭蚊灯的」就是相关的——但客服邮箱发过去毫无意义。
+  it.each([
+    'https://www.tesco.com/groceries/en-GB/products/123',
+    'https://www.dollargeneral.com/p/insect-killer',
+    'https://www.target.com/p/bug-zapper/-/A-123',
+    'https://www.costco.com/mosquito-trap.product.100.html',
+    'https://www.walmart.com/ip/Flying-Insect-Killer/123',
+    'https://www.homedepot.com/p/Flowtron-Mosquito-Killer/100326059',
+    'https://www.aliexpress.com/item/123.html',
+    'https://shopee.sg/mosquito-killer-i.123',
+  ])('把 %s 判为排除域名', (url) => {
+    expect(isExcludedHost(url)).toBe(true)
+  })
+
+  it('不误伤真实的品牌官网', () => {
+    // 这些是这一轮真实采到的目标企业，绝不能被上面的规则连坐。
+    for (const url of [
+      'https://flowtron.com/',
+      'https://www.thermacell.com/',
+      'https://cedarcide.com/',
+      'https://www.megacatch.com/',
+      'https://us.envu.com/',
+      'https://www.mgk.com/',
+    ]) {
+      expect(isExcludedHost(url)).toBe(false)
+    }
+  })
+})
+
+describe('公司名以官网为准', () => {
+  // 图片搜索命中的是商品卡片，卡片标题是商品名不是公司名：
+  // samstores.com 的候选一度叫 "PALONE MWS-035 Electric Insect Killer, Mosquito Trap"。
+  // 这类串不是导航残留，逃得过 looksLikeGarbageName，于是官网上真实的名字没资格顶替它。
+  it.each([
+    'PALONE MWS-035 Electric Insect Killer, Mosquito Trap',
+    'MosKiller VI LED Smart Mosquito Insect Killer LM06B for sale',
+    'Electric Fly Bug Zapper Mosquito Insect Killer Led Light',
+    '20W Outdoor Bug Zapper Waterproof Fly Trap For Patio',
+  ])('把商品标题识别出来：%s', (name) => {
+    expect(looksLikeProductTitle(name)).toBe(true)
+  })
+
+  it.each([
+    'Sam Electronics',
+    'Thermacell',
+    'Mosquito Magnet',
+    'Guangdong DP Electric Appliance Co., Ltd.',
+    'Biogents AG',
+    'MGK',
+  ])('不误伤真实公司名：%s', (name) => {
+    expect(looksLikeProductTitle(name)).toBe(false)
+  })
+
+  it('官网自称的名字可以顶替商品标题', () => {
+    expect(betterDisplayName('PALONE MWS-035 Electric Insect Killer, Mosquito Trap', [
+      'Sam Electronics',
+    ])).toBe('Sam Electronics')
+  })
+
+  it('没有更好的候选时保留原名，不至于把候选变成空白', () => {
+    const productTitle = 'PALONE MWS-035 Electric Insect Killer, Mosquito Trap'
+    expect(betterDisplayName(productTitle, [])).toBe(productTitle)
+  })
+
+  it('真实公司名不会被后面的候选无谓替换', () => {
+    // 避免抖动：现有名字像样就保留，不能每抓一页换一个名字。
+    expect(betterDisplayName('Thermacell', ['Thermacell Repellents, Inc.'])).toBe('Thermacell')
+  })
+})
+
+describe('官网名字有权覆盖搜索阶段的名字', () => {
+  it('官网自报的名字直接顶替看起来正常但其实不对的搜索标题', () => {
+    // 真实场景：图片搜索命中经销商的商品页，卡片标题是「Mosquito Magnet Patio Trap」，
+    // 不算占位词也不一定被判成商品标题，于是官网上的真名一直没资格顶上。
+    expect(officialDisplayName('Bug Zapper Store', ['Sam Electronics'], [])).toBe('Sam Electronics')
+    expect(officialDisplayName('Patio Shield Repeller', ['Thermacell'], [])).toBe('Thermacell')
+  })
+
+  it('官网名字不可用时才退回保守规则', () => {
+    // og:site_name 常常是 "Home" 这类占位，此时不能覆盖。
+    expect(officialDisplayName('Cedarcide', ['Home'], ['Cedarcide | Natural Pest Control'])).toBe('Cedarcide')
+    // 官网什么都没给：现有名字不是垃圾就保留。
+    expect(officialDisplayName('MGK', [], ['MGK Insect Control Solutions'])).toBe('MGK')
+  })
+
+  it('官网名字本身像商品标题时不采用', () => {
+    expect(officialDisplayName('Flowtron', ['PowerTrap PT-3000 Electric Insect Killer Lamp'], [])).toBe('Flowtron')
+  })
+})
+
+describe('官网标题里的标语', () => {
+  it('切掉分隔符另一侧的标语，留下品牌', () => {
+    expect(brandFromTitle('Advancing Healthy Environments | Envu U.S.')).toBe('Envu U.S.')
+    expect(brandFromTitle('Compostwerks | Products & Services for Ecological Landscapes')).toBe('Compostwerks')
+  })
+
+  it('短名字与本来就带分隔符的公司名不动', () => {
+    expect(brandFromTitle('Smith | Jones Ltd')).toBe('Smith | Jones Ltd')
+    expect(brandFromTitle('Thermacell')).toBe('Thermacell')
+  })
+
+  it('整句营销文案判为标语，不当公司名', () => {
+    expect(looksLikeTagline('Best Outdoor Mosquito Traps In The US & Canada')).toBe(true)
+    // 有法人后缀的长名字是真名，不能误杀。
+    expect(looksLikeTagline('Guangdong DP Electric Appliance Industry Co., Ltd.')).toBe(false)
+    // 没有推销词的长名字同样保留。
+    expect(looksLikeTagline('Shanghai Tianyu Industry And Trade Development')).toBe(false)
+  })
+
+  it('标语被拒后退回域名反推', () => {
+    expect(officialDisplayName('Some Product Title Lamp Killer Trap Set',
+      ['Best Outdoor Mosquito Traps In The US & Canada'], ['Megacatch'])).toBe('Megacatch')
+  })
+})
+
+describe('排除必须有证据支撑', () => {
+  const base = {
+    candidateId: '00000000-0000-4000-8000-000000000001',
+    displayName: 'Tristar IV-3701 Insect killer',
+    companyRoles: ['distributor' as const],
+    websiteUrl: 'https://www.tristar.eu/en-gb/tristar-products/climate-control/insect-killers/tristar-iv-3701',
+    contacts: [], externalIdentities: [], evidence: [], sources: [], confidence: 0.8,
+  }
+
+  it('只有一个商品标题和域名时不许排除', () => {
+    // 真实误杀：tristar.eu 的页面路径就是 /insect-killers/，照样被判 unrelated_industry。
+    // 库里 730 条候选有 669 条没有简介——这种输入下模型只能猜，不能让它做排除决定。
+    expect(hasEvidenceToExclude(base as never)).toBe(false)
+  })
+
+  it('有像样的简介时可以排除', () => {
+    expect(hasEvidenceToExclude({
+      ...base,
+      description: '本所是一家提供公司法、并购与争议解决服务的国际律师事务所，业务遍及全球。',
+    } as never)).toBe(true)
+  })
+
+  it('证据够多时可以排除', () => {
+    expect(hasEvidenceToExclude({
+      ...base,
+      evidence: [
+        { field: 'description', value: '律师事务所', sourceUrl: 'https://x.example/' },
+        { field: 'description', value: '法律服务', sourceUrl: 'https://x.example/a' },
+      ],
+    } as never)).toBe(true)
+  })
+
+  it('官网真的被打开并抓到内容，也算拿到了第一手材料', () => {
+    expect(hasEvidenceToExclude({
+      ...base,
+      sources: [{
+        sourceId: '00000000-0000-4000-8000-0000000000aa',
+        provider: 'official_website', sourceUrl: 'https://www.tristar.eu/',
+        pageTitle: 'Tristar — 小家电制造商', collectedAt: '2026-09-03T00:00:00.000Z',
+      }],
+    } as never)).toBe(true)
+  })
+})
+
+describe('门面写着目标产品时不采信「非目标行业」', () => {
+  const make = (over: Record<string, unknown>) => ({
+    candidateId: '00000000-0000-4000-8000-000000000002',
+    displayName: 'X', companyRoles: ['distributor' as const],
+    contacts: [], externalIdentities: [], evidence: [], sources: [], confidence: 0.8,
+    ...over,
+  })
+
+  it('官网标题里写着产品词就算门面命中', () => {
+    // 真实误杀：mosquitosquad.com 的官网标题就是这一行，照样被判 unrelated_industry。
+    expect(frontageMentionsProduct(make({
+      sources: [{
+        sourceId: '00000000-0000-4000-8000-0000000000ab', provider: 'official_website',
+        sourceUrl: 'https://www.mosquitosquad.com/', pageTitle: 'Mosquito and Tick Outdoor Pest Control Services',
+        collectedAt: '2026-09-03T00:00:00.000Z',
+      }],
+    }) as never, 'mosquito killer')).toBe(true)
+  })
+
+  it('域名里写着也算', () => {
+    expect(frontageMentionsProduct(make({ primaryDomain: 'mosquitosquad.com' }) as never, 'mosquito killer')).toBe(true)
+  })
+
+  it('律所写了一篇灭蚊报告，门面上没有产品词——照常排除', () => {
+    expect(frontageMentionsProduct(make({
+      displayName: 'Dentons', primaryDomain: 'dentons.com',
+      description: '全球性律师事务所，提供公司法、并购与争议解决服务。',
+      sources: [{
+        sourceId: '00000000-0000-4000-8000-0000000000ac', provider: 'official_website',
+        sourceUrl: 'https://www.dentons.com/', pageTitle: 'Dentons — Global law firm',
+        collectedAt: '2026-09-03T00:00:00.000Z',
+      }],
+    }) as never, 'mosquito killer')).toBe(false)
+  })
+
+  it('泛词不算命中', () => {
+    // 「suppliers / products」这类词满大街都是，命中它们等于永不排除。
+    expect(frontageMentionsProduct(make({
+      displayName: 'Global Products Suppliers Ltd',
+    }) as never, 'industrial products suppliers')).toBe(false)
+  })
+})
+
+describe('地图链接不能压过真官网', () => {
+  it('地图详情页链接被识别出来', () => {
+    expect(isMapsListingUrl('https://www.google.com/maps/place/Big+Apple+Hardware/data=!4m7')).toBe(true)
+    expect(isMapsListingUrl('https://bigapplehardware.com/')).toBe(false)
   })
 })

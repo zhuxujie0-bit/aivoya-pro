@@ -1,9 +1,22 @@
 import { session, WebContentsView, type BrowserWindow, type Session } from 'electron'
-import { BrowserCommandSchema, type AllowedBrowserCommand } from './commands.js'
-import { isAllowedBrowserNavigation, safeBrowserBounds, type RectangleBounds } from '../security.js'
+import { BrowserCommandSchema, isAbortedNavigation, type AllowedBrowserCommand } from './commands.js'
+import { isAllowedBrowserNavigation, isFollowableRedirect, safeBrowserBounds, type RectangleBounds } from '../security.js'
+
+// 页面脚本最长执行时间。比导航的 30 秒短：脚本只是读 DOM，超过这个数说明渲染进程已经不行了。
+const PAGE_SCRIPT_TIMEOUT_MS = 20_000
+import { registrableDomain } from '../extraction/registrable-domain.js'
 import { boundedSnapshot, type PageSnapshot } from '../surfaces/surface-adapter.js'
+import { buildInjectable } from '../page/injectable.js'
+import { clickTargetScript, scrollScript } from '../page/click-target.page.js'
+import { imageUploadInputScript } from '../page/file-input.page.js'
+import { mapPlaceDetailsScript, type MapPlaceDetails } from '../page/map-place-details.page.js'
+import { linkedInPeopleScript, type LinkedInPeopleResult } from '../page/linkedin-people.page.js'
+import { publicPageScript } from '../page/public-page.page.js'
 import type { ImageTransfer } from './image-transfer.js'
 import type { PublicPage } from '../extraction/contact-extractor.js'
+import { isEquivalentSearchRedirect } from './navigation-redirect.js'
+import { isOpaqueGoogleRedirect, safeGoogleRedirectDestination } from './google-redirect-resolver.js'
+import { realisticUserAgent } from './user-agent.js'
 
 export interface BrowserHostState {
   readonly attached: boolean
@@ -13,26 +26,94 @@ export interface BrowserHostState {
 }
 
 const configuredSessions = new WeakSet<Session>()
+const redirectTrackers = new WeakMap<Session, SearchRedirectTracker>()
+
+interface SearchRedirectTracker {
+  resolve(value: string): Promise<string | undefined>
+}
+
+function trackerFor(searchSession: Session): SearchRedirectTracker {
+  const existing = redirectTrackers.get(searchSession)
+  if (existing) return existing
+
+  const pending = new Map<string, Set<(value: string | undefined) => void>>()
+  searchSession.webRequest.onBeforeRedirect((details) => {
+    const waiters = pending.get(details.url)
+    if (!waiters) return
+    const destination = safeGoogleRedirectDestination(details.redirectURL)
+    for (const finish of [...waiters]) finish(destination)
+  })
+
+  const tracker: SearchRedirectTracker = {
+    resolve(value) {
+      if (!isOpaqueGoogleRedirect(value)) return Promise.resolve(undefined)
+      return new Promise((resolve) => {
+        const controller = new AbortController()
+        let settled = false
+        const finish = (destination: string | undefined) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          const waiters = pending.get(value)
+          waiters?.delete(finish)
+          if (waiters?.size === 0) pending.delete(value)
+          controller.abort()
+          resolve(destination)
+        }
+        const timer = setTimeout(() => finish(undefined), 8_000)
+        const waiters = pending.get(value) ?? new Set()
+        waiters.add(finish)
+        pending.set(value, waiters)
+        // webRequest 事件能看到 302 的 redirectURL；Node fetch 不走 Chromium 代理，
+        // Session.fetch 的 Response 又不暴露手动 redirect Location，只能在这里截获。
+        void searchSession.fetch(value, { signal: controller.signal })
+          .then((response) => { void response.body?.cancel() })
+          .catch(() => finish(undefined))
+      })
+    },
+  }
+  redirectTrackers.set(searchSession, tracker)
+  return tracker
+}
+
+
+/**
+ * 值得跟随的服务端重定向目标：必须是干净的 https（无凭据、无显式端口）。
+ * 只把「协议/凭据/端口」这道基本闸留着——是否跨域由调用点的 #followingRedirects 决定。
+ * 判定逻辑放在 security.ts，与 isAllowedBrowserNavigation 同处并一起单测。
+ */
 
 export class BrowserHost {
   readonly view: WebContentsView
   readonly discoveredUrls = new Set<string>()
+  // 已放行 URL 的可注册域。裸域/www/m. 互跳属于同一站点，必须一起放行。
+  readonly discoveredDomains = new Set<string>()
   #activeAbort: AbortController | undefined
   #recognizedTargetIds = new Set<string>()
+  #mounted = false
+  // 只在「我们主动发起、且起点已放行」的一次 loadURL 期间为 true。用于放行官网**服务端**
+  // 跨可注册域重定向（见 will-redirect 处的说明），窗口之外一律 false。
+  #followingRedirects = false
   #state: BrowserHostState = { attached: false, url: '', title: '', loading: false }
+  readonly #redirectTracker: SearchRedirectTracker
 
   constructor(
     private readonly window: BrowserWindow,
     private readonly imageTransfer?: ImageTransfer,
+    options: { readonly visible?: boolean; readonly sessionPartition?: string } = {},
   ) {
-    const searchSession = session.fromPartition('persist:aivoya-public-search')
+    const searchSession = session.fromPartition(options.sessionPartition ?? 'persist:aivoya-public-search')
+    this.#redirectTracker = trackerFor(searchSession)
     if (!configuredSessions.has(searchSession)) {
       searchSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false))
       searchSession.setPermissionCheckHandler(() => false)
       searchSession.on('will-download', (event) => event.preventDefault())
       // 代理出口国家决定 Google 的界面语言（如土耳其出口给土耳其语）——
       // 请求头固定英文，和 startUrl 里的 hl=en 双保险。
-      searchSession.setUserAgent(searchSession.getUserAgent(), 'en-US,en')
+      // UA 去掉 Electron/AppName 标记，伪装成干净 Chrome：默认 Electron UA 会被 LinkedIn/Google
+      // 判成「内嵌/非标准浏览器」→ 强制升级验证（passkey/安全密钥）甚至判定不安全。
+      // 领英登录窗口与后台富化共用这个 session，一处改全生效。
+      searchSession.setUserAgent(realisticUserAgent(searchSession.getUserAgent()), 'en-US,en')
       configuredSessions.add(searchSession)
     }
     this.view = new WebContentsView({
@@ -43,8 +124,19 @@ export class BrowserHost {
         sandbox: true,
       },
     })
-    this.window.contentView.addChildView(this.view)
+    // 官网富化必须有自己的 WebContents：打开官网不能把用户正在查看、可接管的
+    // 搜索结果页替换掉。隐藏视图仍是正常 Chromium context，只是不挂到窗口树。
+    if (options.visible !== false) {
+      this.window.contentView.addChildView(this.view)
+      this.#mounted = true
+    }
     this.installPolicy()
+  }
+
+  dispose(): void {
+    this.abortActive()
+    if (this.#mounted && !this.window.isDestroyed()) this.window.contentView.removeChildView(this.view)
+    if (!this.view.webContents.isDestroyed()) this.view.webContents.close()
   }
 
   state(): BrowserHostState {
@@ -52,28 +144,66 @@ export class BrowserHost {
   }
 
   setBounds(value: RectangleBounds): void {
-    const bounds = safeBrowserBounds(value, this.window.getContentBounds())
+    const content = this.window.getContentBounds()
+    const bounds = safeBrowserBounds(value, content)
     if (!bounds) throw new Error('BROWSER_BOUNDS_INVALID')
-    this.view.setBounds(bounds)
-    this.#state = { ...this.#state, attached: bounds.width > 0 && bounds.height > 0 }
+    const visible = bounds.width > 0 && bounds.height > 0
+    if (visible) {
+      this.view.setBounds(bounds)
+      this.view.setVisible(true)
+    } else {
+      // 面积为 0 = 界面把浏览器收起了（评审浮层 / 设置 / 对话式找客户模式）。
+      // 不要真的缩成 0×0——那样地图/搜索结果列表只渲染第一条（见 App.tsx 提交注释）。
+      // 但也不用整窗那么大：大显示器上整窗渲染会显著吃内存。给一个够渲染完整结果列表的固定尺寸，
+      // 再 setVisible(false) 让它不可见、不挡聊天，采集照常在后台出结果。
+      this.view.setBounds({ x: 0, y: 0, width: 1280, height: 900 })
+      this.view.setVisible(false)
+    }
+    this.#state = { ...this.#state, attached: visible }
   }
 
   async navigate(value: string): Promise<void> {
     const url = new URL(value).toString()
-    if (!isAllowedBrowserNavigation(url, this.discoveredUrls)) throw new Error('BROWSER_NAVIGATION_FORBIDDEN')
-    await this.view.webContents.loadURL(url)
+    if (!isAllowedBrowserNavigation(url, this.discoveredUrls, this.discoveredDomains)) throw new Error('BROWSER_NAVIGATION_FORBIDDEN')
+    // 起点已放行，这一趟里跟随站点自己的服务端重定向（含跨可注册域）。窗口很窄：
+    // loadURL 在重定向链走完、最终页加载后才 resolve，finally 立刻关掉。
+    this.#followingRedirects = true
+    try {
+      await this.view.webContents.loadURL(url)
+    } catch (error) {
+      if (!isAbortedNavigation(error)) throw error
+
+      // Google 的跨国家站跳转会让初始 loadURL promise 以 -3 结束，但新页面继续加载。
+      // 等它稳定后核对检索身份，绝不能把仍停在上一轮页面也误当成成功。
+      await this.waitForRedirectAfterAbort()
+      if (!isEquivalentSearchRedirect(url, this.view.webContents.getURL(), this.discoveredUrls)) throw error
+    } finally {
+      this.#followingRedirects = false
+    }
+  }
+
+  async resolveSearchRedirect(value: string): Promise<string | undefined> {
+    return this.#redirectTracker.resolve(value)
   }
 
   allowDiscoveredUrl(value: string): void {
     const url = new URL(value)
     if (url.protocol !== 'https:' || url.username || url.password) throw new Error('DISCOVERED_URL_FORBIDDEN')
     this.discoveredUrls.add(url.toString())
+    this.allowDomainOf(url)
   }
 
   allowDiscoveredOrigin(value: string): void {
     const url = new URL(value)
     if (url.protocol !== 'https:' || url.username || url.password) throw new Error('DISCOVERED_URL_FORBIDDEN')
     this.discoveredUrls.add(url.origin)
+    this.allowDomainOf(url)
+  }
+
+  // 放行同一可注册域，让裸域 ↔ www ↔ m. 之间的 301 能走完。
+  // 不放行的后果实测过：站点 curl 得到 200，我们这里 0 秒 ERR_FAILED。
+  private allowDomainOf(url: URL): void {
+    this.discoveredDomains.add(registrableDomain(url.hostname))
   }
 
   async execute(value: AllowedBrowserCommand): Promise<void> {
@@ -84,34 +214,11 @@ export class BrowserHost {
     else if (command.kind === 'go_back' && this.view.webContents.navigationHistory.canGoBack()) {
       this.view.webContents.navigationHistory.goBack()
     } else if (command.kind === 'scroll') {
-      // Google 地图的结果列表是独立的 div[role="feed"]，window 本身不滚动；
-      // 滚错对象会导致加载不出更多结果。instant 滚动避免平滑动画拖慢采集。
-      await this.view.webContents.executeJavaScript(
-        `(input => {
-          const delta = input.direction === 'down' ? input.pixels : -input.pixels
-          const feed = document.querySelector('div[role="feed"]')
-          if (feed) feed.scrollBy({ top: delta, behavior: 'auto' })
-          else window.scrollBy({ top: delta, behavior: 'auto' })
-          return true
-        })(${JSON.stringify(command)})`,
-        true,
-      )
+      const delta = command.direction === 'down' ? command.pixels : -command.pixels
+      await this.view.webContents.executeJavaScript(buildInjectable(scrollScript, delta), true)
     } else if (command.kind === 'click_recognized') {
       if (!this.#recognizedTargetIds.has(command.targetId)) throw new Error('BROWSER_TARGET_NOT_RECOGNIZED')
-      await this.view.webContents.executeJavaScript(`(targetId => {
-        const text = node => (node?.innerText || node?.textContent || '').trim()
-        if (targetId === 'consent-reject') {
-          const button = [...document.querySelectorAll('button')].find(node => /^(reject all|拒绝全部)$/i.test(text(node)))
-          if (!button) throw new Error('RECOGNIZED_TARGET_MISSING')
-          button.click(); return
-        }
-        if (targetId === 'next-page') {
-          const node = [...document.querySelectorAll('a, button')].find(node => /^(next|下一页|更多结果)$/i.test(text(node)))
-          if (!node) throw new Error('RECOGNIZED_TARGET_MISSING')
-          node.click(); return
-        }
-        throw new Error('RECOGNIZED_TARGET_UNSUPPORTED')
-      })(${JSON.stringify(command.targetId)})`, true)
+      await this.view.webContents.executeJavaScript(buildInjectable(clickTargetScript, command.targetId), true)
     } else if (command.kind === 'upload_plan_image') {
       if (!this.imageTransfer) throw new Error('IMAGE_TRANSFER_UNAVAILABLE')
       const materialized = await this.imageTransfer.materializeForUpload(command.localAssetId)
@@ -147,116 +254,104 @@ export class BrowserHost {
     this.view.webContents.focus()
   }
 
-  async snapshot(): Promise<PageSnapshot> {
-    const value = await this.view.webContents.executeJavaScript(`(() => {
-      // 结果卡片的 innerText 是多行的（站点名 + 页面标题 + 商品名 + In stock）。
-      // publicPage 那边早就做了空白归一，snapshot 这边漏了，多行会一路写进公司名。
-      // 这里只取第一行非空内容——它才是站点/企业名。
-      const text = (node) => {
-        const raw = (node?.innerText || node?.textContent || '').trim()
-        const first = raw.split(/[\\r\\n]+/).map(s => s.trim()).find(s => s.length >= 2)
-        return (first || raw).slice(0, 1000)
-      }
-      const href = (node) => node?.href && /^https:\\/\\//i.test(node.href) ? node.href : undefined
-      // Lens 结果页只认结果卡片 a.LBcIee，否则会混入 AI Mode / Exact matches 等页面框架链接。
-      const isLensResults = /lens\\.google\\.com\\/|\\/visualsearch|[?&](udm=26|vsrid=)/i.test(location.href)
-      const selector = isLensResults
-        ? 'a.LBcIee[href]'
-        : 'a[data-ved][href], #b_results li.b_algo h2 a[href], a.hfpxzc[href], a[data-entityid][href], a[href*="/maps/place/"]'
-      const results = [...document.querySelectorAll(selector)].slice(0, 300).map((node, index) => {
-        const link = href(node)
-        // 地图商家链接里带 !3d纬度!4d经度，解析出来供采集端做真实半径过滤
-        const coords = link ? link.match(/!3d(-?\\d+(?:\\.\\d+)?)!4d(-?\\d+(?:\\.\\d+)?)/) : null
-        // 地图商家链接里 !1s0x...:0x... 是 Google 的稳定地点 ID，同一门店在不同网格格子里
-        // 链接的 @视野坐标 会变、但这个 ID 不变——用它做跨格子去重的身份。
-        const placeId = link ? (link.match(/!1s(0x[0-9a-f]+:0x[0-9a-f]+)/i) || [])[1] : undefined
-        const isMapPlace = node.matches('a.hfpxzc, a[data-entityid], a[href*="/maps/place/"]')
-        // Google 结果页里 a[data-ved] 挂在几乎所有埋点链接上——站内 sitelink、People also ask、
-        // 相关搜索、顶部标签栏。自然结果的标题一定在 h3 里，没有 h3 的一律不是结果条目，
-        // 否则会把 "About us"、"Products" 这类站内链接当成公司采进来。
-        // （Bing 走 li.b_algo h2 a，锚点本身就是标题，不适用这条。）
-        const heading = node.querySelector('h3')
-        const isGoogleOrganic = !isLensResults && !isMapPlace && node.matches('a[data-ved]')
-        if (isGoogleOrganic && !heading) return null
-        return {
-          id: 'result-' + index,
-          kind: isLensResults ? 'image_result' : isMapPlace ? 'map_place' : 'search_result',
-          // 地图商家卡片的 aria-label 就是商号，最准；Google 自然结果只认 h3，
-          // 不能退到 closest('div,li')——那会连摘要和站内链接文字一起吃进来。
-          text: isGoogleOrganic ? text(heading)
-            : node.getAttribute('aria-label') || text(node.querySelector('h3, h2') || node) || text(node.closest('div, li') || node),
-          href: link,
-          externalId: node.getAttribute('data-entityid') || placeId || undefined,
-          latitude: coords ? parseFloat(coords[1]) : undefined,
-          longitude: coords ? parseFloat(coords[2]) : undefined,
-        }
-      }).filter((item) => item && item.text)
-      const next = [...document.querySelectorAll('a, button')].find((node) => /^(next|下一页|更多结果)$/i.test(text(node)))
-      if (next) results.push({ id: 'next-page', kind: 'next_page', text: text(next), href: href(next) })
-      const reject = [...document.querySelectorAll('button')].find((node) => /^(reject all|拒绝全部)$/i.test(text(node)))
-      if (reject) results.push({ id: 'consent-reject', kind: 'consent_reject', text: text(reject) })
-      return { url: location.href, title: document.title, visibleText: text(document.body).slice(0, 500000), elements: results }
-    })()`, true) as PageSnapshot
+  /**
+   * 执行渠道自己的页面脚本取快照。
+   *
+   * 选择器不再由 BrowserHost 决定——它只负责“把脚本跑在页面里”。哪些 DOM 算结果
+   * 是渠道适配器的职责（见 surfaces/*.ts 的 pageScript()），页面侧实现在 page/ 下，
+   * 有类型、能 lint、能用 jsdom + 真实 HTML 固件单测。
+   */
+  /**
+   * 在页面里跑脚本，**必须有超时**。
+   *
+   * executeJavaScript 在渲染进程卡住时永远不 settle——只有导航被 30 秒兜住了，
+   * 取页面内容这一步没有。真实后果：富化 worker 永久挂死，它占的浏览器槽位再也回不来，
+   * 攒够几次整个富化池就没了，界面上表现为「已提取 1/2 家」卡死不动、
+   * 上一个任务的候选永远停在「抓取中」。
+   */
+  private async runPageScript<T>(source: string): Promise<T> {
+    let timer: NodeJS.Timeout | undefined
+    try {
+      return await Promise.race([
+        this.view.webContents.executeJavaScript(source, true) as Promise<T>,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('PAGE_SCRIPT_TIMEOUT')), PAGE_SCRIPT_TIMEOUT_MS)
+        }),
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  async snapshot(script: string): Promise<PageSnapshot> {
+    const value = await this.runPageScript<PageSnapshot>(script)
     const snapshot = boundedSnapshot(value)
     this.#recognizedTargetIds = new Set(snapshot.elements.map(({ id }) => id))
     return snapshot
   }
 
   async publicPage(): Promise<PublicPage> {
-    const value = await this.view.webContents.executeJavaScript(`(() => {
-      const text = node => (node?.innerText || node?.textContent || '').replace(/\\s+/g, ' ').trim()
-      // mailto/tel/社媒链接是采集目标，必须优先保留——页面链接超过 1000 条时
-      // 按 DOM 顺序截断会把页脚的联系链接丢掉（大导航/产品列表页常见）。
-      const hostnameOf = href => { try { return new URL(href, location.href).hostname } catch { return '' } }
-      const contactHref = href => /^(mailto:|tel:)/i.test(href || '')
-        || /(?:^|\\.)(facebook\\.com|fb\\.com|fb\\.me|instagram\\.com|linkedin\\.(com|cn)|youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|wa\\.me|whatsapp\\.com|api\\.whatsapp\\.com|tiktok\\.com|pinterest\\.[a-z.]{2,}|xing\\.com)$/i.test(hostnameOf(href || ''))
-      const anchors = [...document.querySelectorAll('a[href]')]
-      const priority = anchors.filter(node => contactHref(node.href))
-      const rest = anchors.filter(node => !contactHref(node.href))
-      const links = [...priority, ...rest].slice(0, 1200).map(node => ({ href: node.href, text: text(node).slice(0, 300) }))
-      // Cloudflare 邮箱保护：邮箱只存在 data-cfemail 属性里，页面上看不见。
-      // 解码算法是公开的：首字节为 key，后续每字节与 key 异或。
-      const cfEmails = [...document.querySelectorAll('[data-cfemail]')].map(node => {
-        const hex = node.getAttribute('data-cfemail') || ''
-        let out = ''
-        try {
-          const key = parseInt(hex.slice(0, 2), 16)
-          for (let i = 2; i + 2 <= hex.length; i += 2) out += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16) ^ key)
-        } catch { return '' }
-        return out
-      }).filter(Boolean)
-      const jsonLd = [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, 50).flatMap(node => {
-        try { return [JSON.parse(node.textContent || '')] } catch { return [] }
-      })
-      return { url: location.href, title: document.title, visibleText: text(document.body).slice(0, 500000), links, jsonLd, cfEmails }
-    })()`, true) as Omit<PublicPage, 'collectedAt'>
+    const value = await this.runPageScript<Omit<PublicPage, 'collectedAt'>>(buildInjectable(publicPageScript))
     return { ...value, collectedAt: new Date().toISOString() }
   }
 
-  async mapsPlaceDetails(): Promise<{ websiteUrl?: string; phone?: string; address?: string }> {
-    // Google 地图商家页：官网链接在 data-item-id="authority" 的锚点上，
-    // 电话 / 地址在对应 data-item-id 的按钮上。aria-label 带本地化前缀，需要剥掉。
-    return this.view.webContents.executeJavaScript(`(() => {
-      const raw = (node) => ((node?.innerText || node?.textContent || node?.getAttribute?.('aria-label') || '') + '').trim()
-      // 私有区图标字符（\ue0c8 定位钉、\ue0b0 电话听筒）会混进 innerText，先剥掉再剥离本地化前缀
-      const clean = (value) => value
-        ? value.replace(/[\\ue000-\\uf8ff]/g, ' ').replace(/^[^:：\\d+]{0,24}[:：]\\s*/u, '').replace(/\\s+/g, ' ').trim() || undefined
-        : undefined
-      const website = document.querySelector('a[data-item-id="authority"]')?.href
-      const phone = clean(raw(document.querySelector('[data-item-id^="phone:tel:"]')))
-      const address = clean(raw(document.querySelector('button[data-item-id="address"]')))
-      return { websiteUrl: website || undefined, phone: phone || undefined, address: address || undefined }
-    })()`, true) as Promise<{ websiteUrl?: string; phone?: string; address?: string }>
+  async mapsPlaceDetails(): Promise<MapPlaceDetails> {
+    return await this.view.webContents.executeJavaScript(
+      buildInjectable(mapPlaceDetailsScript), true,
+    ) as MapPlaceDetails
+  }
+
+  /**
+   * 进公司领英 People 页，滚动加载后只读抽取员工卡片。
+   *
+   * People 列表懒加载：不滚动只拿得到首屏几条。滚动几次（复用 scrollScript）再取快照。
+   * 全程只读，绝不点关注/加好友/发消息——见 page/linkedin-people.page.ts 的约束。
+   */
+  async linkedinPeople(url: string): Promise<LinkedInPeopleResult> {
+    await this.navigate(url)
+    for (let round = 0; round < 4; round += 1) {
+      await this.view.webContents
+        .executeJavaScript(buildInjectable(scrollScript, 1_600), true)
+        .catch(() => { /* 滚动失败不致命，仍取当前已加载的卡片 */ })
+      await new Promise<void>((resolve) => setTimeout(resolve, 900))
+    }
+    return await this.runPageScript<LinkedInPeopleResult>(buildInjectable(linkedInPeopleScript))
+  }
+
+
+  private async waitForRedirectAfterAbort(): Promise<void> {
+    const contents = this.view.webContents
+    if (!contents.isLoading()) return
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        contents.removeListener('did-stop-loading', done)
+        resolve()
+      }
+      const timer = setTimeout(done, 5_000)
+      contents.once('did-stop-loading', done)
+    })
   }
 
   private installPolicy(): void {
     const contents = this.view.webContents
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
     contents.on('will-navigate', (event, url) => {
-      if (!isAllowedBrowserNavigation(url, this.discoveredUrls)) event.preventDefault()
+      if (!isAllowedBrowserNavigation(url, this.discoveredUrls, this.discoveredDomains)) event.preventDefault()
     })
     contents.on('will-redirect', (event, url) => {
-      if (!isAllowedBrowserNavigation(url, this.discoveredUrls)) event.preventDefault()
+      if (isAllowedBrowserNavigation(url, this.discoveredUrls, this.discoveredDomains)) return
+      // 服务端 301/302 是站点自己说「内容搬到这了」。同源/同可注册域已放行；官网**跨可注册域**
+      // 跳转（Shopify/Wix/Squarespace 托管、品牌换域、.com→国家站）此前被这里 preventDefault，
+      // loadURL 以 ERR_ABORTED(-3) 结束，富化判「官网暂不可达」，而用户贴进浏览器一点就开。
+      // 仅当这次加载是我们主动发起、起点已放行时（#followingRedirects）跟随它，并记住落地
+      // 可注册域好让后续子页照常爬。will-navigate（页面/脚本主动跳转）仍严格拦截——
+      // 放宽的只是「站点对我们指定的 URL 做的服务端重定向」，页面无法借此劫持自动化浏览器。
+      if (this.#followingRedirects && isFollowableRedirect(url)) {
+        this.allowDomainOf(new URL(url))
+        return
+      }
+      event.preventDefault()
     })
     contents.on('login', (event) => event.preventDefault())
     contents.on('did-start-loading', () => {
@@ -274,15 +369,7 @@ export class BrowserHost {
 
   private async fileInputObjectId(debuggerApi: Electron.Debugger): Promise<string> {
     const result = await debuggerApi.sendCommand('Runtime.evaluate', {
-      expression: `(() => {
-        const inputs = [...document.querySelectorAll('input[type="file"]')]
-        // Google Lens 的经典上传字段是 encoded_image；首页新版上传框在它前面，优先选它。
-        const input = inputs.find(node => node.name === 'encoded_image') ?? inputs.find(node => {
-          const rect = node.getBoundingClientRect(); return rect.width >= 0 && rect.height >= 0
-        })
-        if (!input) throw new Error('RECOGNIZED_FILE_INPUT_MISSING')
-        return input
-      })()`,
+      expression: buildInjectable(imageUploadInputScript),
     }) as { result?: { objectId?: string } }
     const objectId = result.result?.objectId
     if (!objectId) throw new Error('RECOGNIZED_FILE_INPUT_MISSING')
