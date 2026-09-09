@@ -63,5 +63,11 @@ export function createOutboundFetch(
   }
 }
 
-/** 进程级共享实例，供 vite.config.ts 装配各 runtime 使用。 */
+/**
+ * 进程级共享实例，供 vite.config.ts 装配各 runtime、以及自带 fetch 回落的模块使用。
+ *
+ * 注意：代理地址在模块加载时读取，所以启动器必须在 import 之前把 .env 写进
+ * process.env（`start-local.mjs` 通过子进程 env 传入，满足这一点）。若之后改为
+ * 加载顺序更晚的 dotenv，这里会静默退回直连。
+ */
 export const outboundFetch: typeof fetch = createOutboundFetch()
