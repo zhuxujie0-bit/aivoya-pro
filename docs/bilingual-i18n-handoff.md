@@ -291,7 +291,45 @@ Final verification used Node 24.20.0 / npm 11.19.0 through `scripts/use-node24`:
   No server, schema, migration, authentication, permission, or provider-behavior
   changes were made.
 
-Customer/company/plan names, legal registration text, Agent brand glyphs, template
+Customer/company/custom plan names, legal registration text, Agent brand glyphs, template
 variable tokens, user inputs, generated narratives, and untagged API/provider
 messages can still contain Chinese by design. They are preserved content, not
 translated interface copy.
+
+### Standard plan/funnel labels and search CTA (2026-09-09)
+
+Further screenshots exposed two cases where the earlier preservation rule was too
+broad: standard subscription names and app-authored funnel stages returned by the
+API. These are interface classifications and now translate at their render boundaries.
+
+- `/me.subscription` adds an optional `planKey`, retained by the cached workspace
+  session. The sidebar, both account menus, Billing Settings, and operator tenant
+  badges use the existing guarded pricing mapping. All four standard plans switch
+  languages; unknown/custom plan names and older responses without a key stay raw.
+  Plan names, identity, permissions, billing values, and requests remain unchanged.
+- The Analytics and Dashboard services mark their fixed stages with explicit
+  `copySource` metadata. The comparison funnel, stage insights, growth funnel,
+  and its tooltips translate those marked records. Untagged supplied labels and
+  unknown stage keys still render their original text. Chinese copy is exact;
+  English tooltip definitions use customer-facing wording. Bars fit longer labels
+  even when their value is zero. Toggling language preserves comparison state and
+  does not refetch analytics.
+- The search strategy CTA uses a recognized font-size utility so class merging
+  retains its white foreground. It has clearer spacing, focus and disabled states,
+  and a full-width row on small screens. Query values and generation behavior are
+  unchanged. An isolated browser preview verified the real component at desktop,
+  375 px and 320 px widths, both languages, compact mode, disabled colors and
+  keyboard focus. The enabled text contrast measured 13.70:1. Temporary preview
+  files were removed and are not part of the change.
+
+Node 24 verification: the copy guard passes with **3,345 keys**; Web/API/contracts
+typechecks and the production Web build pass (**3,171 modules**, 2,942.86 kB,
+776.39 kB gzip). The focused API auth suite passes **24 tests**, and auth contracts
+pass **12 tests**. The combined Web/session/i18n/funnel/server regression run passes
+**173 tests**, with only the **three established failures** in the selected scopes
+(two AppLayout Agent-count assertions and the BillingSection fraction assertion).
+Full Web lint remains at the established **11 errors / 10 warnings**; scoped lint
+and `git diff --check` pass. The database integration expectation was updated, but
+the database-backed auth integration suite was not run. Final source review found
+one stale CTA style assertion; it was replaced with enabled/disabled behavior
+coverage against the real component.
