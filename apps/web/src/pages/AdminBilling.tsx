@@ -237,7 +237,7 @@ export default function AdminBilling() {
               <div className="flex items-center gap-2">
                 <span className="text-body font-semibold text-sand-900">{tenant.name}</span>
                 <Badge variant="secondary">{tenant.slug}</Badge>
-                <Badge>{tenant.planName ?? t('admin.noPlan')}</Badge>
+                <Badge>{pricingPlanName(tenant.planKey ?? '', t, tenant.planName ?? t('admin.noPlan'))}</Badge>
                 {tenant.status !== 'ACTIVE' && <Badge variant="destructive">{t(Object.hasOwn(TENANT_STATUS_KEYS, tenant.status) ? TENANT_STATUS_KEYS[tenant.status] : 'admin.statusUnknown')}</Badge>}
               </div>
               <p className="mt-0.5 text-caption text-sand-500">

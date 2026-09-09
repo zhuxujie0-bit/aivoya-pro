@@ -56,6 +56,7 @@ export interface AnalyticsDto {
   funnel: Array<{
     key: FunnelKey
     label: string
+    copySource?: "analytics_funnel"
     value: number
     rateFromPrev: number | null
     deltaPt: number | null
@@ -425,6 +426,7 @@ function toFunnelDto(values: FunnelValues, previous?: FunnelValues): AnalyticsDt
     return {
       key,
       label,
+      copySource: "analytics_funnel",
       value: values[key],
       rateFromPrev: currentRate,
       deltaPt: currentRate !== null && previousRate !== null ? currentRate - previousRate : null,

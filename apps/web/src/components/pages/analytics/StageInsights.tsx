@@ -6,6 +6,7 @@ import { AnalyticsLoading, AnalyticsUnavailable } from './AnalyticsBlockState'
 import type { CompareStage } from './CompareFunnel'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import type { TranslationKey, TranslationVars } from '@/i18n/types'
+import { funnelStageLabel } from '@/lib/dashboard-analytics/funnel-presentation'
 
 interface Insight {
   icon: LucideIcon
@@ -21,21 +22,24 @@ function buildInsights(funnel: CompareStage[], t: (key: TranslationKey, vars?: T
   const weakest = [...stages].sort((a, b) => (a.rateFromPrev ?? 0) - (b.rateFromPrev ?? 0))[0]
   const improving = [...stages].sort((a, b) => (b.deltaPt ?? 0) - (a.deltaPt ?? 0))[0]
   const indexOf = (stage: CompareStage) => funnel.findIndex((candidate) => candidate.key === stage.key)
-  const previousLabel = (stage: CompareStage) => funnel[indexOf(stage) - 1]?.label ?? t('analytics.previousStep')
+  const previousLabel = (stage: CompareStage) => {
+    const previous = funnel[indexOf(stage) - 1]
+    return previous ? funnelStageLabel(previous, t) : t('analytics.previousStep')
+  }
 
   return [
     strongest && {
       icon: CircleCheck,
       edgeClass: 'border-l-success',
       iconClass: 'text-success',
-      title: t('analytics.stageConversion', { previous: previousLabel(strongest), stage: strongest.label, rate: strongest.rateFromPrev!.toFixed(1) }),
+      title: t('analytics.stageConversion', { previous: previousLabel(strongest), stage: funnelStageLabel(strongest, t), rate: strongest.rateFromPrev!.toFixed(1) }),
       desc: t('analytics.strongestStageDescription'),
     },
     weakest && {
       icon: TriangleAlert,
       edgeClass: 'border-l-warning',
       iconClass: 'text-warning',
-      title: t('analytics.stageConversion', { previous: previousLabel(weakest), stage: weakest.label, rate: weakest.rateFromPrev!.toFixed(1) }),
+      title: t('analytics.stageConversion', { previous: previousLabel(weakest), stage: funnelStageLabel(weakest, t), rate: weakest.rateFromPrev!.toFixed(1) }),
       desc: t('analytics.weakestStageDescription'),
     },
     improving && improving.deltaPt !== null && {
@@ -43,7 +47,7 @@ function buildInsights(funnel: CompareStage[], t: (key: TranslationKey, vars?: T
       edgeClass: improving.deltaPt >= 0 ? 'border-l-info' : 'border-l-danger',
       iconClass: improving.deltaPt >= 0 ? 'text-info' : 'text-danger',
       title: t('analytics.stagePeriodChange', {
-        stage: improving.label,
+        stage: funnelStageLabel(improving, t),
         direction: t(improving.deltaPt >= 0 ? 'analytics.changeImproved' : 'analytics.changeDeclined'),
         delta: Math.abs(improving.deltaPt).toFixed(1),
       }),

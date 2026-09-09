@@ -5,6 +5,7 @@ export interface DashboardAnalytics {
   funnel: Array<{
     key: string
     label: string
+    copySource?: string
     value: number
     rateFromPrev: number | null
     definition: string
