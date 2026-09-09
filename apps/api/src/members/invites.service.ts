@@ -160,8 +160,16 @@ export class InvitesService {
   }
 }
 
-/** acceptUrl points at the SPA's HashRouter accept-invite route. */
+/**
+ * acceptUrl points at the SPA's HashRouter accept-invite route.
+ *
+ * WEB_ORIGIN is a bare origin (scheme://host) because it doubles as the CORS origin
+ * (see bootstrap.ts) — it must NOT carry a path. When the SPA is served under a sub-path
+ * (prod serves it at `/system/`), set WEB_APP_BASE_PATH to that prefix so invite links point
+ * at the app rather than the marketing site at the root. Empty by default (local serves at root).
+ */
 export function buildAcceptUrl(rawToken: string): string {
   const origin = process.env.WEB_ORIGIN ?? 'http://127.0.0.1:3344'
-  return `${origin}/#/accept-invite?token=${rawToken}`
+  const basePath = (process.env.WEB_APP_BASE_PATH ?? '').replace(/\/+$/, '')
+  return `${origin}${basePath}/#/accept-invite?token=${rawToken}`
 }
