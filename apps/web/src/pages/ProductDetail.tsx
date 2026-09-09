@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useLayoutEffect } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
 import { ArrowLeft, Boxes, File, LoaderCircle, Pencil, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react'
@@ -336,6 +336,8 @@ function CanonicalProductDetail({
   onBack: () => void
 }) {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [generationOpen, setGenerationOpen] = useState(false)
   const [overviewExpanded, setOverviewExpanded] = useState(false)
   const [displayName, setDisplayName] = useState(product.name)
@@ -472,7 +474,7 @@ function CanonicalProductDetail({
       onFilesChange(files.filter(({ id }) => id !== removeTarget.id))
       setRemoveTarget(null)
       setFileError(null)
-      toast.success(t('products.materialRemoved'), { description: t('products.originalBytesKept') })
+      toast.success(tRef.current('products.materialRemoved'), { description: tRef.current('products.originalBytesKept') })
     } catch (removeError) {
       setFileError(removeError instanceof Error ? { text: removeError.message } : { key: 'products.materialRemovalFailed' })
       setRemoveTarget(null)
@@ -488,9 +490,9 @@ function CanonicalProductDetail({
       const updatedProduct = await updateProductName(product.id, nextName)
       setDisplayName(updatedProduct.name)
       setRenameOpen(false)
-      toast.success(t('products.renamed'))
+      toast.success(tRef.current('products.renamed'))
     } catch {
-      toast.error(t('products.renameFailed'))
+      toast.error(tRef.current('products.renameFailed'))
     } finally {
       setRenaming(false)
     }
@@ -500,10 +502,10 @@ function CanonicalProductDetail({
     try {
       await archiveProduct(product.id)
       setDeleteOpen(false)
-      toast.success(t('products.productDeleted'))
+      toast.success(tRef.current('products.productDeleted'))
       onBack()
     } catch {
-      toast.error(t('products.deleteProductFailed'))
+      toast.error(tRef.current('products.deleteProductFailed'))
     } finally {
       setDeleting(false)
     }

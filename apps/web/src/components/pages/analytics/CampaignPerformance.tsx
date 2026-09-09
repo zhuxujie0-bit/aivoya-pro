@@ -1,3 +1,4 @@
+import { localErrorMessage } from '@/i18n/local-error'
 import { useEffect, useState } from 'react'
 import { Inbox, Loader2, MailWarning, MessageSquareReply, Send, Zap } from 'lucide-react'
 import { StatCard, ChannelIcon, EmptyState } from '@/components/shared'
@@ -48,7 +49,7 @@ export function CampaignPerformance({ rangeDays }: CampaignPerformanceProps) {
   const { t } = useLanguage()
   const [agg, setAgg] = useState<CampaignAggregates | null>(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<{ message: string; localFallback: boolean } | null>(null)
+  const [error, setError] = useState<{ source?: { message?: string }; localFallback: boolean } | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -67,8 +68,8 @@ export function CampaignPerformance({ rangeDays }: CampaignPerformanceProps) {
       } else {
         setAgg(null)
         setError(result.error?.message
-          ? { message: result.error.message, localFallback: false }
-          : { message: '', localFallback: true })
+          ? { source: result.error, localFallback: false }
+          : { localFallback: true })
       }
       setLoading(false)
     })()
@@ -89,7 +90,7 @@ export function CampaignPerformance({ rangeDays }: CampaignPerformanceProps) {
       <EmptyState
         icon={MailWarning}
         title={t('analytics.campaignLoadFailed')}
-        description={error.localFallback ? t('analytics.campaignServiceFallback') : error.message}
+        description={error.localFallback ? t('analytics.campaignServiceFallback') : localErrorMessage(error.source, t)}
       />
     )
   }

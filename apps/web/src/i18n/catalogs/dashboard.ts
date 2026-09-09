@@ -2,6 +2,9 @@ import { defineMessages } from "../types"
 
 export default defineMessages({
   zh: {
+    "dashboard.growthMalformedResponse": "增长建议接口返回了无法识别的响应。",
+    "dashboard.growthServiceUnavailable": "无法连接增长建议服务，请稍后重试。",
+    "dashboard.growthGenerationFailed": "增长建议生成失败。",
     "dashboard.timeOneMinuteAgo": "{count} 分钟前",
     "dashboard.timeOneHourAgo": "{count} 小时前",
     "dashboard.timeOneDayAgo": "{count} 天前",
@@ -185,6 +188,9 @@ export default defineMessages({
     "dashboard.reportDownloaded": "周报已生成并下载",
   },
   en: {
+    "dashboard.growthMalformedResponse": "The growth suggestions service returned an unrecognized response.",
+    "dashboard.growthServiceUnavailable": "Could not connect to the growth suggestions service. Please try again later.",
+    "dashboard.growthGenerationFailed": "Could not generate growth suggestions.",
     "dashboard.timeOneMinuteAgo": "{count} minute ago",
     "dashboard.timeOneHourAgo": "{count} hour ago",
     "dashboard.timeOneDayAgo": "{count} day ago",

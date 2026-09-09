@@ -1,8 +1,9 @@
+import { localErrorMessage } from '@/i18n/local-error'
 /**
  * 创建活动向导（campaigns.md §B5）：Modal 880px，4 步——受众 → 内容 → 节奏 → 审核授权。
  * 最后一步突出"等待人工授权"合规话术：守衡 Agent 预检 → 逐批人工授权 → 未授权不外发。
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useLayoutEffect, useRef } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   Check, Database, FileUp, LayoutTemplate, Loader2, RefreshCw, Radar, ShieldCheck, Sparkles, Users,
@@ -85,6 +86,8 @@ interface CreateCampaignWizardProps {
 
 export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, preselectLeads }: CreateCampaignWizardProps) {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [step, setStep] = useState(0)
   const [source, setSource] = useState('pool')
   const [channels, setChannels] = useState<Outbound[]>(['email', 'linkedin'])
@@ -224,8 +227,8 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
 
   const generate = async () => {
     if (selectedLeads.length === 0) {
-      toast.error(t('campaigns.selectAudienceFirst'), {
-        description: t('campaigns.selectAudienceFirstDescription'),
+      toast.error(tRef.current('campaigns.selectAudienceFirst'), {
+        description: tRef.current('campaigns.selectAudienceFirstDescription'),
       })
       return
     }
@@ -275,12 +278,12 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       }
       setPreviews(nextPreviews)
       if (failed.length > 0) {
-        toast.error(t('campaigns.partialGenerationFailed'), {
-          description: t('campaigns.channelsGenerationFailed', { channels: failed.map((c) => CHANNEL_MAP[c].label).join(' / ') }),
+        toast.error(tRef.current('campaigns.partialGenerationFailed'), {
+          description: tRef.current('campaigns.channelsGenerationFailed', { channels: failed.map((c) => CHANNEL_MAP[c].label).join(' / ') }),
         })
       }
     } catch {
-      toast.error(t('campaigns.contentGenerationFailed'), { description: t('campaigns.contentServiceUnavailable') })
+      toast.error(tRef.current('campaigns.contentGenerationFailed'), { description: tRef.current('campaigns.contentServiceUnavailable') })
     } finally {
       setGenerating(false)
     }
@@ -337,7 +340,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       authScope: (authScope === 'template' ? 'template' : 'batch') as TemplateAuthScope,
     })
     setTemplateName('')
-    toast.success(t('campaigns.templateSaved'), { description: t('campaigns.templateSavedDescription', { name }) })
+    toast.success(tRef.current('campaigns.templateSaved'), { description: tRef.current('campaigns.templateSavedDescription', { name }) })
   }
 
   const submit = async () => {
@@ -404,16 +407,16 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       const result = await createCampaign({ name, channel: primaryChannel, steps, leadIds })
 
       if (!result.ok) {
-        toast.error(t('campaigns.creationFailed'), {
-          description: result.error?.message ?? t('campaigns.confirmServiceRunning'),
+        toast.error(tRef.current('campaigns.creationFailed'), {
+          description: localErrorMessage(result.error, tRef.current) ?? tRef.current('campaigns.confirmServiceRunning'),
         })
         setSubmitting(false)
         return
       }
 
       if (droppedSteps > 0) {
-        toast.warning(t('campaigns.nodesNotGenerated', { count: droppedSteps }), {
-          description: t('campaigns.nodesSkippedDescription'),
+        toast.warning(tRef.current('campaigns.nodesNotGenerated', { count: droppedSteps }), {
+          description: tRef.current('campaigns.nodesSkippedDescription'),
         })
       }
 
@@ -421,8 +424,8 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       // 使其出现在 AI Agent 中心的「等待人工授权」队列。幂等，失败不阻断活动创建。
       const materialized = await materializeCampaign(result.campaign.id)
       if (!materialized.ok) {
-        toast.warning(t('campaigns.materializationFailed'), {
-          description: t('campaigns.materializationFailedDescription'),
+        toast.warning(tRef.current('campaigns.materializationFailed'), {
+          description: tRef.current('campaigns.materializationFailedDescription'),
         })
       }
 
@@ -432,7 +435,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       // 复位到首步，便于下次新建
       window.setTimeout(() => setStep(0), 300)
     } catch {
-      toast.error(t('campaigns.creationFailed'), { description: t('campaigns.serviceUnavailable') })
+      toast.error(tRef.current('campaigns.creationFailed'), { description: tRef.current('campaigns.serviceUnavailable') })
       setSubmitting(false)
     }
   }

@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { emailProviderText } from '@/lib/email/provider-presentation'
+import { localErrorMessage } from '@/i18n/local-error'
+import { useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { Loader2, MailCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -65,6 +67,8 @@ interface EmailConnectionFormProps {
 
 function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved, providers }: EmailConnectionFormProps) {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [draft, setDraft] = useState<EmailConnectionInput>(initialDraft)
   const [testing, setTesting] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -87,9 +91,9 @@ function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved, 
     const result = await testChannelAccount(draft)
     setTesting(false)
     if (result.ok) {
-      toast.success(t('settings.email.testPassed'), { description: `${provider.label} · ${draft.email}` })
+      toast.success(tRef.current('settings.email.testPassed'), { description: `${emailProviderText(provider, 'label', tRef.current)} · ${draft.email}` })
     } else {
-      toast.error(t('settings.email.testFailed'), { description: result.error?.message ?? t('settings.email.checkConnection') })
+      toast.error(tRef.current('settings.email.testFailed'), { description: localErrorMessage(result.error, tRef.current) ?? tRef.current('settings.email.checkConnection') })
     }
   }
 
@@ -101,11 +105,11 @@ function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved, 
     if (result.ok && result.connection) {
       onSaved(result.connection)
       onOpenChange(false)
-      toast.success(t('settings.email.connected'), {
-        description: t('settings.email.connectedDescription', { email: result.connection.email }),
+      toast.success(tRef.current('settings.email.connected'), {
+        description: tRef.current('settings.email.connectedDescription', { email: result.connection.email }),
       })
     } else {
-      toast.error(t('settings.email.saveFailed'), { description: result.error?.message ?? t('settings.email.testFirst') })
+      toast.error(tRef.current('settings.email.saveFailed'), { description: localErrorMessage(result.error, tRef.current) ?? tRef.current('settings.email.testFirst') })
     }
   }
 
@@ -130,14 +134,14 @@ function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved, 
             </SelectTrigger>
             <SelectContent>
               {providers.map((item) => (
-                <SelectItem key={item.id} value={item.id}>{item.label}</SelectItem>
+                <SelectItem key={item.id} value={item.id}>{emailProviderText(item, 'label', t)}</SelectItem>
               ))}
             </SelectContent>
           </Select>
         </div>
         {provider && (
           <p className={unsupported ? 'text-sm text-amber-700' : 'text-sm text-sand-600'}>
-            {provider.instructions}
+            {emailProviderText(provider, 'instructions', t)}
           </p>
         )}
         <div className="grid gap-3 sm:grid-cols-2">
@@ -216,7 +220,7 @@ function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved, 
 export function EmailConnectionDialog({ open, onOpenChange, connection, onSaved }: EmailConnectionDialogProps) {
   const { t } = useLanguage()
   const tRef = useRef(t)
-  useEffect(() => { tRef.current = t }, [t])
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [providers, setProviders] = useState<EmailProviderPreset[]>([])
   const initialDraft = useMemo(() => {
     const current = draftFromConnection(connection)
@@ -232,7 +236,7 @@ export function EmailConnectionDialog({ open, onOpenChange, connection, onSaved 
       if (cancelled) return
       if (result.ok && result.providers) setProviders(result.providers)
       else toast.error(tRef.current('settings.email.presetsLoadFailed'), {
-        description: result.error?.message ?? tRef.current('settings.common.tryAgain'),
+        description: localErrorMessage(result.error, tRef.current) ?? tRef.current('settings.common.tryAgain'),
       })
     })
     return () => { cancelled = true }

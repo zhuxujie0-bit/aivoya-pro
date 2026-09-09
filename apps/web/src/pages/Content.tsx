@@ -2,7 +2,7 @@
  * 内容资产（content.md）：类型 Tabs + 渠道×市场 FilterBar + 资产网格 + 数字人专区 + 预览 Drawer。
  * 资产与文件夹均来自 canonical apps/api + PostgreSQL；不使用 legacy media 或本地假成功。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, useLayoutEffect, useRef } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Archive, ChevronDown, FolderInput, FolderPlus, Pencil, SearchX, Sparkles, Trash2, X } from 'lucide-react'
@@ -86,6 +86,8 @@ function assetErrorMessage(error: unknown, action: AssetAction, t: Translate): s
 
 export default function Content() {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const navigate = useNavigate()
   const assetClient = useMemo(() => createAssetClient(), [])
   const [tab, setTab] = useState<TabKey>('all')
@@ -228,14 +230,14 @@ export default function Content() {
       setNewFolderName('')
       setFolderDialogOpen(false)
       if (!renamingFolder) setActiveFolder(saved.id)
-      notify(renamingFolder ? t('content.renamedFolder', { name }) : t('content.createdFolder', { name }))
+      notify(renamingFolder ? tRef.current('content.renamedFolder', { name }) : tRef.current('content.createdFolder', { name }))
       setRenamingFolder(null)
     } catch (error) {
-      toast.error(renamingFolder ? t('content.renameFailed') : t('content.createFailed'), { description: assetErrorMessage(error, 'folder', t) })
+      toast.error(renamingFolder ? tRef.current('content.renameFailed') : tRef.current('content.createFailed'), { description: assetErrorMessage(error, 'folder', tRef.current) })
     } finally {
       setSavingFolder(false)
     }
-  }, [assetClient, newFolderName, notify, renamingFolder, t])
+  }, [assetClient, newFolderName, notify, renamingFolder])
 
   // 无二次确认：删文件夹不删资产（资产回到未分类），后果可逆，直接删 + toast 说清楚发生了什么
   // 比事先弹窗问一句更有用。
@@ -244,11 +246,11 @@ export default function Content() {
       await assetClient.archiveFolder(folder.id, folder.version, crypto.randomUUID())
       setFolders((previous) => previous.filter(({ id }) => id !== folder.id))
       setActiveFolder((previous) => previous === folder.id ? null : previous)
-      notify(t('content.archivedFolder', { name: folder.name }))
+      notify(tRef.current('content.archivedFolder', { name: folder.name }))
     } catch (error) {
-      toast.error(t('content.folderArchiveFailed'), { description: assetErrorMessage(error, 'folder', t) })
+      toast.error(tRef.current('content.folderArchiveFailed'), { description: assetErrorMessage(error, 'folder', tRef.current) })
     }
-  }, [assetClient, notify, t])
+  }, [assetClient, notify])
 
   /** 批量移动选中资产到自定义文件夹：先本地乐观更新，逐个持久化，失败的那份回滚。 */
   const moveSelectedToFolder = useCallback((folder: AssetFolderView) => {
@@ -273,13 +275,13 @@ export default function Content() {
         return failedIds.includes(asset.id) ? copyCanonicalAssetPresentation(asset, { ...asset, folderId: prevFolderIds.get(asset.id) }) : asset
       }))
       if (failedIds.length > 0) {
-        toast.error(t(failedIds.length === 1 ? 'content.assetMoveFailedOne' : 'content.assetMoveFailedMany', { count: failedIds.length }), { description: t('content.pleaseRetry') })
+        toast.error(tRef.current(failedIds.length === 1 ? 'content.assetMoveFailedOne' : 'content.assetMoveFailedMany', { count: failedIds.length }), { description: tRef.current('content.pleaseRetry') })
       } else {
-        notify(t(ids.length === 1 ? 'content.movedAssetsOne' : 'content.movedAssetsMany', { count: ids.length, name: folder.name }))
+        notify(tRef.current(ids.length === 1 ? 'content.movedAssetsOne' : 'content.movedAssetsMany', { count: ids.length, name: folder.name }))
       }
       setActiveFolder(savedAssets.size > 0 ? folder.id : previousActiveFolder)
     })
-  }, [activeFolder, assetClient, selectedIds, assets, notify, t])
+  }, [activeFolder, assetClient, selectedIds, assets, notify])
 
   /** 单资产归档：服务端成功后才从主列表移除；撤销也调用 canonical restore。 */
   const archiveAsset = useCallback((asset: ContentAsset) => {
@@ -287,24 +289,24 @@ export default function Content() {
     void assetClient.archiveAsset(asset.id, asset.assetVersion, crypto.randomUUID()).then((archived) => {
       setAssets((prev) => prev.filter((a) => a.id !== asset.id))
       setSelectedIds((prev) => prev.filter((id) => id !== asset.id))
-      toast.success(t('content.archivedAsset', { title: asset.title }), { action: {
-        label: t('content.undo'), onClick: () => {
+      toast.success(tRef.current('content.archivedAsset', { title: asset.title }), { action: {
+        label: tRef.current('content.undo'), onClick: () => {
           void assetClient.restoreAsset(asset.id, archived.version, crypto.randomUUID())
             .then(loadAssets)
-            .catch((error: unknown) => toast.error(t('content.restoreFailed'), { description: assetErrorMessage(error, 'restore', t) }))
+            .catch((error: unknown) => toast.error(tRef.current('content.restoreFailed'), { description: assetErrorMessage(error, 'restore', tRef.current) }))
         },
       } })
-    }).catch((error: unknown) => toast.error(t('content.archiveFailed'), { description: assetErrorMessage(error, 'archive', t) }))
-  }, [assetClient, loadAssets, t])
+    }).catch((error: unknown) => toast.error(tRef.current('content.archiveFailed'), { description: assetErrorMessage(error, 'archive', tRef.current) }))
+  }, [assetClient, loadAssets])
 
   const restoreAsset = useCallback((asset: ContentAsset) => {
     if (asset.assetVersion === undefined) return
     void assetClient.restoreAsset(asset.id, asset.assetVersion, crypto.randomUUID()).then(() => {
       setArchivedAssets((previous) => previous.filter(({ id }) => id !== asset.id))
-      notify(t('content.restoredAsset', { title: asset.title }))
+      notify(tRef.current('content.restoredAsset', { title: asset.title }))
       void loadAssets()
-    }).catch((error: unknown) => toast.error(t('content.restoreFailed'), { description: assetErrorMessage(error, 'restore', t) }))
-  }, [assetClient, loadAssets, notify, t])
+    }).catch((error: unknown) => toast.error(tRef.current('content.restoreFailed'), { description: assetErrorMessage(error, 'restore', tRef.current) }))
+  }, [assetClient, loadAssets, notify])
 
   const deleteAsset = useCallback((asset: ContentAsset) => {
     if (asset.assetVersion === undefined) return
@@ -313,8 +315,8 @@ export default function Content() {
       setAssets((previous) => previous.filter(({ id }) => id !== asset.id))
       setSelectedIds((previous) => previous.filter((id) => id !== asset.id))
       if (preview?.id === asset.id) setPreview(null)
-      toast.success(t('content.deletedAsset', { title: asset.title }))
-    }).catch((error: unknown) => toast.error(t('content.deleteFailed'), { description: assetErrorMessage(error, 'archive', t) }))
+      toast.success(tRef.current('content.deletedAsset', { title: asset.title }))
+    }).catch((error: unknown) => toast.error(tRef.current('content.deleteFailed'), { description: assetErrorMessage(error, 'archive', tRef.current) }))
   }, [assetClient, preview, t])
 
   /** 批量归档(真实):移出主列表,4 秒内可撤销恢复 */
@@ -327,13 +329,13 @@ export default function Content() {
       const succeeded = new Set(targets.filter((_asset, index) => results[index]!.status === 'fulfilled').map(({ id }) => id))
       setAssets((previous) => previous.filter(({ id }) => !succeeded.has(id)))
       setSelectedIds((previous) => previous.filter((id) => !succeeded.has(id)))
-      if (succeeded.size > 0) notify(t(succeeded.size === 1 ? 'content.archivedAssetsOne' : 'content.archivedAssetsMany', { count: succeeded.size }))
+      if (succeeded.size > 0) notify(tRef.current(succeeded.size === 1 ? 'content.archivedAssetsOne' : 'content.archivedAssetsMany', { count: succeeded.size }))
       if (succeeded.size < targets.length) {
         const failedCount = targets.length - succeeded.size
-        toast.error(t(failedCount === 1 ? 'content.assetArchiveFailedOne' : 'content.assetArchiveFailedMany', { count: failedCount }))
+        toast.error(tRef.current(failedCount === 1 ? 'content.assetArchiveFailedOne' : 'content.assetArchiveFailedMany', { count: failedCount }))
       }
     })
-  }, [assetClient, selectedIds, assets, notify, t])
+  }, [assetClient, selectedIds, assets, notify])
 
   const hasFilters = Boolean(search) || channels.length > 0 || market !== 'all' || language !== 'all' || product !== 'all'
 

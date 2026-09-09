@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { localErrorMessage } from '@/i18n/local-error'
+import { useEffect, useState, useLayoutEffect, useRef } from 'react'
 import { Bot, Download, FileBadge, Loader2, Lock, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -35,6 +36,8 @@ const DATA_COMPLIANCE_KEYS: readonly TranslationKey[] = [
 /** Section 3 — 合规与安全（外发管控 / 数据合规 / 审计日志） */
 export function ComplianceSection() {
   const { t } = useLanguage()
+  const tRef = useRef(t)
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const [switches, setSwitches] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(COMPLIANCE_SWITCHES.map((s) => [s.id, s.defaultOn])),
   )
@@ -63,14 +66,14 @@ export function ComplianceSection() {
     setAutoReplySaving(false)
     if (res.ok && res.settings) {
       setAutoReply(res.settings.inboxAutonomousReply)
-      toast.success(t('settings.compliance.saved'), {
+      toast.success(tRef.current('settings.compliance.saved'), {
         description: v
-          ? t('settings.compliance.autoReplyEnabledToast')
-          : t('settings.compliance.autoReplyDisabledToast'),
+          ? tRef.current('settings.compliance.autoReplyEnabledToast')
+          : tRef.current('settings.compliance.autoReplyDisabledToast'),
       })
     } else {
       setAutoReply(prev) // rollback
-      toast.error(t('settings.compliance.notSaved'), { description: res.error?.message ?? t('settings.common.tryAgain') })
+      toast.error(tRef.current('settings.compliance.notSaved'), { description: localErrorMessage(res.error, tRef.current) ?? tRef.current('settings.common.tryAgain') })
     }
   }
 

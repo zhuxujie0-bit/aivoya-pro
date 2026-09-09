@@ -2,6 +2,9 @@ import { defineMessages } from "../types"
 
 export default defineMessages({
   zh: {
+    "inbox.assetMalformedResponse": "资产接口返回了非 JSON 响应。",
+    "inbox.assetHttpReadFailed": "无法读取资产（HTTP {status}）",
+    "inbox.assetSizeMismatch": "资产大小校验失败。",
     "inbox.unifiedInbox": "统一回复",
     "inbox.pendingRepliesPrefix": "今日待回 ",
     "inbox.averageFirstResponsePrefix": " · 平均首响 ",
@@ -211,6 +214,9 @@ export default defineMessages({
     "inbox.ruleEstimate": "规则估计",
   },
   en: {
+    "inbox.assetMalformedResponse": "The asset service returned an invalid response.",
+    "inbox.assetHttpReadFailed": "Could not read the asset (HTTP {status})",
+    "inbox.assetSizeMismatch": "The asset size check failed.",
     "inbox.unifiedInbox": "Unified Inbox",
     "inbox.pendingRepliesPrefix": "Pending today ",
     "inbox.averageFirstResponsePrefix": " · Avg. first response ",

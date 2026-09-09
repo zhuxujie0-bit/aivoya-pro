@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import {
   ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Handshake, Loader2, MailCheck, Megaphone, Phone, RefreshCw, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus, UserRoundPlus,
@@ -168,7 +168,7 @@ function toggleInSet<T>(set: ReadonlySet<T>, v: T): Set<T> {
 export default function Leads() {
   const { t } = useLanguage()
   const tRef = useRef(t)
-  tRef.current = t
+  useLayoutEffect(() => { tRef.current = t }, [t])
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   // Start empty and show only real persisted leads (loaded from the database
@@ -448,12 +448,12 @@ export default function Leads() {
   /* ---------- 真实三级验证：everify 邮箱 + pverify 电话 + ImportYeti 海关 ---------- */
   const runVerification = async (ids: ReadonlySet<string>) => {
     if (ids.size === 0) {
-      toast.info(t('leads.selectLeadsToVerify'), { description: t('leads.selectLeadsToVerifyHint') })
+      toast.info(tRef.current('leads.selectLeadsToVerify'), { description: tRef.current('leads.selectLeadsToVerifyHint') })
       return
     }
     if (verifying.size > 0) return
     if (ids.size > 100) {
-      toast.warning(t('leads.verificationLimit'), { description: t('leads.verificationLimitHint') })
+      toast.warning(tRef.current('leads.verificationLimit'), { description: tRef.current('leads.verificationLimitHint') })
       return
     }
 
@@ -463,23 +463,23 @@ export default function Leads() {
         apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
         idempotencyKey: `lead-verify-${Date.now()}`,
       })
-      if (!response.ok) throw new Error(response.error?.message || t('leads.verificationServiceUnavailable'))
+      if (!response.ok) throw new Error(response.error?.message || tRef.current('leads.verificationServiceUnavailable'))
 
       const summary = response.summary
       if (summary.failed > 0 || summary.partial > 0) {
-        toast.warning(t('leads.verificationPartiallyCompleted'), {
-          description: t('leads.verificationPartialSummary', { completed: summary.completed, partial: summary.partial, failed: summary.failed }),
+        toast.warning(tRef.current('leads.verificationPartiallyCompleted'), {
+          description: tRef.current('leads.verificationPartialSummary', { completed: summary.completed, partial: summary.partial, failed: summary.failed }),
         })
       } else {
-        toast.success(t('leads.verificationCompleted'), {
-          description: t(summary.completed === 1 ? 'leads.verificationOneCompletedSummary' : 'leads.verificationCompletedSummary', { count: summary.completed }),
+        toast.success(tRef.current('leads.verificationCompleted'), {
+          description: tRef.current(summary.completed === 1 ? 'leads.verificationOneCompletedSummary' : 'leads.verificationCompletedSummary', { count: summary.completed }),
         })
       }
       setSelected(new Set())
       refreshLeadPage()
     } catch (error) {
-      toast.error(t('leads.verificationFailed'), {
-        description: error instanceof Error ? error.message : t('leads.verificationFailedHint'),
+      toast.error(tRef.current('leads.verificationFailed'), {
+        description: error instanceof Error ? error.message : tRef.current('leads.verificationFailedHint'),
       })
     } finally {
       setVerifying(new Set())
@@ -517,9 +517,9 @@ export default function Leads() {
         if (result.ok) released += 1
       }
       if (released !== ids.size) {
-        toast.error(t('leads.partialRemovalFailed'), { description: t('leads.removedCountFraction', { released, total: ids.size }) })
+        toast.error(tRef.current('leads.partialRemovalFailed'), { description: tRef.current('leads.removedCountFraction', { released, total: ids.size }) })
       } else {
-        toast.success(t(released === 1 ? 'leads.removedOneLead' : 'leads.removedLeads', { count: released }), { description: t('leads.leadsRemainInSquare') })
+        toast.success(tRef.current(released === 1 ? 'leads.removedOneLead' : 'leads.removedLeads', { count: released }), { description: tRef.current('leads.leadsRemainInSquare') })
       }
       setSelected(new Set())
       refreshLeadPage()
@@ -533,16 +533,16 @@ export default function Leads() {
       const result = await claimTask3Lead(lead.id, `lead-claim-${lead.id}-${Date.now()}`, leadApiConfig)
       if (!result.ok) {
         if (result.error?.code === 'LEAD_ALREADY_CLAIMED') {
-          toast.info(t('leads.leadAlreadyClaimed'))
+          toast.info(tRef.current('leads.leadAlreadyClaimed'))
           refreshLeadPage()
           return
         }
-        throw new Error(result.error?.message || t('leads.claimFailed'))
+        throw new Error(result.error?.message || tRef.current('leads.claimFailed'))
       }
-      toast.success(t('leads.claimSucceeded'), { description: t('leads.companyAddedToMyLeads', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t) }) })
+      toast.success(tRef.current('leads.claimSucceeded'), { description: tRef.current('leads.companyAddedToMyLeads', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current) }) })
       refreshLeadPage()
     } catch (error) {
-      toast.error(t('leads.claimFailed'), { description: error instanceof Error ? error.message : t('leads.tryAgainLater') })
+      toast.error(tRef.current('leads.claimFailed'), { description: error instanceof Error ? error.message : tRef.current('leads.tryAgainLater') })
     } finally {
       setClaiming((current) => {
         const next = new Set(current)
@@ -559,14 +559,14 @@ export default function Leads() {
       const response = await listTask3Leads({
         apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
       })
-      if (!response.ok) throw new Error(response.error?.message || t('leads.realDataSyncFailed'))
-      toast.success(t(response.leads.length === 1 ? 'leads.syncedOneRealLead' : 'leads.syncedRealLeads', { count: response.leads.length }), {
-        description: response.leads.length > 0 ? t('leads.syncedLeadsNextStep') : t('leads.noTask3Leads'),
+      if (!response.ok) throw new Error(response.error?.message || tRef.current('leads.realDataSyncFailed'))
+      toast.success(tRef.current(response.leads.length === 1 ? 'leads.syncedOneRealLead' : 'leads.syncedRealLeads', { count: response.leads.length }), {
+        description: response.leads.length > 0 ? tRef.current('leads.syncedLeadsNextStep') : tRef.current('leads.noTask3Leads'),
       })
       refreshLeadPage()
     } catch (error) {
-      toast.error(t('leads.syncRealDataFailed'), {
-        description: error instanceof Error ? error.message : t('leads.confirmBackendStarted'),
+      toast.error(tRef.current('leads.syncRealDataFailed'), {
+        description: error instanceof Error ? error.message : tRef.current('leads.confirmBackendStarted'),
       })
     } finally {
       setSyncingTask3Leads(false)
@@ -602,11 +602,11 @@ export default function Leads() {
     setAssignTarget(null)
     setSelected(new Set())
     if (failed === 0) {
-      toast.success(t('leads.assigned'), { description: t(ok === 1 ? 'leads.assignedOneLeadToMember' : 'leads.assignedLeadsToMember', { count: ok, member: member.displayName }) })
+      toast.success(tRef.current('leads.assigned'), { description: tRef.current(ok === 1 ? 'leads.assignedOneLeadToMember' : 'leads.assignedLeadsToMember', { count: ok, member: member.displayName }) })
     } else if (ok === 0) {
-      toast.error(t('leads.assignmentFailed'), { description: t('leads.assignmentFailedHint') })
+      toast.error(tRef.current('leads.assignmentFailed'), { description: tRef.current('leads.assignmentFailedHint') })
     } else {
-      toast.warning(t('leads.assignmentPartiallySucceeded'), { description: t('leads.assignmentSummary', { succeeded: ok, failed }) })
+      toast.warning(tRef.current('leads.assignmentPartiallySucceeded'), { description: tRef.current('leads.assignmentSummary', { succeeded: ok, failed }) })
     }
     // 重拉当前页,让「归属」列立即反映新归属。
     if (ok > 0) refreshLeadPage()
@@ -614,10 +614,10 @@ export default function Leads() {
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))
-    if (action === 'campaign') toast.success(t('leads.addedToCampaign'), { description: t('leads.companyAddedToCampaign', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t), campaign: originalText('德国座椅系统 Q1') }) })
+    if (action === 'campaign') toast.success(tRef.current('leads.addedToCampaign'), { description: tRef.current('leads.companyAddedToCampaign', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current), campaign: originalText('德国座椅系统 Q1') }) })
     if (action === 'export') {
       exportLeads([lead], t('leads.businessCardFilename', { id: lead.id }))
-      toast.success(t('leads.businessCardExported'), { description: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t) })
+      toast.success(tRef.current('leads.businessCardExported'), { description: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current) })
     }
     if (action === 'remove') removeLeads(new Set([lead.id]))
   }
@@ -1001,7 +1001,7 @@ export default function Leads() {
                 onSendContent={(lead) => navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
                 onManualReview={(lead) =>
-                  toast.info(t('leads.manualReviewSubmitted'), { description: t('leads.manualReviewByShouheng', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t) }) })
+                  toast.info(tRef.current('leads.manualReviewSubmitted'), { description: tRef.current('leads.manualReviewByShouheng', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current) }) })
                 }
                 onRowAction={onRowAction}
                 showOwner={canAssign}
@@ -1020,7 +1020,7 @@ export default function Leads() {
                 onSendContent={(lead) => navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
                 onManualReview={(lead) =>
-                  toast.info(t('leads.manualReviewSubmitted'), { description: t('leads.manualReviewByShouheng', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, t) }) })
+                  toast.info(tRef.current('leads.manualReviewSubmitted'), { description: tRef.current('leads.manualReviewByShouheng', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current) }) })
                 }
                 onRowAction={onRowAction}
                 showOwner={canAssign}
@@ -1149,13 +1149,13 @@ export default function Leads() {
         showAssign={canAssign}
         onVerify={() => runVerification(selected)}
         onAddToCampaign={() => {
-          toast.success(t('leads.addedToCampaign'), { description: t(selected.size === 1 ? 'leads.oneLeadAddedToCampaign' : 'leads.leadsAddedToCampaign', { count: selected.size, campaign: originalText('德国座椅系统 Q1') }) })
+          toast.success(tRef.current('leads.addedToCampaign'), { description: tRef.current(selected.size === 1 ? 'leads.oneLeadAddedToCampaign' : 'leads.leadsAddedToCampaign', { count: selected.size, campaign: originalText('德国座椅系统 Q1') }) })
           setSelected(new Set())
         }}
         onAssign={() => setAssignTarget(selectedLeads)}
         onExport={() => {
           exportLeads(selectedLeads, t('leads.exportFilename'))
-          toast.success(t(selected.size === 1 ? 'leads.exportedOneLead' : 'leads.exportedLeads', { count: selected.size }))
+          toast.success(tRef.current(selected.size === 1 ? 'leads.exportedOneLead' : 'leads.exportedLeads', { count: selected.size }))
         }}
         onDelete={() => removeLeads(selected)}
         onClear={() => setSelected(new Set())}
@@ -1197,7 +1197,7 @@ export default function Leads() {
             <Button
               variant="outline"
               className="cursor-pointer border-sand-300 text-sand-700 hover:bg-sand-100"
-              onClick={() => toast.success(t('leads.quoteMaterialsGenerating'), { description: t('leads.zhibiGeneratingQuote', { company: drawerLead?.company ?? t('leads.thisCustomer') }) })}
+              onClick={() => toast.success(tRef.current('leads.quoteMaterialsGenerating'), { description: tRef.current('leads.zhibiGeneratingQuote', { company: drawerLead?.company ?? tRef.current('leads.thisCustomer') }) })}
             >
               <Handshake size={14} />
               {t('leads.generateQuoteMaterials')}
@@ -1205,7 +1205,7 @@ export default function Leads() {
             <Button
               variant="ghost"
               className="cursor-pointer text-sand-600"
-              onClick={() => { toast.success(t('leads.transferred'), { description: t('leads.transferredToColleague', { company: drawerLead?.company ?? t('leads.thisCustomer'), colleague: originalText('李婷（欧洲区）') }) }); setDrawerOpen(false) }}
+              onClick={() => { toast.success(tRef.current('leads.transferred'), { description: tRef.current('leads.transferredToColleague', { company: drawerLead?.company ?? tRef.current('leads.thisCustomer'), colleague: originalText('李婷（欧洲区）') }) }); setDrawerOpen(false) }}
             >
               <UserRoundPlus size={14} />
               {t('leads.transferToColleague')}

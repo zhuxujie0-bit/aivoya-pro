@@ -1,3 +1,4 @@
+import { localErrorMessage } from '@/i18n/local-error'
 /**
  * 多渠道触达 · 活动列表（campaigns.md 视图 A）。
  * A0 PageHeader / A1 总览统计条 / A2 活动卡片列表 / B5 创建向导。
@@ -138,7 +139,7 @@ export default function Campaigns() {
     } else {
       setCampaigns([])
       toast.error(tRef.current('campaigns.listLoadFailed'), {
-        description: result.error?.message ?? tRef.current('campaigns.serviceUnavailable'),
+        description: localErrorMessage(result.error, tRef.current) ?? tRef.current('campaigns.serviceUnavailable'),
       })
     }
     setLoading(false)
@@ -164,8 +165,8 @@ export default function Campaigns() {
   const launchHandoff = async (handoff: BuyerCampaignHandoff) => {
     const recipient = recipientFromHandoff(handoff)
     if (!recipient) {
-      toast.error(t('campaigns.firstEmailNotSent'), {
-        description: t('campaigns.missingRecipientEmail'),
+      toast.error(tRef.current('campaigns.firstEmailNotSent'), {
+        description: tRef.current('campaigns.missingRecipientEmail'),
       })
       return
     }
@@ -182,12 +183,12 @@ export default function Campaigns() {
       idempotencyKey: `${handoff.id}-${recipient.email}-first-email`,
     })
     if (result.ok && result.summary?.sent) {
-      toast.success(t('campaigns.firstEmailSent'), {
+      toast.success(tRef.current('campaigns.firstEmailSent'), {
         description: `${recipient.company} · ${recipient.email}`,
       })
     } else {
-      toast.error(t('campaigns.firstEmailNotSent'), {
-        description: result.error?.message ?? t('campaigns.connectMailbox'),
+      toast.error(tRef.current('campaigns.firstEmailNotSent'), {
+        description: localErrorMessage(result.error, tRef.current) ?? tRef.current('campaigns.connectMailbox'),
       })
     }
   }
