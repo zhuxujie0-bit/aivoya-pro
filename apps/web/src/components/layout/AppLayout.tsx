@@ -13,7 +13,7 @@ import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 import { canAccessPath, sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useNotifications, type NotificationsState } from './useNotifications'
-import { formatRelativeTime, type NotificationKind } from '@/lib/notifications/build'
+import { formatNotificationRelativeTime, notificationTitle, type NotificationKind } from '@/lib/notifications/build'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
@@ -340,7 +340,7 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
   const location = useLocation()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
-  const { t } = useLanguage()
+  const { t, locale } = useLanguage()
   const meta = pageMeta(location.pathname)
   const [runningAgentCount, setRunningAgentCount] = useState<number | null>(null)
 
@@ -481,6 +481,7 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
               <div className="max-h-[360px] overflow-y-auto py-1">
                 {notifications.items.map((n) => {
                   const Icon = NOTIFICATION_ICON[n.kind]
+                  const title = notificationTitle(n, t)
                   return (
                     <DropdownMenuItem
                       key={n.id}
@@ -491,8 +492,8 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
                         <Icon size={13} />
                       </span>
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate text-caption text-sand-700" title={n.title}>{n.title}</span>
-                        <span className="font-mono text-[10px] text-sand-400">{formatRelativeTime(n.at)}</span>
+                        <span className="truncate text-caption text-sand-700" title={title}>{title}</span>
+                        <span className="font-mono text-[10px] text-sand-400">{formatNotificationRelativeTime(n.at, t, locale)}</span>
                       </span>
                     </DropdownMenuItem>
                   )

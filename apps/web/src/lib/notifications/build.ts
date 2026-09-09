@@ -1,3 +1,4 @@
+import type { Locale, TranslationKey, TranslationVars } from '@/i18n/types'
 /**
  * 顶栏通知（真实经营事件流）。把已鉴权的三类真实数据——收件箱会话、线索池、触达活动——
  * 合并成一条按时间倒序的通知流，供顶栏铃铛展示。纯函数、无副作用，便于单测。
@@ -18,6 +19,34 @@ export interface NotificationItem {
   at: string
   /** 点击跳转的路由。 */
   route: string
+}
+
+type NotificationCopy = { key: TranslationKey; vars: TranslationVars; newCustomer?: boolean; intentKey?: TranslationKey }
+const notificationCopies = new WeakMap<NotificationItem, NotificationCopy>()
+type Translator = (key: TranslationKey, vars?: TranslationVars) => string
+
+const INTENT_KEYS: Record<string, TranslationKey> = {
+  '询盘': 'inbox.intentInquiry',
+  '要资料': 'inbox.intentRequestMaterials',
+  '约会议': 'inbox.intentBookMeeting',
+  '砍价': 'inbox.intentNegotiation',
+  '一般沟通': 'inbox.intentGeneral',
+  '投诉': 'inbox.intentComplaint',
+}
+
+function withNotificationCopy(item: NotificationItem, copy: NotificationCopy): NotificationItem {
+  notificationCopies.set(item, copy)
+  return item
+}
+
+/** Translate only titles authored by this builder; externally supplied titles stay raw. */
+export function notificationTitle(item: NotificationItem, t: Translator): string {
+  const copy = notificationCopies.get(item)
+  if (!copy) return item.title
+  const vars = { ...copy.vars }
+  if (copy.newCustomer) vars.who = t('layout.notificationNewCustomer')
+  if (copy.intentKey) vars.intent = t(copy.intentKey)
+  return t(copy.key, vars)
 }
 
 export interface BuildNotificationsInput {
@@ -57,13 +86,17 @@ function buildInquiryItems(conversations: LiveConversationDto[]): { items: Notif
     .slice(0, PER_SOURCE.inquiry)
     .map<NotificationItem>((c) => {
       const who = c.customerCompany || c.customer?.company || c.customerName || "新客户"
-      return {
+      return withNotificationCopy({
         id: `inquiry-${c.id}`,
         kind: "inquiry",
         title: `收到来自 ${who} 的新询盘 · ${c.intent}`,
         at: c.lastMessageAt,
         route: "/inbox",
-      }
+      }, {
+        key: 'layout.notificationInquiry', vars: { who, intent: c.intent },
+        newCustomer: !(c.customerCompany || c.customer?.company || c.customerName),
+        intentKey: Object.hasOwn(INTENT_KEYS, c.intent) ? INTENT_KEYS[c.intent] : undefined,
+      })
     })
   return { items, unreadCount }
 }
@@ -82,12 +115,15 @@ function buildLeadItems(leads: unknown[]): NotificationItem[] {
   return rows
     .sort((a, b) => timeOf(b.at) - timeOf(a.at))
     .slice(0, PER_SOURCE.lead)
-    .map<NotificationItem>((r) => ({
+    .map<NotificationItem>((r) => withNotificationCopy({
       id: `lead-${r.id}`,
       kind: "lead",
       title: r.country ? `线索池新增 ${r.company}（${r.country}）` : `线索池新增 ${r.company}`,
       at: r.at,
       route: "/leads",
+    }, {
+      key: r.country ? 'layout.notificationLeadCountry' : 'layout.notificationLead',
+      vars: { company: r.company, country: r.country },
     }))
 }
 
@@ -102,7 +138,12 @@ function buildCampaignItems(campaigns: CampaignDto[]): NotificationItem[] {
       const title = active && sent > 0
         ? `触达活动「${c.name}」已发送 ${sent} 封`
         : `活动「${c.name}」已创建`
-      return { id: `campaign-${c.id}`, kind: "campaign", title, at: c.createdAt, route: "/campaigns" }
+      return withNotificationCopy({ id: `campaign-${c.id}`, kind: "campaign", title, at: c.createdAt, route: "/campaigns" }, {
+        key: active && sent > 0
+          ? sent === 1 ? 'layout.notificationCampaignSentOne' : 'layout.notificationCampaignSent'
+          : 'layout.notificationCampaignCreated',
+        vars: { name: c.name, count: sent },
+      })
     })
 }
 
@@ -119,6 +160,21 @@ export function formatRelativeTime(iso: string, now: number = Date.now()): strin
   const days = Math.floor(hours / 24)
   if (days <= 7) return `${days} 天前`
   return new Date(then).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })
+}
+
+/** Locale-aware display, separate from the original exported Chinese formatter. */
+export function formatNotificationRelativeTime(iso: string, t: Translator, locale: Locale, now = Date.now()): string {
+  const then = timeOf(iso)
+  if (!Number.isFinite(then)) return ''
+  const diffMs = now - then
+  if (diffMs < 60000) return t('layout.notificationJustNow')
+  const min = Math.floor(diffMs / 60000)
+  if (min < 60) return t(min === 1 ? 'layout.notificationMinuteAgo' : 'layout.notificationMinutesAgo', { count: min })
+  const hours = Math.floor(min / 60)
+  if (hours < 24) return t(hours === 1 ? 'layout.notificationHourAgo' : 'layout.notificationHoursAgo', { count: hours })
+  const days = Math.floor(hours / 24)
+  if (days <= 7) return t(days === 1 ? 'layout.notificationDayAgo' : 'layout.notificationDaysAgo', { count: days })
+  return new Date(then).toLocaleDateString(locale === 'zh' ? 'zh-CN' : 'en-US', { month: 'numeric', day: 'numeric' })
 }
 
 function timeOf(iso: string): number {
