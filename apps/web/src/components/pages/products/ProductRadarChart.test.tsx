@@ -131,3 +131,32 @@ describe('ProductRadarChart', () => {
     })
   })
 })
+
+describe('零分与解析中', () => {
+  it('把 0 分画在一个看得见的位置，而不是塌进圆心', () => {
+    // 0 分的点半径为 0，多个 0 分维度会重合成一个点，看起来像"这些维度不存在"。
+    const { container } = render(
+      <ProductRadarChart size={200} scores={{ advantages: 0, benefits: 0, roles: 0, scenarios: 0, limits: 0, credibility: 80 }} />,
+    )
+    const path = container.querySelector('path')?.getAttribute('d') ?? ''
+    const centre = 100
+    const coordinates = path.match(/-?\d+(\.\d+)?/g)?.map(Number) ?? []
+    const offCentre = coordinates.filter((value, index) => index % 2 === 0)
+      .some((x, index) => Math.hypot(x - centre, (coordinates[index * 2 + 1] ?? centre) - centre) > 1)
+
+    expect(offCentre).toBe(true)
+  })
+
+  it('资料还在解析时说"稍后出来"，不说"暂无"', () => {
+    render(<ProductRadarChart parsing />)
+
+    expect(screen.getByText('资料解析中，评分稍后出来')).toBeTruthy()
+    expect(screen.queryByText('暂无评分数据')).toBeNull()
+  })
+
+  it('没有资料可解析时才说"暂无"', () => {
+    render(<ProductRadarChart />)
+
+    expect(screen.getByText('暂无评分数据')).toBeTruthy()
+  })
+})

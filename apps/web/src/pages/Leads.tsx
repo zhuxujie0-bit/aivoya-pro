@@ -1206,7 +1206,7 @@ export default function Leads() {
           exportLeads(selectedLeads, t('leads.exportFilename'))
           toast.success(tRef.current(selected.size === 1 ? 'leads.exportedOneLead' : 'leads.exportedLeads', { count: selected.size }))
         }}
-        onDelete={() => removeLeads(selected)}
+        onRemove={() => removeLeads(selected)}
         onClear={() => setSelected(new Set())}
       />
 

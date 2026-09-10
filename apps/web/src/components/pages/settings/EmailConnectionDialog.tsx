@@ -1,7 +1,7 @@
 import { emailProviderText } from '@/lib/email/provider-presentation'
 import { localErrorMessage } from '@/i18n/local-error'
 import { useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
-import { Loader2, MailCheck } from 'lucide-react'
+import { ExternalLink, Loader2, MailCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -142,6 +142,21 @@ function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved, 
         {provider && (
           <p className={unsupported ? 'text-sm text-amber-700' : 'text-sm text-sand-600'}>
             {emailProviderText(provider, 'instructions', t)}
+            {/* 说明里那句「去设置 → 账户开启」在另一个网站的另一个页面，让人自己找是没必要的摩擦。 */}
+            {provider.helpUrl && (
+              <>
+                {' '}
+                <a
+                  href={provider.helpUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-0.5 text-pine-700 underline underline-offset-2 hover:text-pine-800"
+                >
+                  {t('settings.email.openProviderHelp')}
+                  <ExternalLink size={11} />
+                </a>
+              </>
+            )}
           </p>
         )}
         <div className="grid gap-3 sm:grid-cols-2">

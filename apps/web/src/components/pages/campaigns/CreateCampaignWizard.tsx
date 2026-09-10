@@ -51,6 +51,8 @@ interface ChannelPreview {
   company: string
 }
 
+const DEFAULT_FOLLOW_UP_GAP_DAYS = 7
+
 const DEFAULT_CHANNELS: Outbound[] = ['email', 'linkedin']
 
 /**
@@ -387,10 +389,24 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   const onAdd = () => {
     if (rhythm.length >= 5) return
     setRhythm((prev) => {
-      const next: RhythmStep = { day: 'D0', waitDays: 7, channel: 'email', label: originalText('Email 随访'), done: false }
+      /*
+        新节点此前是三个字面量：永远 email、永远 7 天、永远叫「Email 随访」。
+        于是加出来的节点彼此完全一样，和原有节点又长得不一样（那些叫「首轮」/「跟进」）。
+        现在渠道跟着已勾选的渠道走，间隔沿用上一段的实际间隔，标签复用同一个
+        channelStepLabel —— 全流程只有「首轮」和「跟进」两套词。
+      */
+      const channel = channels[prev.length % Math.max(1, channels.length)] ?? channels[0] ?? 'email'
+      const previousGap = prev.length > 1 ? prev[prev.length - 1]!.waitDays : DEFAULT_FOLLOW_UP_GAP_DAYS
+      const next: RhythmStep = {
+        day: 'D0',
+        waitDays: previousGap > 0 ? previousGap : DEFAULT_FOLLOW_UP_GAP_DAYS,
+        channel,
+        label: channelStepLabel(channel, prev.length),
+        done: false,
+      }
       return recomputeDays([...prev, next])
     })
-    setRhythmLabelKeys((prev) => [...prev, 'campaigns.rhythmEmailFollowUp'])
+    setRhythmLabelKeys((prev) => [...prev, 'campaigns.rhythmChannelFollowUp'])
   }
 
   /** 逐节点换渠道：更新该节点渠道并按位置刷新默认标签（首节点=首轮，其余=跟进）。 */

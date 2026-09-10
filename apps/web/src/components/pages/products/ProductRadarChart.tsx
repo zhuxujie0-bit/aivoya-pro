@@ -3,7 +3,7 @@ import { motion } from 'framer-motion'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText } from '@/i18n/types'
 import { cn } from '@/lib/utils'
-import { computeRadarAxes, selectKnownPoints } from './productRadarGeometry'
+import { computeRadarAxes, selectKnownPoints, type RadarAxisPoint } from './productRadarGeometry'
 
 /**
  * 六维评分：析微七维去掉「事实证据」之后的六维，事实证据单独做产品简介与定位。
@@ -45,6 +45,11 @@ export interface ProductRadarChartProps {
   size?: number
   /** 是否显示六个维度的中文标签。 */
   showLabels?: boolean
+  /**
+   * 资料还在解析中。空态此前只有两种可能——"有分"和"没分"，于是刚上传、还没解析完的
+   * 产品必然落进「暂无评分数据」，那句话在陈述一个不成立的状态：分不是没有，是还没算。
+   */
+  parsing?: boolean
   className?: string
 }
 
@@ -60,7 +65,7 @@ const LABEL_FONT_PX = 11
 const LABEL_MARGIN_Y = LABEL_FONT_PX + 7
 
 /** 六维评分雷达图：已知维度实线连接、pine-600 填充；缺失维度画灰色虚线引导轴 + 灰色标签，不臆造分数。 */
-export function ProductRadarChart({ scores, size = 96, showLabels = false, className }: ProductRadarChartProps) {
+export function ProductRadarChart({ scores, size = 96, showLabels = false, parsing = false, className }: ProductRadarChartProps) {
   const { t } = useLanguage()
   const dimensions = PRODUCT_RADAR_DIMENSIONS.map((dimension) => ({
     ...dimension,
@@ -79,6 +84,18 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
   const labelPad = showLabels ? Math.max(12, size * 0.1) : 6
   const radius = Math.max(8, center - labelPad)
   const toPoint = (nx: number, ny: number) => ({ x: center + nx * radius, y: center + ny * radius })
+  /*
+    0 分的点半径为 0，画出来就在圆心；多个 0 分维度全部重合成一个点，折线退化成一根
+    从圆心射出的线段——读者看到的是"这些维度不存在"，而不是"这些维度是 0"。
+    所以把数据点推到一个最小可见半径上：形状仍然明显塌陷，但每根轴都还看得见自己的点。
+    只影响画法，computeRadarAxes 里的 value 不动，悬停读数仍然是真实的 0。
+  */
+  const MIN_VISIBLE_FRACTION = 0.06
+  const liftFromCenter = (nx: number, ny: number, axis: RadarAxisPoint) => {
+    const magnitude = Math.hypot(nx, ny)
+    if (magnitude >= MIN_VISIBLE_FRACTION) return { nx, ny }
+    return { nx: axis.outerX * MIN_VISIBLE_FRACTION, ny: axis.outerY * MIN_VISIBLE_FRACTION }
+  }
   const ringPoints = (fraction: number) => axes.map((axis) => {
     const p = toPoint(axis.outerX * fraction, axis.outerY * fraction)
     return `${p.x},${p.y}`
@@ -111,15 +128,20 @@ export function ProductRadarChart({ scores, size = 96, showLabels = false, class
             )
           })}
         </svg>
-        <span className="text-caption text-sand-400">{t('products.noScoreData')}</span>
+        <span className="text-caption text-sand-400">{t(parsing ? 'products.scoresPending' : 'products.noScoreData')}</span>
       </div>
     )
   }
 
   const known = selectKnownPoints(axes)
+  const axisByKey = new Map(axes.map((axis) => [axis.key, axis]))
   const knownPath = known
     ? (() => {
-      const pts = known.points.map((p) => toPoint(p.x, p.y))
+      const pts = known.points.map((p) => {
+        const axis = axisByKey.get(p.key)
+        const lifted = axis ? liftFromCenter(p.x, p.y, axis) : { nx: p.x, ny: p.y }
+        return toPoint(lifted.nx, lifted.ny)
+      })
       const [first, ...rest] = pts
       return `M ${first.x} ${first.y} ${rest.map((p) => `L ${p.x} ${p.y}`).join(' ')}${known.closed ? ' Z' : ''}`
     })()

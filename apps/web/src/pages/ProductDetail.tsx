@@ -26,8 +26,6 @@ import {
   type ProductDimensionScores, type ProductProfileImageState,
 } from '@/lib/products/client'
 import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAssetWorkflowDialog'
-import { ProductEvidencePanel } from '@/components/pages/products/ProductEvidencePanel'
-import { productEvidenceFromJob } from '@/components/pages/products/product-evidence'
 import { CanonicalKnowledgePanel } from '@/components/pages/products/CanonicalKnowledgePanel'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
 import { ProductGeneratedImage, type GeneratedImageState } from '@/components/pages/products/ProductGeneratedImage'
@@ -580,6 +578,8 @@ function CanonicalProductDetail({
               scores={dimensionScores ? radarScoresFromProjection(dimensionScores) : undefined}
               size={180}
               showLabels
+              // 还有资料在解析时，空态说的是「稍后出来」而不是「暂无」——分不是没有，是还没算。
+              parsing={files.some((file) => file.status === 'PROCESSING' || isParseActive(file, parseJobs))}
               className="shrink-0"
             />
             <div className="flex flex-wrap items-center gap-2">
@@ -794,14 +794,12 @@ function CanonicalProductDetail({
           onCanonicalProductChanged={() => void refreshFiles()}
         />
       </div>
-      {(() => {
-        const evidenceJob = parseJobs.find((job) => job.type === 'product.prepare-evidence.v2'
-          && job.status === 'SUCCEEDED' && job.result !== null)
-        if (!evidenceJob) return null
-        const sourceName = files.find(({ id }) => id === evidenceJob.productFileId)?.originalName
-        const evidence = productEvidenceFromJob(evidenceJob, sourceName, { productId: product.id, jobId: evidenceJob.id })
-        return <div className="mt-4"><ProductEvidencePanel evidence={evidence} /></div>
-      })()}
+      {/*
+        「资料读取结果」曾在这里铺开解析出来的每一条原文片段。那是加工过程，不是结果：
+        同样的内容会在下面的「已解析知识」里再出现一遍，读者要在两处之间自己对照。
+        只撤下界面——解析结果仍然照常落库，证据链、来源定位、置信度都没有动，
+        ProductEvidencePanel 组件也留着，将来要做「查看原文」时直接复用。
+      */}
       {growthRun && (
         <div className="mt-4">
           <GrowthRunPanel runId={growthRun.runId} />

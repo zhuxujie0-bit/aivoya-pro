@@ -118,7 +118,7 @@ afterEach(() => {
 })
 
 describe('ProductDetail canonical product evidence', () => {
-  it('loads the real product, parse job outcome, and evidence panel for a canonical product id', async () => {
+  it('loads the real product and parse job outcome without re-listing the raw extraction', async () => {
     render(
       <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
         <Routes>
@@ -128,9 +128,13 @@ describe('ProductDetail canonical product evidence', () => {
     )
 
     expect(await screen.findByText('精密齿板')).toBeTruthy()
-    expect(screen.getByText('正在读取图片内容')).toBeTruthy()
-    expect(screen.getByText('资料读取结果')).toBeTruthy()
     expect(screen.getByText(/manual\.pdf/)).toBeTruthy()
+    // 「资料读取结果」是加工过程，同样的内容在下面的「已解析知识」里还会出现一遍。
+    // 只撤下界面——解析结果照常落库，这里断言的是它不再占版面，不是它没生成。
+    expect(screen.queryByText('资料读取结果')).toBeNull()
+    // 读取结论（「正在读取图片内容」这类）原来挂在那个模块的抬头上，一起撤了。
+    // 它不是重复信息，如果要留，该挂到「产品资料」的文件行上——那是另一件事，未做。
+    expect(screen.queryByText('正在读取图片内容')).toBeNull()
   })
 
   it('renders the real overview sources, generated cover, and maps missing scores to null axes', async () => {

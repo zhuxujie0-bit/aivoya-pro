@@ -1,3 +1,4 @@
+import { isEmailSyntaxValid } from "../lib/email/email-syntax"
 import { randomUUID } from "node:crypto"
 
 import { buyerSearchStrategySchema } from "@aivoya/contracts"
@@ -2411,7 +2412,7 @@ async function handleUpdateLeadContactEmail(leadId: string, request: Request, co
   const body = recordValue(await readJsonBody(request))
   const email = cleanString(body.email)?.toLowerCase()
   // 只挡明显不是邮箱的输入。真送不送得达由验证那一步回答，不在这里预判。
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (!email || !isEmailSyntaxValid(email)) {
     return jsonResponse({ ok: false, error: providerError("task3", "validation_failed", "A valid contact email is required.", false) }, 400)
   }
   const updated = await context.repository.updateLeadContactEmail(leadId, email, context.now())

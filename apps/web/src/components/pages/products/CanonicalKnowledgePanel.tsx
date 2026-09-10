@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, CheckCircle2, FileText, Loader2 } from 'lucide-react'
+import { AlertCircle, FileText, Loader2 } from 'lucide-react'
 import type { KnowledgeEntryView, ProductFileView } from '@aivoya/contracts/products'
 import { scrollToElement } from '@/hooks/useLenis'
 import { useLanguage } from '@/i18n/LanguageProvider'
@@ -14,12 +14,6 @@ const DIMENSION_BY_CANONICAL: Record<KnowledgeEntryView['dimension'], DimensionK
   SCENARIOS: 'scenarios',
   LIMITS: 'limits',
   CREDIBILITY: 'credibility',
-}
-
-const ORIGIN_LABEL_KEY: Record<KnowledgeEntryView['currentVersion']['origin'], string> = {
-  AI_EXTRACTED: 'products.originAiExtracted',
-  HUMAN_REVISED: 'products.originHumanRevised',
-  ROLLBACK: 'products.originRollback',
 }
 
 type Translator = ReturnType<typeof useLanguage>['t']
@@ -74,7 +68,7 @@ export function CanonicalKnowledgePanel({
         if (ratio > bestRatio) { best = dimension.key; bestRatio = ratio }
       }
       if (best) { setVisible(best); setActive(null) }
-    }, { rootMargin: '-88px 0px -55% 0px', threshold: [0, 0.25, 0.5, 1] })
+    }, { rootMargin: '-80px 0px -55% 0px', threshold: [0, 0.25, 0.5, 1] })
     for (const element of sectionRefs.current.values()) observer.observe(element)
     return () => observer.disconnect()
   }, [entries.length])
@@ -112,7 +106,7 @@ export function CanonicalKnowledgePanel({
       ) : (
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start">
           {/* 目录粘在视口上方，随页面滚动高亮当前所在的维度。 */}
-          <nav className="shrink-0 self-start rounded-lg border border-sand-200 bg-white p-2 lg:sticky lg:top-[88px] lg:w-[200px]" aria-label={t('products.knowledgeDimensionsAria')}>
+          <nav className="shrink-0 self-start rounded-lg border border-sand-200 bg-white p-2 lg:sticky lg:top-[80px] lg:w-[200px]" aria-label={t('products.knowledgeDimensionsAria')}>
             <p className="px-2.5 pb-1.5 pt-1 text-micro-upper text-sand-400">{t('products.sevenDimensionValueStructure')}</p>
             <ul className="flex gap-0.5 overflow-x-auto lg:flex-col lg:overflow-visible">
               {VISIBLE_DIMENSIONS.map((dimension) => {
@@ -154,7 +148,7 @@ export function CanonicalKnowledgePanel({
                 >
                   <p className="mb-3 text-caption text-sand-600">
                     <span className="font-semibold text-sand-800">{label}</span>
-                    {t(dimensionEntries.length === 1 ? 'products.canonicalKnowledgeSummaryOne' : 'products.canonicalKnowledgeSummaryMany', { count: dimensionEntries.length })}
+                    {t(dimensionEntries.length === 1 ? 'products.canonicalKnowledgeCountOne' : 'products.canonicalKnowledgeCountMany', { count: dimensionEntries.length })}
                   </p>
                   {dimensionEntries.length === 0 ? (
                     <div className="rounded-md border border-dashed border-sand-300 p-6 text-center text-caption text-sand-500">{t('products.canonicalDimensionEmpty')}</div>
@@ -184,9 +178,6 @@ function KnowledgeEntryCard({
 }) {
   const { t } = useLanguage()
   const version = entry.currentVersion
-  const originLabel = Object.prototype.hasOwnProperty.call(ORIGIN_LABEL_KEY, version.origin)
-    ? t(ORIGIN_LABEL_KEY[version.origin])
-    : String(version.origin)
   return (
     <li className="rounded-lg border border-sand-200 bg-white p-4 shadow-card">
       <div className="flex items-start justify-between gap-3">
@@ -195,11 +186,6 @@ function KnowledgeEntryCard({
           <p className="mt-1 text-body text-sand-700">{version.body}</p>
         </div>
         <span className="shrink-0 rounded-full bg-success-bg px-2 py-0.5 font-mono text-[11px] font-medium text-success">{version.confidence}%</span>
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2 text-caption text-sand-500">
-        <span className="inline-flex items-center gap-1"><CheckCircle2 size={12} className="text-success" />{originLabel}</span>
-        <span>·</span>
-        <span>{t(version.evidence.length === 1 ? 'products.evidenceCountOne' : 'products.evidenceCountMany', { count: version.evidence.length })}</span>
       </div>
       <ul className="mt-3 space-y-2">
         {version.evidence.map((evidence) => (
