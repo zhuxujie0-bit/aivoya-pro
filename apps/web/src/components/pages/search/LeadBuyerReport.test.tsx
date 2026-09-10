@@ -16,6 +16,41 @@ const result = { id: 'lead-1', company: { name: '原名 Tools' }, contacts: [] }
 const report = { version: 1, status: 'ready', generatedAt: '2026-09-10T08:00:00Z', fingerprint: 'abc', facts: [{ id: 'company.employees', label: 'employees', value: 120, sourceIds: [] }], sources: [{ capability: 'company', status: 'ready' }], analysis: { summary: { zh: '原名 Tools 有 120 名员工。', en: '原名 Tools has 120 employees.', evidenceIds: ['company.employees'] }, purchaseSignals: [], suggestedApproach: null } }
 
 describe('buyer report drawer', () => {
+  it('restores intelligence, dated timeline and recommendations using saved model text in both languages', async () => {
+    const saved = { ...report, version: 2, facts: [...report.facts, { id: 'trade.latestShipment', label: 'latestShipment', value: '2026-07-01', sourceIds: ['customs'] }], analysis: { ...report.analysis,
+      timeline: [{ dateFactId: 'trade.latestShipment', statement: { zh: '最近一次进口记录。', en: 'Latest recorded import activity.', evidenceIds: ['trade.latestShipment'] } }],
+      recommendations: { valuePoint: { zh: '先询问实际工具规格。', en: 'Start by asking about the required tool specifications.', evidenceIds: ['company.employees'] }, channelAdvice: null },
+      contactStrategy: null, linkedinSearch: null, publicQueries: [], outreachDrafts: { email: null, linkedin: null, whatsapp: null },
+    } }
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true, result, report: saved, reportStale: true })))
+    vi.stubGlobal('fetch', fetch)
+    render(<LanguageProvider><View /></LanguageProvider>)
+    expect(await screen.findByText('最近一次进口记录。')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '买家情报包' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '信号时间线' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'AI 建议' })).toBeTruthy()
+    expect(screen.getByText('2026-07-01', { selector: 'time' })).toBeTruthy()
+    expect(screen.getByText('先询问实际工具规格。')).toBeTruthy()
+    fireEvent.click(screen.getByText('English'))
+    expect(screen.getByRole('heading', { name: 'Buyer intelligence package' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Signal timeline' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'AI recommendations' })).toBeTruthy()
+    expect(screen.getByText('Latest recorded import activity.')).toBeTruthy()
+    expect(screen.getByText('Start by asking about the required tool specifications.')).toBeTruthy()
+    expect(screen.getByText(/Saved report.*refresh/i)).toBeTruthy()
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps all three sections visible with honest empty states before generation', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, result, report: null }))))
+    render(<LanguageProvider><View /></LanguageProvider>)
+    await screen.findByRole('button', { name: '生成买家报告' })
+    expect(screen.getByRole('heading', { name: '买家情报包' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: '信号时间线' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'AI 建议' })).toBeTruthy()
+    expect(screen.queryByText('58')).toBeNull()
+  })
+
   it('reads on open, generates only on request, and toggles generated bilingual content without refetching', async () => {
     const fetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ok: true, result, report: init?.method === 'POST' ? report : null })))
     vi.stubGlobal('fetch', fetch)

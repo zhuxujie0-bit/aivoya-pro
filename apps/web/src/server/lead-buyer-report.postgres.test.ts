@@ -50,16 +50,24 @@ describe.skipIf(!url)('buyer report PostgreSQL persistence', () => {
 
   it('reloads a saved report from PostgreSQL after replacing the runtime and its repository', async () => {
     const repository = createPrismaSearchLeadsRepositoryFactory(client()).forTenant(tenantId)
-    const { company } = await repository.upsertCompany({ name: 'Saved Report Tools', normalizedName: 'saved report tools', employees: 42, sourceIds: [] })
+    const { company } = await repository.upsertCompany({ name: 'Saved Report Tools', normalizedName: 'saved report tools', employees: 42, foundedYear: 2001, sourceIds: [] })
     const { lead } = await repository.upsertLead({ companyId: company.id, stage: 'new', sourceIds: [], evidenceIds: [], scores: { credibility: 0, maturity: 0, priority: 0, reasons: [] }, verificationStatus: 'unknown', squareStatus: 'LISTED' })
     const actor = { tenantId, userId: 'report-test-user', role: 'sales' as const }
-    const context = createSearchLeadsServerContext({ repository, actor, now: () => now })
+    const analysis = {
+      summary: { zh: 'Saved Report Tools 有 42 名员工。', en: 'Saved Report Tools has 42 employees.', evidenceIds: ['company.employees'] },
+      purchaseSignals: [], suggestedApproach: null,
+      timeline: [{ dateFactId: 'company.foundedYear', statement: { zh: '企业于 2001 年成立。', en: 'The company was founded in 2001.', evidenceIds: ['company.foundedYear'] } }],
+      recommendations: { valuePoint: null, channelAdvice: null }, contactStrategy: null, linkedinSearch: null, publicQueries: [],
+      outreachDrafts: { email: null, linkedin: null, whatsapp: null },
+    }
+    const context = createSearchLeadsServerContext({ repository, actor, now: () => now, env: { OPENAI_API_KEY: 'local-test-only' }, fetch: async () => new Response(JSON.stringify({ output_text: JSON.stringify(analysis) })) })
     const deps: BuyerReportDependencies = { company: vi.fn(async () => 'not_configured'), contacts: vi.fn(async () => 'not_configured'), trade: vi.fn(async () => 'not_configured'), cachedTrade: vi.fn(async () => null) }
     const endpoint = `https://local.test/api/v1/leads/${lead.id}/buyer-report`
     const saved = await (await handleLeadBuyerReport(new Request(endpoint, { method: 'POST' }), lead.id, context, deps)).json()
     const reopened = createSearchLeadsServerContext({ repository: createPrismaSearchLeadsRepositoryFactory(client()).forTenant(tenantId), actor, now: () => now })
     const loaded = await (await handleLeadBuyerReport(new Request(endpoint), lead.id, reopened, deps)).json()
     expect(loaded.report).toEqual(saved.report)
+    expect(loaded.report.analysis).toEqual(analysis)
     expect(loaded.report.facts).toContainEqual(expect.objectContaining({ id: 'company.employees', value: 42 }))
     expect(deps.company).toHaveBeenCalledTimes(1)
   })

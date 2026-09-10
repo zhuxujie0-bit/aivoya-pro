@@ -22,8 +22,14 @@ async function fixture(options: { badCitation?: boolean; aiFailure?: boolean; fa
       const body = JSON.parse(String(init?.body))
       suppliedFacts = JSON.parse(body.input[1].content).facts
       const citation = options.badCitation ? 'made-up-fact' : 'company.employees'
-      const selection = { summaryFactIds: [citation], tradeFactIds: [], nextStep: null }
-      const fabricated = { summary: { zh: '该企业下周采购。', en: 'This company has 9000 employees and will buy next week.', evidenceIds: ['company.employees'] }, purchaseSignals: [], suggestedApproach: null }
+      const selection = {
+        summary: { zh: 'Example Tools 是一家拥有 120 名员工的工业工具经销商。', en: 'Example Tools is an industrial tool distributor with 120 employees.', evidenceIds: [citation, 'company.description'] },
+        purchaseSignals: [], suggestedApproach: null, timeline: [],
+        recommendations: { valuePoint: { zh: '先向 Morgan Chen 了解工业工具的采购要求。', en: 'Ask Morgan Chen about industrial tool sourcing requirements.', evidenceIds: ['contacts.0.fullName', 'company.description'] }, channelAdvice: { zh: '通过已提供的工作邮箱联系 Morgan Chen。', en: 'Contact Morgan Chen using the supplied work email.', evidenceIds: ['contacts.0.email'] } },
+        contactStrategy: null, linkedinSearch: null, publicQueries: [],
+        outreachDrafts: { email: null, linkedin: null, whatsapp: null },
+      }
+      const fabricated = { ...selection, summary: { zh: '该企业拥有 9000 名员工。', en: 'This company has 9000 employees.', evidenceIds: ['company.employees'] } }
       return json({ id: 'ai-report', output_text: JSON.stringify(options.fabricatedClaim ? fabricated : selection) })
     }
     throw new Error(`Unexpected provider URL: ${url}`)
@@ -50,7 +56,8 @@ describe('connected-provider buyer reports', () => {
     const body = await response.json()
     expect(body.result.company).toMatchObject({ id: f.lead.companyId, website: 'https://example-tools.test', employees: 120 })
     expect(body.result.contact).toMatchObject({ fullName: 'Morgan Chen', email: 'morgan@example-tools.test' })
-    expect(body.report.analysis.summary.en).toBe('Employees: 120')
+    expect(body.report.analysis.summary.en).toBe('Example Tools is an industrial tool distributor with 120 employees.')
+    expect(body.report.analysis.recommendations.channelAdvice.en).toBe('Contact Morgan Chen using the supplied work email.')
     expect(f.suppliedFacts()).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'company.employees', value: 120 })]))
     expect(body.report.sources).toEqual(expect.arrayContaining([expect.objectContaining({ capability: 'trade', status: 'not_configured' })]))
     const after = await (await handleSearchLeadsApiRequest(request(f.lead.id), f.context)).json()
@@ -79,12 +86,74 @@ describe('connected-provider buyer reports', () => {
     expect(f.fetch.mock.calls.some(([url]) => String(url).includes('people/match'))).toBe(false)
   })
 
-  it('invalidates saved analysis after the configured model changes', async () => {
+  it('keeps saved analysis visible after the configured model changes without buying another report', async () => {
     const f = await fixture()
-    await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)
+    const saved = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
+    const calls = f.fetch.mock.calls.length
     f.context.env.OPENAI_MODEL = 'another-configured-model'
     const body = await (await handleSearchLeadsApiRequest(request(f.lead.id), f.context)).json()
-    expect(body.report).toBeNull()
+    expect(body.report).toEqual(saved.report)
+    expect(body.reportStale).toBe(true)
+    expect(f.fetch).toHaveBeenCalledTimes(calls)
+  })
+
+  it('keeps a report beyond the freshness window until an explicit update', async () => {
+    const f = await fixture()
+    const saved = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
+    const calls = f.fetch.mock.calls.length
+    f.context.now = () => '2026-10-10T08:00:00.000Z'
+    const loaded = await (await handleSearchLeadsApiRequest(request(f.lead.id), f.context)).json()
+    expect(loaded.report).toEqual(saved.report)
+    expect(loaded.reportStale).toBe(true)
+    expect(f.fetch).toHaveBeenCalledTimes(calls)
+  })
+
+  it('supplies customs details and dated evidence to the model and persists its timeline text', async () => {
+    const f = await fixture()
+    await f.repository.updateCompanyProfile(f.lead.companyId, { importYetiSlug: 'example-tools' })
+    await f.context.importYetiProfileRepository.upsertSuccessfulSnapshot({ tenantId: f.context.actor.tenantId, slug: 'example-tools', profileData: { title: 'Example Tools', website: 'https://example-tools.test', country: 'United States', total_shipments: 250, date_range: { end_date: '01/07/2026' }, suppliers_table: [{ supplier_name: 'Industrial Supplier 原名', shipments_12m: 24 }], hs_codes: [{ hs_code: '8205', description: 'Hand tools' }] }, schemaVersion: 'importyeti-company-profile-v1', fetchedAt: now })
+    const original = f.fetch.getMockImplementation()!
+    f.fetch.mockImplementation(async (url, init) => {
+      const response = await original(url, init)
+      if (!String(url).endsWith('/v1/responses')) return response
+      const supplied = JSON.parse(JSON.parse(String(init?.body)).input[1].content)
+      expect(supplied.facts).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'trade.latestShipment', value: '2026-07-01' })]))
+      expect(JSON.stringify(supplied)).toContain('Industrial Supplier 原名')
+      expect(JSON.stringify(supplied)).toContain('24')
+      expect(JSON.stringify(supplied)).not.toContain('test-key')
+      const output = JSON.parse((await response.json()).output_text)
+      output.timeline = [{ dateFactId: 'trade.latestShipment', statement: { zh: '最近一次有记录的进口活动；不能据此认定当前需求。', en: 'Latest recorded import activity; current demand remains unconfirmed.', evidenceIds: ['trade.latestShipment'] } }]
+      return json({ output_text: JSON.stringify(output) })
+    })
+    const generated = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
+    expect(generated.report.analysis.timeline[0]).toMatchObject({ dateFactId: 'trade.latestShipment', statement: { en: 'Latest recorded import activity; current demand remains unconfirmed.' } })
+    const loaded = await (await handleSearchLeadsApiRequest(request(f.lead.id), f.context)).json()
+    expect(loaded.report.analysis).toEqual(generated.report.analysis)
+  })
+
+  it('rejects a timeline item that treats an undated employee count as an event date', async () => {
+    const f = await fixture()
+    const original = f.fetch.getMockImplementation()!
+    f.fetch.mockImplementation(async (url, init) => {
+      const response = await original(url, init)
+      if (!String(url).endsWith('/v1/responses')) return response
+      const output = JSON.parse((await response.json()).output_text)
+      output.timeline = [{ dateFactId: 'company.employees', statement: output.summary }]
+      return json({ output_text: JSON.stringify(output) })
+    })
+    const body = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
+    expect(body.report.analysis).toBeNull()
+    expect(body.result.company.employees).toBe(120)
+  })
+
+  it('preserves the last successful analysis when an explicitly requested update fails', async () => {
+    const f = await fixture()
+    const saved = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
+    f.fetch.mockImplementation(async () => json({}, 503))
+    const updated = await (await handleSearchLeadsApiRequest(new Request(`https://aivoya.test/api/v1/leads/${f.lead.id}/buyer-report`, { method: 'POST', body: JSON.stringify({ refresh: true }) }), f.context)).json()
+    expect(updated.report).toEqual(saved.report)
+    expect(updated.analysisRefreshFailed).toBe(true)
+    expect((await (await handleSearchLeadsApiRequest(request(f.lead.id), f.context)).json()).report).toEqual(saved.report)
   })
 
   it('coalesces concurrent generation requests', async () => {
@@ -94,9 +163,11 @@ describe('connected-provider buyer reports', () => {
     expect(f.fetch.mock.calls.filter(([url]) => String(url).endsWith('/v1/responses'))).toHaveLength(1)
   })
 
-  it('excludes explicitly mock and generated records from factual analysis', async () => {
+  it.each(['mock', 'live'] as const)('excludes mock-provider records and signals even when source mode is %s', async mode => {
     const f = await fixture()
-    await f.repository.appendSource({ id: 'discovery', providerId: 'mock', operation: 'demo', mode: 'mock', status: 'completed', capturedAt: now, license: '' })
+    await f.repository.appendSource({ id: 'discovery', providerId: 'mock', operation: 'demo', mode, status: 'completed', capturedAt: now, license: '' })
+    await f.repository.appendEvidence({ id: 'demo-signal', leadId: f.lead.id, companyId: f.lead.companyId, providerId: 'mock', sourceId: 'discovery', claim: 'Invented purchasing activity', observedAt: now, capturedAt: now, confidence: 1, license: '' })
+    await f.repository.upsertLead({ ...f.lead, evidenceIds: ['demo-signal'] })
     await f.repository.updateCompanyProfile(f.lead.companyId, { employees: 700 })
     f.context.env = {}
     const body = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()

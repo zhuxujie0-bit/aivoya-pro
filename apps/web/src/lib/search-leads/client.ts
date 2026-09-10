@@ -4,6 +4,8 @@ import type { LeadBuyerReport } from './buyer-report'
 export interface BuyerReportResponse {
   result: { id: string; company: { name: string; description?: string }; contacts: PersistedContactDto[]; verification?: { phone: string; email: string; reverseEvidence: string } }
   report: LeadBuyerReport | null
+  reportStale?: boolean
+  analysisRefreshFailed?: boolean
   tradeDetail?: CompanyTradeDetailDto | null
 }
 
