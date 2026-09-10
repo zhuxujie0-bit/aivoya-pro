@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { buyerAnalysisInstructions, buyerEvidenceContext, parseBuyerAnalysis } from './lead-buyer-analysis'
 import { reserveCredit } from './quota-gate'
-import type { BuyerReportAnalysis, BuyerReportCapability, BuyerReportFact, BuyerReportFactLabel, BuyerReportSourceStatus, LeadBuyerReport } from '../lib/search-leads/buyer-report'
+import type { BuyerReportAnalysis, BuyerReportCapability, BuyerReportFact, BuyerReportFactLabel, BuyerReportProgress, BuyerReportSourceStatus, LeadBuyerReport } from '../lib/search-leads/buyer-report'
 import type { CompanyTradeDetail } from './importyeti-company-profile'
 import type { SearchLeadsServerContext, SearchLeadResult, ContactRecord } from './search-leads-api'
 
@@ -14,26 +14,39 @@ export interface BuyerReportDependencies {
   trade(lead: Lead): Promise<BuyerReportSourceStatus>
   cachedTrade(lead: Lead): Promise<BuyerReportTradeDetail | null>
 }
-const flights = new WeakMap<SearchLeadsServerContext['repository'], Map<string, Promise<Response>>>()
+const flights = new WeakMap<SearchLeadsServerContext['repository'], Map<string, { work: Promise<Response>; phase: BuyerReportProgress }>>()
 const CACHE_MS = 7 * 24 * 60 * 60 * 1000
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 const jobIdFor = (leadId: string) => `lead-buyer-report-v1:${leadId}`
 
-/** GET is cache-only. Explicit POST gathers evidence before interpreting it. */
+/** GET reads saved data/progress; POST can create a missing report or explicitly refresh one. */
 export async function handleLeadBuyerReport(request: Request, leadId: string, context: SearchLeadsServerContext, deps: BuyerReportDependencies): Promise<Response> {
   if (!['GET', 'POST'].includes(request.method)) return response({ ok: false, error: { code: 'METHOD_NOT_ALLOWED' } }, 405)
   const lead = await context.repository.getLead(leadId, context.actor.userId)
   if (!lead) return response({ ok: false, error: { code: 'LEAD_NOT_FOUND' } }, 404)
   const cached = await readReport(lead, context, deps)
-  const body = request.method === 'POST' ? await request.json().catch(() => ({})) as { refresh?: unknown } : {}
-  if (request.method === 'GET' || (cached.report?.status === 'ready' && !cached.reportStale && body.refresh !== true)) return response({ ok: true, ...cached })
+  if (request.method === 'GET') return response({ ok: true, ...cached })
+  const body = await request.json().catch(() => ({})) as { refresh?: unknown; onlyIfMissing?: unknown }
   let pending = flights.get(context.repository)
   if (!pending) { pending = new Map(); flights.set(context.repository, pending) }
   const existing = pending.get(leadId)
-  if (existing) return (await existing).clone()
-  const work = generateReport(lead, context, deps).finally(() => pending.delete(leadId))
-  pending.set(leadId, work)
-  return (await work).clone()
+  if (existing) return (await existing.work).clone()
+  if (cached.report && (body.onlyIfMissing === true || (cached.report.status === 'ready' && !cached.reportStale && body.refresh !== true))) return response({ ok: true, ...cached })
+  const flight = {
+    phase: 'company' as BuyerReportProgress,
+    work: Promise.resolve().then(async () => {
+      if (body.onlyIfMissing === true) {
+        const current = await context.repository.getLead(leadId, context.actor.userId)
+        if (!current) return response({ ok: false, error: { code: 'LEAD_NOT_FOUND' } }, 404)
+        const latest = await readReport(current, context, deps)
+        if (latest.report) return response({ ok: true, ...latest, progress: undefined })
+      }
+      return generateReport(lead, context, deps, phase => { flight.phase = phase })
+    }).finally(() => pending.delete(leadId)),
+  }
+  // Install the flight before the next asynchronous read so repeated opens join it.
+  pending.set(leadId, flight)
+  return (await flight.work).clone()
 }
 
 async function readReport(lead: Lead, context: SearchLeadsServerContext, deps: BuyerReportDependencies) {
@@ -44,10 +57,10 @@ async function readReport(lead: Lead, context: SearchLeadsServerContext, deps: B
   const age = saved ? Date.parse(context.now()) - Date.parse(saved.generatedAt) : NaN
   const report = saved && [1, 2].includes(saved.version) ? saved : null
   const reportStale = Boolean(report && (report.version !== 2 || report.fingerprint !== fingerprint || !(age >= 0 && age < CACHE_MS)))
-  return { result: resultFor(lead, facts), report, reportStale, tradeDetail: trade }
+  return { result: resultFor(lead, facts), report, reportStale, tradeDetail: trade, progress: flights.get(context.repository)?.get(lead.id)?.phase }
 }
 
-async function generateReport(lead: Lead, context: SearchLeadsServerContext, deps: BuyerReportDependencies): Promise<Response> {
+async function generateReport(lead: Lead, context: SearchLeadsServerContext, deps: BuyerReportDependencies, onProgress: (phase: BuyerReportProgress) => void): Promise<Response> {
   const sources: LeadBuyerReport['sources'] = []
   const run = async (capability: BuyerReportCapability, action: () => Promise<BuyerReportSourceStatus>) => {
     try { sources.push({ capability, status: await action() }) }
@@ -58,12 +71,14 @@ async function generateReport(lead: Lead, context: SearchLeadsServerContext, dep
   let current = await context.repository.getLead(lead.id, context.actor.userId)
   if (!current) return response({ ok: false, error: { code: 'LEAD_NOT_FOUND' } }, 404)
   const companyUpdated = current
+  onProgress('data')
   await Promise.all([run('contacts', () => deps.contacts(companyUpdated)), run('trade', () => deps.trade(companyUpdated))])
   current = await context.repository.getLead(lead.id, context.actor.userId)
   if (!current) return response({ ok: false, error: { code: 'LEAD_NOT_FOUND' } }, 404)
   const trade = await deps.cachedTrade(current)
   const facts = await collectFacts(current, trade, context)
   const result = resultFor(current, facts)
+  onProgress('analysis')
   const analysis = await interpretFacts(facts, context, lead.id, { company: result.company, contacts: result.contacts, customs: trade?.profile })
   sources.push({ capability: 'analysis', status: analysis.status })
   // A failed explicit refresh must not erase the last useful saved analysis.

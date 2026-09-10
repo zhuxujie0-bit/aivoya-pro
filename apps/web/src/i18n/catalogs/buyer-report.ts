@@ -2,6 +2,11 @@ import { defineMessages } from '../types'
 
 export default defineMessages({
   zh: {
+    'buyer-report.background': '您可以关闭此面板，情报仍会继续生成并自动保存。',
+    'buyer-report.progress.company': '正在补充企业资料…',
+    'buyer-report.progress.data': '正在补充联系人和贸易资料…',
+    'buyer-report.progress.analysis': 'AI 正在整理情报、时间线和建议…',
+    'buyer-report.profilePreparing': '正在获取企业资料并整理情报…',
     "buyer-report.copyFailed": "复制失败，请重试。",
     "buyer-report.notGenerated": "暂无有据可查的分析。生成或更新情报后再查看。",
     "buyer-report.refreshFailed": "本次更新未完成，已保留上次成功生成的情报。",
@@ -71,6 +76,11 @@ export default defineMessages({
     'buyer-report.fact.suppliers': '供应商',
   },
   en: {
+    'buyer-report.background': 'You can close this panel. Your report will continue preparing and save automatically.',
+    'buyer-report.progress.company': 'Retrieving company details…',
+    'buyer-report.progress.data': 'Retrieving contact and trade details…',
+    'buyer-report.progress.analysis': 'AI is preparing intelligence, timeline and recommendations…',
+    'buyer-report.profilePreparing': 'Retrieving company details and preparing intelligence…',
     "buyer-report.copyFailed": "Could not copy. Please try again.",
     "buyer-report.notGenerated": "No supported analysis yet. Generate or update the intelligence to view it.",
     "buyer-report.refreshFailed": "The update failed. Your last successful intelligence is still available.",

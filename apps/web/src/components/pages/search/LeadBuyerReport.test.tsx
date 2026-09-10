@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LanguageProvider, useLanguage } from '@/i18n/LanguageProvider'
 import { LeadBuyerReportPanel } from './LeadBuyerReport'
@@ -41,28 +41,29 @@ describe('buyer report drawer', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps all three sections visible with honest empty states before generation', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, result, report: null }))))
+  it('keeps all three sections visible while automatically preparing a new report', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => init?.method === 'POST' ? new Promise<Response>(() => {}) : new Response(JSON.stringify({ ok: true, result, report: null }))))
     render(<LanguageProvider><View /></LanguageProvider>)
-    await screen.findByRole('button', { name: '生成买家报告' })
+    expect((await screen.findByRole('button', { name: '正在整理资料…' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('status')).toBeTruthy()
     expect(screen.getByRole('heading', { name: '买家情报包' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: '信号时间线' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'AI 建议' })).toBeTruthy()
     expect(screen.queryByText('58')).toBeNull()
   })
 
-  it('reads on open, generates only on request, and toggles generated bilingual content without refetching', async () => {
+  it('automatically generates missing intelligence on open and toggles the saved languages without refetching', async () => {
     const fetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => new Response(JSON.stringify({ ok: true, result, report: init?.method === 'POST' ? report : null })))
     vi.stubGlobal('fetch', fetch)
     render(<LanguageProvider><View /></LanguageProvider>)
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1))
+    expect(await screen.findByText('原名 Tools 有 120 名员工。')).toBeTruthy()
     expect(fetch.mock.calls[0][1]?.method).toBe('GET')
     fireEvent.click(screen.getByText('English'))
-    fireEvent.click(await screen.findByRole('button', { name: 'Generate buyer report' }))
     expect(await screen.findByText('原名 Tools has 120 employees.')).toBeTruthy()
     expect(screen.getByText('No buying signals confirmed by the available data.')).toBeTruthy()
     expect(fetch).toHaveBeenCalledTimes(2)
     expect(fetch.mock.calls[1][1]?.method).toBe('POST')
+    expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual({ onlyIfMissing: true })
     expect(screen.queryByText('58')).toBeNull()
   })
 

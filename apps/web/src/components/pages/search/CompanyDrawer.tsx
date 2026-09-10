@@ -851,7 +851,7 @@ export function CompanyDrawer({
                   )}
                 </div>
                 <p className="mt-2.5 text-body text-sand-700">{reportMode
-                  ? buyerReport.data?.report?.analysis?.summary[locale] || savedResult?.company.description || t('buyer-report.profilePending')
+                  ? buyerReport.data?.report?.analysis?.summary[locale] || savedResult?.company.description || t(buyerReport.generating ? 'buyer-report.profilePreparing' : 'buyer-report.profilePending')
                   : profilePresentation?.intro ?? profile.intro}</p>
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
                   {(!reportMode ? profile.tags : []).map((tag, index) => (

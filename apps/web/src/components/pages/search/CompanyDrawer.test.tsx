@@ -472,7 +472,7 @@ it('resolves both clipboard notice and local label after an in-flight locale cha
   expect(writeText).toHaveBeenCalledExactlyOnceWith(dossiers[customer.id].exportMarkdown)
 })
 
-it('populates the enabled report drawer from saved API fields without automatically buying data', async () => {
+it('populates the enabled drawer from saved API fields and automatically requests missing intelligence', async () => {
   const record = { id: 'lead-report-drawer', company: { name: customer.company, website: 'https://acmehvacsupply.example', description: 'Saved company description 原文', employees: 120, revenue: '$25M' }, contacts: [{ id: 'contact-report', fullName: 'Contact 原名', title: 'Purchasing Director', email: 'buyer@acmehvacsupply.example', phone: '+1 212 555 0123', linkedinUrl: 'https://www.linkedin.com/in/saved-buyer', verificationStatus: 'unknown' }], verification: { phone: 'unknown', email: 'unknown', reverseEvidence: 'unknown' } }
   const fetch = vi.fn<(url: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async () => new Response(JSON.stringify({ ok: true, result: record, report: null })))
   vi.stubGlobal('fetch', fetch)
@@ -489,6 +489,7 @@ it('populates the enabled report drawer from saved API fields without automatica
   expect(screen.getByText('Saved company description 原文')).toBeTruthy()
   expect(loadTradeDetail).not.toHaveBeenCalled()
   expect(onEnrichSocials).not.toHaveBeenCalled()
-  expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/buyer-report'))).toHaveLength(1)
-  expect(fetch.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(true)
+  await waitFor(() => expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/buyer-report'))).toHaveLength(2))
+  const generation = fetch.mock.calls.find(([, init]) => init?.method === 'POST')
+  expect(JSON.parse(String(generation?.[1]?.body))).toEqual({ onlyIfMissing: true })
 })

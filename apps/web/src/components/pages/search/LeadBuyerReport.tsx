@@ -24,7 +24,7 @@ export function LeadBuyerReportPanel({ state }: { state: ReturnType<typeof useLe
   }
   const renderStatement = (statement: BuyerReportStatement | null | undefined) => statement && report
     ? <ReportStatement statement={statement} report={report} />
-    : <p className="text-caption text-sand-500">{t('buyer-report.notGenerated')}</p>
+    : <p className="text-caption text-sand-500">{t(state.generating ? 'buyer-report.generating' : 'buyer-report.notGenerated')}</p>
 
   return <div className="space-y-4">
     <SectionCard title={t('search.buyerIntelligencePackage')} description={t('buyer-report.description')} actions={<>
@@ -35,9 +35,13 @@ export function LeadBuyerReportPanel({ state }: { state: ReturnType<typeof useLe
       </Button>
     </>} contentClassName="p-4">
       <p className="mb-3 text-caption text-sand-500">{t('buyer-report.credits')}</p>
+      {state.generating && <div role="status" className="mb-3 rounded-lg border border-pine-200 bg-pine-50 p-3">
+        <p className="flex items-center gap-2 text-body-sm font-medium text-pine-800"><RefreshCw size={14} className="shrink-0 animate-spin" />{t(`buyer-report.progress.${state.data?.progress ?? 'company'}`)}</p>
+        <p className="mt-1 text-caption text-sand-600">{t('buyer-report.background')}</p>
+      </div>}
       {(state.error || state.data?.analysisRefreshFailed) && <p role="alert" className="mb-3 text-body-sm text-sand-700">{t(state.data?.analysisRefreshFailed ? 'buyer-report.refreshFailed' : 'buyer-report.failed')}</p>}
       {state.data?.reportStale && <p className="mb-3 rounded-md bg-amber-50 p-2 text-caption text-amber-800">{t('buyer-report.stale')}</p>}
-      {state.loading ? <p role="status">{t('buyer-report.loading')}</p> : !report ? <p className="text-body-sm text-sand-600">{t('buyer-report.empty')}</p> : <>
+      {state.loading ? <p role="status">{t('buyer-report.loading')}</p> : !report ? !state.generating && <p className="text-body-sm text-sand-600">{t('buyer-report.empty')}</p> : <>
         <div className="mb-3 flex flex-wrap gap-2">{report.sources.map(source => <span key={source.capability} className="rounded-md bg-sand-100 px-2 py-1 text-caption text-sand-700">
           {t(`buyer-report.source.${source.capability}`)} · {t(`buyer-report.status.${source.status}`)}
         </span>)}</div>
@@ -75,7 +79,7 @@ export function LeadBuyerReportPanel({ state }: { state: ReturnType<typeof useLe
         {index < timeline.length - 1 && <span className="absolute left-[7px] top-5 h-[calc(100%-16px)] border-l border-dashed border-sand-300" />}
         <span className={`relative mt-0.5 flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full border-2 ${index === 0 ? 'border-amber-500 bg-amber-100' : 'border-sand-300 bg-white'}`}><span className={`h-[5px] w-[5px] rounded-full ${index === 0 ? 'bg-amber-500' : 'bg-sand-300'}`} /></span>
         <div className="min-w-0 flex-1"><ReportStatement statement={event.statement} report={report} /><time className="mt-1 block font-mono text-[11px] text-sand-500">{report.facts.find(fact => fact.id === event.dateFactId)?.value}</time></div>
-      </li>)}</ul> : <p className="text-body-sm text-sand-600">{t('buyer-report.noTimeline')}</p>}
+      </li>)}</ul> : <p className="text-body-sm text-sand-600">{t(state.generating ? 'buyer-report.generating' : 'buyer-report.noTimeline')}</p>}
     </SectionCard>
 
     <SectionCard title={t('search.aiRecommendations')} description={t('buyer-report.recommendationsDescription')} contentClassName="p-4">

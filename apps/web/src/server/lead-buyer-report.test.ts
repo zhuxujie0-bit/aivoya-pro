@@ -39,6 +39,39 @@ async function fixture(options: { badCitation?: boolean; aiFailure?: boolean; fa
 }
 
 describe('connected-provider buyer reports', () => {
+  it.each([false, true])('automatic creation reuses even stale saved reports without new provider calls (partial: %s)', async aiFailure => {
+    const f = await fixture({ aiFailure })
+    const saved = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
+    const calls = f.fetch.mock.calls.length
+    f.context.now = () => '2026-10-10T08:00:00.000Z'
+    const reopened = await (await handleSearchLeadsApiRequest(new Request(`https://aivoya.test/api/v1/leads/${f.lead.id}/buyer-report`, { method: 'POST', body: JSON.stringify({ onlyIfMissing: true }) }), f.context)).json()
+    expect(reopened.report).toEqual(saved.report)
+    expect(reopened.reportStale).toBe(true)
+    expect(f.fetch).toHaveBeenCalledTimes(calls)
+  })
+
+  it('exposes retrieved company fields and current progress while analysis is running, then clears progress after saving', async () => {
+    const f = await fixture()
+    const original = f.fetch.getMockImplementation()!
+    let finish: () => void = () => {}
+    const gate = new Promise<void>(resolve => { finish = resolve })
+    f.fetch.mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/v1/responses')) await gate
+      return original(url, init)
+    })
+    const pending = handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)
+    await vi.waitFor(() => expect(f.fetch.mock.calls.some(([url]) => String(url).endsWith('/v1/responses'))).toBe(true))
+    const progress = await (await handleSearchLeadsApiRequest(request(f.lead.id), f.context)).json()
+    finish()
+    const saved = await (await pending).json()
+    expect(progress.result.company.employees).toBe(120)
+    expect(progress.report).toBeNull()
+    expect(progress.progress).toBe('analysis')
+    const reopened = await (await handleSearchLeadsApiRequest(request(f.lead.id), f.context)).json()
+    expect(reopened.progress).toBeUndefined()
+    expect(reopened.report).toEqual(saved.report)
+  })
+
   it('loads saved facts without making paid provider or AI calls', async () => {
     const f = await fixture()
     const response = await handleSearchLeadsApiRequest(request(f.lead.id), f.context)

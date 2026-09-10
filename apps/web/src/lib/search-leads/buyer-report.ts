@@ -1,4 +1,5 @@
 export type BuyerReportCapability = 'company' | 'contacts' | 'trade' | 'analysis'
+export type BuyerReportProgress = 'company' | 'data' | 'analysis'
 export type BuyerReportSourceStatus = 'ready' | 'cached' | 'not_configured' | 'no_match' | 'failed'
 export type BuyerReportFactLabel = 'name' | 'website' | 'location' | 'industry' | 'description' | 'employees' | 'revenue' | 'foundedYear' | 'contact' | 'title' | 'email' | 'phone' | 'linkedin' | 'shipments' | 'products' | 'latestShipment' | 'suppliers' | 'firstShipment' | 'monthlyTeuRecent' | 'monthlyTeuPrior' | 'activeYears' | 'chinaSourcingShare' | 'supplierShipments' | 'tradingPartners' | 'hsCode' | 'evidence' | 'observedAt' | 'rating' | 'reviewCount' | 'socialProfile'
 
