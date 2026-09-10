@@ -17,11 +17,33 @@ const LINKEDIN_PROVIDER_ID = "linkedin"
 export function createPrismaEmailRepository(client: PrismaClient = prisma): EmailRepository {
   return {
     async listChannelAccounts(tenantId, ownerUserId) {
-      const rows = await client.channelAccount.findMany({
-        where: { tenantId, provider: { not: "linkedin" }, ...(ownerUserId != null ? { ownerUserId } : {}) },
-        orderBy: [{ status: "asc" }, { updatedAt: "desc" }],
-      })
-      return rows.map(toChannelAccountRecord)
+      try {
+        const rows = await client.channelAccount.findMany({
+          where: { tenantId, provider: { not: "linkedin" }, ...(ownerUserId != null ? { ownerUserId } : {}) },
+          orderBy: [{ status: "asc" }, { updatedAt: "desc" }],
+        })
+        return rows.map(toChannelAccountRecord)
+      } catch (error) {
+        // Resilience: if `ownerUserId` isn't readable at runtime (e.g. a prod schema/client/pool
+        // mismatch where the column select fails), don't 503 the whole settings panel. Fall back to
+        // selecting only the long-standing columns so the roster still loads. A member scope can't
+        // be honored without the column, so return nothing for them (never leak other members'
+        // accounts); admins get the full tenant list with owner shown as unassigned.
+        console.error("[email] listChannelAccounts owner-aware query failed; falling back without ownerUserId", error)
+        if (ownerUserId != null) return []
+        const rows = await client.channelAccount.findMany({
+          where: { tenantId, provider: { not: "linkedin" } },
+          orderBy: [{ status: "asc" }, { updatedAt: "desc" }],
+          select: {
+            id: true, tenantId: true, provider: true, email: true, displayName: true, status: true,
+            authMode: true, smtpHost: true, smtpPort: true, imapHost: true, imapPort: true, security: true,
+            username: true, encryptedSecret: true, dailyLimit: true, minDelayMinutes: true, replySyncEnabled: true,
+            sentToday: true, sentTodayDate: true, lastSentAt: true, timezone: true, lastError: true,
+            lastTestAt: true, createdAt: true, updatedAt: true,
+          },
+        })
+        return rows.map((row) => toChannelAccountRecord({ ...row, ownerUserId: null }))
+      }
     },
     async findChannelAccount(tenantId, email) {
       const row = await client.channelAccount.findFirst({

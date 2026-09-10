@@ -166,6 +166,10 @@ model Company {
   socialEnrichmentCheckedAt DateTime?
   socialEnrichmentRetryAt   DateTime?
   description    String?
+  employees      Int?
+  revenue        String?
+  industry       String?
+  foundedYear    Int?
   verificationStatus String @default("unknown") // verified | risky | unverified | unknown
   verificationSource    String?
   verificationCheckedAt DateTime?

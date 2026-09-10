@@ -422,6 +422,15 @@ function LocaleControl() {
   return <button data-testid="locale-en" onClick={() => setLocale('en')}>English</button>
 }
 
+it('translates drawer country and stage labels while preserving the company name', () => {
+  render(<MemoryRouter><LanguageProvider><LocaleControl /><CompanyDrawer customer={{ ...customer, company: '客户原名' }} open onOpenChange={() => undefined} profiles={{ [customer.id]: profile }} /></LanguageProvider></MemoryRouter>)
+  expect(screen.getByText('US · 美国')).toBeTruthy()
+  fireEvent.click(screen.getByTestId('locale-en'))
+  expect(screen.getByText('US · United States')).toBeTruthy()
+  expect(screen.getByText('Stage: New')).toBeTruthy()
+  expect(screen.getByRole('heading', { name: /客户原名/ })).toBeTruthy()
+})
+
 it('uses the completion locale for contact acquisition while preserving returned contact text', async () => {
   vi.clearAllMocks()
   const pending = Promise.withResolvers<{ contacts: Array<{ id: string; fullName: string; title: string; email: string; verificationStatus: 'verified' }>; totalContacts: number }>()
@@ -470,4 +479,26 @@ it('resolves both clipboard notice and local label after an in-flight locale cha
   await act(async () => pending.resolve())
   expect(toast.success).toHaveBeenCalledWith('Full intelligence package copied')
   expect(writeText).toHaveBeenCalledExactlyOnceWith(dossiers[customer.id].exportMarkdown)
+})
+
+it('populates the enabled drawer from saved API fields and automatically requests missing intelligence', async () => {
+  const record = { id: 'lead-report-drawer', company: { name: customer.company, website: 'https://acmehvacsupply.example', description: 'Saved company description 原文', employees: 120, revenue: '$25M' }, contacts: [{ id: 'contact-report', fullName: 'Contact 原名', title: 'Purchasing Director', email: 'buyer@acmehvacsupply.example', phone: '+1 212 555 0123', linkedinUrl: 'https://www.linkedin.com/in/saved-buyer', verificationStatus: 'unknown' }], verification: { phone: 'unknown', email: 'unknown', reverseEvidence: 'unknown' } }
+  const fetch = vi.fn<(url: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async () => new Response(JSON.stringify({ ok: true, result: record, report: null })))
+  vi.stubGlobal('fetch', fetch)
+  const loadTradeDetail = vi.fn()
+  const onEnrichSocials = vi.fn()
+  render(<MemoryRouter><LanguageProvider><LocaleControl /><CompanyDrawer enableBuyerReport customer={customer} open onOpenChange={() => undefined} profiles={{ [customer.id]: { ...profile, leadId: record.id } }} loadTradeDetail={loadTradeDetail} onEnrichSocials={onEnrichSocials} /></LanguageProvider></MemoryRouter>)
+  expect(await screen.findByText('Saved company description 原文')).toBeTruthy()
+  expect(screen.getByText('Contact 原名')).toBeTruthy()
+  expect(screen.getByText('buyer@acmehvacsupply.example')).toBeTruthy()
+  expect(screen.getByText('+1 212 555 0123')).toBeTruthy()
+  expect(screen.getByRole('link', { name: /Contact 原名/ }).getAttribute('href')).toBe('https://www.linkedin.com/in/saved-buyer')
+  fireEvent.click(screen.getByTestId('locale-en'))
+  expect(screen.getByRole('button', { name: 'Generate buyer report' })).toBeTruthy()
+  expect(screen.getByText('Saved company description 原文')).toBeTruthy()
+  expect(loadTradeDetail).not.toHaveBeenCalled()
+  expect(onEnrichSocials).not.toHaveBeenCalled()
+  await waitFor(() => expect(fetch.mock.calls.filter(([url]) => String(url).endsWith('/buyer-report'))).toHaveLength(2))
+  const generation = fetch.mock.calls.find(([, init]) => init?.method === 'POST')
+  expect(JSON.parse(String(generation?.[1]?.body))).toEqual({ onlyIfMissing: true })
 })

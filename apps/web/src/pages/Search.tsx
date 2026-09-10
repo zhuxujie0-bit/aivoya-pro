@@ -651,6 +651,7 @@ export default function Search() {
 
       {/* Section 5 — 公司详情 Drawer */}
       <CompanyDrawer
+        enableBuyerReport
         customer={drawerCustomer}
         presentations={resultPresentations}
         dossierPresentations={dossierPresentations}

@@ -1,4 +1,26 @@
 import { redactProviderNames } from "@/lib/user-facing-provider-labels"
+import type { BuyerReportProgress, LeadBuyerReport } from './buyer-report'
+
+export interface BuyerReportResponse {
+  result: { id: string; company: { name: string; description?: string }; contacts: PersistedContactDto[]; verification?: { phone: string; email: string; reverseEvidence: string } }
+  report: LeadBuyerReport | null
+  reportStale?: boolean
+  analysisRefreshFailed?: boolean
+  progress?: BuyerReportProgress
+  tradeDetail?: CompanyTradeDetailDto | null
+}
+
+export function readLeadBuyerReport(leadId: string, config: Task3ClientConfig = {}) {
+  return requestTask3Api<BuyerReportResponse>(`/api/v1/leads/${encodeURIComponent(leadId)}/buyer-report`, { method: 'GET' }, config)
+}
+
+export function generateLeadBuyerReport(leadId: string, config: Task3ClientConfig = {}) {
+  return requestTask3Api<BuyerReportResponse>(`/api/v1/leads/${encodeURIComponent(leadId)}/buyer-report`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh: true }) }, config)
+}
+
+export function ensureLeadBuyerReport(leadId: string, config: Task3ClientConfig = {}) {
+  return requestTask3Api<BuyerReportResponse>(`/api/v1/leads/${encodeURIComponent(leadId)}/buyer-report`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ onlyIfMissing: true }) }, config)
+}
 
 export interface Task3ClientConfig {
   apiBaseUrl?: string
