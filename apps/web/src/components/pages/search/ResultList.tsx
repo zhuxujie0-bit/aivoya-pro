@@ -10,17 +10,18 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText } from '@/i18n/types'
+import { evaluateCampaignEmailEligibility } from '@/lib/campaign-eligibility'
 import { RESULT_PROFILES, type ResultProfile } from './data'
 import { resolveResultListNextAction } from './result-list-actions'
 import { paginateSearchResults, searchResultPageWindow } from './result-list-pagination'
 
 /* ============================== 结果行 ============================== */
 
-function MatchNumber({ value }: { value: number }) {
-  const { ref, value: v } = useCountUp<HTMLSpanElement>(value, { duration: 600 })
+function MatchNumber({ value }: { value: number | null }) {
+  const { ref, value: v } = useCountUp<HTMLSpanElement>(value ?? 0, { duration: 600 })
   return (
     <span ref={ref} className="font-display text-[20px] font-bold leading-none text-pine-600">
-      {Math.round(v)}
+      {value === null || value <= 0 ? '—' : Math.round(v)}
     </span>
   )
 }
@@ -53,15 +54,19 @@ function ResultRow({
   const { t } = useLanguage()
   if (!profile) return null
   const profilePresentation = task3ProfilePresentation(profile, t)
-  const match = customer.scores.credibility
+  const match = profile.companyMatchScore ?? (customer.scores.credibility > 0 ? customer.scores.credibility : null)
   const likelihood = customer.scores.maturity
+  const primaryEmail = profile.contacts.find((contact) => contact.channel === 'email')
+  const emailValue = primaryEmail?.value && !primaryEmail.value.includes(originalText('待补全')) ? primaryEmail.value : null
+  const emailEligibility = evaluateCampaignEmailEligibility({ email: emailValue, verified: primaryEmail?.verified })
   const nextAction = resolveResultListNextAction({
     companyName: customer.company,
     isSavedToLeadPool: added,
     hasCampaignDraft: campaignDrafted,
     canCreateCampaignDraft: Boolean(onCampaignDraft),
   })
-  const primaryEmail = profile.contacts.find((contact) => contact.channel === 'email')
+  const campaignBlocked = nextAction.kind === 'create_campaign_draft' && Boolean(onCampaignDraft) && !emailEligibility.eligible
+  const renderedActionKind = campaignBlocked ? 'open_details' : nextAction.kind
   const contactKnown = customer.contact.name && !customer.contact.name.includes(originalText('待补全'))
   const contactLine = contactKnown
     ? `${customer.contact.name} · ${(presentation?.primaryContactTitle ?? customer.contact.title) || customer.role}`
@@ -69,8 +74,10 @@ function ResultRow({
   const emailLine = primaryEmail?.verified && primaryEmail.value && !primaryEmail.value.includes(originalText('待补全'))
     ? t('search.emailValue', { email: primaryEmail.value })
     : t('search.noUsableEmail')
-  const nextActionLabel = t(`search.nextAction.${nextAction.kind}.label`)
-  const nextActionAria = t(`search.nextAction.${nextAction.kind}.aria`, { company: customer.company })
+  const nextActionLabel = campaignBlocked ? t('cx-discovery.completeEmail') : t(`search.nextAction.${nextAction.kind}.label`)
+  const nextActionAria = campaignBlocked
+    ? t('cx-discovery.completeEmailAria', { company: customer.company })
+    : t(`search.nextAction.${nextAction.kind}.aria`, { company: customer.company })
 
   return (
     <motion.li
@@ -112,6 +119,19 @@ function ResultRow({
           <span className="mt-0.5 text-[10px] text-sand-500">{t('search.matchScore')}</span>
         </div>
       </div>
+
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-sand-500">
+        <span>{t('cx-discovery.companyMatch', { score: match === null || match <= 0 ? t('cx-discovery.scorePending') : `${match} ${t('cx-discovery.scoreUnit')}` })}</span>
+        <span>{contactKnown ? t('cx-discovery.contactComplete') : t('cx-discovery.contactPending')}</span>
+        <span>{emailEligibility.eligible
+          ? emailEligibility.verification === 'verified' ? t('cx-discovery.emailReachable') : t('cx-discovery.emailUnverified')
+          : profile.contacts.some((contact) => contact.channel === 'linkedin' && contact.verified && contact.value) ? t('cx-discovery.linkedinReachable') : t('cx-discovery.noReachableChannel')}</span>
+      </div>
+      {campaignBlocked && (
+        <p className="mt-1 text-caption text-amber-700" role="status">
+          {t('cx-discovery.emailBlockedReason')}
+        </p>
+      )}
 
       {/* 第二行：匹配理由 */}
       <div className="mt-2.5 flex flex-wrap gap-1.5">
@@ -172,7 +192,7 @@ function ResultRow({
               </>
             )}
           </Button>
-          {nextAction.kind === 'open_details' ? (
+          {renderedActionKind === 'open_details' ? (
             <button
               type="button"
               aria-label={nextActionAria}

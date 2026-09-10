@@ -2,8 +2,8 @@
 /**
  * 产品图 / 产品文字  ->  HS 编码
  *
- *   ./scripts/use-node24 npx tsx scripts/hscode-resolve.mts --image <路径>
- *   ./scripts/use-node24 npx tsx scripts/hscode-resolve.mts --text "产品描述"
+ *   ./scripts/use-node26 npx tsx scripts/hscode-resolve.mts --image <路径>
+ *   ./scripts/use-node26 npx tsx scripts/hscode-resolve.mts --text "产品描述"
  *
  * 不向用户追问任何信息。
  *

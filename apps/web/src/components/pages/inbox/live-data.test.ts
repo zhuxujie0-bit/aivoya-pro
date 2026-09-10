@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import { mapLiveConversation, preserveSelectedConversation } from "./live-data"
 import type { LiveConversationDto } from "@/lib/email/inbox-client"
+import { getInboxPresentation } from "./inbox-data"
 
 describe("live Unibox data adapter", () => {
   it("maps live incoming and outgoing messages into the existing view model", () => {
@@ -115,6 +116,84 @@ describe("live Unibox data adapter", () => {
       priority: 63,
     })
     expect(conversation.dealProbability).toBe(31)
+  })
+
+  it("maps a qualified CRM lead to verified instead of inquiry", () => {
+    const conversation = mapLiveConversation(dto({
+      customer: {
+        ...dto().customer!,
+        stage: "qualified",
+      },
+      messages: [],
+    }))
+
+    expect(conversation.customer?.stage).toBe("已验证")
+  })
+
+  it.each(["", "unknown", "replied"]) (
+    "does not map an unknown CRM stage %j to replied without an incoming message",
+    (stage) => {
+      const conversation = mapLiveConversation(dto({
+        customer: {
+          ...dto().customer!,
+          stage,
+        },
+        messages: [{
+          id: "outgoing-only",
+          direction: "outgoing",
+          text: "Following up.",
+          createdAt: "2026-07-29T08:05:00.000Z",
+          attachments: [],
+        }],
+      }))
+
+      expect(conversation.customer?.stage).toBe("新发现")
+    },
+  )
+
+  it.each(["new", "qualified", "verified", "in_campaign", "unknown"])(
+    "prioritizes a real incoming message over the CRM stage %s",
+    (stage) => {
+    const conversation = mapLiveConversation(dto({
+      customer: {
+        ...dto().customer!,
+        stage,
+      },
+      messages: [{
+        id: "incoming-real",
+        direction: "incoming",
+        text: "Please send the catalog.",
+        createdAt: "2026-07-29T08:00:00.000Z",
+        attachments: [],
+      }],
+    }))
+
+    expect(conversation.customer?.stage).toBe("已回复")
+    expect(getInboxPresentation(conversation)?.customerStage?.key).toBe("inbox.stageReplied")
+    },
+  )
+
+  it.each([
+    ["new", "新发现"],
+    ["qualified", "已验证"],
+    ["verified", "已验证"],
+    ["in_campaign", "已触达"],
+  ])("keeps the base CRM stage %s when every message is outbound", (stage, expected) => {
+    const conversation = mapLiveConversation(dto({
+      customer: { ...dto().customer!, stage },
+      messages: [{
+        id: "outgoing-only",
+        direction: "outgoing",
+        text: "Following up.",
+        createdAt: "2026-07-29T08:05:00.000Z",
+        attachments: [],
+      }],
+    }))
+
+    expect(conversation.customer?.stage).toBe(expected)
+    const expectedKey = stage === "in_campaign" ? "inbox.stageContacted"
+      : stage === "new" ? "inbox.stageNew" : "inbox.stageVerified"
+    expect(getInboxPresentation(conversation)?.customerStage?.key).toBe(expectedKey)
   })
 
   it("keeps uncalibrated conversion empty instead of reusing classifier confidence", () => {

@@ -141,6 +141,22 @@ describe('shared jobs and product parse acceptance', () => {
       .set('Cookie', outsider.cookie).expect(404)
     await request(app.getHttpServer()).get(`/api/v1/jobs/${created.body.jobId}`)
       .set('Cookie', denied.cookie).expect(403).expect({ code: 'PERMISSION_DENIED' })
+    await request(app.getHttpServer()).get('/api/v1/jobs?limit=51')
+      .set('Cookie', owner.cookie).expect(400)
+    await request(app.getHttpServer()).get('/api/v1/jobs?limit=50')
+      .set('Cookie', owner.cookie).expect(200)
+      .expect(({ body }) => expect(body.items).toEqual([expect.objectContaining({
+        id: created.body.jobId,
+        type: 'product.parse.v1',
+        productId: owner.productId,
+        productFileId: owner.productFileId,
+        assetId: null,
+      })]))
+    await request(app.getHttpServer()).get('/api/v1/jobs?limit=50')
+      .set('Cookie', outsider.cookie).expect(200)
+      .expect({ items: [] })
+    await request(app.getHttpServer()).get('/api/v1/jobs?limit=50')
+      .set('Cookie', denied.cookie).expect(403).expect({ code: 'PERMISSION_DENIED' })
   })
 
   it('returns the stable parse-input error for a busy file without an existing job', async () => {

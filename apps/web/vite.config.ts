@@ -42,6 +42,7 @@ import { createProductAnalysisRuntime, isProductAnalysisApiPath } from "./src/se
 import { createProductProfileImagesRuntime, isProductProfileImagesApiPath } from "./src/server/product-profile-images-runtime"
 import { createProductInsightsRuntime, isProductInsightsApiPath } from "./src/server/product-insights-runtime"
 import { createCampaignContentRuntime, isCampaignContentApiPath } from "./src/server/campaign-content-runtime"
+import { outboundFetch } from "./src/server/openai-outbound-fetch"
 import { createGrowthRunRuntime, isGrowthRunApiPath } from "./src/server/growth-run-runtime"
 import { createCanonicalGrowthRunQuota } from "./src/server/growth-run-quota"
 import {
@@ -57,6 +58,7 @@ import { createDashboardAnalyticsRuntime, isDashboardAnalyticsApiPath } from "./
 import { createAnalyticsRuntime, isAnalyticsApiPath } from "./src/server/analytics-runtime"
 import { createAutonomousReplyRunsRuntime, isAutonomousReplyRunsApiPath } from "./src/server/autonomous-reply-runs-runtime"
 import {
+  AuthRequiredError,
   createAuthenticatedActorResolver,
   createDevelopmentActorResolver,
   type ActorResolver,
@@ -245,7 +247,7 @@ function buyerIntelligenceApiPlugin(
 ): Plugin {
   const buyerIntelligenceRuntime = createBuyerIntelligenceRuntime({
     env,
-    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    fetch: typeof fetch === "function" ? outboundFetch : undefined,
   })
   const emailEnv = createEmailRuntimeEnv(env, mode)
   const webDatabaseUrl = configuredWebDatabaseUrlFromEnvironment(env)
@@ -266,7 +268,7 @@ function buyerIntelligenceApiPlugin(
       LINKEDIN_SYNC_INTERVAL_SECONDS: env.LINKEDIN_SYNC_INTERVAL_SECONDS,
       LINKEDIN_ATTACHMENT_ROOT: env.LINKEDIN_ATTACHMENT_ROOT,
     },
-    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    fetch: typeof fetch === "function" ? outboundFetch : undefined,
   })
   const mediaRuntime = createMediaRuntime({
     repository: createPrismaMediaRepository(webPrismaClient),
@@ -282,7 +284,7 @@ function buyerIntelligenceApiPlugin(
       OPENAI_IMAGE_MODEL: env.OPENAI_IMAGE_MODEL,
       OPENAI_IMAGE_QUALITY: env.OPENAI_IMAGE_QUALITY,
     },
-    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    fetch: typeof fetch === "function" ? outboundFetch : undefined,
     storageDir: mediaStorageDirFromEnvironment(env),
     // 生成提示词里的「产品：」取这里。回调是同步签名、拿不到库，所以只能回落到 productId；
     // 真实产品名接入需要把签名改成异步并查 webPrismaClient，属于单独一件事。
@@ -294,7 +296,7 @@ function buyerIntelligenceApiPlugin(
       OPENAI_MODEL: env.OPENAI_MODEL,
       OPENAI_BASE_URL: env.OPENAI_BASE_URL,
     },
-    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    fetch: typeof fetch === "function" ? outboundFetch : undefined,
   })
   const campaignContentRuntime = createCampaignContentRuntime({
     env: {
@@ -302,14 +304,19 @@ function buyerIntelligenceApiPlugin(
       OPENAI_MODEL: env.OPENAI_MODEL,
       OPENAI_BASE_URL: env.OPENAI_BASE_URL,
     },
-    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    fetch: typeof fetch === "function" ? outboundFetch : undefined,
   })
   const actorResolver = createRuntimeActorResolver(env, mode)
   const productInsightsRuntime = createProductInsightsRuntime({
     prisma: webPrismaClient,
     actorResolver,
     canonicalApiBaseUrl: env.WORKER_CANONICAL_API_BASE_URL ?? DEFAULT_AUTH_API_BASE_URL,
-    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    summaryEnv: {
+      OPENAI_API_KEY: env.OPENAI_API_KEY,
+      OPENAI_MODEL: env.OPENAI_MODEL,
+      OPENAI_BASE_URL: env.OPENAI_BASE_URL,
+    },
+    fetch: typeof fetch === "function" ? outboundFetch : undefined,
   })
   const productProfileImagesRuntime = createProductProfileImagesRuntime({
     prisma: webPrismaClient,
@@ -340,7 +347,7 @@ function buyerIntelligenceApiPlugin(
         env.WORKER_CANONICAL_API_BASE_URL ?? "http://127.0.0.1:3355",
       WORKER_FIND_CUSTOMERS: env.WORKER_FIND_CUSTOMERS,
     },
-    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    fetch: typeof fetch === "function" ? outboundFetch : undefined,
     actorResolver,
     quota: createCanonicalGrowthRunQuota({ databaseUrl: env.CANONICAL_DATABASE_URL }),
   })
@@ -472,7 +479,7 @@ function buyerIntelligenceApiPlugin(
       // 线索池走 canonical API；与 growth-run 同一口径，默认本机 3355，不回退到远端 AIVO。
       AIVO_API_BASE_URL: env.WORKER_CANONICAL_API_BASE_URL ?? "http://127.0.0.1:3355",
     },
-    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    fetch: typeof fetch === "function" ? outboundFetch : undefined,
   })
   const composerAssetsRuntime = createComposerAssetsRuntime({
     prisma: webPrismaClient,
@@ -602,7 +609,19 @@ function buyerIntelligenceApiPlugin(
         response.end(JSON.stringify({ ok: false, error: { message: "上传内容过大，请减少附件后重试。" } }))
         return
       }
+      // An expired session is not a service outage. This catch used to fold both
+      // into the same reply, so a logged-out customer was told the inbox service
+      // was unavailable instead of being sent back to sign in.
+      if (error instanceof AuthRequiredError) {
+        response.statusCode = 401
+        response.setHeader("Content-Type", "application/json")
+        response.end(JSON.stringify({ ok: false, error: { code: "unauthorized", message: "请先登录。" } }))
+        return
+      }
       if (isEmailApiPath(pathname)) {
+        // The customer-facing message stays generic, but swallowing the cause
+        // silently leaves an unavailable inbox impossible to diagnose.
+        console.error(`[email-api] ${pathname} failed`, error)
         response.statusCode = 503
         response.setHeader("Content-Type", "application/json")
         response.end(JSON.stringify({ ok: false, error: { message: "会话服务暂时不可用，请稍后重试。" } }))
@@ -709,7 +728,7 @@ export function createSearchLeadsRuntimeOptions(
       OPENAI_BASE_URL: env.OPENAI_BASE_URL,
       ...actorEnv,
     },
-    fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+    fetch: typeof fetch === "function" ? outboundFetch : undefined,
     actorResolver: createRuntimeActorResolver(env, mode),
     repositoryFactory: repositoryFactory,
     importYetiProfileRepositoryFactory,
@@ -724,7 +743,7 @@ export function createRuntimeActorResolver(
   if (actorEnv.NODE_ENV === "production") {
     return createAuthenticatedActorResolver({
       apiBaseUrl: env.AUTH_API_BASE_URL ?? "http://127.0.0.1:3355",
-      fetch: typeof fetch === "function" ? fetch.bind(globalThis) : undefined,
+      fetch: typeof fetch === "function" ? outboundFetch : undefined,
     })
   }
   return createDevelopmentActorResolver(actorEnv)

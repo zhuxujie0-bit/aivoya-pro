@@ -4,6 +4,28 @@ import { originalText, type TranslationKey } from '@/i18n/types'
 
 export type AgentKindSummary = AgentRunSummaryResponse['byKind'][number]
 export type AgentRecentRunItem = AgentRunRecentResponse['items'][number]
+export type AgentTaskStatus = AgentRecentRunItem['status']
+
+export interface AgentTaskLogItem {
+  readonly id: string
+  readonly agentKey: string
+  readonly status: AgentTaskStatus
+  readonly summary: string | null
+  readonly startedAt: string | null
+  readonly finishedAt: string | null
+}
+
+/** Adapt canonical agent-run rows without inventing a second run identity or status. */
+export function toTaskLogItems(recent: readonly AgentRecentRunItem[]): readonly AgentTaskLogItem[] {
+  return recent.map((run) => ({
+    id: run.id,
+    agentKey: run.kind,
+    status: run.status,
+    summary: run.summary,
+    startedAt: run.createdAt,
+    finishedAt: run.status === 'RUNNING' ? null : run.updatedAt,
+  }))
+}
 
 export const RUN_STATUS_LABEL: Record<AgentRecentRunItem['status'], string> = {
   RUNNING: originalText('运行中'),

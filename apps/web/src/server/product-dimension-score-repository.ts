@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 
 import type { Prisma, PrismaClient } from "@prisma/client"
 
@@ -134,21 +134,39 @@ export function createPrismaProductDimensionScoreRepository(
 function parseOverviewItems(value: Prisma.JsonValue): ProductOverviewItem[] | null {
   if (!Array.isArray(value)) return null
   const items: ProductOverviewItem[] = []
-  for (const candidate of value) {
+  for (const [index, candidate] of value.entries()) {
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return null
     const title = candidate.title
     const content = candidate.content
     const rawSources = candidate.sources
     if (typeof title !== "string" || typeof content !== "string" || !Array.isArray(rawSources)) return null
+    const itemId = typeof candidate.id === "string" && candidate.id
+      ? candidate.id
+      : stableLegacyOverviewId("item", { index, title, content })
     const sources: ProductOverviewItem["sources"] = []
-    for (const source of rawSources) {
+    for (const [sourceIndex, source] of rawSources.entries()) {
       if (!source || typeof source !== "object" || Array.isArray(source)
         || typeof source.fileName !== "string" || typeof source.location !== "string") return null
-      sources.push({ fileName: source.fileName, location: source.location })
+      const sourceRecord = source as Record<string, unknown>
+      const sourceId = typeof sourceRecord.id === "string" && sourceRecord.id
+        ? sourceRecord.id
+        : stableLegacyOverviewId("source", { itemId, sourceIndex, source: { fileName: source.fileName, location: source.location } })
+      sources.push({
+        id: sourceId,
+        evidenceId: typeof sourceRecord.evidenceId === "string" && sourceRecord.evidenceId ? sourceRecord.evidenceId : sourceId,
+        ...(typeof sourceRecord.productFileId === "string" ? { productFileId: sourceRecord.productFileId } : {}),
+        fileName: source.fileName,
+        location: source.location,
+        createdAt: typeof sourceRecord.createdAt === "string" ? sourceRecord.createdAt : null,
+      })
     }
-    items.push({ title, content, sources })
+    items.push({ id: itemId, title, content, sources })
   }
   return items
+}
+
+function stableLegacyOverviewId(kind: string, value: unknown): string {
+  return createHash("sha256").update(JSON.stringify({ kind, value })).digest("hex")
 }
 
 function jsonValue(value: unknown): Prisma.InputJsonValue {

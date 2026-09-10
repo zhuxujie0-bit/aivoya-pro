@@ -111,6 +111,31 @@ const GENERATED_SRC = 'data:image/png;base64,Z2VuZXJhdGVk'
 const UPLOADED_SRC = 'data:image/png;base64,dXBsb2FkZWQ='
 
 describe('renderContentAssetBrochureHtml', () => {
+  it('prints the conceptual-visual notice on the cover in text-grounded mode', () => {
+    // 手册正文声明「只含制造商声明、未附第三方认证」，配图却是按文字生成、观感接近实拍的
+    // 概念图。声明只出现在生成对话框里，客户手上的 PDF 一个字都没有。
+    const zh = renderContentAssetBrochureHtml(
+      specFixture('zh-CN'), new Map([['gen-hero', GENERATED_SRC]]), { conceptualVisuals: true },
+    )
+    expect(zh.html).toContain('AI 概念视觉')
+    expect(zh.html).toContain('不代表产品实拍、认证或已核验外观')
+
+    const en = renderContentAssetBrochureHtml(
+      specFixture('en-US'), new Map([['gen-hero', GENERATED_SRC]]), { conceptualVisuals: true },
+    )
+    expect(en.html).toContain('AI conceptual visuals')
+    expect(en.html).not.toContain('AI 概念视觉')
+  })
+
+  it('stays silent when the customer supplied real reference photos', () => {
+    const { html } = renderContentAssetBrochureHtml(
+      specFixture('zh-CN'), new Map([['gen-hero', GENERATED_SRC]]),
+    )
+    expect(html).not.toContain('概念视觉')
+    // 样式表里始终有这条规则，判据是那个 div 有没有被渲染出来。
+    expect(html).not.toContain('class="l cover-disc"')
+  })
+
   it('renders exactly the spec pages with no undefined/null leakage', () => {
     const spec = specFixture('zh-CN')
     const { html } = renderContentAssetBrochureHtml(spec, new Map([['gen-hero', GENERATED_SRC]]))

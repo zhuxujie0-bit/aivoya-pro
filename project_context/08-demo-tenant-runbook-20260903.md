@@ -1,5 +1,7 @@
 # Demo 客户租户开户手册（2026-09-03）
 
+> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已转发到26，不要按旧 PATH 强制切回24。
+
 > 目标：在 localhost 建立一个客户 Tenant、一名管理员和三名成员，然后用正式 session API 验证租户归属与隔离。密码不打印到终端，只保存在已被 Git 忽略的根目录 `.demo-tenant-credentials.json`。
 
 ## 1. 硬前置：区分迁移连接和 API 运行时连接

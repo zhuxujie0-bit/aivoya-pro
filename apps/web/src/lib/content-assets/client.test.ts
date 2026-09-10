@@ -57,6 +57,76 @@ describe('browser content asset workflow port', () => {
     expect(userFacingError(error)).toBe('数字人功能需要额外服务配置，暂未开通')
   })
 
+  it.each([400, 422])(
+    'clears a pending intent after a definitive HTTP %s submission rejection',
+    async (status) => {
+      const storage = new MemoryStorage()
+      const fetchImpl = vi.fn(async () => json({ code: 'CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED' }, status))
+      const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
+
+      await expect(port.start(submission, `definitive-${status}`)).rejects.toMatchObject({ status })
+
+      expect(port.hasPendingIntent(productId)).toBe(false)
+      expect(storage.getItem(`aivoya.content-asset.pending-submission:${productId}`)).toBeNull()
+    },
+  )
+
+  it.each([
+    ['FACTORY_TOUR_PROVIDER_NOT_CONFIGURED', 503],
+    ['DIGITAL_HUMAN_HEYGEN_NOT_CONFIGURED', 400],
+  ] as const)('allows another generation type after fresh pre-commit availability rejection %s', async (code, status) => {
+    const storage = new MemoryStorage()
+    const fetchImpl = vi.fn(async () => json({ code }, status))
+    const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
+    await expect(port.start(submission, 'unavailable-fresh')).rejects.toMatchObject({ code, status })
+    expect(port.hasPendingIntent(productId)).toBe(false)
+  })
+
+  it.each([400, 401, 403, 404, 408, 409, 422, 429, 500, 502, 503])(
+    'keeps the pending intent when HTTP %s does not prove the submission was unaccepted',
+    async (status) => {
+      const storage = new MemoryStorage()
+      const fetchImpl = vi.fn(async () => json({ code: `HTTP_${status}` }, status))
+      const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
+
+      await expect(port.start(submission, `uncertain-${status}`)).rejects.toMatchObject({ status })
+
+      expect(port.hasPendingIntent(productId)).toBe(true)
+      expect(storage.getItem(`aivoya.content-asset.pending-submission:${productId}`))
+        .toContain(`uncertain-${status}`)
+    },
+  )
+
+  it('keeps the pending intent when a successful submission response is lost while parsing', async () => {
+    const storage = new MemoryStorage()
+    const fetchImpl = vi.fn(async () => new Response('not-json', { status: 202 }))
+    const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
+
+    await expect(port.start(submission, 'accepted-response-lost'))
+      .rejects.toMatchObject({ code: 'API_RESPONSE_INVALID' })
+
+    expect(port.hasPendingIntent(productId)).toBe(true)
+  })
+
+  it('preserves an uncertain accepted request when a later replay receives a validation error', async () => {
+    const storage = new MemoryStorage()
+    let attempts = 0
+    const fetchImpl = vi.fn(async () => {
+      attempts += 1
+      if (attempts === 1) throw new TypeError('response lost after submit')
+      return json({ code: 'CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED' }, 400)
+    })
+    const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl, storage })
+
+    await expect(port.start(submission, 'recover-then-reject')).rejects.toThrow('response lost after submit')
+    expect(port.hasPendingIntent(productId)).toBe(true)
+
+    await expect(port.resumePending(productId)).rejects.toMatchObject({ status: 400 })
+    expect(port.hasPendingIntent(productId)).toBe(true)
+    await expect(port.start(submission, 'different-operation')).rejects.toMatchObject({ code: 'CONTENT_ASSET_PENDING_SUBMISSION_EXISTS' })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+
   it.each([
     { productId, generationType: 'PRODUCT_MANUAL' as const },
     { productId, sourceFileIds: [], generationType: 'PRODUCT_MANUAL' as const },

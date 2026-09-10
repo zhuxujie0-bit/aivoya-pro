@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { loginFailureKey, loginResponseError } from '@/lib/team/login-errors'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { Eye, EyeOff, Loader2, ShieldCheck } from 'lucide-react'
@@ -19,6 +20,7 @@ const COPYRIGHT_COMPANY = originalText('© 2026 宁波引擎数智人工智能�
  * 不经过客户仪表盘。
  */
 export default function AdminLogin() {
+  const [needsWebVerification, setNeedsWebVerification] = useState(false)
   const { t } = useLanguage()
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
@@ -36,6 +38,7 @@ export default function AdminLogin() {
     }
     setLoading(true)
     setError('')
+    setNeedsWebVerification(false)
     try {
       const intent = await fetch('/api/v1/auth/login-intent', {
         method: 'POST',
@@ -53,10 +56,10 @@ export default function AdminLogin() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email.trim(), password, remember: true }),
       })
-      if (!login.ok) throw new Error('INVALID')
+      if (!login.ok) throw await loginResponseError(login, 'login')
 
       const meRes = await fetch('/api/v1/me', { credentials: 'include', headers: { Accept: 'application/json' } })
-      if (!meRes.ok) throw new Error('INVALID')
+      if (!meRes.ok) throw await loginResponseError(meRes, 'workspace')
       const me = (await meRes.json()) as MeSnapshot
 
       if (!me.permissions?.includes('system.admin')) {
@@ -74,14 +77,15 @@ export default function AdminLogin() {
       navigate('/admin/billing', { replace: true })
     } catch (err) {
       const code = err instanceof Error ? err.message : ''
+      setNeedsWebVerification(code === 'CHALLENGE')
       setError(
         code === 'NOT_OPERATOR'
           ? 'admin.notOperator'
           : code === 'CHALLENGE'
-            ? 'admin.challengeRequired'
+            ? 'cx-auth.failure.operatorChallenge'
             : code === 'UNAVAILABLE'
               ? 'admin.authUnavailable'
-              : 'admin.credentialsInvalid',
+              : loginFailureKey(err),
       )
       setLoading(false)
     }
@@ -143,6 +147,7 @@ export default function AdminLogin() {
               {t(error)}
             </p>
           )}
+          {needsWebVerification && <button type="button" className="text-sm text-amber-300 underline" onClick={() => navigate('/login')}>{t('cx-auth.failure.openWebVerification')}</button>}
           <button
             type="submit"
             disabled={loading}

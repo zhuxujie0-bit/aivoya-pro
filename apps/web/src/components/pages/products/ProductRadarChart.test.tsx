@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ProductRadarChart } from './ProductRadarChart'
 
@@ -97,5 +97,66 @@ describe('ProductRadarChart', () => {
       expect(top).toBeGreaterThanOrEqual(minY)
       expect(bottom).toBeLessThanOrEqual(minY + height)
     }
+  })
+
+  describe('悬停读数', () => {
+    it('平时不显示任何分值，悬停到某一维才显示那一维的分数', () => {
+      // 图上只有形状，读不出具体分数；但常驻数字会把这张小图挤成表格。
+      render(<ProductRadarChart scores={ALL_SCORES} showLabels size={220} />)
+      expect(screen.queryByText('能力优势 80 分')).toBeNull()
+
+      const hit = screen.getByLabelText('能力优势 80 分')
+      fireEvent.mouseEnter(hit)
+      expect(screen.getByText('能力优势 80 分')).toBeTruthy()
+
+      fireEvent.mouseLeave(hit)
+      expect(screen.queryByText('能力优势 80 分')).toBeNull()
+    })
+
+    it('缺数据的维度也可悬停，明说暂无数据而不是显示 0', () => {
+      render(<ProductRadarChart scores={{ ...ALL_SCORES, roles: null }} showLabels size={220} />)
+      const hit = screen.getByLabelText('适用角色 · 暂无数据')
+      fireEvent.mouseEnter(hit)
+      expect(screen.getByText('适用角色 · 暂无数据')).toBeTruthy()
+      expect(screen.queryByText('适用角色 0 分')).toBeNull()
+    })
+
+    it('键盘聚焦与悬停等价，不靠鼠标也读得到', () => {
+      render(<ProductRadarChart scores={ALL_SCORES} showLabels size={220} />)
+      const hit = screen.getByLabelText('客户收益 60 分')
+      fireEvent.focus(hit)
+      expect(screen.getByText('客户收益 60 分')).toBeTruthy()
+      fireEvent.blur(hit)
+      expect(screen.queryByText('客户收益 60 分')).toBeNull()
+    })
+  })
+})
+
+describe('零分与解析中', () => {
+  it('把 0 分画在一个看得见的位置，而不是塌进圆心', () => {
+    // 0 分的点半径为 0，多个 0 分维度会重合成一个点，看起来像"这些维度不存在"。
+    const { container } = render(
+      <ProductRadarChart size={200} scores={{ advantages: 0, benefits: 0, roles: 0, scenarios: 0, limits: 0, credibility: 80 }} />,
+    )
+    const path = container.querySelector('path')?.getAttribute('d') ?? ''
+    const centre = 100
+    const coordinates = path.match(/-?\d+(\.\d+)?/g)?.map(Number) ?? []
+    const offCentre = coordinates.filter((value, index) => index % 2 === 0)
+      .some((x, index) => Math.hypot(x - centre, (coordinates[index * 2 + 1] ?? centre) - centre) > 1)
+
+    expect(offCentre).toBe(true)
+  })
+
+  it('资料还在解析时说"稍后出来"，不说"暂无"', () => {
+    render(<ProductRadarChart parsing />)
+
+    expect(screen.getByText('资料解析中，评分稍后出来')).toBeTruthy()
+    expect(screen.queryByText('暂无评分数据')).toBeNull()
+  })
+
+  it('没有资料可解析时才说"暂无"', () => {
+    render(<ProductRadarChart />)
+
+    expect(screen.getByText('暂无评分数据')).toBeTruthy()
   })
 })

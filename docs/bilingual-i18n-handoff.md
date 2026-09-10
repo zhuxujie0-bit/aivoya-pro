@@ -73,16 +73,16 @@ Default props require the same provenance rule: translate the component's own om
 
 ## Interface-copy guard
 
-Run the durable guard from the repository root through the required Node 24 wrapper:
+Run the durable guard from the repository root through the required Node 26 wrapper:
 
 ```sh
-scripts/use-node24 npm run check:i18n --workspace @aivoya/web
+scripts/use-node26 npm run check:i18n --workspace @aivoya/web
 ```
 
-When Node 24 is installed only through nvm and the wrapper cannot locate it, provide the explicit override:
+When Node 26 is installed only through nvm and the wrapper cannot locate it, provide the explicit override:
 
 ```sh
-AIVOYA_NODE24_BIN=/Users/winstonsu/.nvm/versions/node/v24.20.0/bin scripts/use-node24 npm run check:i18n --workspace @aivoya/web
+AIVOYA_NODE26_BIN="$(dirname "$(command -v node)")" scripts/use-node26 npm run check:i18n --workspace @aivoya/web
 ```
 
 The guard:

@@ -242,7 +242,12 @@ export function LeadsTable({
                         const details = poolDetailsForLead?.(lead)
                         return (
                           <td className="max-w-[190px] px-3 py-2">
-                            <span className="block truncate text-caption text-sand-700">{details?.sourceCategory ?? displaySource(lead.source, t)}</span>
+                            {/*
+                              sourceCategory 是服务端的中文枚举值（"搜索" / "手动添加" / …），
+                              同时还当筛选条件用。直接渲染它等于把内部标识符当界面文案，
+                              上一轮改了映射表这一列也不会跟着变。两者都要过 displaySource。
+                            */}
+                            <span className="block truncate text-caption text-sand-700">{displaySource(details?.sourceCategory ?? lead.source, t)}</span>
                             {details?.updatedAt && <span className="block truncate text-caption text-sand-500">{t('leads.discoveredOn', { date: details.updatedAt.slice(0, 10) })}</span>}
                             <span className="block truncate text-caption text-sand-500">{lead.email ? t('leads.oneEmail') : t('leads.noEmail')}</span>
                           </td>

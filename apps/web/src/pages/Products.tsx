@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Plus, Upload } from 'lucide-react'
-import { Toaster } from 'sonner'
+import { Toaster, toast } from 'sonner'
 import { PageHeader } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
@@ -72,10 +72,11 @@ export default function Products() {
   const { t } = useLanguage()
   const canonical = useCanonicalProducts()
   const uploadRef = useRef<HTMLDivElement>(null)
-  const openPicker = useRef<() => void>(() => {})
+  const openPicker = useRef<() => boolean>(() => false)
   const triggerUpload = () => {
     uploadRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    openPicker.current()
+    // 打不开就说为什么，别让人点了以为自己没点中。
+    if (!openPicker.current()) toast.info(t('products.addMaterialsUnavailable'))
   }
 
   return (

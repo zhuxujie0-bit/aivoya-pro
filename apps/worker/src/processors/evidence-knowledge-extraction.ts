@@ -113,7 +113,16 @@ export async function extractKnowledgeFromEvidence(
   deps: EvidenceKnowledgeExtractionDependencies,
   input: EvidenceKnowledgeExtractionInput,
 ): Promise<EvidenceKnowledgeExtractionResult> {
-  if (!deps.llm) return { status: 'SKIPPED', reason: 'LLM_UNAVAILABLE' }
+  if (!deps.llm) {
+    // 跳过和失败对客户是同一个结果：资料显示已解析，知识点却是 0。此前这条路径
+    // 一个字都不留，运维无从区分「没配模型」和「模型答不出来」。
+    process.stdout.write(`${JSON.stringify({
+      event: 'evidence_knowledge_extraction_skipped',
+      parseJobId: input.parseJobId,
+      reason: 'LLM_UNAVAILABLE',
+    })}\n`)
+    return { status: 'SKIPPED', reason: 'LLM_UNAVAILABLE' }
+  }
 
   const eligible = input.blocks
     .filter((block) => EXTRACTABLE_CATEGORIES.has(block.category) && block.text.trim().length > 0)

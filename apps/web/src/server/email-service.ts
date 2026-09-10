@@ -1,8 +1,9 @@
+import { isEmailSyntaxValid } from "../lib/email/email-syntax"
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto"
 import { lookup } from "node:dns/promises"
 import { BlockList, isIP } from "node:net"
 
-export type EmailProviderId = "alibaba-mail" | "tencent-exmail" | "netease-mail" | "gmail" | "outlook" | "custom-smtp"
+export type EmailProviderId = "alibaba-mail" | "tencent-exmail" | "tencent-qq-mail" | "netease-mail" | "gmail" | "outlook" | "custom-smtp"
 export type EmailSecurityMode = "ssl" | "starttls"
 
 export interface EmailProviderPreset {
@@ -13,6 +14,12 @@ export interface EmailProviderPreset {
   authMode: "app-password"
   status: "supported" | "unsupported"
   instructions: string
+  /**
+   * 开启 IMAP/SMTP、生成授权码的官方页面。说明文字告诉用户"去设置里开"，
+   * 但那一步在另一个网站的另一个页面，让人自己找是没必要的摩擦。
+   * 没有稳定官方入口的服务商留空，界面就只显示文字。
+   */
+  helpUrl?: string
   dailyLimit: number
   minDelayMinutes: number
 }
@@ -146,7 +153,6 @@ export interface EmailReadinessInput {
   sender?: EmailSenderSummary | null
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const ENCRYPTION_ALGORITHM = "aes-256-gcm"
 const ENCRYPTION_VERSION = "v1"
 let developmentCredentialWarningWritten = false
@@ -160,6 +166,7 @@ export const EMAIL_PROVIDER_PRESETS: readonly EmailProviderPreset[] = [
     authMode: "app-password",
     status: "supported",
     instructions: "需在阿里企业邮箱后台开启 SMTP/IMAP，并生成客户端授权码。",
+    helpUrl: "https://help.aliyun.com/zh/mail/support/what-is-the-server-address-of-the-alibaba-cloud-email-service",
     dailyLimit: 40,
     minDelayMinutes: 6,
   },
@@ -171,6 +178,21 @@ export const EMAIL_PROVIDER_PRESETS: readonly EmailProviderPreset[] = [
     authMode: "app-password",
     status: "supported",
     instructions: "需在腾讯企业邮后台开启 SMTP/IMAP，并生成客户端专用密码。",
+    helpUrl: "https://exmail.qq.com/qy_mng_logic/doc#10036",
+    dailyLimit: 40,
+    minDelayMinutes: 6,
+  },
+  {
+    // 腾讯企业邮指向 exmail.qq.com，@qq.com 个人邮箱连不上。国内起步阶段用个人邮箱
+    // 发信是最常见的情况，缺这一项客户只能自己猜出「自定义 SMTP + smtp.qq.com」。
+    id: "tencent-qq-mail",
+    label: "QQ 邮箱（个人）",
+    smtp: { host: "smtp.qq.com", port: 465, security: "ssl" },
+    imap: { host: "imap.qq.com", port: 993 },
+    authMode: "app-password",
+    status: "supported",
+    instructions: "在 QQ 邮箱「设置 → 账户」开启 IMAP/SMTP 服务，按短信提示生成 16 位授权码；登录密码不可用。",
+    helpUrl: "https://service.mail.qq.com/detail/0/75",
     dailyLimit: 40,
     minDelayMinutes: 6,
   },
@@ -182,6 +204,7 @@ export const EMAIL_PROVIDER_PRESETS: readonly EmailProviderPreset[] = [
     authMode: "app-password",
     status: "supported",
     instructions: "需在网易企业邮箱后台开启 SMTP/IMAP，并生成客户端授权密码。",
+    helpUrl: "https://help.mail.163.com/faqDetail.do?code=d7a5dc8471cd0c0e8b4b8f4f8e49998b374173cfe9171305fa1ce630d7f67ac2a5feb28b66796d3b",
     dailyLimit: 40,
     minDelayMinutes: 6,
   },
@@ -193,6 +216,7 @@ export const EMAIL_PROVIDER_PRESETS: readonly EmailProviderPreset[] = [
     authMode: "app-password",
     status: "supported",
     instructions: "需先开启 Google 两步验证，再创建应用专用密码；普通账户密码不可用。",
+    helpUrl: "https://support.google.com/accounts/answer/185833",
     dailyLimit: 40,
     minDelayMinutes: 6,
   },
@@ -204,6 +228,7 @@ export const EMAIL_PROVIDER_PRESETS: readonly EmailProviderPreset[] = [
     authMode: "app-password",
     status: "unsupported",
     instructions: "暂不支持，需 OAuth；当前版本不提供 Microsoft 365 OAuth 接入。",
+    helpUrl: "https://support.microsoft.com/office/pop-imap-and-smtp-settings-8361e398-8af4-4e97-b147-6c6c4ac95353",
     dailyLimit: 40,
     minDelayMinutes: 6,
   },
@@ -247,7 +272,7 @@ export function normalizeEmailConnectionInput(value: Record<string, unknown>): N
     ? smtpPort === 465 ? "ssl" : "starttls"
     : defaults.smtp.security
 
-  if (!EMAIL_RE.test(email)) {
+  if (!isEmailSyntaxValid(email)) {
     throw new Error("请输入有效邮箱地址")
   }
   if (!authSecret) {

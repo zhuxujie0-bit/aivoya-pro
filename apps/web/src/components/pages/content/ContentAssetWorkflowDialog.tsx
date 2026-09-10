@@ -149,6 +149,8 @@ export function ContentAssetWorkflowDialog({
     () => productFiles.filter(({ status }) => status === 'PARSED'),
     [productFiles],
   )
+  const hasParsedImage = parsedFiles.some(({ mimeType }) =>
+    mimeType === 'image/jpeg' || mimeType === 'image/png' || mimeType === 'image/webp')
 
   useEffect(() => () => {
     mountedRef.current = false
@@ -346,6 +348,34 @@ export function ContentAssetWorkflowDialog({
     }
   }
 
+  const retryPendingSubmission = async () => {
+    if (!productId || loading) return
+    setLoading(true)
+    setWorkflowError(null)
+    try {
+      const recovered = await port.resumePending(productId)
+      if (!mountedRef.current) return
+      if (recovered) {
+        window.localStorage.setItem(activeJobStorageKey(productId), recovered.jobId)
+        const pendingType = port.pendingGenerationType(productId)
+        if (pendingType && isEnabledGenerationType(pendingType)) {
+          setGenerationType(pendingType)
+          window.localStorage.setItem(activeGenerationTypeStorageKey(productId), pendingType)
+        }
+        setJob(recovered)
+        setRestored(true)
+      }
+      setPendingRecoveryFailed(false)
+    } catch (error) {
+      if (mountedRef.current) {
+        setWorkflowError(error)
+        setPendingRecoveryFailed(port.hasPendingIntent(productId))
+      }
+    } finally {
+      if (mountedRef.current) setLoading(false)
+    }
+  }
+
   const reset = () => {
     if (productId) {
       window.localStorage.removeItem(activeJobStorageKey(productId))
@@ -479,9 +509,16 @@ export function ContentAssetWorkflowDialog({
                   <p className="text-body-sm text-sand-500">{t('content.noParsedProductFiles')}</p>
                 )}
                 {!filesLoading && parsedFiles.length > 0 && (
-                  <p className="text-body-sm text-sand-600">
-                    {t(parsedFiles.length === 1 ? 'content.autoUseParsedFileOne' : 'content.autoUseParsedFileMany', { count: parsedFiles.length })}
-                  </p>
+                  <div className="space-y-1.5">
+                    <p className="text-body-sm text-sand-600">
+                      {t(parsedFiles.length === 1 ? 'content.autoUseParsedFileOne' : 'content.autoUseParsedFileMany', { count: parsedFiles.length })}
+                    </p>
+                    {generationType === 'PRODUCT_MANUAL' && !hasParsedImage && (
+                      <p className="rounded-md bg-amber-50 px-2.5 py-2 text-caption text-amber-800">
+                        {t('cx-assets.textGroundedModeNotice')}
+                      </p>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -521,7 +558,7 @@ export function ContentAssetWorkflowDialog({
 
             <Button
               className="w-full bg-pine-800 text-white hover:bg-pine-700"
-              disabled={!productId || parsedFiles.length < 1 || filesLoading || loading}
+              disabled={!productId || parsedFiles.length < 1 || filesLoading || loading || pendingRecoveryFailed}
               onClick={() => void start()}
             >
               {loading ? <Loader2 size={15} className="mr-2 animate-spin" /> : null}
@@ -552,7 +589,7 @@ export function ContentAssetWorkflowDialog({
               </div>
               {presentation !== 'FAILED' && (
                 job.checkpoints.length > 0
-                  ? <GenerationProgress checkpoints={job.checkpoints} startedAt={job.createdAt} />
+                  ? <GenerationProgress checkpoints={job.checkpoints} startedAt={job.createdAt} finishedAt={job.updatedAt} />
                   : <Progress value={job.progress} className="h-2" />
               )}
               {(presentation === 'QUEUED' || presentation === 'RUNNING') && (
@@ -662,6 +699,11 @@ export function ContentAssetWorkflowDialog({
 
             {presentation === 'COMPLETED' && generationType !== 'POSTER' && (
               <div className="space-y-5">
+                {generationType === 'PRODUCT_MANUAL' && (
+                  <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-body-sm text-amber-800">
+                    {t('cx-assets.generatedVisualDisclaimer')}
+                  </p>
+                )}
                 {missingPdf && (
                   <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-body-sm text-amber-800">
                     {t('content.missingEnglishPdf')}
@@ -729,9 +771,12 @@ export function ContentAssetWorkflowDialog({
           </p>
         )}
         {!job && pendingRecoveryFailed && (
-          <Button variant="outline" onClick={reset}>
-            {t('content.abandonPreviousAttempt')}
-          </Button>
+          <div className="space-y-2">
+            <p className="text-caption text-sand-600">{t('cx-assets.pendingSubmissionNotice')}</p>
+            <Button variant="outline" disabled={loading} onClick={() => { void retryPendingSubmission() }}>
+              {t('cx-assets.recoverSubmission')}
+            </Button>
+          </div>
         )}
       </DialogContent>
     </Dialog>

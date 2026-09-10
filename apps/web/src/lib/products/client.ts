@@ -185,13 +185,28 @@ const productDimensionScoresSchema = z.object({
     label: z.literal('产品简介 / 产品定位'),
     hasData: z.boolean(),
     items: z.array(z.object({
+      id: z.string().min(1).optional(),
       title: z.string(),
       content: z.string(),
       sources: z.array(z.object({
+        id: z.string().min(1).optional(),
+        evidenceId: z.string().min(1).optional(),
+        productFileId: z.string().min(1).optional(),
         fileName: z.string(),
         location: z.string(),
+        createdAt: z.string().datetime({ offset: true }).nullable().optional(),
       }).strict()),
     }).strict()),
+    // 基于同一批事实生成：summary 说「这是什么」，positioning 三条说「给谁用 / 什么场景 /
+    // 订之前要知道什么」。模型不可用、事实太少或某条撑不起来时相应部分不返回。
+    summary: z.object({
+      zh: z.string().min(1),
+      en: z.string().min(1),
+      positioning: z.object({
+        zh: z.object({ buyer: z.string(), scenario: z.string(), constraint: z.string() }).strict(),
+        en: z.object({ buyer: z.string(), scenario: z.string(), constraint: z.string() }).strict(),
+      }).strict().optional(),
+    }).strict().optional(),
   }).strict(),
   materialSummary: z.object({
     total: z.number().int().nonnegative(),

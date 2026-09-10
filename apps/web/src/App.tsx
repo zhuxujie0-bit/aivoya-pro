@@ -20,6 +20,7 @@ import Settings from '@/pages/Settings'
 import AdminBilling from '@/pages/AdminBilling'
 import Pricing from '@/pages/Pricing'
 import Checkout from '@/pages/Checkout'
+import NotFound from '@/pages/NotFound'
 
 export default function App() {
   useLenis()
@@ -49,6 +50,10 @@ export default function App() {
         <Route path="settings" element={<Settings />} />
         <Route path="pricing" element={<Pricing />} />
         <Route path="checkout" element={<Checkout />} />
+        {/* 兜底必须留在带外壳的分组里，且必须排在所有具体路由之后：没有它时
+            未匹配的地址会让整个 <Routes> 渲染 null，导航一起消失，客户只能
+            硬刷新才能回到应用。 */}
+        <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
   )

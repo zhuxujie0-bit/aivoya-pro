@@ -15,18 +15,24 @@ import { AgentDrawer } from '@/components/pages/agents/AgentDrawer'
 import { type ReviewItem, type ReviewState } from '@/components/pages/agents/data'
 import {
   approveCampaignReview,
+  CAMPAIGN_REVIEWS_CHANGED_EVENT,
   listCampaignReviews,
   listCampaigns,
   rejectCampaignReview,
   type ReviewItemDto,
 } from '@/lib/campaigns/client'
-import { getGrowthRunAgentStats, listGrowthRuns, type GrowthRunAgentStatsResponse, type GrowthRunRecord } from '@/lib/products/client'
-import type { GrowthRunTaskItem } from '@/components/pages/agents/TaskLog'
+import { listGrowthRuns, type GrowthRunAgentStatsResponse, type GrowthRunRecord } from '@/lib/products/client'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText } from '@/i18n/types'
+import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
+import { toLatestRunByKind, toTaskLogItems, type AgentTaskLogItem } from '@/components/pages/agents/agent-run-helpers'
+import { RelatedJobsPanel } from '@/components/pages/agents/RelatedJobsPanel'
+import { useRelatedJobsPolling } from '@/lib/jobs/use-related-jobs'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 const GROWTH_RUN_POLL_INTERVAL_MS = 30_000
+const REVIEW_POLL_INTERVAL_MS = 15_000
+const REVIEW_FETCH_CONCURRENCY = 4
 
 function scrollToReview() {
   document.getElementById('review')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -71,23 +77,42 @@ function relativeMinutes(iso: string): number | undefined {
   return Number.isNaN(timestamp) ? undefined : Math.round((Date.now() - timestamp) / 60_000)
 }
 
+async function loadReviewItems(signal: AbortSignal): Promise<ReviewItem[]> {
+  const campaigns = await listCampaigns({ signal })
+  if (!campaigns.ok) throw new Error('campaign_list_failed')
+  const candidates = campaigns.campaigns.filter((campaign) => campaign.pendingReviewCount !== 0)
+  const pages: ReviewItemDto[][] = Array.from({ length: candidates.length }, () => [])
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(REVIEW_FETCH_CONCURRENCY, candidates.length) }, async () => {
+    while (cursor < candidates.length) {
+      const index = cursor
+      cursor += 1
+      const page = await listCampaignReviews(candidates[index]!.id, { signal })
+      if (!page.ok) throw new Error('campaign_reviews_failed')
+      pages[index] = page.items ?? []
+    }
+  })
+  await Promise.all(workers)
+  const deduped = new Map<string, ReviewItemDto>()
+  for (const dto of pages.flat()) if (!deduped.has(dto.messageId)) deduped.set(dto.messageId, dto)
+  return [...deduped.values()].map(mapReviewDtoToItem)
+}
+
 /** AI Agent 编排中心（agents.md：编排画布 / 状态网格 / 实时日志 / 审核队列 / 详情 Drawer） */
 export default function Agents() {
   const { t } = useLanguage()
   const [drawerAgent, setDrawerAgent] = useState<AgentKey | null>(null)
-  const [takeover, setTakeover] = useState<Record<AgentKey, boolean>>({
+  const [takeover] = useState<Record<AgentKey, boolean>>({
     xiwei: false, guanlan: false, lieying: false, zhiyin: false,
     zhibi: false, shouheng: false, feishu: false, fupan: false,
   })
   const [growthRun, setGrowthRun] = useState<GrowthRunRecord | null>(null)
-  const [growthRuns, setGrowthRuns] = useState<readonly GrowthRunRecord[]>([])
   const [growthRunLoading, setGrowthRunLoading] = useState(true)
   const [growthRunError, setGrowthRunError] = useState(false)
-  const [agentStats, setAgentStats] = useState<GrowthRunAgentStatsResponse | null>(null)
-  const [agentStatsLoading, setAgentStatsLoading] = useState(true)
-  const [agentStatsError, setAgentStatsError] = useState(false)
+  const agentRuns = useAgentRunsPolling({ includeRecent: true, recentLimit: 40 })
+  const relatedJobs = useRelatedJobsPolling(50)
 
-  // 增长闭环使用 growth-run 历史接口，和 canonical agent_runs 保持独立；无论当前是否有运行都固定轮询。
+  // 编排画布继续使用 growth-run 的产品链路；Agent 状态网格/任务流使用下方 canonical agent-runs 读模型。
   useEffect(() => {
     let cancelled = false
     let timer: number | undefined
@@ -105,7 +130,6 @@ export default function Agents() {
         const result = await listGrowthRuns()
         if (cancelled) return
         latestRun = result.runs[0] ?? null
-        setGrowthRuns(result.runs)
         setGrowthRun(latestRun)
         setGrowthRunLoading(false)
         setGrowthRunError(false)
@@ -125,98 +149,96 @@ export default function Agents() {
     }
   }, [])
 
-  useEffect(() => {
-    let cancelled = false
-    let timer: number | undefined
-
-    const scheduleNextPoll = () => {
-      timer = window.setTimeout(() => {
-        timer = undefined
-        void loadStats()
-      }, GROWTH_RUN_POLL_INTERVAL_MS)
-    }
-
-    const loadStats = async () => {
-      try {
-        const result = await getGrowthRunAgentStats()
-        if (cancelled) return
-        setAgentStats(result)
-        setAgentStatsLoading(false)
-        setAgentStatsError(false)
-        scheduleNextPoll()
-      } catch {
-        if (cancelled) return
-        setAgentStatsLoading(false)
-        setAgentStatsError(true)
-        // 保留上一拍真实数据，但继续让界面明确呈现本次请求失败。
-        scheduleNextPoll()
+  const canonicalRecent = useMemo(() => toTaskLogItems(agentRuns.recent), [agentRuns.recent])
+  const canonicalStats = useMemo<GrowthRunAgentStatsResponse['agents']>(() => {
+    if (!agentRuns.summary) return []
+    const latestByKind = toLatestRunByKind(agentRuns.recent)
+    return agentRuns.summary.byKind.map((item) => {
+      const latest = latestByKind[item.kind]
+      return {
+        agentKey: item.kind,
+        running: item.running,
+        succeededLast24Hours: item.succeededLast24Hours,
+        failedLast24Hours: item.failedLast24Hours,
+        latest: latest ? {
+          status: latest.status === 'RUNNING' ? 'running' : latest.status === 'SUCCEEDED' ? 'done' : 'failed',
+          summary: latest.summary,
+          finishedAt: latest.status === 'RUNNING' ? null : latest.updatedAt,
+        } : null,
       }
-    }
-
-    void loadStats()
-    return () => {
-      cancelled = true
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [])
-
-  const growthRunSteps = useMemo<readonly GrowthRunTaskItem[]>(() => {
-    const steps = growthRuns.flatMap((run) => run.steps.map((step) => ({
-      id: `${run.id}:${step.agentKey}`,
-      agentKey: step.agentKey,
-      status: step.status,
-      summary: step.summary,
-      startedAt: step.startedAt,
-      finishedAt: step.finishedAt,
-    })))
-    return steps
-      .sort((a, b) => {
-        const aTime = a.finishedAt ? Date.parse(a.finishedAt) : Number.NEGATIVE_INFINITY
-        const bTime = b.finishedAt ? Date.parse(b.finishedAt) : Number.NEGATIVE_INFINITY
-        return bTime - aTime
-      })
-      .slice(0, 20)
-  }, [growthRuns])
+    })
+  }, [agentRuns.recent, agentRuns.summary])
   const [realItems, setRealItems] = useState<ReviewItem[]>([])
   const realItemIds = useMemo(() => new Set(realItems.map((i) => i.id)), [realItems])
   const [reviewStates, setReviewStates] = useState<Record<string, ReviewState>>(() => ({}))
+  const [reviewLoading, setReviewLoading] = useState(true)
+  const [reviewError, setReviewError] = useState(false)
+  const [reviewStale, setReviewStale] = useState(false)
+  const [reviewRefreshNonce, setReviewRefreshNonce] = useState(0)
+  const reviewItemCountRef = useRef(0)
+  const reviewHasLoadedRef = useRef(false)
 
   // Only REAL campaign review items (per-lead pending-approval messages). No mock filler — an empty
   // queue correctly shows the "全部内容已处理" state instead of demo clutter.
   const items = useMemo<readonly ReviewItem[]>(() => realItems, [realItems])
 
-  // 加载真实活动审核项：先取活动列表，再并发拉取各活动的待审核内容。
-  const loadedRef = useRef(false)
   useEffect(() => {
-    if (loadedRef.current) return
-    loadedRef.current = true
     let cancelled = false
-    ;(async () => {
-      try {
-        const res = await listCampaigns()
-        if (cancelled || !res.ok || !res.campaigns?.length) return
-        const reviewLists = await Promise.all(
-          res.campaigns.map((c) =>
-            listCampaignReviews(c.id).then((r) => (r.ok ? r.items ?? [] : [])).catch(() => [] as ReviewItemDto[])),
-        )
-        if (cancelled) return
-        const dtos = reviewLists.flat()
-        if (!dtos.length) return
-        const mapped = dtos.map(mapReviewDtoToItem)
-        setRealItems(mapped)
-        setReviewStates((prev) => {
-          const next = { ...prev }
-          for (const item of mapped) if (!(item.id in next)) next[item.id] = 'pending'
-          return next
-        })
-      } catch {
-        // 静默降级：保留 mock 兜底项。
+    let timer: number | undefined
+    let inFlight = false
+    let refreshQueued = false
+    const controller = new AbortController()
+    const schedule = () => {
+      timer = window.setTimeout(() => void load(), REVIEW_POLL_INTERVAL_MS)
+    }
+    const load = async () => {
+      if (inFlight) {
+        refreshQueued = true
+        return
       }
-    })()
+      inFlight = true
+      if (!reviewHasLoadedRef.current) setReviewLoading(true)
+      try {
+        const mapped = await loadReviewItems(controller.signal)
+        if (cancelled) return
+        setRealItems(mapped)
+        reviewItemCountRef.current = mapped.length
+        reviewHasLoadedRef.current = true
+        setReviewStates(Object.fromEntries(mapped.map((item) => [item.id, 'pending' as const])))
+        setReviewError(false)
+        setReviewStale(false)
+      } catch {
+        if (!cancelled) {
+          setReviewError(true)
+          setReviewStale(reviewItemCountRef.current > 0)
+        }
+      } finally {
+        if (!cancelled) {
+          inFlight = false
+          setReviewLoading(false)
+          if (refreshQueued) {
+            refreshQueued = false
+            void load()
+          } else {
+            schedule()
+          }
+        }
+      }
+    }
+    const refresh = () => {
+      if (timer !== undefined) window.clearTimeout(timer)
+      timer = undefined
+      void load()
+    }
+    window.addEventListener(CAMPAIGN_REVIEWS_CHANGED_EVENT, refresh)
+    void load()
     return () => {
       cancelled = true
+      controller.abort()
+      if (timer !== undefined) window.clearTimeout(timer)
+      window.removeEventListener(CAMPAIGN_REVIEWS_CHANGED_EVENT, refresh)
     }
-  }, [])
+  }, [reviewRefreshNonce])
 
   const pendingCount = useMemo(
     () => items.filter((i) => reviewStates[i.id] === 'pending').length,
@@ -232,8 +254,28 @@ export default function Agents() {
     return res.ok === true
   }
 
-  const setAgentTakeover = (agent: AgentKey, value: boolean) =>
-    setTakeover((prev) => ({ ...prev, [agent]: value }))
+  const exportRunLogs = () => {
+    if (canonicalRecent.length === 0) {
+      toast.info(t('cx-observability.noLogsToExport'))
+      return
+    }
+    const payload = canonicalRecent.map((run: AgentTaskLogItem) => ({
+      id: run.id,
+      agent: run.agentKey,
+      status: run.status,
+      summary: run.summary,
+      startedAt: run.startedAt,
+      finishedAt: run.finishedAt,
+    }))
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = t('cx-observability.agentLogFilename')
+    anchor.click()
+    URL.revokeObjectURL(url)
+    toast.success(t('cx-observability.logsExported'))
+  }
 
   return (
     <div>
@@ -245,18 +287,14 @@ export default function Agents() {
             <Button
               variant="outline"
               className="border-sand-300"
-              onClick={() =>
-                toast.success(t('agents.exportLogCreated'), { description: t('agents.exportLogDestination') })
-              }
+              onClick={exportRunLogs}
             >
               <Download size={14} />
               {t('agents.exportRunLogs')}
             </Button>
             <Button
               className="bg-pine-800 text-white hover:bg-pine-700"
-              onClick={() =>
-                toast.success(t('agents.canvasReady'), { description: t('agents.canvasReadyDescription') })
-              }
+              onClick={() => toast.info(t('cx-observability.orchestrationUnavailable'), { description: t('cx-observability.orchestrationUnavailableDescription') })}
             >
               <Workflow size={14} />
               {t('agents.orchestrateNewWorkflow')}
@@ -267,13 +305,26 @@ export default function Agents() {
 
       <div className="flex flex-col gap-4">
         <StatusBar
-          runningCount={agentStats?.running ?? null}
-          today={agentStats?.today ?? null}
+          runningCount={agentRuns.summary?.statusCounts.RUNNING ?? null}
+          today={agentRuns.summary?.today ?? null}
           pendingCount={pendingCount}
           onGoReview={scrollToReview}
-          loading={agentStatsLoading}
-          error={agentStatsError}
+          loading={agentRuns.loading}
+          error={agentRuns.error}
         />
+
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.5, delay: 0.08, ease: EASE }}
+        >
+          <RelatedJobsPanel
+            jobs={relatedJobs.jobs}
+            loading={relatedJobs.loading}
+            error={relatedJobs.error}
+            stale={relatedJobs.stale}
+          />
+        </motion.div>
 
         <motion.div
           initial={{ opacity: 0, y: 12 }}
@@ -293,9 +344,9 @@ export default function Agents() {
         <AgentGrid
           onSelect={setDrawerAgent}
           takeover={takeover}
-          stats={agentStats?.agents ?? []}
-          loading={agentStatsLoading}
-          error={agentStatsError}
+          stats={canonicalStats}
+          loading={agentRuns.loading}
+          error={agentRuns.error}
         />
 
         <motion.div
@@ -305,10 +356,10 @@ export default function Agents() {
           transition={{ duration: 0.5, ease: EASE }}
         >
           <TaskLog
-            items={growthRunSteps}
-            loading={growthRunLoading}
-            error={growthRunError}
-            stale={growthRunError && growthRunSteps.length > 0}
+            items={canonicalRecent}
+            loading={agentRuns.loading}
+            error={agentRuns.error}
+            stale={agentRuns.stale}
             onGoReview={scrollToReview}
           />
         </motion.div>
@@ -325,6 +376,10 @@ export default function Agents() {
             onResolve={resolveReview}
             realItemIds={realItemIds}
             onRealResolve={resolveRealReview}
+            loading={reviewLoading}
+            error={reviewError}
+            stale={reviewStale}
+            onRetry={() => setReviewRefreshNonce((value) => value + 1)}
           />
         </motion.div>
       </div>
@@ -333,13 +388,12 @@ export default function Agents() {
         agent={drawerAgent}
         onClose={() => setDrawerAgent(null)}
         takeover={takeover}
-        onTakeover={setAgentTakeover}
-        stats={agentStats?.agents ?? []}
-        recent={growthRunSteps}
-        statsLoading={agentStatsLoading}
-        statsError={agentStatsError}
-        recentLoading={growthRunLoading}
-        recentError={growthRunError}
+        stats={canonicalStats}
+        recent={canonicalRecent}
+        statsLoading={agentRuns.loading}
+        statsError={agentRuns.error}
+        recentLoading={agentRuns.loading}
+        recentError={agentRuns.error}
       />
       <Toaster position="top-right" duration={4000} />
     </div>

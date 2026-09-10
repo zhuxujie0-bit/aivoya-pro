@@ -40,6 +40,8 @@ export interface EmailProviderPreset {
   authMode: "app-password"
   status: "supported" | "unsupported"
   instructions: string
+  /** 服务商开启 IMAP/SMTP、生成授权码的官方页面；没有稳定入口的留空。 */
+  helpUrl?: string
   dailyLimit: number
   minDelayMinutes: number
 }

@@ -4,7 +4,11 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useState } from 'react'
 
-import { type ContentAssetGenerationType, ContentAssetClientError } from '@/lib/content-assets/client'
+import {
+  type ContentAssetGenerationType,
+  ContentAssetClientError,
+  createBrowserContentAssetWorkflowPort,
+} from '@/lib/content-assets/client'
 import type {
   ContentAssetGenerationSubmission,
   ContentAssetJob,
@@ -39,6 +43,28 @@ afterEach(() => {
 })
 
 describe('ContentAssetWorkflowDialog', () => {
+  it('does not offer to abandon an intent after the API definitively rejects the submission', async () => {
+    vi.mocked(listProducts).mockResolvedValue({ items: [product()], nextCursor: null })
+    vi.mocked(listProductFiles).mockResolvedValue({
+      items: [productFile('text-file', 'manual.docx', 'PARSED')], nextCursor: null,
+    })
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({
+      code: 'CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED',
+      message: 'no grounded knowledge',
+    }), { status: 400, headers: { 'Content-Type': 'application/json' } }))
+    const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl: 'https://api.test/api/v1', fetchImpl })
+    const user = userEvent.setup()
+
+    render(<ContentAssetWorkflowDialog open onOpenChange={() => {}} port={port} />)
+    await user.selectOptions(await screen.findByLabelText('产品'), productId)
+    await screen.findByText('将自动使用该产品已解析的 1 份资料')
+    await user.click(screen.getByRole('button', { name: '开始生成' }))
+
+    expect(await screen.findByText('该产品还没有可用的产品知识，请先完成资料解析')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '放弃旧尝试' })).toBeNull()
+    expect(localStorage.getItem(`aivoya.content-asset.pending-submission:${productId}`)).toBeNull()
+  })
+
   it('automatically counts all parsed product files without a selector, then previews and downloads generated outputs', async () => {
     vi.mocked(listProducts).mockResolvedValue({ items: [product()], nextCursor: null })
     vi.mocked(listProductFiles).mockResolvedValue({
@@ -61,6 +87,9 @@ describe('ContentAssetWorkflowDialog', () => {
     await screen.findByRole('option', { name: '智能传感器' })
     await user.selectOptions(productSelect, productId)
     expect(await screen.findByText('将自动使用该产品已解析的 3 份资料')).toBeTruthy()
+    // 说明保留，但不把内部枚举名念给客户听。
+    expect(screen.getByText('纯文字资料模式：将根据已解析知识生成概念视觉，不代表产品实拍或认证外观。')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('TEXT_GROUNDED')
     expect(screen.queryByText('front.pdf')).toBeNull()
     expect(screen.queryByText('side.pdf')).toBeNull()
     expect(screen.queryByText('unparsed.pdf')).toBeNull()
@@ -74,6 +103,7 @@ describe('ContentAssetWorkflowDialog', () => {
     })
     expect(localStorage.getItem(activeJobKey)).toBe(jobId)
     expect(await screen.findByText('内容资产已生成')).toBeTruthy()
+    expect(screen.getByText('手册中的生成图片均为 AI 概念视觉，不代表产品实拍、认证或已核验外观。')).toBeTruthy()
 
     expect(screen.getByRole('img', { name: 'hero.png' }).getAttribute('src')).toBe(
       'https://api.test/api/v1/content-assets/artifacts/70000000-0000-4000-8000-000000000001/content',
@@ -263,7 +293,7 @@ describe('ContentAssetWorkflowDialog', () => {
     await waitFor(() => expect(port.startKeys).toHaveLength(2))
     expect(port.startKeys[1]).not.toBe(firstKey)
     expect(port.submissions[1]?.generationType).toBe('PRODUCT_MANUAL')
-    expect(await screen.findByText('存在未完成的上次任务，请选择恢复或放弃后再开始')).toBeTruthy()
+    expect(await screen.findByText('上次提交结果尚未确认，请先恢复原请求，避免重复生成')).toBeTruthy()
   })
 
   it('uses a Chinese fallback when product loading fails and keeps the raw error in the console', async () => {
@@ -380,7 +410,7 @@ describe('ContentAssetWorkflowDialog', () => {
     expect(port.getCalls).toBe(3)
   })
 
-  it('clears a pending submission only after the user explicitly abandons it', async () => {
+  it('retries an uncertain submission without pretending to cancel a possibly accepted task', async () => {
     const port = new WorkflowFake([], new Error('暂时无法恢复提交'))
     const user = userEvent.setup()
 
@@ -388,8 +418,11 @@ describe('ContentAssetWorkflowDialog', () => {
 
     expect(await screen.findByText('暂时无法恢复提交')).toBeTruthy()
     expect(port.clearCalls).toBe(0)
-    await user.click(screen.getByRole('button', { name: '放弃旧尝试' }))
-    expect(port.clearCalls).toBe(1)
+    expect(screen.queryByRole('button', { name: '放弃旧尝试' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: '恢复上次提交' }))
+    expect(port.resumeCalls).toBe(2)
+    expect(port.clearCalls).toBe(0)
+    expect(port.startCalls).toBe(0)
   })
 
   it('maps a fixed-generation configuration failure instead of showing the generic backend message', async () => {

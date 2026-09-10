@@ -20,7 +20,7 @@ const productFile: ProductFileView = {
 const entries = [{
   id: '44444444-4444-4444-8444-444444444444',
   productId: productFile.productId,
-  dimension: 'FACTS' as const,
+  dimension: 'ADVANTAGES' as const,
   status: 'ACTIVE' as const,
   version: 1,
   currentVersion: {
@@ -52,7 +52,10 @@ describe('CanonicalKnowledgePanel', () => {
   it('renders the real dimension, knowledge content, confidence, and file-backed evidence', () => {
     render(<CanonicalKnowledgePanel entries={entries} files={[productFile]} />)
 
-    expect(screen.getAllByText('事实证据').length).toBeGreaterThanOrEqual(1)
+    expect(screen.getAllByText('能力优势').length).toBeGreaterThanOrEqual(1)
+    // 事实证据不再作为并列的第七维出现：它是评价的原料，归产品简介呈现，
+    // 摆在六维旁边会让读者以为雷达图少画了一根轴。
+    expect(screen.queryByText('事实证据')).toBeNull()
     expect(screen.getByText('额定功率')).toBeTruthy()
     expect(screen.getByText('风扇额定功率为 9W。')).toBeTruthy()
     expect(screen.getByText('94%')).toBeTruthy()
@@ -76,5 +79,26 @@ describe('CanonicalKnowledgePanel', () => {
     expect(screen.getByRole('alert')).toBeTruthy()
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy()
     expect(screen.queryByText('暂无已持久化知识')).toBeNull()
+  })
+
+  it('六个维度顺序铺开，不再把右侧关进独立滚动区', () => {
+    // 每个维度只有一两条知识，独立滚动区根本撑不出滚动条，却又拦下了滚轮——
+    // 结果是鼠标停在上面整页也滚不动。改成跟着页面滚，目录负责定位。
+    const { container } = render(<CanonicalKnowledgePanel entries={entries} files={[productFile]} />)
+
+    const sections = container.querySelectorAll('[data-dimension]')
+    expect(sections).toHaveLength(6)
+    expect([...sections].map((s) => s.getAttribute('data-dimension'))).toEqual([
+      'advantages', 'benefits', 'roles', 'scenarios', 'limits', 'credibility',
+    ])
+    expect(container.querySelector('[data-lenis-prevent]')).toBeNull()
+    expect(container.querySelector('.overflow-y-auto')).toBeNull()
+  })
+
+  it('没有知识的维度也留一块，明说这一维暂时没有内容', () => {
+    render(<CanonicalKnowledgePanel entries={entries} files={[productFile]} />)
+
+    // 只有 ADVANTAGES 有条目，其余五维各留一块空态——缺口比隐藏更诚实。
+    expect(screen.getAllByText('该维度暂无已持久化知识。').length).toBe(5)
   })
 })

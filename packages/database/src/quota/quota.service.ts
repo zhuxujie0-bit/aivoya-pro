@@ -16,6 +16,17 @@ export type ReserveQuotaInput = Readonly<{
   operationKey: string
 }>
 
+export type QuotaBucketCandidate = Readonly<{
+  entitlementKey: string
+  periodKey: string
+}>
+
+export type ReserveQuotaFromCandidatesInput = Readonly<{
+  candidates: readonly QuotaBucketCandidate[]
+  amount: bigint
+  operationKey: string
+}>
+
 export type SettleQuotaInput = Readonly<{
   operationKey: string
   reserveOperationKey: string
@@ -50,19 +61,65 @@ export class QuotaService {
     context: TenantTransactionContext,
     input: ReserveQuotaInput,
   ): Promise<QuotaBalance> {
+    return this.reserveCandidateList(tx, context, {
+      candidates: [{ entitlementKey: input.entitlementKey, periodKey: input.periodKey }],
+      amount: input.amount,
+      operationKey: input.operationKey,
+    }, true)
+  }
+
+  /**
+   * Reserves from the first existing bucket in caller-defined priority order. Once a bucket is
+   * found, quota exhaustion is terminal and never falls through to a later candidate. A replay
+   * follows the same entitlement bucket already recorded by the immutable reservation ledger,
+   * even if the current month or the caller's preferred order has changed.
+   */
+  async reserveFromCandidates(
+    tx: Prisma.TransactionClient,
+    context: TenantTransactionContext,
+    input: ReserveQuotaFromCandidatesInput,
+  ): Promise<QuotaBalance> {
+    return this.reserveCandidateList(tx, context, input, false)
+  }
+
+  private async reserveCandidateList(
+    tx: Prisma.TransactionClient,
+    context: TenantTransactionContext,
+    input: ReserveQuotaFromCandidatesInput,
+    requireCandidateMatchOnReplay: boolean,
+  ): Promise<QuotaBalance> {
     if (input.amount <= 0n) throw new QuotaError('QUOTA_INVALID_AMOUNT')
+    if (input.candidates.length < 1 || input.candidates.some(({ entitlementKey, periodKey }) =>
+      !entitlementKey.trim() || !periodKey.trim())) {
+      throw new QuotaError('QUOTA_ROUTING_INVALID')
+    }
+    const candidateKeys = input.candidates.map(({ entitlementKey, periodKey }) => `${entitlementKey}\u0000${periodKey}`)
+    if (new Set(candidateKeys).size !== candidateKeys.length) throw new QuotaError('QUOTA_ROUTING_INVALID')
 
     await this.lockOperation(tx, context, input.operationKey)
     const existing = await tx.usageLedger.findUnique({
       where: { tenantId_operationKey: { tenantId: context.tenantId, operationKey: input.operationKey } },
     })
-    if (existing) return this.replayReserve(tx, context, input, existing)
+    if (existing) return this.replayCandidateReserve(
+      tx, context, input, existing, requireCandidateMatchOnReplay,
+    )
 
-    const bucket = await this.lockBucketForKey(tx, context, input)
+    let bucket: LockedBucket | undefined
+    for (const candidate of input.candidates) {
+      try {
+        bucket = await this.lockBucketForKey(tx, context, candidate)
+        break
+      } catch (error) {
+        if (!(error instanceof QuotaError) || error.code !== 'QUOTA_BUCKET_NOT_FOUND') throw error
+      }
+    }
+    if (!bucket) throw new QuotaError('QUOTA_BUCKET_NOT_FOUND')
     const raced = await tx.usageLedger.findUnique({
       where: { tenantId_operationKey: { tenantId: context.tenantId, operationKey: input.operationKey } },
     })
-    if (raced) return this.replayReserve(tx, context, input, raced)
+    if (raced) return this.replayCandidateReserve(
+      tx, context, input, raced, requireCandidateMatchOnReplay,
+    )
 
     if (bucket.used_value + bucket.reserved_value + input.amount > bucket.limit_value) {
       throw new QuotaError('QUOTA_EXCEEDED')
@@ -80,6 +137,29 @@ export class QuotaService {
       }),
     })
     return balance
+  }
+
+  private async replayCandidateReserve(
+    tx: Prisma.TransactionClient,
+    context: TenantTransactionContext,
+    input: ReserveQuotaFromCandidatesInput,
+    entry: { action: UsageAction; amount: bigint; reserveOperationKey: string | null; bucketId: string; balanceAfterUsed: bigint; balanceAfterReserved: bigint },
+    requireCandidateMatch: boolean,
+  ): Promise<QuotaBalance> {
+    const bucket = await tx.quotaBucket.findFirst({
+      where: { id: entry.bucketId, tenantId: context.tenantId },
+    })
+    // Routed reservations treat the immutable ledger as authoritative because the current
+    // candidates may describe a later month or plan. Exact reserve() calls retain their historical
+    // route-conflict check through requireCandidateMatch.
+    const routeAllowed = bucket && input.candidates.some(({ entitlementKey, periodKey }) =>
+      bucket.entitlementKey === entitlementKey
+      && (!requireCandidateMatch || bucket.periodKey === periodKey))
+    if (!bucket || !routeAllowed || entry.action !== UsageAction.RESERVE
+      || entry.amount !== input.amount || entry.reserveOperationKey !== null) {
+      throw new QuotaError('QUOTA_OPERATION_CONFLICT')
+    }
+    return { bucketId: bucket.id, limit: bucket.limitValue, used: entry.balanceAfterUsed, reserved: entry.balanceAfterReserved }
   }
 
   /**
@@ -215,24 +295,6 @@ export class QuotaService {
       }),
     })
     return balance
-  }
-
-  private async replayReserve(
-    tx: Prisma.TransactionClient,
-    context: TenantTransactionContext,
-    input: ReserveQuotaInput,
-    entry: { action: UsageAction; amount: bigint; reserveOperationKey: string | null; bucketId: string; balanceAfterUsed: bigint; balanceAfterReserved: bigint },
-  ): Promise<QuotaBalance> {
-    const bucket = await tx.quotaBucket.findFirst({
-      where: {
-        id: entry.bucketId, tenantId: context.tenantId,
-        entitlementKey: input.entitlementKey, periodKey: input.periodKey,
-      },
-    })
-    if (!bucket || entry.action !== UsageAction.RESERVE || entry.amount !== input.amount || entry.reserveOperationKey !== null) {
-      throw new QuotaError('QUOTA_OPERATION_CONFLICT')
-    }
-    return { bucketId: bucket.id, limit: bucket.limitValue, used: entry.balanceAfterUsed, reserved: entry.balanceAfterReserved }
   }
 
   private async replaySettle(

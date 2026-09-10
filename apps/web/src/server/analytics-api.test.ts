@@ -37,6 +37,7 @@ function contextFor(input: Partial<Record<string, Array<Record<string, unknown>>
     message: delegate(input.message ?? [], calls),
     deal: delegate(input.deal ?? [], calls),
     campaign: delegate(input.campaign ?? [], calls),
+    campaignStep: delegate(input.campaignStep ?? [], calls),
     company: delegate(input.company ?? [], calls),
   } as unknown as AnalyticsContext['prisma']
   const context: AnalyticsContext = {
@@ -47,14 +48,14 @@ function contextFor(input: Partial<Record<string, Array<Record<string, unknown>>
   return { context, calls }
 }
 
-async function get(context: AnalyticsContext) {
-  const response = await handleAnalyticsRequest(new Request('http://localhost/api/v1/analytics/overview?range=30d'), context)
+async function get(context: AnalyticsContext, range = '30d') {
+  const response = await handleAnalyticsRequest(new Request(`http://localhost/api/v1/analytics/overview?range=${range}`), context)
   expect(response.status).toBe(200)
   return await response.json() as {
-    funnel: Array<{ key: string; value: number }>
+    funnel: Array<{ key: string; value: number; rateFromPrev: number | null }>
     previousFunnel: Array<{ key: string; value: number }>
-    channels: Array<{ reached: number }>
-    markets: Array<{ country: string; inquiries: number }>
+    channels: Array<{ key: string; reached: number; opened: number; replied: number; inquiry: number; openRate: number | null; replyRate: number | null; inquiryRate: number | null; firstResponseMinutes: number | null }>
+    markets: Array<{ country: string; inquiries: number; reached: number; replied: number; replyRate: number | null }>
     trend: Array<{ date: string; deal: number }>
     loop: { eventCount: number }
   }
@@ -97,5 +98,80 @@ describe('analytics overview aggregation', () => {
     const response = await handleAnalyticsRequest(new Request('http://localhost/api/v1/analytics/overview'), failing.context)
     expect(response.status).toBe(500)
     expect(await response.json()).toEqual({ ok: false, error: { message: '数据暂不可用，请稍后重试。' } })
+  })
+
+  it.each([
+    ['7d', ['2026-09-05']],
+    ['30d', ['2026-08-20', '2026-09-05']],
+    ['90d', ['2026-08-20', '2026-09-05']],
+  ])('uses the selected %s window for trend rows', async (range, expectedDates) => {
+    const { context } = contextFor({ interactionEvent: [
+      { tenantId: 'tenant-a', id: 'old', leadId: 'lead-old', channel: 'email', type: 'opened', createdAt: new Date('2026-08-20T10:00:00Z') },
+      { tenantId: 'tenant-a', id: 'current', leadId: 'lead-current', channel: 'email', type: 'opened', createdAt: new Date('2026-09-05T10:00:00Z') },
+    ] })
+
+    const body = await get(context, range)
+
+    expect(body.trend.map(({ date }) => date)).toEqual(expectedDates)
+  })
+
+  it('keeps actual old-customer events while computing rates from same-cohort Lead sets', async () => {
+    const current = new Date('2026-09-05T10:30:00Z')
+    const old = new Date('2026-06-01T10:00:00Z')
+    const { context } = contextFor({
+      lead: [
+        { tenantId: 'tenant-a', id: 'lead-a', companyId: 'company-a', createdAt: old, verificationStatus: 'verified' },
+        { tenantId: 'tenant-a', id: 'lead-old', companyId: 'company-old', createdAt: old, verificationStatus: 'verified' },
+      ],
+      company: [
+        { tenantId: 'tenant-a', id: 'company-a', country: 'Germany' },
+        { tenantId: 'tenant-a', id: 'company-old', country: '德国' },
+      ],
+      campaign: [{ tenantId: 'tenant-a', id: 'campaign-a', channel: 'email' }],
+      campaignStep: [{ tenantId: 'tenant-a', id: 'step-linkedin', campaignId: 'campaign-a', channel: 'linkedin' }],
+      sendJob: [{ tenantId: 'tenant-a', status: 'sent', campaignId: 'campaign-a', stepId: 'step-linkedin', leadId: 'lead-a', updatedAt: current }],
+      interactionEvent: [
+        { tenantId: 'tenant-a', id: 'open-a', leadId: 'lead-a', channel: 'linkedin', type: 'opened', createdAt: current },
+        { tenantId: 'tenant-a', id: 'reply-a-1', leadId: 'lead-a', channel: 'linkedin', type: 'replied', createdAt: current },
+        { tenantId: 'tenant-a', id: 'reply-a-2', leadId: 'lead-a', channel: 'linkedin', type: 'replied', createdAt: current },
+      ],
+      conversation: [{
+        tenantId: 'tenant-a', id: 'conversation-old', leadId: 'lead-old', channel: 'email',
+        intent: '询盘', salesCategory: 'qualified_prospect', updatedAt: old,
+      }],
+      message: [
+        { tenantId: 'tenant-a', conversationId: 'conversation-old', direction: 'outgoing', status: 'draft-suggested', createdAt: new Date('2026-09-05T09:00:00Z'), sentAt: null },
+        { tenantId: 'tenant-a', conversationId: 'conversation-old', direction: 'outgoing', status: 'sent', createdAt: new Date('2026-09-05T10:00:00Z'), sentAt: new Date('2026-09-05T10:00:00Z') },
+        { tenantId: 'tenant-a', conversationId: 'conversation-old', direction: 'incoming', status: 'received', createdAt: current, receivedAt: current },
+        { tenantId: 'tenant-a', conversationId: 'conversation-old', direction: 'incoming', status: 'received', createdAt: new Date('2026-09-05T11:00:00Z'), receivedAt: new Date('2026-09-05T11:00:00Z') },
+      ],
+    })
+
+    const body = await get(context)
+    const replied = body.funnel.find(({ key }) => key === 'replied')!
+    const inquiry = body.funnel.find(({ key }) => key === 'inquiry')!
+    expect(replied).toMatchObject({ value: 2, rateFromPrev: 100 })
+    expect(inquiry).toMatchObject({ value: 1, rateFromPrev: 50 })
+
+    const linkedin = body.channels.find(({ key }) => key === 'linkedin')!
+    expect(linkedin).toMatchObject({ reached: 1, opened: 1, replied: 1, openRate: 100, replyRate: 100 })
+    const email = body.channels.find(({ key }) => key === 'email')!
+    expect(email).toMatchObject({ reached: 0, replied: 1, inquiry: 1, replyRate: null, inquiryRate: null, firstResponseMinutes: 30 })
+    expect(body.markets).toContainEqual(expect.objectContaining({ country: 'Germany', reached: 1, replied: 2, inquiries: 1, replyRate: 100 }))
+  })
+
+  it('keeps an unknown-country send in event totals without inventing a market', async () => {
+    const current = new Date('2026-09-05T10:30:00Z')
+    const { context } = contextFor({
+      lead: [{ tenantId: 'tenant-a', id: 'lead-unknown', companyId: 'company-unknown', createdAt: new Date('2026-01-01T00:00:00Z') }],
+      company: [{ tenantId: 'tenant-a', id: 'company-unknown', country: 'Europe' }],
+      campaignStep: [{ tenantId: 'tenant-a', id: 'step-email', channel: 'email' }],
+      sendJob: [{ tenantId: 'tenant-a', status: 'sent', stepId: 'step-email', leadId: 'lead-unknown', updatedAt: current }],
+    })
+
+    const body = await get(context)
+
+    expect(body.funnel.find(({ key }) => key === 'reached')?.value).toBe(1)
+    expect(body.markets).toEqual([])
   })
 })

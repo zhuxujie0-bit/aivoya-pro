@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { COMPLIANCE_SWITCHES, DATA_COMPLIANCE } from './data'
+import { COMPLIANCE_SWITCHES } from './data'
 import { SettingsSection } from './Section'
 import { cn } from '@/lib/utils'
 import { getAutomationSettings, setInboxAutonomousReply } from '@/lib/settings/automation-client'
@@ -27,20 +27,13 @@ const COMPLIANCE_SWITCH_COPY: Record<string, { titleKey: TranslationKey; descrip
   },
 }
 
-const DATA_COMPLIANCE_KEYS: readonly TranslationKey[] = [
-  'settings.compliance.data.0',
-  'settings.compliance.data.1',
-  'settings.compliance.data.2',
-]
-
 /** Section 3 — 合规与安全（外发管控 / 数据合规 / 审计日志） */
 export function ComplianceSection() {
   const { t } = useLanguage()
   const tRef = useRef(t)
   useLayoutEffect(() => { tRef.current = t }, [t])
-  const [switches, setSwitches] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(COMPLIANCE_SWITCHES.map((s) => [s.id, s.defaultOn])),
-  )
+  // 这些合规开关在本分支是 disabled 的：它们点了不会改变任何服务端状态，
+  // 保留一个可切换的本地 state 只会让界面假装自己在生效。
 
   // 主动回复·自动跟进 —— 真实后端开关（tenant_feature_flags / INBOX_AUTONOMOUS_REPLY）。
   const [autoReply, setAutoReply] = useState(false)
@@ -77,23 +70,13 @@ export function ComplianceSection() {
     }
   }
 
-  const toggle = (id: string, title: string, v: boolean) => {
-    setSwitches((s) => ({ ...s, [id]: v }))
-    toast.success(t('settings.compliance.saved'), {
-      description: t('settings.compliance.switchToast', {
-        title,
-        state: t(v ? 'settings.compliance.enabled' : 'settings.compliance.disabled'),
-      }),
-    })
-  }
-
   return (
     <div className="flex flex-col gap-4">
       {/* 外发管控 */}
       <SettingsSection id="compliance" title={t('settings.compliance.title')} description={t('settings.compliance.description')}>
         <div className="flex flex-col gap-3">
           {/* 主动回复·自动跟进 —— 真实后端开关 */}
-          <div className="flex items-center justify-between gap-4 rounded-md border border-pine-300 bg-pine-50/60 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-md border border-pine-300 bg-pine-50/60 p-4">
             <div className="min-w-0">
               <p className="flex items-center gap-1.5 text-body-sm font-semibold text-sand-900">
                 <Bot size={14} className="text-pine-700" />
@@ -103,7 +86,7 @@ export function ComplianceSection() {
                 {t('settings.compliance.autoReplyDescription')}
               </p>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="ml-auto flex shrink-0 items-center gap-2">
               {autoReplyLoading || autoReplySaving ? (
                 <Loader2 size={14} className="animate-spin text-sand-400" />
               ) : (
@@ -126,7 +109,7 @@ export function ComplianceSection() {
             <div
               key={item.id}
               className={cn(
-                'flex items-center justify-between gap-4 rounded-md border p-4',
+                'flex flex-wrap items-center justify-between gap-4 rounded-md border p-4',
                 item.emphasize
                   ? 'border-amber-300 bg-amber-50'
                   : 'border-sand-200 bg-white',
@@ -148,18 +131,15 @@ export function ComplianceSection() {
                 </p>
                 <p className="mt-0.5 text-caption text-sand-600">{description}</p>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <span className={cn('text-caption', switches[item.id] ? 'text-pine-700' : 'text-sand-500')}>
-                  {t(switches[item.id] ? 'settings.compliance.isEnabled' : 'settings.compliance.isDisabled')}
-                </span>
-                <Switch
-                  checked={switches[item.id]}
-                  disabled={item.locked}
-                  onCheckedChange={(v) => toggle(item.id, title, v)}
-                />
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                <span className="text-caption text-sand-500">{t('settings-data-truth.complianceNotConfiguredStatus')}</span>
+                <Switch checked={false} disabled />
               </div>
             </div>
           )})}
+          <p className="rounded-md bg-sand-50 px-4 py-3 text-caption text-sand-600">
+            {t('settings-data-truth.complianceNotConfiguredDescription')}
+          </p>
         </div>
       </SettingsSection>
 
@@ -167,26 +147,24 @@ export function ComplianceSection() {
       <SettingsSection
         id="compliance-data"
         title={t('settings.compliance.dataTitle')}
-        description={t('settings.compliance.dataDescription')}
+        description={t('settings-data-truth.dataUnavailableDescription')}
         actions={
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => toast.success(t('settings.compliance.certGenerated'), { description: t('settings.compliance.certGeneratedDescription') })}
+            disabled
+            title={t('settings-data-truth.certificateUnavailable')}
           >
             <FileBadge size={14} />
-            {t('settings.compliance.viewCertificate')}
+            {t('settings-data-truth.certificateUnavailable')}
           </Button>
         }
       >
         <div className="flex flex-col gap-2.5">
-          {DATA_COMPLIANCE.map((d, index) => (
-            <div key={d.text} className="flex items-center gap-2.5 rounded-md bg-success-bg/60 px-3 py-2.5">
-              <ShieldCheck size={15} className="shrink-0 text-success" />
-              <p className="flex-1 text-body-sm text-sand-800">{DATA_COMPLIANCE_KEYS[index] ? t(DATA_COMPLIANCE_KEYS[index]) : d.text}</p>
-              {d.date && <span className="font-mono text-caption text-sand-500">{d.date}</span>}
-            </div>
-          ))}
+          <div className="flex items-center gap-2.5 rounded-md bg-sand-50 px-3 py-3">
+            <ShieldCheck size={15} className="shrink-0 text-sand-400" />
+            <p className="flex-1 text-body-sm text-sand-600">{t('settings-data-truth.dataUnavailable')}</p>
+          </div>
         </div>
       </SettingsSection>
 
@@ -194,16 +172,17 @@ export function ComplianceSection() {
       <SettingsSection
         id="compliance-audit"
         title={t('settings.compliance.auditTitle')}
-        description={t('settings.compliance.auditDescription')}
+        description={t('settings-data-truth.auditUnavailableDescription')}
         actions={
           <Button
             variant="outline"
             size="sm"
             className="border-sand-300"
-            onClick={() => toast.success(t('settings.compliance.exportCreated'), { description: t('settings.compliance.exportCreatedDescription') })}
+            disabled
+            title={t('settings-data-truth.auditExportUnavailable')}
           >
             <Download size={14} />
-            {t('settings.compliance.export')}
+            {t('settings-data-truth.auditExportUnavailable')}
           </Button>
         }
         noPadding
@@ -221,7 +200,7 @@ export function ComplianceSection() {
             </thead>
             <tbody>
               <tr>
-                <td colSpan={5} className="px-3 py-8 text-center text-caption text-sand-500">{t('settings.compliance.auditUnavailable')}</td>
+                <td colSpan={5} className="px-3 py-8 text-center text-caption text-sand-500">{t('settings-data-truth.auditUnavailable')}</td>
               </tr>
             </tbody>
           </table>

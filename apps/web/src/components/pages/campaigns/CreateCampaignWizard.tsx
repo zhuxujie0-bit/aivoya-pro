@@ -3,7 +3,7 @@ import { localErrorMessage } from '@/i18n/local-error'
  * 创建活动向导（campaigns.md §B5）：Modal 880px，4 步——受众 → 内容 → 节奏 → 审核授权。
  * 最后一步突出"等待人工授权"合规话术：守衡 Agent 预检 → 逐批人工授权 → 未授权不外发。
  */
-import { useEffect, useMemo, useState, useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   Check, Database, FileUp, LayoutTemplate, Loader2, RefreshCw, Radar, ShieldCheck, Sparkles, Users,
@@ -14,7 +14,6 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
 import { roleLabelsFor, CAMPAIGN_ROLE_KEYS } from '@/lib/audience/buyer-roles'
 import { ChannelIcon } from '@/components/shared'
 import { CHANNEL_MAP, fmtNum, type ChannelKey } from '@/data/mock'
@@ -24,7 +23,7 @@ import { listProducts, type ProductView } from '@/lib/products/client'
 import { cn } from '@/lib/utils'
 import { RhythmTimeline } from './RhythmTimeline'
 import { hasMissingAudienceCompany, useAudienceLeads, type AudienceLead } from './useAudienceLeads'
-import { saveOutreachTemplate, type OutreachTemplate, type TemplateAuthScope } from '@/lib/campaigns/templates'
+import { saveOutreachTemplate, type OutreachTemplate } from '@/lib/campaigns/templates'
 import type { RhythmStep } from './data'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText, type TranslationKey } from '@/i18n/types'
@@ -52,16 +51,23 @@ interface ChannelPreview {
   company: string
 }
 
+const DEFAULT_FOLLOW_UP_GAP_DAYS = 7
+
+const DEFAULT_CHANNELS: Outbound[] = ['email', 'linkedin']
+
+/**
+ * 默认节奏必须只覆盖默认勾选的渠道。曾经它固定是 Email→LinkedIn→WhatsApp，而默认渠道
+ * 只有前两个：新建出来的活动天生带一个用户从没选过的 WhatsApp 节点，执行器跑不了它，
+ * 于是活动详情一直显示「当前发送节奏不可执行」、启动按钮永远灰着。
+ */
 const DEFAULT_RHYTHM: RhythmStep[] = [
   { day: 'D0', waitDays: 0, channel: 'email', label: originalText('Email 首轮'), done: false },
   { day: 'D3', waitDays: 3, channel: 'linkedin', label: originalText('LinkedIn 连接'), done: false },
-  { day: 'D7', waitDays: 4, channel: 'whatsapp', label: originalText('WhatsApp 跟进'), done: false },
 ]
 
 const DEFAULT_RHYTHM_LABEL_KEYS: TranslationKey[] = [
   'campaigns.rhythmEmailFirst',
   'campaigns.rhythmLinkedinConnect',
-  'campaigns.rhythmWhatsappFollowUp',
 ]
 
 const BUILTIN_TEMPLATE_IDS = new Set([
@@ -77,8 +83,8 @@ const CAMPAIGN_ROLE_LABELS = roleLabelsFor(CAMPAIGN_ROLE_KEYS)
 interface CreateCampaignWizardProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onCreated: () => void
-  /** 「模板库」选中的预设：打开向导时带入渠道 + 节奏 + 角色 + 语气 + 授权范围。 */
+  onCreated: (campaignId: string) => void
+  /** 「模板库」选中的预设：打开向导时带入渠道 + 节奏 + 角色 + 语气。 */
   preset?: OutreachTemplate | null
   /** 线索页「发内容」带入的线索：打开向导时预勾选进受众（不在加载窗口内也会合并显示）。 */
   preselectLeads?: AudienceLead[]
@@ -90,7 +96,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   useLayoutEffect(() => { tRef.current = t }, [t])
   const [step, setStep] = useState(0)
   const [source, setSource] = useState('pool')
-  const [channels, setChannels] = useState<Outbound[]>(['email', 'linkedin'])
+  const [channels, setChannels] = useState<Outbound[]>(DEFAULT_CHANNELS)
   const [product, setProduct] = useState('')
   const [productOptions, setProductOptions] = useState<readonly ProductView[]>([])
   const [productsLoading, setProductsLoading] = useState(false)
@@ -99,15 +105,14 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   const [tone, setTone] = useState<string>(originalText('正式商务'))
   const [generating, setGenerating] = useState(false)
   const [previews, setPreviews] = useState<Partial<Record<Outbound, ChannelPreview>>>({})
+  const previewInputVersion = useRef(0)
   const [rhythm, setRhythm] = useState<RhythmStep[]>(DEFAULT_RHYTHM)
   const [rhythmLabelKeys, setRhythmLabelKeys] = useState<(TranslationKey | null)[]>(DEFAULT_RHYTHM_LABEL_KEYS)
-  const [dailyCap, setDailyCap] = useState(200)
-  const [tzOptimize, setTzOptimize] = useState(true)
-  const [authScope, setAuthScope] = useState('batch')
   const [submitting, setSubmitting] = useState(false)
+  const submitInFlight = useRef(false)
   const [templateName, setTemplateName] = useState('')
 
-  // 「模板库」带入预设：打开向导且携带 preset 时，套用其渠道 / 节奏 / 角色 / 语气 / 授权范围。
+  // 「模板库」带入预设：打开向导且携带 preset 时，套用其渠道 / 节奏 / 角色 / 语气。
   // 复制对象，避免与内置常量共享引用被后续编辑改动。
   useEffect(() => {
     if (!open || !preset) return
@@ -116,7 +121,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
     setRhythmLabelKeys(preset.builtin && BUILTIN_TEMPLATE_IDS.has(preset.id) ? preset.rhythm.map((_, index) => `campaigns.template.${preset.id}.rhythm.${index}`) : preset.rhythm.map(() => null))
     setRole(preset.role)
     setTone(preset.tone)
-    setAuthScope(preset.authScope)
+    previewInputVersion.current += 1
     setPreviews({})
     setStep(0)
   }, [open, preset])
@@ -133,6 +138,8 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
     if (!open || !preselectLeads?.length) return
     setSource('pool')
     setSelectedIds(new Set(preselectLeads.map((l) => l.id)))
+    previewInputVersion.current += 1
+    setPreviews({})
     setStep(0)
   }, [open, preselectLeads])
 
@@ -169,6 +176,8 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
     if (productOptions.length === 0) return
     if (!productOptions.some((p) => p.id === product)) {
       setProduct(productOptions[0].id)
+      previewInputVersion.current += 1
+      setPreviews({})
     }
   }, [productOptions, product])
 
@@ -199,9 +208,21 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   const audienceCount = selectedIds.size
 
   const productName = productOptions.find((p) => p.id === product)?.name ?? ''
-  const canNext = step !== 1 || (channels.length > 0 && Boolean(product))
+  const audienceReady = source === 'pool' && selectedLeads.length > 0
+  const contentReady = Boolean(productName)
+    && channels.length > 0
+    && channels.every((channel) => Boolean(previews[channel]?.body.trim()))
+  const rhythmReady = rhythm.length > 0
+  const stepReady = [audienceReady, contentReady, rhythmReady, audienceReady && contentReady && rhythmReady]
+  const canNext = stepReady[step] && !generating && !submitting
+
+  const invalidatePreviews = () => {
+    previewInputVersion.current += 1
+    setPreviews({})
+  }
 
   const toggleLead = (id: string) => {
+    invalidatePreviews()
     setSelectedIds((prev) => {
       const next = new Set(prev)
       if (next.has(id)) next.delete(id)
@@ -211,6 +232,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   }
 
   const selectAllFiltered = () => {
+    invalidatePreviews()
     setSelectedIds((prev) => {
       const next = new Set(prev)
       filteredLeads.forEach((l) => next.add(l.id))
@@ -218,20 +240,74 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
     })
   }
 
-  const clearSelection = () => setSelectedIds(new Set())
+  const clearSelection = () => {
+    setSelectedIds(new Set())
+    invalidatePreviews()
+  }
+
+  const changeSource = (nextSource: string) => {
+    setSource(nextSource)
+    invalidatePreviews()
+  }
+
+  const changeProduct = (nextProduct: string) => {
+    setProduct(nextProduct)
+    invalidatePreviews()
+  }
+
+  const changeRole = (nextRole: string) => {
+    setRole(nextRole)
+    invalidatePreviews()
+  }
+
+  const changeTone = (nextTone: string) => {
+    setTone(nextTone)
+    invalidatePreviews()
+  }
 
   const toggleChannel = (ch: Outbound) => {
-    setChannels((prev) => (prev.includes(ch) ? prev.filter((c) => c !== ch) : [...prev, ch]))
-    setPreviews({})
+    setChannels((prev) => {
+      const next = prev.includes(ch) ? prev.filter((c) => c !== ch) : [...prev, ch]
+      // 节奏必须跟着渠道走。默认节奏写死 Email→LinkedIn→WhatsApp，所以只勾 Email 的活动
+      // 仍然带着两个执行器跑不了的节点，创建出来就是「当前发送节奏不可执行」、启动按钮
+      // 永远灰着——用户看不出问题出在一个他从没选过的渠道上。
+      syncRhythmToChannels(next)
+      return next
+    })
+    invalidatePreviews()
+  }
+
+  /** 删掉未选渠道的节点；一个都不剩时按第一个已选渠道补一个首轮节点。 */
+  const syncRhythmToChannels = (selected: readonly Outbound[]) => {
+    // rhythm 取自当前渲染的闭包，和 rhythmLabelKeys 下标一一对应，所以两者用同一组
+    // 保留下标裁剪，标签不会错位。
+    const keptIndexes = rhythm
+      .map((step, index) => (selected.includes(step.channel as Outbound) ? index : -1))
+      .filter((index) => index >= 0)
+    const first = selected[0]
+    if (keptIndexes.length > 0) {
+      setRhythm(recomputeDays(keptIndexes.map((index) => rhythm[index]!)))
+      setRhythmLabelKeys(keptIndexes.map((index) => rhythmLabelKeys[index] ?? null))
+      return
+    }
+    if (!first) {
+      setRhythm([])
+      setRhythmLabelKeys([])
+      return
+    }
+    setRhythm(recomputeDays([{ day: 'D0', waitDays: 0, channel: first, label: channelStepLabel(first, 0), done: false }]))
+    setRhythmLabelKeys([null])
   }
 
   const generate = async () => {
-    if (selectedLeads.length === 0) {
+    if (!audienceReady) {
       toast.error(tRef.current('campaigns.selectAudienceFirst'), {
         description: tRef.current('campaigns.selectAudienceFirstDescription'),
       })
       return
     }
+    const requestVersion = previewInputVersion.current + 1
+    previewInputVersion.current = requestVersion
     setGenerating(true)
     setPreviews({})
 
@@ -261,6 +337,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
           return { ch, res }
         }),
       )
+      if (requestVersion !== previewInputVersion.current) return
 
       const nextPreviews: Partial<Record<Outbound, ChannelPreview>> = {}
       const failed: Outbound[] = []
@@ -283,7 +360,10 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
         })
       }
     } catch {
-      toast.error(tRef.current('campaigns.contentGenerationFailed'), { description: tRef.current('campaigns.contentServiceUnavailable') })
+      // 只有仍是最新一次请求才报错；否则用户改了配置后还会收到上一轮的失败提示。
+      if (requestVersion === previewInputVersion.current) {
+        toast.error(tRef.current('campaigns.contentGenerationFailed'), { description: tRef.current('campaigns.contentServiceUnavailable') })
+      }
     } finally {
       setGenerating(false)
     }
@@ -309,10 +389,24 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   const onAdd = () => {
     if (rhythm.length >= 5) return
     setRhythm((prev) => {
-      const next: RhythmStep = { day: 'D0', waitDays: 7, channel: 'email', label: originalText('Email 随访'), done: false }
+      /*
+        新节点此前是三个字面量：永远 email、永远 7 天、永远叫「Email 随访」。
+        于是加出来的节点彼此完全一样，和原有节点又长得不一样（那些叫「首轮」/「跟进」）。
+        现在渠道跟着已勾选的渠道走，间隔沿用上一段的实际间隔，标签复用同一个
+        channelStepLabel —— 全流程只有「首轮」和「跟进」两套词。
+      */
+      const channel = channels[prev.length % Math.max(1, channels.length)] ?? channels[0] ?? 'email'
+      const previousGap = prev.length > 1 ? prev[prev.length - 1]!.waitDays : DEFAULT_FOLLOW_UP_GAP_DAYS
+      const next: RhythmStep = {
+        day: 'D0',
+        waitDays: previousGap > 0 ? previousGap : DEFAULT_FOLLOW_UP_GAP_DAYS,
+        channel,
+        label: channelStepLabel(channel, prev.length),
+        done: false,
+      }
       return recomputeDays([...prev, next])
     })
-    setRhythmLabelKeys((prev) => [...prev, 'campaigns.rhythmEmailFollowUp'])
+    setRhythmLabelKeys((prev) => [...prev, 'campaigns.rhythmChannelFollowUp'])
   }
 
   /** 逐节点换渠道：更新该节点渠道并按位置刷新默认标签（首节点=首轮，其余=跟进）。 */
@@ -324,7 +418,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
     setRhythmLabelKeys((prev) => prev.map((key, i) => i === index ? (index === 0 ? 'campaigns.rhythmChannelFirst' : 'campaigns.rhythmChannelFollowUp') : key))
   }
 
-  /** 另存为授权模板：以节奏节点渠道为准落库，供「模板库」一键复用。 */
+  /** 另存为触达模板：以节奏节点渠道为准落库，供「模板库」一键复用。 */
   const saveAsTemplate = () => {
     const name = templateName.trim()
     if (!name) return
@@ -337,13 +431,30 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       rhythm: rhythm.map((s) => ({ ...s })),
       role,
       tone,
-      authScope: (authScope === 'template' ? 'template' : 'batch') as TemplateAuthScope,
     })
     setTemplateName('')
-    toast.success(tRef.current('campaigns.templateSaved'), { description: tRef.current('campaigns.templateSavedDescription', { name }) })
+    toast.success(tRef.current('cx-campaigns.templateSaved'), { description: tRef.current('cx-campaigns.templateSavedDescription', { name }) })
   }
 
   const submit = async () => {
+    if (submitInFlight.current) return
+    if (!audienceReady) {
+      toast.error(t('cx-flow.campaignSelectCustomer'), { description: t('cx-flow.campaignSelectCurrentLead') })
+      setStep(0)
+      return
+    }
+    if (!contentReady) {
+      toast.error(t('cx-flow.campaignRegenerateContent'), { description: t('cx-flow.campaignPreviewExpired') })
+      setStep(1)
+      return
+    }
+    if (!rhythmReady) {
+      toast.error(t('cx-flow.campaignConfigureRhythm'), { description: t('cx-flow.campaignRhythmRequired') })
+      setStep(2)
+      return
+    }
+
+    submitInFlight.current = true
     setSubmitting(true)
     try {
       const name = `${productName} · ${role}${originalText('触达')}`
@@ -352,73 +463,65 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
 
       // 逐节点生成「差异化」真实文案：每个触点按其在节奏中的序号（首轮/跟进/收尾）
       // 生成不同内容——不再让多个节点复用同一份预览。首节点若已有对应渠道的预览则复用，
-      // 省一次调用；生成失败的节点留空并在稍后剔除，绝不虚构文案。
-      const lead = selectedLeads[0]
-      let droppedSteps = 0
-      let steps: Array<{ position: number; dayOffset: number; subject: string; body: string }> = []
-      if (lead) {
-        const productInput = {
-          productName,
-        }
-        const leadInput = {
-          company: lead.company,
-          contactName: lead.contactName || undefined,
-          contactTitle: lead.contactTitle || undefined,
-          country: lead.country || undefined,
-          website: lead.website || undefined,
-        }
-        const generated = await Promise.all(
-          rhythm.map(async (s, i) => {
-            const channel = s.channel as Outbound
-            // 首节点复用 step-2 已生成的对应渠道预览（首轮示例），避免重复调用。
-            if (i === 0) {
-              const pv = previews[channel]
-              if (pv) return { subject: pv.subject, body: pv.body }
-            }
-            const res = await generateCampaignContent({
-              product: productInput,
-              lead: leadInput,
-              channel: channel as CampaignContentChannel,
-              role,
-              tone,
-              sequenceIndex: i,
-              totalSteps: rhythm.length,
-            })
-            return res.ok ? { subject: res.subject, body: res.body } : { subject: undefined, body: '' }
-          }),
-        )
-        // 落为投放步骤；剔除生成失败（空 body）的节点并按顺序重排 position。
-        steps = rhythm
-          .map((s, i) => {
-            const dayOffset = Number(String(s.day).replace(/^D/, '')) || 0
-            const g = generated[i]
-            return {
-              dayOffset,
-              subject: s.channel === 'email' ? g?.subject ?? '' : '',
-              body: g?.body ?? '',
-            }
-          })
-          .filter((step) => step.body.trim().length > 0)
-          .map((step, position) => ({ position, ...step }))
-        droppedSteps = rhythm.length - steps.length
+      // 省一次调用；任一节点生成失败都拒绝创建，避免落下缺失内容的草稿。
+      const lead = selectedLeads[0]!
+      const productInput = { productName }
+      const leadInput = {
+        company: lead.company,
+        contactName: lead.contactName || undefined,
+        contactTitle: lead.contactTitle || undefined,
+        country: lead.country || undefined,
+        website: lead.website || undefined,
       }
+      const generated = await Promise.all(
+        rhythm.map(async (s, i) => {
+          const channel = s.channel as Outbound
+          // 首节点复用 step-2 已生成的对应渠道预览（首轮示例），避免重复调用。
+          if (i === 0) {
+            const preview = previews[channel]
+            if (preview?.body.trim()) return { subject: preview.subject, body: preview.body }
+          }
+          const result = await generateCampaignContent({
+            product: productInput,
+            lead: leadInput,
+            channel: channel as CampaignContentChannel,
+            role,
+            tone,
+            sequenceIndex: i,
+            totalSteps: rhythm.length,
+          })
+          return result.ok ? { subject: result.subject, body: result.body } : { subject: undefined, body: '' }
+        }),
+      )
+      if (generated.some((content) => !content.body.trim())) {
+        setPreviews({})
+        setStep(1)
+        toast.error(t('cx-flow.campaignIncompleteNodeContent'), {
+          description: t('cx-flow.campaignNotCreatedRegenerate'),
+        })
+        return
+      }
+      const steps = rhythm.map((rhythmStep, position) => ({
+        position,
+        dayOffset: Number(String(rhythmStep.day).replace(/^D/, '')),
+        channel: rhythmStep.channel as Outbound,
+        subject: rhythmStep.channel === 'email' ? generated[position]!.subject ?? '' : '',
+        body: generated[position]!.body,
+      }))
 
-      const leadIds = Array.from(selectedIds)
+      const leadIds = selectedLeads.map((selectedLead) => selectedLead.id)
       const result = await createCampaign({ name, channel: primaryChannel, steps, leadIds })
 
       if (!result.ok) {
         toast.error(tRef.current('campaigns.creationFailed'), {
           description: localErrorMessage(result.error, tRef.current) ?? tRef.current('campaigns.confirmServiceRunning'),
         })
-        setSubmitting(false)
         return
       }
 
-      if (droppedSteps > 0) {
-        toast.warning(tRef.current('campaigns.nodesNotGenerated', { count: droppedSteps }), {
-          description: tRef.current('campaigns.nodesSkippedDescription'),
-        })
-      }
+      // main 上这里会统计被静默跳过的节点再事后告警。本分支改成硬拦截——内容没
+      // 全部生成就不创建活动（见上方 campaignIncompleteNodeContent 分支），所以
+      // 不存在"发出去了但少了几个节点"这种状态，那段告警在这里是死代码。
 
       // 关键闭环：把首轮内容落为可授权记录（Conversation + pending-approval Message），
       // 使其出现在 AI Agent 中心的「等待人工授权」队列。幂等，失败不阻断活动创建。
@@ -429,14 +532,15 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
         })
       }
 
-      setSubmitting(false)
       onOpenChange(false)
-      onCreated()
+      onCreated(result.campaign.id)
       // 复位到首步，便于下次新建
       window.setTimeout(() => setStep(0), 300)
     } catch {
       toast.error(tRef.current('campaigns.creationFailed'), { description: tRef.current('campaigns.serviceUnavailable') })
+    } finally {
       setSubmitting(false)
+      submitInFlight.current = false
     }
   }
 
@@ -444,10 +548,10 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
     () => [
       t('campaigns.summaryAudience', { count: audienceCount }),
       t('campaigns.summaryChannels', { channels: channels.map((c) => CHANNEL_MAP[c].label).join(' / ') || t('campaigns.notSelected') }),
-      t('campaigns.summaryRhythm', { count: rhythm.length, cap: dailyCap, timezone: t(tzOptimize ? 'campaigns.on' : 'campaigns.off') }),
+      t('cx-campaigns.summaryRhythm', { count: rhythm.length }),
       t('campaigns.summaryProduct', { product: productName, tone: tone === originalText('正式商务') ? t('campaigns.toneFormal') : tone === originalText('专业亲和') ? t('campaigns.toneWarm') : tone === originalText('简洁直接') ? t('campaigns.toneConcise') : tone }),
     ],
-    [channels, rhythm.length, dailyCap, tzOptimize, productName, tone, audienceCount, t],
+    [channels, rhythm.length, productName, tone, audienceCount, t],
   )
 
   const displayRhythm = useMemo(
@@ -475,12 +579,12 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                     transition={{ type: 'spring', stiffness: 400, damping: 18 }}
                     className={cn(
                       'flex h-7 w-7 items-center justify-center rounded-full border font-mono text-caption font-semibold',
-                      i < step && 'border-pine-600 bg-pine-600 text-white',
+                      i < step && stepReady[i] && 'border-pine-600 bg-pine-600 text-white',
                       i === step && 'border-amber-500 bg-amber-500 text-pine-950',
-                      i > step && 'border-sand-300 bg-white text-sand-400',
+                      (i > step || (i < step && !stepReady[i])) && 'border-sand-300 bg-white text-sand-400',
                     )}
                   >
-                    {i < step ? <Check size={13} /> : i + 1}
+                    {i < step && stepReady[i] ? <Check size={13} /> : i + 1}
                   </motion.span>
                   <div className="leading-tight">
                     <p className={cn('text-body-sm font-medium', i <= step ? 'text-sand-900' : 'text-sand-400')}>{t(s.labelKey)}</p>
@@ -492,7 +596,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                     <motion.div
                       className="h-full bg-pine-600"
                       initial={false}
-                      animate={{ width: i < step ? '100%' : '0%' }}
+                      animate={{ width: i < step && stepReady[i] ? '100%' : '0%' }}
                       transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
                     />
                   </div>
@@ -514,7 +618,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
             >
               {step === 0 && (
                 <div className="space-y-5">
-                  <RadioGroup value={source} onValueChange={setSource} className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+                  <RadioGroup value={source} onValueChange={changeSource} className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
                     {[
                       { v: 'pool', icon: Database, label: t('campaigns.filterLeadPool'), desc: t('campaigns.filterLeadPoolDescription') },
                       { v: 'search', icon: Radar, label: t('campaigns.newSearch'), desc: t('campaigns.newSearchDescription') },
@@ -662,10 +766,10 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                         </p>
                         {audienceCount > 0 ? (
                           <p className="mt-3 text-caption text-sand-600">
-                            {t('campaigns.estimatedReach', { count: audienceCount, cap: dailyCap })}
+                            {t('cx-campaigns.estimatedReach', { count: audienceCount })}
                           </p>
                         ) : (
-                          <p className="mt-3 text-caption text-sand-500">{t('campaigns.noAudienceSelected')}</p>
+                          <p className="mt-3 text-caption text-sand-500">{t('cx-flow.campaignSelectOneCustomer')}</p>
                         )}
                       </div>
                     </div>
@@ -709,13 +813,17 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                         )
                       })}
                     </div>
+                    <p className="mt-2 text-caption text-sand-500">
+                      {t('cx-campaigns.channelExecutionNotice')}
+                    </p>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                    <div>
-                      <p className="mb-1.5 text-caption text-sand-600">{t('campaigns.valueSourceProduct')}</p>
-                      <Select value={product} onValueChange={setProduct} disabled={productsLoading || productsError || productOptions.length === 0}>
-                        <SelectTrigger className="w-full"><SelectValue placeholder={t(productsLoading ? 'campaigns.loading' : 'campaigns.selectProduct')} /></SelectTrigger>
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                      {/* min-w-0：网格列默认按内容撑开，完整产品名会把这一列推宽并压住右邻的「目标角色」。 */}
+                      <div className="min-w-0">
+                        <p className="mb-1.5 text-caption text-sand-600">{t('campaigns.valueSourceProduct')}</p>
+                        <Select value={product} onValueChange={changeProduct} disabled={productsLoading || productsError || productOptions.length === 0}>
+                          <SelectTrigger className="w-full"><SelectValue placeholder={t(productsLoading ? 'campaigns.loading' : 'campaigns.selectProduct')} /></SelectTrigger>
                         <SelectContent>
                           {productOptions.map((p) => (
                             <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
@@ -727,7 +835,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                     </div>
                     <div>
                       <p className="mb-1.5 text-caption text-sand-600">{t('campaigns.targetRole')}</p>
-                      <Select value={role} onValueChange={setRole}>
+                      <Select value={role} onValueChange={changeRole}>
                         <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
                           {CAMPAIGN_ROLE_LABELS.map((r) => (
@@ -738,7 +846,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                     </div>
                     <div>
                       <p className="mb-1.5 text-caption text-sand-600">{t('campaigns.toneStyle')}</p>
-                      <Select value={tone} onValueChange={setTone}>
+                      <Select value={tone} onValueChange={changeTone}>
                         <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                         <SelectContent>
                           {[originalText('正式商务'), originalText('专业亲和'), originalText('简洁直接')].map((toneValue) => (
@@ -752,7 +860,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                   <div className="flex flex-wrap items-center gap-3">
                     <Button
                       onClick={generate}
-                      disabled={generating || channels.length === 0}
+                      disabled={generating || !audienceReady || channels.length === 0 || !productName}
                       className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
                     >
                       {generating ? <Loader2 size={14} className="mr-1.5 animate-spin" /> : <Sparkles size={14} className="mr-1.5" />}
@@ -766,6 +874,10 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                       </span>
                     )}
                   </div>
+
+                  {!generating && !contentReady && (
+                    <p role="alert" className="text-caption text-amber-600">{t('cx-flow.campaignGenerateAllChannels')}</p>
+                  )}
 
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                     {channels.map((ch) => {
@@ -824,29 +936,11 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                     <p className="mb-3 text-body-sm font-medium text-sand-900">{t('campaigns.nodeArrangement')}</p>
                     <RhythmTimeline steps={displayRhythm} editable onWaitChange={onWaitChange} onRemove={onRemove} onAdd={onAdd} onChannelChange={onNodeChannelChange} />
                   </div>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <div className="rounded-md border border-sand-200 px-4 py-3">
-                      <label className="text-body-sm font-medium text-sand-900" htmlFor="daily-cap">{t('campaigns.dailySendLimit')}</label>
-                      <div className="mt-1.5 flex items-center gap-2">
-                        <input
-                          id="daily-cap"
-                          type="number"
-                          min={50}
-                          max={500}
-                          value={dailyCap}
-                          onChange={(e) => setDailyCap(Math.max(50, Number(e.target.value) || 50))}
-                          className="h-9 w-24 cursor-text rounded-md border border-sand-300 bg-white px-3 font-mono text-body-sm text-sand-800 focus:border-pine-600 focus:outline-none focus:ring-2 focus:ring-pine-600/20"
-                        />
-                        <span className="text-caption text-sand-500">{t('campaigns.emailsPerDay')}</span>
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between rounded-md border border-sand-200 px-4 py-3">
-                      <div>
-                        <p className="text-body-sm font-medium text-sand-900">{t('campaigns.timezoneOptimization')}</p>
-                        <p className="mt-0.5 text-caption text-sand-500">{t('campaigns.timezoneOptimizationDescription')}</p>
-                      </div>
-                      <Switch checked={tzOptimize} onCheckedChange={setTzOptimize} className="cursor-pointer data-[state=checked]:bg-pine-600" />
-                    </div>
+                  <div className="rounded-md border border-sand-200 bg-sand-50/60 px-4 py-3">
+                    <p className="text-body-sm font-medium text-sand-900">{t('cx-campaigns.executionLimits')}</p>
+                    <p className="mt-1 text-caption text-sand-600">
+                      {t('cx-campaigns.executionLimitsDescription')}
+                    </p>
                   </div>
                 </div>
               )}
@@ -859,44 +953,19 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                       {t('campaigns.awaitingAuthorizationTitle')}
                     </p>
                     <p className="mt-2 text-body-sm leading-6 text-sand-800">
-                      {t('campaigns.authorizationIntro', { count: audienceCount })}
-                      <span className="font-semibold"> {t('campaigns.shouhengAgent')} </span>
-                      {t('campaigns.authorizationMiddle')}
-                      <span className="font-semibold text-amber-600">{t('campaigns.unauthorizedNotSent')}</span>{t('campaigns.authorizationEnd')}
+                      {t('cx-campaigns.reviewQueueIntro', { count: audienceCount })}
+                      <span className="font-semibold text-amber-600">{t('campaigns.unauthorizedNotSent')}</span>。
                     </p>
-                  </div>
-
-                  <div>
-                    <p className="mb-2 text-body-sm font-medium text-sand-900">{t('campaigns.authorizationScope')}</p>
-                    <RadioGroup value={authScope} onValueChange={setAuthScope} className="space-y-2">
-                      {[
-                        { v: 'batch', label: t('campaigns.batchAuthorization'), desc: t('campaigns.batchAuthorizationDescription') },
-                        { v: 'template', label: t('campaigns.templateAuthorization'), desc: t('campaigns.templateAuthorizationDescription') },
-                      ].map((o) => (
-                        <label
-                          key={o.v}
-                          className={cn(
-                            'flex cursor-pointer items-start gap-3 rounded-md border p-3.5 transition-colors duration-fast',
-                            authScope === o.v ? 'border-pine-600 bg-pine-50' : 'border-sand-200 hover:border-sand-300',
-                          )}
-                        >
-                          <RadioGroupItem value={o.v} className="mt-0.5" />
-                          <div>
-                            <p className="text-body-sm font-medium text-sand-900">{o.label}</p>
-                            <p className="mt-0.5 text-caption text-sand-500">{o.desc}</p>
-                          </div>
-                        </label>
-                      ))}
-                    </RadioGroup>
+                    <p className="mt-2 text-caption font-medium text-amber-700">{t('cx-campaigns.reviewRequiredNotice')}</p>
                   </div>
 
                   <div className="rounded-md border border-sand-200 p-4">
                     <p className="mb-1 flex items-center gap-2 text-body-sm font-medium text-sand-900">
                       <LayoutTemplate size={14} className="text-pine-600" />
-                      {t('campaigns.saveAsAuthorizationTemplate')}
+                      {t('cx-campaigns.saveAsOutreachTemplate')}
                     </p>
                     <p className="mb-3 text-caption text-sand-500">
-                      {t('campaigns.saveTemplateDescription')}
+                      {t('cx-campaigns.saveTemplateDescription')}
                     </p>
                     <div className="flex items-center gap-2">
                       <Input
@@ -940,7 +1009,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
           </Button>
           <div className="flex items-center gap-2">
             {step > 0 && (
-              <Button variant="outline" className="cursor-pointer" onClick={() => setStep((s) => s - 1)} disabled={submitting}>
+              <Button variant="outline" className="cursor-pointer" onClick={() => setStep((s) => s - 1)} disabled={generating || submitting}>
                 {t('campaigns.previous')}
               </Button>
             )}
@@ -956,7 +1025,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
               <Button
                 className="cursor-pointer bg-amber-500 text-pine-950 hover:bg-amber-400"
                 onClick={submit}
-                disabled={submitting}
+                disabled={submitting || !stepReady[3]}
               >
                 {submitting && <Loader2 size={14} className="mr-1.5 animate-spin" />}
                 {t(submitting ? 'campaigns.submitting' : 'campaigns.submitPrecheck')}

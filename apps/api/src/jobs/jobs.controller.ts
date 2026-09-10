@@ -1,5 +1,5 @@
-import { BadRequestException, Controller, Get, Header, Inject, Param, Req, UseGuards } from '@nestjs/common'
-import type { JobView } from '@aivoya/contracts'
+import { BadRequestException, Controller, Get, Header, Inject, Param, Query, Req, UseGuards } from '@nestjs/common'
+import { jobListQuerySchema, type JobListResponse, type JobView } from '@aivoya/contracts/jobs'
 import type { Request } from 'express'
 
 import type { AuthContext } from '../auth/auth-context.js'
@@ -17,6 +17,14 @@ type AuthRequest = Request & { auth: AuthContext; requestId: string }
 @requirePermission('job.read')
 export class JobsController {
   constructor(@Inject(JobsService) private readonly service: JobsService) {}
+
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  list(@Req() request: AuthRequest, @Query() query: unknown): Promise<JobListResponse> {
+    const parsed = jobListQuerySchema.safeParse(query)
+    if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+    return this.service.list(request.auth, request.requestId, parsed.data.limit)
+  }
 
   @Get(':id')
   @Header('Cache-Control', 'no-store')

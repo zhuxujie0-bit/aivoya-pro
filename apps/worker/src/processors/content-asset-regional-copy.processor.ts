@@ -6,6 +6,7 @@ import {
 } from '@aivoya/buyer-qualification'
 import {
   contentAssetRegionalCopyInputSchema,
+  contentAssetProductProfileSchema,
   type ContentAssetProductProfile,
   type ContentAssetRegionalCopy,
   type ContentAssetRegionalCopyEvidenceRef,
@@ -244,7 +245,7 @@ function parseBundleInput(rawInput: unknown): ContentAssetRegionalCopyBundleInpu
     promptProfileVersion: zh.promptProfileVersion,
     modelProfileVersion: zh.modelProfileVersion,
     regionProfileVersions: { 'zh-CN': zh.regionProfileVersion, 'en-US': en.regionProfileVersion },
-    productProfile: zh.productProfile,
+    productProfile: contentAssetProductProfileSchema.parse(zh.productProfile),
     evidenceRefs: [...zh.evidenceRefs],
     immutableFacts: [...zh.immutableFacts],
   }

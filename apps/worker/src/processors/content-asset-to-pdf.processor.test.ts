@@ -24,7 +24,8 @@ const zhPdfArtifactId = '66666666-6666-4666-8666-666666666666'
 const enPdfArtifactId = '77777777-7777-4777-8777-777777777777'
 
 const input = {
-  schemaVersion: 'content-asset-workflow-runtime-input/1',
+  schemaVersion: 'content-asset-workflow-runtime-input/2',
+  inputMode: 'VISUAL_REFERENCE',
   tenantId,
   jobId,
   workflowRunId,
@@ -35,8 +36,8 @@ const input = {
   uploads: [],
   imageGeneration: {
     prompt: 'loaded only inside the server process',
-    promptProfileVersion: 'r9/1',
-    providerProfileVersion: 'aivo/1',
+    promptProfileVersion: 'visual-reference-image/2',
+    providerProfileVersion: 'r11/1',
   },
   regionalCopy: {
     promptProfileVersion: 'regional/1',
@@ -215,7 +216,9 @@ function manifestArtifact(
   return {
     artifactId,
     jobId,
-    artifactKey: `${kind.toLowerCase()}:${locale ?? 'global'}:${artifactId}`,
+    artifactKey: kind === 'GENERATED_IMAGE'
+      ? 'generated-image'
+      : `${kind.toLowerCase()}:${locale ?? 'global'}:${artifactId}`,
     kind,
     locale,
     checkpointStep: kind === 'GENERATED_IMAGE'

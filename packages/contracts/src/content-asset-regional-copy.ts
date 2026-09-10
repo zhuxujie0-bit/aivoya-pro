@@ -1,12 +1,16 @@
 import { z } from 'zod'
 
-import { contentAssetProductProfileSchema } from './content-asset-evidence.js'
+import {
+  contentAssetProductProfileSchema,
+  contentAssetTextProductProfileSchema,
+} from './content-asset-evidence.js'
+import { contentAssetWorkflowInputModeSchema } from './content-asset-workflow.js'
 
 export const CONTENT_ASSET_REGIONAL_COPY_INPUT_SCHEMA_VERSION = 'content-asset-regional-copy-input/1' as const
 export const CONTENT_ASSET_REGIONAL_COPY_SCHEMA_VERSION = 'content-asset-regional-copy/1' as const
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u)
-const evidenceBlockIdSchema = z.string().regex(/^visual:[a-f0-9]{64}$/u)
+const evidenceBlockIdSchema = z.string().regex(/^(?:visual|text):[a-f0-9]{64}$/u)
 const versionSchema = z.string().trim().min(1).max(128)
 const copyTextSchema = z.string().trim().min(1).max(4_000)
 const stableFactIdSchema = z.string().trim().min(1).max(128).regex(/^[a-z0-9][a-z0-9._:-]*$/iu)
@@ -28,6 +32,7 @@ export const contentAssetRegionalCopyEvidenceRefSchema = z.object({
     'BACKGROUND',
     'SENSITIVE',
     'UNKNOWN',
+    'GROUNDED_FACT',
   ]),
   publicUse: z.enum(['ALLOW', 'REDACT', 'REVIEW']),
 }).strict()
@@ -44,6 +49,7 @@ export const contentAssetRegionalCopyImmutableFactSchema = z.object({
 
 export const contentAssetRegionalCopyInputSchema = z.object({
   schemaVersion: z.literal(CONTENT_ASSET_REGIONAL_COPY_INPUT_SCHEMA_VERSION),
+  inputMode: contentAssetWorkflowInputModeSchema.optional(),
   locale: contentAssetRegionalCopyLocaleSchema,
   profileReviewStatus: z.enum(['PENDING_REVIEW', 'APPROVED']),
   sourceProfileFingerprint: sha256Schema,
@@ -51,10 +57,18 @@ export const contentAssetRegionalCopyInputSchema = z.object({
   companyVoiceVersion: versionSchema.optional(),
   promptProfileVersion: versionSchema,
   modelProfileVersion: versionSchema,
-  productProfile: contentAssetProductProfileSchema,
+  productProfile: z.union([contentAssetProductProfileSchema, contentAssetTextProductProfileSchema]),
   evidenceRefs: z.array(contentAssetRegionalCopyEvidenceRefSchema).min(1).max(1_000),
   immutableFacts: z.array(contentAssetRegionalCopyImmutableFactSchema).max(100),
 }).strict().superRefine((input, context) => {
+  const textProfile = input.productProfile.schemaVersion === 'content-asset-text-product-profile/1'
+  if (textProfile !== (input.inputMode === 'TEXT_GROUNDED')) {
+    context.addIssue({
+      code: 'custom',
+      path: ['inputMode'],
+      message: 'input mode must match the product profile evidence modality',
+    })
+  }
   const evidenceIds = input.evidenceRefs.map(({ evidenceBlockId }) => evidenceBlockId)
   if (new Set(evidenceIds).size !== evidenceIds.length) {
     context.addIssue({ code: 'custom', path: ['evidenceRefs'], message: 'duplicate evidence block id' })
@@ -67,7 +81,9 @@ export const contentAssetRegionalCopyInputSchema = z.object({
   const observedFacts = [
     input.productProfile.productName,
     input.productProfile.category,
-    ...input.productProfile.visibleFeatures,
+    ...(input.productProfile.schemaVersion === 'content-asset-text-product-profile/1'
+      ? input.productProfile.groundedFacts
+      : input.productProfile.visibleFeatures),
   ].filter((fact) => fact.state === 'OBSERVED')
   for (const [index, fact] of observedFacts.entries()) {
     if (fact.evidenceBlockIds.some((id) => !publicEvidence.has(id))) {
@@ -133,12 +149,14 @@ export const contentAssetRegionalCopyModelResponseSchema = z.object({
   title: contentAssetRegionalCopyBlockSchema,
   summary: contentAssetRegionalCopyBlockSchema,
   visibleFeatures: z.array(contentAssetRegionalCopyHardClaimSchema).max(100),
+  groundedFacts: z.array(contentAssetRegionalCopyHardClaimSchema).max(100).optional(),
   disclaimer: contentAssetRegionalCopyBlockSchema,
   cta: contentAssetRegionalCopyBlockSchema,
 }).strict()
 
 export const contentAssetRegionalCopySchema = z.object({
   schemaVersion: z.literal(CONTENT_ASSET_REGIONAL_COPY_SCHEMA_VERSION),
+  inputMode: contentAssetWorkflowInputModeSchema.optional(),
   locale: contentAssetRegionalCopyLocaleSchema,
   profileReviewStatus: z.enum(['PENDING_REVIEW', 'APPROVED']),
   inputFingerprint: sha256Schema,
@@ -152,6 +170,7 @@ export const contentAssetRegionalCopySchema = z.object({
   title: contentAssetRegionalCopyBlockSchema,
   summary: contentAssetRegionalCopyBlockSchema,
   visibleFeatures: z.array(contentAssetRegionalCopyHardClaimSchema).max(100),
+  groundedFacts: z.array(contentAssetRegionalCopyHardClaimSchema).max(100).optional(),
   disclaimer: contentAssetRegionalCopyBlockSchema,
   cta: contentAssetRegionalCopyBlockSchema,
 }).strict()

@@ -65,6 +65,32 @@ describe("Task 3 search leads client", () => {
     expect(fetchSpy).toHaveBeenCalledOnce()
   })
 
+  it("preserves multi-country ICP fields in the submitted search body", async () => {
+    const fetchSpy = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        country: "Germany",
+        countries: ["Germany", "France"],
+        icp: {
+          countries: ["Germany", "France"],
+          annualPurchaseMin: { amount: 5_000_000, currency: "EUR" },
+        },
+      })
+      return jsonResponse({ ok: true, job: { id: "job-1" }, results: [] }, 201)
+    })
+
+    await createSearchLeadJob({
+      query: "seat system manufacturers",
+      limit: 20,
+      country: "Germany",
+      countries: ["Germany", "France"],
+      icp: {
+        countries: ["Germany", "France"],
+        annualPurchaseMin: { amount: 5_000_000, currency: "EUR" },
+      },
+      idempotencyKey: "search-multi-country-1",
+    }, { apiBaseUrl: "https://api.aivoya.test", fetch: fetchSpy })
+  })
+
   it("derives the same predictable job id used for live progress polling", async () => {
     const identity = createSearchLeadJobRequestIdentity({
       query: "Chicago tire shops",

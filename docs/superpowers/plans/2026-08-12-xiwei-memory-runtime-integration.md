@@ -1,5 +1,7 @@
 # Xiwei Memory Runtime Integration Implementation Plan
 
+> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已转发到26，不要按旧 PATH 强制切回24。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Connect the real Xiwei product parser to `MemoryGateway`, asynchronously project human knowledge corrections into transferable Experience, and prove recalled Experience changes Xiwei's next evidence-grounded decision path.

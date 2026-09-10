@@ -73,7 +73,7 @@ describe("product insights API", () => {
       const pathname = new URL(String(url)).pathname
       if (pathname.endsWith("/files")) {
         return Response.json({ items: [{
-          id: "file-1", originalName: "规格书.pdf", status: "PARSED", sha256: "a".repeat(64),
+          id: "file-1", originalName: "规格书.pdf", status: "PARSED", sha256: "a".repeat(64), createdAt: "2026-09-01T00:00:00.000Z",
         }], nextCursor: null })
       }
       return Response.json({ items: [{
@@ -82,9 +82,11 @@ describe("product insights API", () => {
         currentVersion: {
           id: "version-1",
           versionNumber: 1,
+          createdAt: "2026-09-02T00:00:00.000Z",
           title: "耐高压",
           body: "在额定工况下保持稳定输出。",
           evidence: [{
+            id: "44444444-4444-4444-8444-444444444444",
             productFileId: "file-1",
             locator: { type: "PAGE", pageNumber: 3 },
             excerpt: "额定压力参数",
@@ -98,6 +100,9 @@ describe("product insights API", () => {
     })
     const loaded = await client.load(PRODUCT_ID, request({ Cookie: "aivoya_session=test" }))
     expect(loaded.items[0]).toMatchObject({ dimension: "advantages" })
+    expect(loaded.materials[0]).toMatchObject({ createdAt: "2026-09-01T00:00:00.000Z" })
+    expect(loaded.items[0]).toMatchObject({ versionCreatedAt: "2026-09-02T00:00:00.000Z" })
+    expect(loaded.items[0]?.evidence[0]).toMatchObject({ id: "44444444-4444-4444-8444-444444444444" })
     expect(fetcher).toHaveBeenCalledTimes(2)
     expect(fetcher.mock.calls.every((call) => (call[1] as RequestInit).headers instanceof Headers
       && ((call[1] as RequestInit).headers as Headers).get("cookie") === "aivoya_session=test")).toBe(true)

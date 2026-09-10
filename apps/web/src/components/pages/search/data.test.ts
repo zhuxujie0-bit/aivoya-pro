@@ -60,4 +60,33 @@ describe("customer search strategy intent parsing", () => {
       country: "United Arab Emirates",
     })
   })
+
+  it("keeps multiple countries and Chinese procurement constraints in the strategy preview", () => {
+    const query = "帮我找德国和法国的座椅系统制造商，目标是采购负责人，年采购规模 500 万欧元以上"
+
+    expect(buildStrategy(query)).toMatchObject({
+      industry: "座椅系统制造商",
+      role: "Purchasing / Procurement",
+      scale: "年采购规模 ≥ 5,000,000 EUR",
+      region: "Germany · France",
+    })
+  })
+
+  it("submits every parsed country and procurement condition while keeping the primary country field", () => {
+    const input = buildTask3SearchInput("帮我找德国和法国的座椅系统制造商，目标是采购负责人，年采购规模 500 万欧元以上")
+
+    expect(input).toMatchObject({
+      country: "Germany",
+      countries: ["Germany", "France"],
+      buyerType: "Purchasing / Procurement",
+      icp: {
+        industryKeywords: ["座椅系统制造商"],
+        countries: ["Germany", "France"],
+        // 浏览器只发我们自己的角色枚举；Apollo 的 person_titles 由服务端翻译，
+        // 免得同一份供应商词表在浏览器、服务端和界面下拉里各存一份、彼此漂移。
+        role: "procurement",
+        annualPurchaseMin: { amount: 5_000_000, currency: "EUR" },
+      },
+    })
+  })
 })

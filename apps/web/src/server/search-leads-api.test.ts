@@ -6,6 +6,7 @@ import {
   createSearchLeadsServerContext,
   handleSearchLeadsApiRequest,
   ManualCustomerIdentityAmbiguityError,
+  parseSearchJobInputResult,
   parseLeadPageQuery,
 } from "./search-leads-api"
 import type { SaveManualCustomerInput, SearchLeadsFetch, SearchLeadsServerEnv } from "./search-leads-api"
@@ -32,6 +33,37 @@ describe("lead page query parser", () => {
     expect(parseLeadPageQuery(new URL("https://aivoya.test/api/v1/leads/page?pageSize=1500")).ok).toBe(false)
     expect(parseLeadPageQuery(new URL("https://aivoya.test/api/v1/leads/page?sort=unknown")).ok).toBe(false)
     expect(parseLeadPageQuery(new URL("https://aivoya.test/api/v1/leads/page?verify=bad")).ok).toBe(false)
+  })
+})
+
+describe("search job input parser", () => {
+  it("preserves all countries and structured procurement constraints from the browser", () => {
+    const result = parseSearchJobInputResult({
+      query: "帮我找德国和法国的座椅系统制造商",
+      country: "Germany",
+      countries: ["Germany", "France"],
+      buyerType: "Purchasing / Procurement",
+      icp: {
+        industryKeywords: ["座椅系统制造商"],
+        countries: ["Germany", "France"],
+        personTitles: ["Purchasing Manager"],
+        annualPurchaseMin: { amount: 5_000_000, currency: "EUR" },
+      },
+    })
+
+    expect(result).toEqual({
+      ok: true,
+      input: expect.objectContaining({
+        country: "Germany",
+        countries: ["Germany", "France"],
+        buyerType: "Purchasing / Procurement",
+        icp: expect.objectContaining({
+          countries: ["Germany", "France"],
+          personTitles: ["Purchasing Manager"],
+          annualPurchaseMin: { amount: 5_000_000, currency: "EUR" },
+        }),
+      }),
+    })
   })
 })
 
@@ -151,6 +183,58 @@ describe("lead square relationships", () => {
     })]))
     const detail = await repository.getLead(lead.id, "sales-a")
     expect(detail?.contacts?.[0]).toMatchObject({ fullName: "Morgan Chen", title: "Procurement Manager" })
+  })
+
+  it("corrects a mistyped contact email and drops the verified badge with it", async () => {
+    // 之前填错一个字母只能重建线索：公司、评分、证据、认领关系全部重来。
+    // 固件里的公司名要和线索上的一致：main 新加的「补全时保住已核实的公司事实」
+    // 会在供应商给的公司名对不上时拒绝挂载联系人，那样这条线索根本没有联系人可改。
+    const repository = createInMemorySearchLeadsRepository()
+    const { lead } = await seedUnrelatedLead(repository)
+    const context = createSearchLeadsServerContext({
+      actor: { tenantId: "tenant-a", userId: "sales-a", role: "sales" },
+      repository,
+      env: { LEAD_ENRICHMENT_PROVIDER: "apollo", APOLLO_API_KEY: "configured" },
+      fetch: vi.fn(async () => new Response(JSON.stringify(apolloResponse("Square Buyer GmbH")), { status: 200, headers: { "Content-Type": "application/json" } })),
+      now: () => now,
+    })
+    await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contacts/refresh`, { method: "POST" }), context)
+
+    const response = await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contact`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "Morgan.Chen@Corrected.example" }),
+    }), context)
+
+    expect(response.status).toBe(200)
+    const body = await readJson(response)
+    expect(body.contact).toMatchObject({ email: "morgan.chen@corrected.example" })
+    // 旧地址验过不代表新地址收得到；沿用徽章会让人以为这封一定送得达。
+    expect(body.contact.verificationStatus).toBe("unknown")
+    expect(body.lead.verificationStatus).toBe("unknown")
+  })
+
+  it("refuses a value that is not an email rather than storing it", async () => {
+    const repository = createInMemorySearchLeadsRepository()
+    const { lead } = await seedUnrelatedLead(repository)
+    const context = createSearchLeadsServerContext({
+      actor: { tenantId: "tenant-a", userId: "sales-a", role: "sales" },
+      repository,
+      env: { LEAD_ENRICHMENT_PROVIDER: "apollo", APOLLO_API_KEY: "configured" },
+      fetch: vi.fn(async () => new Response(JSON.stringify(apolloResponse("Square Buyer GmbH")), { status: 200, headers: { "Content-Type": "application/json" } })),
+      now: () => now,
+    })
+    await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contacts/refresh`, { method: "POST" }), context)
+
+    const response = await handleSearchLeadsApiRequest(apiRequest(`/api/v1/leads/${lead.id}/contact`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "morgan.chen" }),
+    }), context)
+
+    expect(response.status).toBe(400)
+    const detail = await repository.getLead(lead.id, "sales-a")
+    expect(detail?.contacts?.[0]?.email).toBe("morgan.chen@littlerockhvacsupply.example")
   })
 
   it("returns fresh persisted contacts without calling the provider or recording usage again", async () => {

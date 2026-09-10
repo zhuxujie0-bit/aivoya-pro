@@ -30,7 +30,7 @@ const INTEGRATION_COPY: Record<string, { nameKey: TranslationKey; purposeKey?: T
   linkedin: { nameKey: 'settings.integration.linkedin.name', purposeKey: 'settings.integration.linkedin.purpose', detailKeys: ['settings.integration.linkedin.detail.0'] },
   whatsapp: { nameKey: 'settings.integration.whatsapp.name', purposeKey: 'settings.integration.whatsapp.purpose', detailKeys: ['settings.integration.whatsapp.detail.0', 'settings.integration.whatsapp.detail.1'] },
   customs: { nameKey: 'settings.integration.customs.name', purposeKey: 'settings.integration.customs.purpose', detailKeys: ['settings.integration.customs.detail.0'] },
-  smtp: { nameKey: 'settings.integration.smtp.name', detailKeys: ['settings.integration.smtp.detail.0', 'settings.integration.smtp.detail.1'] },
+  smtp: { nameKey: 'settings.integration.smtp.name', detailKeys: ['settings-data-truth.smtpEmptyDetail.0', 'settings-data-truth.smtpEmptyDetail.1'] },
   hubspot: { nameKey: 'settings.integration.hubspot.name', purposeKey: 'settings.integration.hubspot.purpose', detailKeys: ['settings.integration.hubspot.detail.0'] },
   wecom: { nameKey: 'settings.integration.wecom.name', purposeKey: 'settings.integration.wecom.purpose', detailKeys: ['settings.integration.wecom.detail.0'] },
 }
@@ -229,7 +229,7 @@ export function IntegrationsSection() {
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.2 }}
               transition={{ duration: 0.4, delay: (i % 2) * 0.06 + Math.floor(i / 2) * 0.06, ease: EASE }}
-              className="flex gap-3 rounded-lg border border-sand-200 bg-white p-5 shadow-card transition-all duration-fast hover:-translate-y-0.5 hover:shadow-raised"
+              className="flex min-w-0 flex-wrap gap-3 rounded-lg border border-sand-200 bg-white p-5 shadow-card transition-all duration-fast hover:-translate-y-0.5 hover:shadow-raised"
             >
               <span
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md"
@@ -265,7 +265,7 @@ export function IntegrationsSection() {
                     <p key={d} className="font-mono text-[11px] leading-4 text-sand-500">{d}</p>
                   ))}
                 </div>
-                <div className="mt-2.5 flex items-center gap-1.5">
+                <div className="mt-2.5 flex min-w-0 flex-wrap items-center gap-1.5">
                   {isConnected ? (
                     <>
                       <button

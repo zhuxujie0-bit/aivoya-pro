@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Double-click for the hourly stock-take.
-export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
+AIVOYA_RUNTIME_WRAPPER="$(cd "$(dirname "$0")" && pwd)/use-node26"
+aivoya_runtime_node="$("$AIVOYA_RUNTIME_WRAPPER" node -p 'process.execPath')" || exit $?
+export PATH="$(dirname "$aivoya_runtime_node"):$PATH"
 cd "$(dirname "$0")/.." || exit 1
 node scripts/agent-status.mjs
 status=$?

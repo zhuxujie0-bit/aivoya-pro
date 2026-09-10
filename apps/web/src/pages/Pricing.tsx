@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import {
   CREDIT_DISPLAY_ORDER,
@@ -26,6 +26,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { CreditPurchaseDialog } from '@/components/pages/settings/CreditPurchaseDialog'
+import { createBillingIntent, isBillingIntentSubmissionError } from '@/lib/billing/intents-client'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { pricingCreditLabel, pricingPackLabel, pricingPlanName, pricingPlanSupport } from '@/lib/pricing/presentation'
 import { switchToFreePlan } from '@/lib/billing/plan-client'
@@ -61,16 +62,16 @@ function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { 
   const currentIndex = currentKey ? PLAN_KEYS.indexOf(currentKey) : -1
   const isDowngrade = currentIndex >= 0 && PLAN_KEYS.indexOf(planKey) < currentIndex
 
-  if (plan.custom) {
-    return <div className={base}><Button className="w-full" onClick={() => toast.success(t('pricing.accountManagerNotified'), { description: t('pricing.customPlanContact') })}>{t('pricing.contactManager')}</Button></div>
-  }
-  // Free is ¥0 — never route it to the paid checkout.
+  // 企业版不做「客户经理已通知」这种一弹了之：它和其它套餐走同一个按钮，真的落一条
+  // 询价记录，运营侧才看得到。文案在下面按 plan.custom 区分。
   if (plan.annualRmb === 0) {
+    // 免费版给的是真入口，不是一句「免费版已可用」的提示——按钮说了「开始」就得真的
+    // 把人送进应用。
     if (!isDowngrade) {
-      return <div className={base}><Button className="w-full" variant="outline" onClick={() => toast.success(t('pricing.freeAvailable'), { description: t('pricing.signInToStart') })}>{t('pricing.startFree')}</Button></div>
+      return <div className={base}><Button className="w-full" variant="outline" asChild><Link to="/">{t('pricing.startFree')}</Link></Button></div>
     }
-    // Downgrading to Free is a ¥0, org-wide change (plans are tenant-scoped). Admins apply it
-    // instantly via a confirmation; non-admins can't change the org plan.
+    // 降到免费版是 ¥0 的组织级变更（套餐挂在租户上）：管理员确认后即时生效，
+    // 非管理员改不了组织套餐——这段是 main 新加的，照收。
     if (!opts.canManage) {
       return (
         <div className={base}>
@@ -81,14 +82,28 @@ function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { 
     }
     return <div className={base}><Button className="w-full" variant="outline" onClick={opts.onFreeDowngrade}>{t('pricing.downgradeTo', { plan: planName })}</Button></div>
   }
+  // 企业版没有标价，自助结账走不通；它落一条真实询价记录，运营侧接得住。
+  // 其余套餐走 main 新接的支付宝/微信自助结账。
+  const requestEnterprisePlan = async () => {
+    try {
+      await createBillingIntent({ kind: 'upgrade', targetPlanKey: planKey, quantity: 1 })
+      toast.success(t('pricing.upgradeSubmitted'), { description: t('pricing.upgradeFollowup') })
+    } catch (err) {
+      toast.error(isBillingIntentSubmissionError(err) ? t('pricing.billingSubmissionFailed') : err instanceof Error ? err.message : t('pricing.submissionFailed'))
+    }
+  }
   return (
     <div className={base}>
       <Button
         className="w-full"
         variant={plan.featured && !isDowngrade ? 'default' : 'outline'}
-        onClick={() => navigate(`/checkout?kind=plan&plan=${planKey}`)}
+        onClick={plan.custom
+          ? () => { void requestEnterprisePlan() }
+          : () => navigate(`/checkout?kind=plan&plan=${planKey}`)}
       >
-        {t(isDowngrade ? 'pricing.downgradeTo' : 'pricing.upgradeTo', { plan: planName })}
+        {plan.custom
+          ? t('pricing.contactManager')
+          : t(isDowngrade ? 'pricing.downgradeTo' : 'pricing.upgradeTo', { plan: planName })}
       </Button>
     </div>
   )

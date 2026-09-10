@@ -1,4 +1,5 @@
 import { actorCan, type RequestActor } from "./request-actor"
+import { CampaignAudienceValidationError, CampaignRecipientValidationError } from "./campaign-prisma-repository"
 import type {
   AudienceMemberRecord,
   CampaignMetricsCounts,
@@ -13,13 +14,7 @@ import type {
 } from "./campaign-prisma-repository"
 import { runCampaignTick } from "./campaign-scheduler"
 
-/**
- * Sends one approved campaign review email. Injected from the composition root
- * (vite.config.ts) where the email runtime's SMTP transport + repository live,
- * so the campaign runtime reuses the exact send path without re-implementing
- * SMTP. A missing connected channel account or invalid recipient surfaces as
- * `{ ok: false, reason }` rather than throwing.
- */
+/** Legacy composition-root sender injection; review approval no longer calls it. */
 export interface CampaignEmailSender {
   (input: {
     tenantId: string
@@ -58,12 +53,21 @@ export interface CampaignDto {
     unsubscribed: number
   }
   createdAt: string
+  startedAt: string | null
+  pendingReviewCount: number
+  materialization: {
+    status: "pending" | "ready" | "failed"
+    errorCode: string | null
+    attempts: number
+    updatedAt: string | null
+  }
 }
 
 export interface CampaignStepDto {
   id: string
   position: number
   dayOffset: number
+  channel: string
   subject: string
   body: string
 }
@@ -86,6 +90,9 @@ export interface ReviewItemDto {
   campaignId: string
   campaignName: string
   leadCompany: string
+  recipient: string
+  channel: string
+  status: string
   subject: string
   body: string
   submittedBy: "zhibi"
@@ -134,7 +141,7 @@ export function toCampaignMetrics(counts: CampaignMetricsCounts): CampaignDto["m
   }
 }
 
-export function toCampaignDto(campaign: CampaignRow, counts: CampaignMetricsCounts): CampaignDto {
+export function toCampaignDto(campaign: CampaignRow, counts: CampaignMetricsCounts, pendingReviewCount = 0): CampaignDto {
   return {
     id: campaign.id,
     name: campaign.name,
@@ -145,6 +152,16 @@ export function toCampaignDto(campaign: CampaignRow, counts: CampaignMetricsCoun
     reached: counts.sent,
     metrics: toCampaignMetrics(counts),
     createdAt: campaign.createdAt.toISOString(),
+    startedAt: campaign.startedAt?.toISOString() ?? null,
+    pendingReviewCount,
+    materialization: {
+      status: campaign.reviewMaterializationStatus === "ready" || campaign.reviewMaterializationStatus === "failed"
+        ? campaign.reviewMaterializationStatus
+        : "pending",
+      errorCode: campaign.reviewMaterializationError ?? null,
+      attempts: campaign.reviewMaterializationAttempts ?? 0,
+      updatedAt: campaign.reviewMaterializationUpdatedAt?.toISOString() ?? null,
+    },
   }
 }
 
@@ -161,8 +178,46 @@ function toCampaignStepDto(step: CampaignStepRecord): CampaignStepDto {
     id: step.id,
     position: step.position,
     dayOffset: step.dayOffset,
+    channel: step.channel,
     subject: step.subject,
     body: step.body,
+  }
+}
+
+export interface CampaignExecutionReadiness {
+  executable: boolean
+  blockers: Array<{
+    code: "unsupported_step_channel"
+    channels: string[]
+    stepIds: string[]
+    message: string
+  }>
+}
+
+const EXECUTABLE_CAMPAIGN_CHANNELS = new Set(["email"])
+const ACCEPTED_CAMPAIGN_CHANNELS = new Set(["email", "linkedin", "whatsapp"])
+
+function channelLabel(channel: string): string {
+  if (channel === "linkedin") return "LinkedIn"
+  if (channel === "whatsapp") return "WhatsApp"
+  if (channel === "email") return "Email"
+  return channel || "未知渠道"
+}
+
+export function campaignExecutionReadiness(
+  steps: readonly CampaignStepRecord[],
+): CampaignExecutionReadiness {
+  const unsupported = steps.filter((step) => !EXECUTABLE_CAMPAIGN_CHANNELS.has(step.channel))
+  if (unsupported.length === 0) return { executable: true, blockers: [] }
+  const channels = Array.from(new Set(unsupported.map((step) => step.channel)))
+  return {
+    executable: false,
+    blockers: [{
+      code: "unsupported_step_channel",
+      channels,
+      stepIds: unsupported.map((step) => step.id),
+      message: `当前 Campaign 执行器仅支持 Email；${channels.map(channelLabel).join("、")} 节点不会执行。`,
+    }],
   }
 }
 
@@ -182,6 +237,9 @@ function toReviewItemDto(review: PendingReviewRecord): ReviewItemDto {
     campaignId: review.campaignId,
     campaignName: review.campaignName,
     leadCompany: review.leadCompany,
+    recipient: review.recipient,
+    channel: review.channel,
+    status: review.status,
     subject: review.subject,
     body: review.body,
     submittedBy: "zhibi",
@@ -201,6 +259,7 @@ export function isCampaignApiPath(pathname: string): boolean {
   if (/^\/api\/v1\/campaigns\/reviews\/[^/]+\/(approve|reject)$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/status$/.test(pathname)) return true
+  if (/^\/api\/v1\/campaigns\/[^/]+\/start$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/steps$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/reviews$/.test(pathname)) return true
   if (/^\/api\/v1\/campaigns\/[^/]+\/materialize$/.test(pathname)) return true
@@ -264,6 +323,12 @@ export async function handleCampaignApiRequest(
     return handleUpdateStatus(decodeURIComponent(statusMatch[1]!), request, context)
   }
 
+  const startMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)\/start$/)
+  if (startMatch) {
+    if (request.method !== "POST") return methodNotAllowed(["POST"])
+    return handleStartCampaign(decodeURIComponent(startMatch[1]!), context)
+  }
+
   const stepsMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)\/steps$/)
   if (stepsMatch) {
     if (request.method !== "PATCH") return methodNotAllowed(["PATCH"])
@@ -308,7 +373,8 @@ async function handleListCampaigns(context: CampaignServerContext): Promise<Resp
   const dtos: CampaignDto[] = []
   for (const campaign of campaigns) {
     const counts = await repository.computeMetrics(actor.tenantId, campaign.id)
-    dtos.push(toCampaignDto(campaign, counts))
+    const pendingReviewCount = await countPendingReviews(repository, actor.tenantId, campaign.id)
+    dtos.push(toCampaignDto(campaign, counts, pendingReviewCount))
   }
   return jsonResponse({ ok: true, campaigns: dtos })
 }
@@ -322,13 +388,26 @@ async function handleCreateCampaign(
   const name = cleanString(body.name)
   if (!name) return validationFailed("name is required.")
 
-  const channel = cleanString(body.channel) || undefined
-  const steps = parseSteps(body.steps)
-  if (steps === null) return validationFailed("steps must include position and body.")
+  const channel = cleanString(body.channel) || "email"
+  if (!ACCEPTED_CAMPAIGN_CHANNELS.has(channel)) return validationFailed("channel must be one of email, linkedin, whatsapp.")
+  const steps = parseSteps(body.steps, channel)
+  if (!steps?.length) return validationFailed("活动至少需要 1 个排期有效且正文非空的触达节点。")
   const leadIds = arrayValue(body.leadIds).map(cleanString).filter(Boolean)
+  if (leadIds.length === 0) return validationFailed("活动至少需要选择 1 家目标客户。")
 
   const input: CreateCampaignInput = { name, channel, steps, leadIds, createdByUserId: actor.userId }
-  const campaign = await repository.createCampaign(actor.tenantId, input)
+  let campaign: CampaignRow
+  try {
+    campaign = await repository.createCampaign(actor.tenantId, input)
+  } catch (error) {
+    if (error instanceof CampaignAudienceValidationError) {
+      return validationFailed(error.message)
+    }
+    if (error instanceof CampaignRecipientValidationError) {
+      return validationFailed(error.message)
+    }
+    throw error
+  }
   const counts = await repository.computeMetrics(actor.tenantId, campaign.id)
   return jsonResponse({ ok: true, campaign: toCampaignDto(campaign, counts) }, 201)
 }
@@ -341,14 +420,26 @@ async function handleGetCampaign(
   const result = await repository.getCampaign(actor.tenantId, id, campaignScope(actor))
   if (!result) return notFound(`Campaign ${id} was not found.`)
   const counts = await repository.computeMetrics(actor.tenantId, id)
+  const pendingReviewCount = await countPendingReviews(repository, actor.tenantId, id)
   const trend = await repository.computeDailyTrend(actor.tenantId, id)
+  const reviews = typeof repository.listCampaignReviews === "function"
+    ? await repository.listCampaignReviews(actor.tenantId, id)
+    : typeof repository.listPendingReviews === "function"
+      ? await repository.listPendingReviews(actor.tenantId, id)
+      : []
+  const sender = typeof repository.findConnectedEmailSender === "function"
+    ? await repository.findConnectedEmailSender(actor.tenantId)
+    : null
   return jsonResponse({
     ok: true,
-    campaign: toCampaignDto(result.campaign, counts),
+    campaign: toCampaignDto(result.campaign, counts, pendingReviewCount),
     steps: result.steps.map(toCampaignStepDto),
     audience: result.audience.map(toAudienceMemberDto),
     metrics: toCampaignMetricsDto(counts),
     trend,
+    execution: campaignExecutionReadiness(result.steps),
+    reviews: reviews.map(toReviewItemDto),
+    sender,
   })
 }
 
@@ -364,6 +455,25 @@ async function handleUpdateStatus(
     return validationFailed("status must be one of draft, running, paused, done.")
   }
   const pauseReason = cleanString(body.pauseReason) || undefined
+  if (status === "running") {
+    const detail = await repository.getCampaign(actor.tenantId, id, campaignScope(actor))
+    if (!detail) return notFound(`Campaign ${id} was not found.`)
+    if (detail.campaign.status === "draft") {
+      return errorResponse("explicit_start_required", "草稿活动必须完成审批并通过启动检查后显式启动。", false, 409)
+    }
+    const execution = campaignExecutionReadiness(detail.steps)
+    if (!execution.executable) {
+      return jsonResponse({
+        ok: false,
+        error: {
+          category: "campaign_not_executable",
+          message: execution.blockers[0]?.message ?? "当前活动没有可执行的渠道 transport。",
+          retryable: false,
+        },
+        execution,
+      }, 409)
+    }
+  }
   const campaign = await repository.updateStatus(actor.tenantId, id, status, pauseReason, campaignScope(actor))
   if (!campaign) return notFound(`Campaign ${id} was not found.`)
   const counts = await repository.computeMetrics(actor.tenantId, id)
@@ -399,6 +509,7 @@ async function handleUpdateSteps(
     audience: (audience?.audience ?? []).map(toAudienceMemberDto),
     metrics: toCampaignMetricsDto(counts),
     trend,
+    execution: campaignExecutionReadiness(result.steps),
   })
 }
 
@@ -433,7 +544,39 @@ async function handleMaterializeReviews(
   const { actor, repository } = context
   const existing = await repository.findCampaign(actor.tenantId, id, campaignScope(actor))
   if (!existing) return notFound(`Campaign ${id} was not found.`)
-  const result = await repository.materializeReviews(actor.tenantId, id)
+  let result: Awaited<ReturnType<CampaignRepository["materializeReviews"]>>
+  try {
+    result = await repository.materializeReviews(actor.tenantId, id)
+  } catch {
+    await repository.recordReviewMaterialization(actor.tenantId, id, {
+      status: "failed",
+      errorCode: "materialization_failed",
+    })
+    return errorResponse(
+      "campaign_materialization_failed",
+      "待审核内容生成失败，活动草稿已保留，可在详情页重试。",
+      true,
+      503,
+    )
+  }
+  const incomplete = result.skipped > 0 || result.created + result.alreadyDone === 0
+  await repository.recordReviewMaterialization(actor.tenantId, id, {
+    status: incomplete ? "failed" : "ready",
+    errorCode: incomplete ? "materialization_incomplete" : null,
+  })
+  if (incomplete) {
+    return jsonResponse({
+      ok: false,
+      created: result.created,
+      alreadyDone: result.alreadyDone,
+      skipped: result.skipped,
+      error: {
+        category: "campaign_materialization_incomplete",
+        message: "部分待审核内容尚未生成，活动草稿已保留，可在详情页重试。",
+        retryable: true,
+      },
+    }, 409)
+  }
   return jsonResponse({
     ok: true,
     created: result.created,
@@ -443,18 +586,14 @@ async function handleMaterializeReviews(
 }
 
 /**
- * Approves a pending-approval review and, when the lead has a contact email and
- * a connected email channel account exists, actually SENDS the outreach through
- * the shared SMTP path. Idempotent on re-approve: the email path's idempotency
- * key guards the transport, so a re-approve reports `sent: true` (duplicate)
- * without re-delivering.
+ * Pure approval. Transport is reachable only after the separate explicit start.
  */
 async function handleApproveReview(
   messageId: string,
-  request: Request,
+  _request: Request,
   context: CampaignServerContext,
 ): Promise<Response> {
-  const { actor, repository, emailSender } = context
+  const { actor, repository } = context
   const tenantId = actor.tenantId
 
   // Ownership gate BEFORE the mutation: a member may only authorize reviews of
@@ -465,46 +604,34 @@ async function handleApproveReview(
 
   const ok = await repository.approveReview(tenantId, messageId)
   if (!ok) return notFound("待审批消息不存在或状态已变更。")
+  return jsonResponse({ ok: true, approved: true, sent: false })
+}
 
-  // Resolve the owning campaign + recipient once. The send context carries the
-  // campaignId, which we also use to flip the campaign draft→running on the
-  // first authorization so it leaves the 待审核 state.
-  const send = await repository.getReviewSendContext(tenantId, messageId)
-  if (send?.campaignId) {
-    await repository.promoteToRunningIfDraft(tenantId, send.campaignId)
+async function handleStartCampaign(id: string, context: CampaignServerContext): Promise<Response> {
+  const { actor, repository } = context
+  const result = await repository.startCampaign(actor.tenantId, id, new Date(), campaignScope(actor))
+  if (result.kind === "not_found") return notFound(`Campaign ${id} was not found.`)
+  if (result.kind === "blocked") {
+    return jsonResponse({
+      ok: false,
+      error: { category: "campaign_not_ready", message: result.blockers[0]?.message ?? "活动尚未满足启动条件。", retryable: false },
+      blockers: result.blockers,
+    }, 409)
   }
-
-  // Approved. Now try to actually send it.
-  if (!emailSender) {
-    return jsonResponse({ ok: true, sent: false, reason: "邮件发送通道未启用。" })
-  }
-
-  if (!send) {
-    return jsonResponse({ ok: true, sent: false, reason: "无法解析发送收件人。" })
-  }
-  if (!send.email) {
-    return jsonResponse({ ok: true, sent: false, reason: "该线索没有可发送邮箱。" })
-  }
-
-  const result = await emailSender({
-    tenantId,
-    campaignId: send.campaignId,
-    leadId: send.leadId,
-    email: send.email,
-    fullName: send.fullName,
-    company: send.company,
-    subject: send.subject || "Re:",
-    body: send.body,
-    origin: new URL(request.url).origin,
+  const counts = await repository.computeMetrics(actor.tenantId, id)
+  const pendingReviewCount = await countPendingReviews(repository, actor.tenantId, id)
+  return jsonResponse({
+    ok: true,
+    campaign: toCampaignDto(result.campaign, counts, pendingReviewCount),
+    scheduled: result.scheduled,
+    alreadyDone: result.alreadyDone,
   })
+}
 
-  if (!result.ok) {
-    // Leave the message approved (status "pending") so it can be retried; report why.
-    return jsonResponse({ ok: true, sent: false, reason: result.reason })
-  }
-
-  await repository.markReviewSent(tenantId, messageId)
-  return jsonResponse({ ok: true, sent: true })
+async function countPendingReviews(repository: CampaignRepository, tenantId: string, campaignId: string): Promise<number> {
+  return typeof repository.countPendingReviews === "function"
+    ? repository.countPendingReviews(tenantId, campaignId)
+    : 0
 }
 
 /**
@@ -524,17 +651,34 @@ async function reviewVisibleToScope(
   return Boolean(await repository.findCampaign(tenantId, send.campaignId, scope))
 }
 
-function parseSteps(value: unknown): CreateCampaignInput["steps"] | null {  if (value === undefined || value === null) return undefined
+function parseSteps(value: unknown, fallbackChannel: string): CreateCampaignInput["steps"] | null {
+  if (value === undefined || value === null) return null
   if (!Array.isArray(value)) return null
   const steps: NonNullable<CreateCampaignInput["steps"]> = []
+  const positions = new Set<number>()
   for (const entry of value) {
     const row = recordValue(entry)
     const position = numberValue(row.position)
+    const parsedDayOffset = numberValue(row.dayOffset)
+    const dayOffset = parsedDayOffset ?? 0
     const body = typeof row.body === "string" ? row.body : ""
-    if (position === undefined || !body.trim()) return null
+    const channel = cleanString(row.channel) || fallbackChannel
+    if (
+      position === undefined
+      || !Number.isInteger(position)
+      || position < 0
+      || positions.has(position)
+      || (row.dayOffset !== undefined && parsedDayOffset === undefined)
+      || !Number.isInteger(dayOffset)
+      || dayOffset < 0
+      || !body.trim()
+      || !ACCEPTED_CAMPAIGN_CHANNELS.has(channel)
+    ) return null
+    positions.add(position)
     steps.push({
       position,
-      dayOffset: numberValue(row.dayOffset) ?? 0,
+      dayOffset,
+      channel,
       subject: typeof row.subject === "string" ? row.subject : "",
       body,
     })
@@ -555,10 +699,12 @@ function parseStepEdits(value: unknown): UpdateCampaignStepInput[] | null {
     const row = recordValue(entry)
     const id = cleanString(row.id)
     const body = typeof row.body === "string" ? row.body : ""
-    if (!id || !body.trim()) return null
+    const channel = row.channel === undefined ? undefined : cleanString(row.channel)
+    if (!id || !body.trim() || (channel !== undefined && !ACCEPTED_CAMPAIGN_CHANNELS.has(channel))) return null
     steps.push({
       id,
       dayOffset: numberValue(row.dayOffset) ?? 0,
+      ...(channel ? { channel } : {}),
       subject: typeof row.subject === "string" ? row.subject : "",
       body,
     })

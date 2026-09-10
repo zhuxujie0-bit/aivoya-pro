@@ -12,6 +12,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { REVIEW_TYPE_LABEL_KEY, type ReviewItem, type ReviewState, type ReviewType } from './data'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
+import { runReviewActionsWithConcurrency } from './review-actions'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -32,10 +33,14 @@ interface ReviewQueueProps {
   realItemIds?: ReadonlySet<string>
   /** 真实项落库回调：返回 true 表示后端成功，UI 才移除该项。 */
   onRealResolve?: (id: string, action: 'approve' | 'reject') => Promise<boolean>
+  loading?: boolean
+  error?: boolean
+  stale?: boolean
+  onRetry?: () => void
 }
 
 /** 人机协同审核队列（agents.md §Section 4：12 条待审核，操作实时更新 + Toast） */
-export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResolve }: ReviewQueueProps) {
+export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResolve, loading = false, error = false, stale = false, onRetry }: ReviewQueueProps) {
   const { locale, t } = useLanguage()
   const tRef = useRef(t)
   useLayoutEffect(() => { tRef.current = t }, [t])
@@ -51,6 +56,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editText, setEditText] = useState('')
   const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [bulkProcessing, setBulkProcessing] = useState(false)
 
   const pending = useMemo(() => items.filter((i) => states[i.id] === 'pending'), [items, states])
   const countOf = (t: ReviewType) => pending.filter((i) => i.type === t).length
@@ -69,7 +75,10 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
         setProcessing((p) => ({ ...p, [item.id]: null }))
         if (ok) {
           onResolve(item.id, 'approved')
-          toast.success(currentT('agents.authorized'), { description: currentT('agents.feishuExecutesNextWindow') })
+          // 批准只是记录审核结果。原文案说「已授权，飞书在下个窗口执行」，那是在
+          // 承诺一次并不会自动发生的外发；活动仍需在详情页显式启动。
+          // 取 currentT 而不是 t：这是异步回调，期间用户可能已经切过语言。
+          toast.success(currentT('cx-campaigns.approvedNotSent'), { description: currentT('cx-campaigns.openDetailToStart') })
         } else {
           toast.error(currentT('agents.authorizationFailed'), { description: currentT('agents.backendNotConfirmed') })
         }
@@ -134,22 +143,20 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
     setConfirmReason('')
   }
 
-  const approveAll = () => {
+  const approveAll = async () => {
     const targets = pending
-    targets.forEach((item, i) => {
-      if (isReal(item.id) && onRealResolve) {
-        setProcessing((p) => ({ ...p, [item.id]: 'approve' }))
-        void onRealResolve(item.id, 'approve').then((ok) => {
-          setProcessing((p) => ({ ...p, [item.id]: null }))
-          if (ok) onResolve(item.id, 'approved')
-        })
-      } else {
-        window.setTimeout(() => onResolve(item.id, 'approved'), i * 120)
-      }
-    })
+    if (error || targets.length === 0 || !onRealResolve || targets.some((item) => !isReal(item.id))) return
+    setBulkProcessing(true)
+    setProcessing((current) => ({ ...current, ...Object.fromEntries(targets.map((item) => [item.id, 'approve' as const])) }))
+    const results = await runReviewActionsWithConcurrency(targets, 4, (item) => onRealResolve(item.id, 'approve'))
+    targets.forEach((item, index) => { if (results[index]) onResolve(item.id, 'approved') })
+    setProcessing((current) => ({ ...current, ...Object.fromEntries(targets.map((item) => [item.id, null])) }))
+    setBulkProcessing(false)
     setConfirmAllOpen(false)
     setConfirmAllText('')
-    toast.success(t(targets.length === 1 ? 'agents.bulkAuthorizedOne' : 'agents.bulkAuthorized', { count: targets.length }), { description: t('agents.bulkExecutionDescription') })
+    const approved = results.filter(Boolean).length
+    if (approved > 0) toast.success(t('cx-reviews.bulkApproved', { count: approved }), { description: t('cx-campaigns.openDetailsToStart') })
+    if (approved < targets.length) toast.error(t('cx-reviews.bulkFailed', { count: targets.length - approved }))
   }
 
   const TABS: { key: ReviewType; label: string }[] = [
@@ -231,7 +238,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
             variant="outline"
             size="sm"
             className="border-sand-300"
-            disabled={pending.length === 0}
+            disabled={pending.length === 0 || loading || error || bulkProcessing}
             onClick={() => setConfirmAllOpen(true)}
           >
             {t('agents.approveAll')}
@@ -239,8 +246,17 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
         </div>
       </div>
 
+      {error ? (
+        <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-300 bg-amber-50 px-4 py-3 text-body-sm text-amber-900">
+          <span>{t(stale ? 'cx-reviews.loadFailedStale' : 'cx-reviews.loadFailed')}</span>
+          {onRetry ? <Button size="sm" variant="outline" onClick={onRetry}>{t('cx-reviews.retry')}</Button> : null}
+        </div>
+      ) : stale ? <p className="mb-3 text-caption text-amber-700">{t('cx-reviews.stale')}</p> : null}
+
       {/* 队列 */}
-      {pending.length === 0 ? (
+      {loading && pending.length === 0 ? (
+        <div className="rounded-lg border border-sand-200 bg-white px-6 py-12 text-center text-body-sm text-sand-600">{t('cx-reviews.loading')}</div>
+      ) : error && pending.length === 0 ? null : pending.length === 0 ? (
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
@@ -381,7 +397,7 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
                         ) : (
                           <Check size={14} />
                         )}
-                        {t(item.type === 'content' ? 'agents.authorizeSend' : item.type === 'strategy' ? 'agents.approveStrategy' : 'agents.authorizeExport')}
+                        {t(item.type === 'content' ? 'cx-campaigns.approveContent' : item.type === 'strategy' ? 'agents.approveStrategy' : 'agents.authorizeExport')}
                       </Button>
                       {item.type === 'content' && item.preview && editingId !== item.id && (
                         <Button
@@ -531,8 +547,8 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
       <Dialog open={confirmAllOpen} onOpenChange={setConfirmAllOpen}>
         <DialogContent className="rounded-xl sm:max-w-[480px]">
           <DialogHeader>
-            <DialogTitle>{t(pending.length === 1 ? 'agents.bulkAuthorizeTitleOne' : 'agents.bulkAuthorizeTitle', { count: pending.length })}</DialogTitle>
-            <DialogDescription>{t('agents.bulkAuthorizeDescription')}</DialogDescription>
+            <DialogTitle>{t('cx-campaigns.bulkApproveTitle', { count: pending.length })}</DialogTitle>
+            <DialogDescription>{t('cx-campaigns.bulkApproveDescription')}</DialogDescription>
           </DialogHeader>
           <div data-lenis-prevent className="max-h-[220px] overflow-y-auto rounded-md border border-sand-200 bg-sand-50 p-3">
             {pending.map((item) => (
@@ -552,9 +568,9 @@ export function ReviewQueue({ items, states, onResolve, realItemIds, onRealResol
           />
           <DialogFooter>
             <Button variant="ghost" onClick={() => setConfirmAllOpen(false)}>{t('agents.cancel')}</Button>
-            <Button className="bg-pine-800 text-white hover:bg-pine-700" onClick={approveAll}>
+            <Button className="bg-pine-800 text-white hover:bg-pine-700" disabled={bulkProcessing || error} onClick={() => void approveAll()}>
               <Check size={14} />
-              {t('agents.confirmAllAuthorization')}
+              {t('cx-campaigns.confirmAllApproval')}
             </Button>
           </DialogFooter>
         </DialogContent>

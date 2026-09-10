@@ -35,6 +35,7 @@ import {
   listTask3Leads,
   normalizeTask3ApiBaseUrl,
   refreshTask3LeadContacts,
+  updateTask3LeadContactEmail,
   releaseTask3Lead,
   verifyTask3Leads,
   type CompanySocialLinksDto,
@@ -68,6 +69,7 @@ import {
 } from '@/components/pages/leads/pagination'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText, type TranslationKey } from '@/i18n/types'
+import { evaluateCampaignEmailEligibility } from '@/lib/campaign-eligibility'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -390,6 +392,17 @@ export default function Leads() {
     const contacts = contactsFromTask3Lead(result.lead)
     return { contacts, totalContacts: contacts.length }
   }, [leadApiConfig])
+  const updateContactEmail = useCallback(async (leadId: string, email: string) => {
+    const result = await updateTask3LeadContactEmail(leadId, email, leadApiConfig)
+    if (!result.ok) {
+      toast.error(tRef.current('leads.contactEmailUpdateFailed'), { description: result.error?.message })
+      return false
+    }
+    // 验证状态被重置，列表里的「已验证」徽章也要跟着变，所以重拉一页。
+    toast.success(tRef.current('leads.contactEmailUpdated'))
+    await refreshLeadPage()
+    return true
+  }, [leadApiConfig, refreshLeadPage])
   const [jumpValue, setJumpValue] = useState('')
   const goToPage = (target: number) => {
     setPage(Math.min(Math.max(1, target), pageMeta.totalPages))
@@ -416,9 +429,10 @@ export default function Leads() {
     return out
   }, [verifReq, scoreBand, countries, stages, sources, t])
 
-  const hasFilter = chips.length > 0 || search.trim() !== ''
+  const hasFilter = chips.length > 0 || search.trim() !== '' || relation !== undefined
   const resetFilters = () => {
     setSearch('')
+    setRelation(undefined)
     setVerifReq(new Set())
     setScoreBand('all')
     setCountries(new Set())
@@ -490,6 +504,22 @@ export default function Leads() {
   const openDrawer = (lead: Lead) => {
     setDrawerLead(lead)
     setDrawerOpen(true)
+  }
+
+  const startEmailCampaign = (lead: Lead) => {
+    const eligibility = evaluateCampaignEmailEligibility({
+      email: lead.email?.address,
+      verified: lead.email?.smtp === true,
+      knownInvalid: lead.email?.format === false,
+    })
+    if (!eligibility.eligible) {
+      openDrawer(lead)
+      toast.info(t('cx-discovery.emailRequiredForCampaign'), {
+        description: t('cx-discovery.emailRequiredNextStep'),
+      })
+      return
+    }
+    navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })
   }
 
   const exportLeads = (list: readonly Lead[], name: string) => {
@@ -614,7 +644,7 @@ export default function Leads() {
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))
-    if (action === 'campaign') toast.success(tRef.current('leads.addedToCampaign'), { description: tRef.current('leads.companyAddedToCampaign', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current), campaign: originalText('德国座椅系统 Q1') }) })
+    if (action === 'campaign') startEmailCampaign(lead)
     if (action === 'export') {
       exportLeads([lead], t('leads.businessCardFilename', { id: lead.id }))
       toast.success(tRef.current('leads.businessCardExported'), { description: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current) })
@@ -966,12 +996,14 @@ export default function Leads() {
           ) : leads.length === 0 && pageMeta.total === 0 ? (
             <EmptyState
               icon={Target}
-              title={t(tab === 'square' ? 'leads.squareEmpty' : 'leads.myLeadsEmpty')}
-              description={tab === 'square'
+              title={hasFilter ? t('cx-flow.leadsNoFilterResults') : t(tab === 'square' ? 'leads.squareEmpty' : 'leads.myLeadsEmpty')}
+              description={hasFilter
+                ? t('cx-flow.leadsAdjustOrClearFilters')
+                : tab === 'square'
                 ? t('leads.squareEmptyDescription')
                 : relation ? t('leads.relationEmptyDescription') : t('leads.myLeadsEmptyDescription')}
-              actionLabel={t('leads.goSearch')}
-              onAction={() => navigate('/search')}
+              actionLabel={hasFilter ? t('cx-flow.leadsClearFilters') : t('leads.goSearch')}
+              onAction={hasFilter ? resetFilters : () => navigate('/search')}
             />
           ) : (
             <>
@@ -998,11 +1030,11 @@ export default function Leads() {
                 verifying={verifying}
                 sort={sort}
                 onSort={onSort}
-                onSendContent={(lead) => navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })}
+                onSendContent={startEmailCampaign}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
-                onManualReview={(lead) =>
-                  toast.info(tRef.current('leads.manualReviewSubmitted'), { description: tRef.current('leads.manualReviewByShouheng', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current) }) })
-                }
+                onManualReview={(lead) => {
+                  toast.info(t('cx-actions.manualReviewUnavailable'), { description: t('cx-actions.manualReviewNextStep') }); openDrawer(lead)
+                }}
                 onRowAction={onRowAction}
                 showOwner={canAssign}
                 onAssign={canAssign ? (lead) => setAssignTarget([lead]) : undefined}
@@ -1017,11 +1049,11 @@ export default function Leads() {
                 verifying={verifying}
                 sort={sort}
                 onSort={onSort}
-                onSendContent={(lead) => navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })}
+                onSendContent={startEmailCampaign}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
-                onManualReview={(lead) =>
-                  toast.info(tRef.current('leads.manualReviewSubmitted'), { description: tRef.current('leads.manualReviewByShouheng', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current) }) })
-                }
+                onManualReview={(lead) => {
+                  toast.info(t('cx-actions.manualReviewUnavailable'), { description: t('cx-actions.manualReviewNextStep') }); openDrawer(lead)
+                }}
                 onRowAction={onRowAction}
                 showOwner={canAssign}
                 onAssign={canAssign ? (lead) => setAssignTarget([lead]) : undefined}
@@ -1149,7 +1181,24 @@ export default function Leads() {
         showAssign={canAssign}
         onVerify={() => runVerification(selected)}
         onAddToCampaign={() => {
-          toast.success(tRef.current('leads.addedToCampaign'), { description: tRef.current(selected.size === 1 ? 'leads.oneLeadAddedToCampaign' : 'leads.leadsAddedToCampaign', { count: selected.size, campaign: originalText('德国座椅系统 Q1') }) })
+          const missingEmailLead = selectedLeads.find((lead) => !evaluateCampaignEmailEligibility({
+            email: lead.email?.address,
+            verified: lead.email?.smtp === true,
+            knownInvalid: lead.email?.format === false,
+          }).eligible)
+          if (missingEmailLead) {
+            openDrawer(missingEmailLead)
+            toast.info(t('cx-discovery.emailRequiredForCampaign'), {
+              description: t('cx-discovery.emailRequiredNextStep'),
+            })
+            return
+          }
+          navigate('/campaigns', {
+            state: {
+              openWizard: true,
+              preselectLeads: selectedLeads.map(toPreselectLead),
+            },
+          })
           setSelected(new Set())
         }}
         onAssign={() => setAssignTarget(selectedLeads)}
@@ -1157,7 +1206,7 @@ export default function Leads() {
           exportLeads(selectedLeads, t('leads.exportFilename'))
           toast.success(tRef.current(selected.size === 1 ? 'leads.exportedOneLead' : 'leads.exportedLeads', { count: selected.size }))
         }}
-        onDelete={() => removeLeads(selected)}
+        onRemove={() => removeLeads(selected)}
         onClear={() => setSelected(new Set())}
       />
 
@@ -1186,11 +1235,12 @@ export default function Leads() {
         onEnrichSocials={enrichSocials}
         onRefreshContacts={refreshContacts}
         loadContacts={loadContacts}
+        onUpdateContactEmail={updateContactEmail}
         footer={() => (
-          <div className="flex items-center gap-2">
+          <div className="space-y-2"><div className="flex flex-wrap items-center gap-2">
             <Button
               className="flex-1 cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
-              onClick={() => { setDrawerOpen(false); navigate('/inbox') }}
+              onClick={() => { if (drawerLead) startEmailCampaign(drawerLead) }}
             >
               <Send size={14} />
               {t('leads.startOutreach')}
@@ -1198,20 +1248,21 @@ export default function Leads() {
             <Button
               variant="outline"
               className="cursor-pointer border-sand-300 text-sand-700 hover:bg-sand-100"
-              onClick={() => toast.success(tRef.current('leads.quoteMaterialsGenerating'), { description: tRef.current('leads.zhibiGeneratingQuote', { company: drawerLead?.company ?? tRef.current('leads.thisCustomer') }) })}
+              disabled
+              title={t('cx-actions.quoteUnavailable')}
             >
               <Handshake size={14} />
               {t('leads.generateQuoteMaterials')}
             </Button>
-            <Button
+            {canAssign && <Button
               variant="ghost"
               className="cursor-pointer text-sand-600"
-              onClick={() => { toast.success(tRef.current('leads.transferred'), { description: tRef.current('leads.transferredToColleague', { company: drawerLead?.company ?? tRef.current('leads.thisCustomer'), colleague: originalText('李婷（欧洲区）') }) }); setDrawerOpen(false) }}
+              onClick={() => { if (drawerLead) { setAssignTarget([drawerLead]); setDrawerOpen(false) } }}
             >
               <UserRoundPlus size={14} />
               {t('leads.transferToColleague')}
-            </Button>
-          </div>
+            </Button>}
+          </div><p className="text-caption text-sand-500">{t('cx-actions.quoteUnavailable')}</p></div>
         )}
       />
 

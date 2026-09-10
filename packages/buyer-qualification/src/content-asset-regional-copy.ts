@@ -5,6 +5,7 @@ import {
   contentAssetRegionalCopyModelResponseSchema,
   contentAssetRegionalCopySchema,
   type ContentAssetProductProfile,
+  type ContentAssetTextProductProfile,
   type ContentAssetRegionalCopy,
   type ContentAssetRegionalCopyEvidenceRef,
   type ContentAssetRegionalCopyImmutableFact,
@@ -23,8 +24,9 @@ export const REGIONAL_COPY_SEMANTIC_PRECEDENCE = [
 
 export interface RegionalCopyModelRequest {
   readonly locale: ContentAssetRegionalCopyLocale
+  readonly inputMode: 'VISUAL_REFERENCE' | 'TEXT_GROUNDED'
   readonly profileReviewStatus: 'PENDING_REVIEW' | 'APPROVED'
-  readonly productProfile: ContentAssetProductProfile
+  readonly productProfile: ContentAssetProductProfile | ContentAssetTextProductProfile
   readonly evidenceRefs: readonly ContentAssetRegionalCopyEvidenceRef[]
   readonly immutableFacts: readonly ContentAssetRegionalCopyImmutableFact[]
   readonly regionProfileVersion: string
@@ -87,6 +89,7 @@ export function validateContentAssetRegionalCopy(
   const inputFingerprint = hashCanonical(input)
   const semanticContent = {
     locale: input.locale,
+    inputMode: input.inputMode ?? 'VISUAL_REFERENCE',
     profileReviewStatus: input.profileReviewStatus,
     sourceProfileFingerprint: input.sourceProfileFingerprint,
     regionProfileVersion: input.regionProfileVersion,
@@ -108,12 +111,13 @@ export function validateContentAssetRegionalCopy(
 function toModelRequest(input: ContentAssetRegionalCopyInput): RegionalCopyModelRequest {
   const publicEvidence = input.evidenceRefs.filter(({ category, publicUse }) =>
     category !== 'SENSITIVE' && publicUse === 'ALLOW')
-  const productProfile: ContentAssetProductProfile = {
+  const productProfile: ContentAssetProductProfile | ContentAssetTextProductProfile = {
     ...input.productProfile,
     sensitiveFindings: [],
   }
   return {
     locale: input.locale,
+    inputMode: input.inputMode ?? 'VISUAL_REFERENCE',
     profileReviewStatus: input.profileReviewStatus,
     productProfile,
     evidenceRefs: publicEvidence,
@@ -133,11 +137,8 @@ function validateEvidenceClosure(
   const publicEvidence = new Set(input.evidenceRefs
     .filter(({ category, publicUse }) => category !== 'SENSITIVE' && publicUse === 'ALLOW')
     .map(({ evidenceBlockId }) => evidenceBlockId))
-  const observedEvidence = new Set([
-    input.productProfile.productName,
-    input.productProfile.category,
-    ...input.productProfile.visibleFeatures,
-  ].flatMap((fact) => fact.state === 'OBSERVED' ? fact.evidenceBlockIds : []))
+  const observedEvidence = new Set(profileFacts(input.productProfile)
+    .flatMap((fact) => fact.state === 'OBSERVED' ? fact.evidenceBlockIds : []))
 
   for (const block of responseBlocks(response)) {
     if (block.evidenceBlockIds.some((id) => !publicEvidence.has(id))) {
@@ -172,6 +173,7 @@ function responseBlocks(response: ContentAssetRegionalCopyModelResponse) {
     response.title,
     response.summary,
     ...response.visibleFeatures,
+    ...(response.groundedFacts ?? []),
     response.disclaimer,
     response.cta,
   ]
@@ -202,9 +204,22 @@ function canonicalResponse(response: ContentAssetRegionalCopyModelResponse): Con
     title: block(response.title),
     summary: block(response.summary),
     visibleFeatures: response.visibleFeatures.map(block).sort((left, right) => compare(left.text, right.text)),
+    ...(response.groundedFacts
+      ? { groundedFacts: response.groundedFacts.map(block).sort((left, right) => compare(left.text, right.text)) }
+      : {}),
     disclaimer: block(response.disclaimer),
     cta: block(response.cta),
   }
+}
+
+function profileFacts(profile: ContentAssetProductProfile | ContentAssetTextProductProfile) {
+  return [
+    profile.productName,
+    profile.category,
+    ...(profile.schemaVersion === 'content-asset-text-product-profile/1'
+      ? profile.groundedFacts
+      : profile.visibleFeatures),
+  ]
 }
 
 function hashCanonical(value: unknown): string {

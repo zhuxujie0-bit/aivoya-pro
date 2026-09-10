@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { NodeConfig } from '@aivoya/config'
 import type { UploadView } from '@aivoya/contracts'
 import {
@@ -14,6 +14,7 @@ import type {
   ContentAssetPipelineInput,
   ContentAssetUploadCandidate,
 } from '../orchestration/types.js'
+import { buildTextGroundedImagePrompt, buildTextGroundedReview } from '../modules/product-manual/text-grounded.js'
 import type { ContentAssetWorkflowInputSourcePort } from '../../processors/content-asset-to-pdf.processor.js'
 
 const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
@@ -26,8 +27,9 @@ const IMAGE_PROMPT = 'Studio product photograph on a clean neutral background, f
 // live and offline identities) — the live request shape changed from text-only generation to an
 // edits call that actually attaches reference images, so pre-bump checkpoints must never be treated
 // as reusable for a post-bump request. See the comment on that port's identity for the full reasoning.
-const IMAGE_PROMPT_PROFILE = 'r10/1'
-const IMAGE_PROVIDER_PROFILE = 'r10/1'
+const IMAGE_PROMPT_PROFILE = 'visual-reference-image/2'
+const TEXT_IMAGE_PROMPT_PROFILE = 'text-grounded-image/1'
+const IMAGE_PROVIDER_PROFILE = 'r11/1'
 const COPY_PROMPT_PROFILE = 'copy-prompt/1'
 const COPY_MODEL_PROFILE = 'copy/1'
 const REGION_PROFILE_VERSIONS = { 'zh-CN': 'zh/1', 'en-US': 'en/1' } as const
@@ -60,7 +62,9 @@ export function createContentAssetInputSource(
     async load({ tenantId, jobId, generation, attemptNumber, workflowRunId }) {
       const view = await run(tenantId, (tx) => store.getView(tx, jobId))
       const inputArtifacts = view.artifacts.filter((artifact) => artifact.kind === 'INPUT_IMAGE')
-      if (inputArtifacts.length < 1) throw new Error('CONTENT_ASSET_NO_INPUT_IMAGES')
+      const textGrounding = inputArtifacts.length === 0
+        ? await loadTextGrounding(run, tenantId, jobId, view.inputFingerprint)
+        : undefined
 
       const uploadIds = inputArtifacts.flatMap(({ uploadId }) => uploadId ? [uploadId] : [])
       // Derived evidence images are frozen as INPUT_IMAGE artifacts with uploadId=null and their
@@ -88,8 +92,10 @@ export function createContentAssetInputSource(
         })
       }
 
+      const inputMode = textGrounding ? 'TEXT_GROUNDED' as const : 'VISUAL_REFERENCE' as const
       return {
-        schemaVersion: 'content-asset-workflow-runtime-input/1',
+        schemaVersion: 'content-asset-workflow-runtime-input/2',
+        inputMode,
         tenantId,
         jobId,
         workflowRunId,
@@ -98,9 +104,10 @@ export function createContentAssetInputSource(
         workflowVersion: view.workflowVersion,
         inputFingerprint: view.inputFingerprint,
         uploads,
+        ...(textGrounding ? { textGrounding } : {}),
         imageGeneration: {
-          prompt: IMAGE_PROMPT,
-          promptProfileVersion: IMAGE_PROMPT_PROFILE,
+          prompt: textGrounding ? buildTextGroundedImagePrompt(textGrounding) : IMAGE_PROMPT,
+          promptProfileVersion: textGrounding ? TEXT_IMAGE_PROMPT_PROFILE : IMAGE_PROMPT_PROFILE,
           providerProfileVersion: IMAGE_PROVIDER_PROFILE,
         },
         regionalCopy: {
@@ -111,6 +118,80 @@ export function createContentAssetInputSource(
       } satisfies ContentAssetPipelineInput
     },
   }
+}
+
+async function loadTextGrounding(
+  run: <T>(tenantId: string, callback: (tx: Prisma.TransactionClient) => Promise<T>) => Promise<T>,
+  tenantId: string,
+  jobId: string,
+  inputFingerprint: string,
+) {
+  return await run(tenantId, async (tx) => {
+    const generation = await tx.generationRecord.findUnique({
+      where: { tenantId_backgroundJobId: { tenantId, backgroundJobId: jobId } },
+      select: {
+        requestSnapshot: true,
+        inputs: { orderBy: { ordinal: 'asc' }, select: { knowledgeVersionId: true, ordinal: true } },
+      },
+    })
+    const snapshot = generation?.requestSnapshot
+    if (!generation || !snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+      throw new Error('CONTENT_ASSET_TEXT_GROUNDING_INVALID')
+    }
+    const record = snapshot as Record<string, unknown>
+    const request = record.request
+    const knowledgeVersionIds = record.knowledgeVersionIds
+    const evidenceIds = record.evidenceIds
+    if (record.inputMode !== 'TEXT_GROUNDED'
+      || !request || typeof request !== 'object' || Array.isArray(request)
+      || (request as Record<string, unknown>).inputMode !== 'TEXT_GROUNDED'
+      || (request as Record<string, unknown>).generationType !== 'PRODUCT_MANUAL'
+      || typeof (request as Record<string, unknown>).productId !== 'string'
+      || !Array.isArray(knowledgeVersionIds) || knowledgeVersionIds.length < 1
+      || knowledgeVersionIds.some((id) => typeof id !== 'string')
+      || !Array.isArray(evidenceIds) || evidenceIds.length < 1
+      || evidenceIds.some((id) => typeof id !== 'string')
+      || generation.inputs.length !== knowledgeVersionIds.length
+      || generation.inputs.some((entry, index) => entry.knowledgeVersionId !== knowledgeVersionIds[index])) {
+      throw new Error('CONTENT_ASSET_TEXT_GROUNDING_INVALID')
+    }
+    const productId = (request as Record<string, unknown>).productId as string
+    const versions = await tx.knowledgeVersion.findMany({
+      where: { tenantId, id: { in: knowledgeVersionIds as string[] }, entry: { productId } },
+      select: {
+        id: true, entryId: true, versionNumber: true, title: true, body: true,
+        confidence: true, origin: true,
+        evidence: { where: { id: { in: evidenceIds as string[] } }, select: { id: true }, orderBy: { id: 'asc' } },
+        entry: { select: { productId: true, dimension: true } },
+      },
+    })
+    if (versions.length !== knowledgeVersionIds.length) throw new Error('CONTENT_ASSET_TEXT_GROUNDING_INVALID')
+    const byId = new Map(versions.map((version) => [version.id, version]))
+    const accountedEvidence = new Set(versions.flatMap((version) => version.evidence.map(({ id }) => id)))
+    if ((evidenceIds as string[]).some((id) => !accountedEvidence.has(id))) {
+      throw new Error('CONTENT_ASSET_TEXT_GROUNDING_INVALID')
+    }
+    const knowledge = (knowledgeVersionIds as string[]).map((id) => {
+      const version = byId.get(id)
+      if (!version || version.entry.productId !== productId || version.evidence.length < 1
+        || !version.title.trim() || !version.body.trim() || version.versionNumber < 1) {
+        throw new Error('CONTENT_ASSET_TEXT_GROUNDING_INVALID')
+      }
+      return {
+        entryId: version.entryId,
+        versionId: version.id,
+        versionNumber: version.versionNumber,
+        dimension: version.entry.dimension,
+        title: version.title.trim(),
+        body: version.body.trim(),
+        confidence: version.confidence,
+        origin: version.origin,
+        evidenceIds: version.evidence.map(({ id: evidenceId }) => evidenceId),
+        contentSha256: createHash('sha256').update(`${version.title.trim()}\n${version.body.trim()}`).digest('hex'),
+      }
+    })
+    return buildTextGroundedReview({ inputFingerprint, productId, knowledge })
+  })
 }
 
 function toUploadView(

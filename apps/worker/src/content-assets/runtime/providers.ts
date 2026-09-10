@@ -5,6 +5,7 @@ import { deflateSync } from 'node:zlib'
 import {
   contentAssetStageOneReviewSchema,
   type ContentAssetProductProfile,
+  type ContentAssetTextProductProfile,
   type ContentAssetStageOneReview,
 } from '@aivoya/contracts'
 import type { RegionalCopyModelPort } from '@aivoya/buyer-qualification'
@@ -228,7 +229,7 @@ async function requestOpenAiImageEditPng(
     // field is a single-image request and would drop every reference after the first.
     form.append(
       'image[]',
-      new Blob([reference.bytes], { type: reference.mimeType }),
+      new Blob([new Uint8Array(reference.bytes)], { type: reference.mimeType }),
       `reference-${index}.${extension}`,
     )
   }
@@ -238,6 +239,25 @@ async function requestOpenAiImageEditPng(
       method: 'POST',
       headers: { Authorization: `Bearer ${config.apiKey}` },
       body: form,
+      signal: AbortSignal.timeout(90_000),
+    }))
+  } catch {
+    logContentAssetRuntime('IMAGE_TRANSPORT', 'UNKNOWN_IMAGE_TRANSPORT')
+    throw new Error('OPENAI_IMAGE_CALL_FAILED')
+  }
+  return await parseOpenAiImageResponse(response)
+}
+
+async function requestOpenAiImageGenerationPng(
+  config: OpenAiImageConfig,
+  prompt: string,
+): Promise<Uint8Array> {
+  let response: Response
+  try {
+    response = await openAiFetch(`${config.baseUrl}/v1/images/generations`, ({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.apiKey}` },
+      body: JSON.stringify({ model: config.model, prompt, n: 1, size: '1024x1024' }),
       signal: AbortSignal.timeout(90_000),
     }))
   } catch {
@@ -505,7 +525,9 @@ export function createContentAssetImageGenerationPort(
   const client: AivoInternalImageClient = {
     async submit(input) {
       try {
-        const bytes = await requestOpenAiImageEditPng(imageConfig, input.prompt, input.references)
+        const bytes = input.inputMode === 'TEXT_GROUNDED'
+          ? await requestOpenAiImageGenerationPng(imageConfig, input.prompt)
+          : await requestOpenAiImageEditPng(imageConfig, input.prompt, input.references)
         // Extra viewing angles ride the same paid submission: each is anchored to the same
         // reference images. A failed angle is logged and skipped — the hero image alone still
         // succeeds the stage, so one flaky angle call never kills an otherwise complete run.
@@ -564,7 +586,7 @@ export function createContentAssetImageGenerationPort(
       // must go through this fixed code path at least once, never silently reuse the old broken
       // output. See runtime/input-source.ts's IMAGE_PROMPT_PROFILE/IMAGE_PROVIDER_PROFILE, which
       // must carry the same bump so the pipeline's mismatch check does not fail every job outright.
-      profileVersion: 'r10/1',
+      profileVersion: 'r11/1',
       templateVersion: null,
       promptFingerprint: sha256hex(IMAGE_PROMPT),
     },
@@ -585,7 +607,7 @@ function createOfflineImageGenerationPort(requireProvider = false): ContentAsset
     // Must track the live port's profileVersion bump (see the comment on the live identity above):
     // pipeline.ts's runImageStage compares input.imageGeneration.providerProfileVersion against
     // whichever port (live or offline) is actually wired up, so both must agree on the same value.
-    profileVersion: 'r10/1',
+    profileVersion: 'r11/1',
     templateVersion: null,
     promptFingerprint: sha256hex(`${IMAGE_PROMPT}::offline`),
   }
@@ -596,8 +618,9 @@ function createOfflineImageGenerationPort(requireProvider = false): ContentAsset
       // output would actually be produced), not at construction, so worker startup — which builds
       // this port unconditionally regardless of whether a key is configured — never crashes.
       if (requireProvider) throw new Error(PROVIDER_REQUIRED_ERROR_CODE.image)
-      if (input.request.references.length < 1
-        || input.request.promptProfileVersion !== identity.profileVersion) {
+      if ((input.request.inputMode === 'VISUAL_REFERENCE' && input.request.references.length < 1)
+        || (input.request.inputMode === 'TEXT_GROUNDED' && input.request.references.length !== 0)
+        || !input.request.promptProfileVersion.trim()) {
         throw new Error('CONTENT_ASSET_IMAGE_OFFLINE_REQUEST_INVALID')
       }
       // Deterministic solid-colour placeholder — never the caller's own uploaded reference image.
@@ -690,14 +713,23 @@ export function createContentAssetRegionalCopyPort(
  * Shared by both the live and offline copy ports below so an offline run exercises the exact same
  * mapping shape production does, not a hand-waved substitute.
  */
-function visibleFeatureClaims(
-  productProfile: ContentAssetProductProfile,
+function profileFactClaims(
+  productProfile: ContentAssetProductProfile | ContentAssetTextProductProfile,
 ): { claimStrength: 'HARD'; text: string; evidenceBlockIds: string[] }[] {
-  return productProfile.visibleFeatures.map((feature) => ({
+  const facts = productProfile.schemaVersion === 'content-asset-text-product-profile/1'
+    ? productProfile.groundedFacts
+    : productProfile.visibleFeatures
+  return facts.map((feature) => ({
     claimStrength: 'HARD' as const,
     text: feature.value,
     evidenceBlockIds: [...feature.evidenceBlockIds],
   }))
+}
+
+function profileFactValues(productProfile: ContentAssetProductProfile | ContentAssetTextProductProfile): string[] {
+  return (productProfile.schemaVersion === 'content-asset-text-product-profile/1'
+    ? productProfile.groundedFacts
+    : productProfile.visibleFeatures).map(({ value }) => value)
 }
 
 function createLiveRegionalCopyModelPort(textConfig: OpenAiTextConfig): RegionalCopyModelPort {
@@ -721,7 +753,7 @@ function createLiveRegionalCopyModelPort(textConfig: OpenAiTextConfig): Regional
         + 'Only state facts visibly supported by the product profile. Reply as strict JSON with keys '
         + 'title, summary, disclaimer, cta (short strings, no numbers or measurements).',
         `Product: ${productName}. Category: ${category}. Features: `
-        + `${request.productProfile.visibleFeatures.map((feature) => feature.value).join(', ') || 'n/a'}.`,
+        + `${profileFactValues(request.productProfile).join(', ') || 'n/a'}.`,
       )
 
       // title/summary/disclaimer/cta are prose the model is free to phrase — the system prompt above
@@ -741,7 +773,10 @@ function createLiveRegionalCopyModelPort(textConfig: OpenAiTextConfig): Regional
       return {
         title: soft(title),
         summary: soft(summary),
-        visibleFeatures: visibleFeatureClaims(request.productProfile),
+        visibleFeatures: request.inputMode === 'VISUAL_REFERENCE' ? profileFactClaims(request.productProfile) : [],
+        ...(request.inputMode === 'TEXT_GROUNDED'
+          ? { groundedFacts: profileFactClaims(request.productProfile) }
+          : {}),
         disclaimer: soft(disclaimer),
         cta: soft(cta),
       }
@@ -840,7 +875,10 @@ function createOfflineRegionalCopyModelPort(requireProvider = false): RegionalCo
         summary: soft(isZh
           ? '本内容为本地离线占位文本，未调用真实模型生成。'
           : 'Offline placeholder text — no live model call was made.'),
-        visibleFeatures: visibleFeatureClaims(request.productProfile),
+        visibleFeatures: request.inputMode === 'VISUAL_REFERENCE' ? profileFactClaims(request.productProfile) : [],
+        ...(request.inputMode === 'TEXT_GROUNDED'
+          ? { groundedFacts: profileFactClaims(request.productProfile) }
+          : {}),
         disclaimer: soft(isZh
           ? '本内容为本地测试占位符，不代表真实生成结果。'
           : 'Local offline placeholder content; not a real generation result.'),

@@ -133,9 +133,9 @@ describe("dashboard analytics aggregation", () => {
       expect.objectContaining({ key: "whatsapp", value: 1, replyRate: 0 }),
     ])
     expect(body.markets).toEqual([
-      expect.objectContaining({ country: "德国", customers: 1, monthlyNew: 1 }),
-      expect.objectContaining({ country: "美国", customers: 1, monthlyNew: 1 }),
-      expect.objectContaining({ country: "墨西哥", customers: 1, monthlyNew: 1 }),
+      expect.objectContaining({ country: "Germany", iso: "DE", customers: 1, monthlyNew: 1 }),
+      expect.objectContaining({ country: "United States", iso: "US", customers: 1, monthlyNew: 1 }),
+      expect.objectContaining({ country: "Mexico", iso: "MX", customers: 1, monthlyNew: 1 }),
     ])
     expect(body.summary).toEqual({
       verified: { value: 2, passRate: (2 / 3) * 100 },

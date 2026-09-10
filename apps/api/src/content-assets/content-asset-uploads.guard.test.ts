@@ -2,7 +2,7 @@ import { type INestApplication } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import cookieParser from 'cookie-parser'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { AuthenticatedRequestContextGuard } from '../auth/authenticated-request-context.guard.js'
 import { DesktopAccessTokenRepository } from '../auth/desktop/desktop-access-token.repository.js'
@@ -64,6 +64,7 @@ describe('content asset upload real auth and permission guard chain', () => {
     app.use(cookieParser())
     app.setGlobalPrefix('api/v1')
     await app.init()
+    await app.listen(0, '127.0.0.1')
   })
 
   afterAll(async () => app?.close())
@@ -87,6 +88,25 @@ describe('content asset upload real auth and permission guard chain', () => {
       .set('Idempotency-Key', 'content-permission')
       .send(body)
       .expect(201)
+  })
+
+  it('keeps content permission decisions isolated under mixed concurrent requests', async () => {
+    const body = { originalName: 'concurrent.png', declaredMimeType: 'image/png', size: '128' }
+    const requests = [
+      ...Array.from({ length: 20 }, (_, index) => request(app.getHttpServer())
+        .post('/api/v1/content-assets/uploads')
+        .set('Cookie', 'aivoya_session=content-session')
+        .set('Idempotency-Key', `concurrent-content-${index}`)
+        .send(body)),
+      ...Array.from({ length: 20 }, (_, index) => request(app.getHttpServer())
+        .post('/api/v1/content-assets/uploads')
+        .set('Cookie', 'aivoya_session=product-session')
+        .set('Idempotency-Key', `concurrent-product-${index}`)
+        .send(body)),
+    ]
+    const responses = await Promise.all(requests)
+    expect(responses.slice(0, 20).every((response) => response.status === 201)).toBe(true)
+    expect(responses.slice(20).every((response) => response.status === 403)).toBe(true)
   })
 })
 

@@ -35,6 +35,8 @@ export const contentAssetGenerationTypeSchema = z.enum([
   'DIGITAL_HUMAN',
 ])
 
+export const contentAssetWorkflowInputModeSchema = z.enum(['VISUAL_REFERENCE', 'TEXT_GROUNDED'])
+
 export const contentAssetGenerationParametersSchema = z.object({
   locale: z.string().trim().min(2).max(35),
   targetMarket: z.string().trim().min(1).max(64),
@@ -59,11 +61,15 @@ export const contentAssetGenerationRequestSchema = z.object({
 
 /** Internal request retained by the existing image-to-brochure workflow. */
 export const contentAssetWorkflowRequestSchema = z.object({
+  inputMode: contentAssetWorkflowInputModeSchema,
   sourceUploadIds: z.array(z.string().uuid()),
   evidenceAssetSha256s: z.array(sha256Schema).max(8).optional(),
-}).strict().superRefine(({ sourceUploadIds, evidenceAssetSha256s = [] }, context) => {
-  if (sourceUploadIds.length === 0 && evidenceAssetSha256s.length === 0) {
+}).strict().superRefine(({ inputMode, sourceUploadIds, evidenceAssetSha256s = [] }, context) => {
+  if (inputMode === 'VISUAL_REFERENCE' && sourceUploadIds.length === 0 && evidenceAssetSha256s.length === 0) {
     context.addIssue({ code: 'custom', message: 'at least one reference image is required' })
+  }
+  if (inputMode === 'TEXT_GROUNDED' && (sourceUploadIds.length > 0 || evidenceAssetSha256s.length > 0)) {
+    context.addIssue({ code: 'custom', message: 'text-grounded mode cannot bind reference images' })
   }
   if (new Set(sourceUploadIds).size !== sourceUploadIds.length) {
     context.addIssue({ code: 'custom', path: ['sourceUploadIds'], message: 'duplicate source upload id' })
@@ -327,7 +333,9 @@ export const contentAssetWorkflowArtifactSchema = z.object({
       message: 'only uploaded input image artifacts bind a completed upload',
     })
   }
-  if (artifact.kind === 'EVIDENCE_BUNDLE'
+  const deterministicTextEvidence = artifact.kind === 'EVIDENCE_BUNDLE'
+    && artifact.schemaVersion === 'content-asset-text-grounded-review/1'
+  if ((artifact.kind === 'EVIDENCE_BUNDLE' && !deterministicTextEvidence)
     || artifact.kind === 'GENERATED_IMAGE'
     || artifact.kind === 'REGIONAL_COPY') {
     for (const field of [
@@ -430,6 +438,7 @@ export type ContentAssetGenerationType = z.infer<typeof contentAssetGenerationTy
 export type ContentAssetGenerationParameters = z.infer<typeof contentAssetGenerationParametersSchema>
 export type ContentAssetGenerationRequest = z.infer<typeof contentAssetGenerationRequestSchema>
 export type ContentAssetWorkflowRequest = z.infer<typeof contentAssetWorkflowRequestSchema>
+export type ContentAssetWorkflowInputMode = z.infer<typeof contentAssetWorkflowInputModeSchema>
 export type ContentAssetWorkflowJobStatus = z.infer<typeof contentAssetWorkflowJobStatusSchema>
 export type ContentAssetWorkflowJobInput = z.infer<typeof contentAssetWorkflowJobInputSchema>
 export type ContentAssetWorkflowJobResult = z.infer<typeof contentAssetWorkflowJobResultSchema>
@@ -507,10 +516,11 @@ export function validateContentAssetWorkflowTopology(input: {
   if (artifacts.some(({ jobId: artifactJobId }) => artifactJobId !== manifest.jobId)) topologyFail()
 
   const inputs = artifacts.filter(({ kind }) => kind === 'INPUT_IMAGE')
-  if (inputs.length < 1) topologyFail()
   const byId = new Map(artifacts.map((artifact) => [artifact.artifactId, artifact]))
   if (byId.size !== artifacts.length) topologyFail()
   const evidence = topologyArtifact(artifacts, 'EVIDENCE_BUNDLE', null)
+  const textGrounded = evidence.schemaVersion === 'content-asset-text-grounded-review/1'
+  if (textGrounded ? inputs.length !== 0 : inputs.length < 1) topologyFail()
   const profile = topologyArtifact(artifacts, 'PRODUCT_PROFILE', null)
   // The IMAGE_GENERATION stage may persist optional angle companions alongside the primary
   // generated image. Exactly one primary; every companion must use the generated-image: key
@@ -526,8 +536,8 @@ export function validateContentAssetWorkflowTopology(input: {
     && artifact.contentFingerprint === manifest.manifestFingerprint)
   if (manifestArtifact.length !== 1) topologyFail()
 
-  if (evidence.sources.length < 1) topologyFail()
-  const admitted = evidence.sources.map((link) => {
+  if (textGrounded ? evidence.sources.length !== 0 : evidence.sources.length < 1) topologyFail()
+  const admitted = textGrounded ? [] : evidence.sources.map((link) => {
     const artifact = byId.get(link.sourceArtifactId)
     if (!artifact || artifact.kind !== 'INPUT_IMAGE' || link.role !== 'INPUT'
       || link.sourceFingerprint !== artifact.contentFingerprint) topologyFail()
@@ -538,10 +548,9 @@ export function validateContentAssetWorkflowTopology(input: {
 
   const selected = admitted
   for (const generated of [image, ...angleImages]) {
-    topologyExactSources(generated, [
-      ...selected.map((artifact) => topologySource(artifact, 'INPUT')),
-      topologySource(profile, 'EVIDENCE'),
-    ])
+    topologyExactSources(generated, textGrounded
+      ? [topologySource(profile, 'EVIDENCE')]
+      : [...selected.map((artifact) => topologySource(artifact, 'INPUT')), topologySource(profile, 'EVIDENCE')])
   }
 
   for (const locale of ['zh-CN', 'en-US'] as const) {
@@ -587,7 +596,8 @@ export function validateContentAssetWorkflowCheckpointProvenance(input: {
 
   for (const artifact of artifacts) {
     if (artifact.kind === 'INPUT_IMAGE') continue
-    const modeled = artifact.kind === 'EVIDENCE_BUNDLE'
+    const modeled = (artifact.kind === 'EVIDENCE_BUNDLE'
+      && artifact.schemaVersion !== 'content-asset-text-grounded-review/1')
       || artifact.kind === 'GENERATED_IMAGE'
       || artifact.kind === 'REGIONAL_COPY'
     if (!modeled) {

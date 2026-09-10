@@ -7,6 +7,7 @@ import {
   isProductInsightsApiPath,
   type ProductKnowledgeSourceClient,
 } from "./product-insights-api"
+import type { ProductOverviewSummaryEnv } from "./product-overview-summary"
 import type { ActorResolver } from "./request-actor"
 
 export interface ProductInsightsRuntimeOptions {
@@ -16,6 +17,8 @@ export interface ProductInsightsRuntimeOptions {
   fetch?: typeof fetch
   source?: ProductKnowledgeSourceClient
   now?: () => Date
+  /** 定位短文用的模型配置；缺省时这一栏留空，接口其余部分不受影响。 */
+  summaryEnv?: ProductOverviewSummaryEnv
 }
 
 export function createProductInsightsRuntime(options: ProductInsightsRuntimeOptions) {
@@ -31,6 +34,9 @@ export function createProductInsightsRuntime(options: ProductInsightsRuntimeOpti
         repository,
         source,
         ...(options.now ? { now: options.now } : {}),
+        ...(options.summaryEnv && options.fetch
+          ? { summaryEnv: options.summaryEnv, summaryFetch: options.fetch }
+          : {}),
       })
     },
   }

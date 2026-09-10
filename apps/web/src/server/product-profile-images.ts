@@ -1,3 +1,4 @@
+import { outboundFetch } from "./openai-outbound-fetch"
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -176,6 +177,9 @@ export function createProductProfileImagesContext(input: Readonly<{
     repository: input.repository,
     objectStore: input.objectStore,
     generator: input.generator ?? createOpenAiImageGenerator({
+      // 出网代理：与本文件同目录的那批 OpenAI 调用共用同一个解析逻辑。
+      // 没配代理时它就是全局 fetch，云端行为不变。
+      fetchImpl: outboundFetch,
       env: {
         OPENAI_IMAGE_API_KEY: input.env?.OPENAI_IMAGE_API_KEY,
         OPENAI_API_KEY: input.env?.OPENAI_API_KEY,
@@ -313,6 +317,14 @@ async function generateProductProfileImages(input: Readonly<{
         byteSize: bytes.byteLength,
       })
     } catch (error) {
+      // 只落一个粗粒度错误码等于把线索抹掉：一个过期的代理端口和一次模型拒绝，
+      // 在库里长得一模一样。原始错误必须留在日志里，否则"这张图为什么一直生不出来"无从查起。
+      console.error("[product-profile-images] generation failed:", {
+        productId: input.productId,
+        kind,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        cause: error instanceof Error && error.cause instanceof Error ? error.cause.message : undefined,
+      })
       await input.context.repository.markFailed({
         tenantId: input.context.tenantId,
         productId: input.productId,
@@ -331,6 +343,9 @@ function mapImageFailure(error: unknown): string {
   if (message.includes("NOT_CONFIGURED")) return "IMAGE_GENERATION_NOT_CONFIGURED"
   if (message.includes("HTTP_429") || message.includes("RATE_LIMIT")) return "IMAGE_GENERATION_RATE_LIMITED"
   if (message.includes("TIMEOUT") || message.includes("Timeout")) return "IMAGE_GENERATION_TIMEOUT"
+  // undici 连不上目标主机时抛的就是这一句，没有任何别的特征。之前它落进最后那个
+  // 兜底码，于是"网络到不了 OpenAI"和"模型拒绝了这个请求"在库里无法区分。
+  if (message.includes("fetch failed")) return "IMAGE_GENERATION_UNREACHABLE"
   return "IMAGE_GENERATION_FAILED"
 }
 

@@ -58,7 +58,8 @@ afterEach(() => {
 
 describe('review queue completion language', () => {
   it.each([
-    { action: 'approve', ok: true, title: 'Authorized', description: 'Feishu Agent will execute in the next sending window' },
+    // 本分支批准只记录审核结果，不承诺外发；活动仍需在详情页显式启动。
+    { action: 'approve', ok: true, title: 'Approved, not sent', description: 'Open the campaign details to confirm and start explicitly.' },
     { action: 'approve', ok: false, title: 'Authorization failed', description: 'The server did not confirm this action. Try again later.' },
     { action: 'reject', ok: true, title: 'Rejected', description: 'Reason: 理由保持原文 agents.rejected' },
     { action: 'reject', ok: false, title: 'Rejection failed', description: 'The server did not confirm this action. Try again later.' },
@@ -67,13 +68,13 @@ describe('review queue completion language', () => {
     const pending = new Promise<boolean>((resolve) => { complete = resolve })
     const resolve = vi.fn(() => pending)
     renderWithLanguage(<ReviewHarness resolve={resolve} />, { locale: 'zh' })
-    if (action === 'approve') fireEvent.click(screen.getByRole('button', { name: '授权发送' }))
+    if (action === 'approve') fireEvent.click(screen.getByRole('button', { name: '批准内容' }))
     else {
       fireEvent.click(screen.getByRole('button', { name: '驳回' }))
       fireEvent.change(screen.getByRole('textbox'), { target: { value: '理由保持原文 agents.rejected' } })
       fireEvent.click(screen.getByRole('button', { name: '确认驳回' }))
     }
-    expect(screen.getByRole('button', { name: '授权发送' })).toHaveProperty('disabled', true)
+    expect(screen.getByRole('button', { name: '批准内容' })).toHaveProperty('disabled', true)
     fireEvent.click(screen.getByText('EN'))
     expect(screen.getByText('客户原文 agents.authorized')).toBeTruthy()
     expect(screen.getByText('中文邮件正文')).toBeTruthy()
@@ -86,13 +87,13 @@ describe('review queue completion language', () => {
     if (ok) expect(screen.queryByText('中文邮件正文')).toBeNull()
     else {
       expect(screen.getByText('中文邮件正文')).toBeTruthy()
-      expect(screen.getByRole('button', { name: 'Authorize sending' })).toHaveProperty('disabled', false)
+      expect(screen.getByRole('button', { name: 'Approve content' })).toHaveProperty('disabled', false)
     }
     expect(resolve).toHaveBeenCalledTimes(1)
   })
 
   it.each([
-    { button: '授权发送', title: 'Authorized', description: 'Shijie Agent will execute in the next sending window' },
+    { button: '批准内容', title: 'Authorized', description: 'Shijie Agent will execute in the next sending window' },
     { button: '回滚', title: 'Rolled back to the manual version', description: '客户原文 agents.authorized · Audited and reversible' },
   ])('uses the completion locale after delayed $button', async ({ button, title, description }) => {
     vi.useFakeTimers()

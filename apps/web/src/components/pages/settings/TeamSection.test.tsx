@@ -139,6 +139,18 @@ describe('TeamSection management view', () => {
     await waitFor(() => expect(screen.getByText('线索池、统一回复')).toBeTruthy())
   })
 
+  it('wraps member actions when the settings column is narrow', async () => {
+    setSession(ADMIN_SESSION)
+    stubFetch((path) => path.endsWith('/api/v1/members')
+      ? { ok: true, body: { members: [memberRow({ displayName: 'A very long sales representative name' })] } }
+      : { ok: false, status: 404, body: {} })
+    render(<TeamSection />)
+
+    const row = (await screen.findByText('A very long sales representative name')).closest('div.flex.items-center.justify-between')
+    expect(row?.classList.contains('flex-wrap')).toBe(true)
+    expect(row?.querySelector('div.ml-auto')?.classList.contains('flex-wrap')).toBe(true)
+  })
+
   it('surfaces a manual retry when the lead-assignment mirror fails, and never claims it will self-heal', async () => {
     setSession(ADMIN_SESSION)
     let mirrorAttempts = 0

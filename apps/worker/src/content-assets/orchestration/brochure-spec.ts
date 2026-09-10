@@ -26,8 +26,9 @@ const MAX_FEATURES_TOTAL = MAX_FEATURES_PER_PAGE * 2
 
 export function composeContentAssetBrochurePair(input: Readonly<{
   copies: readonly [ContentAssetRegionalCopy, ContentAssetRegionalCopy]
+  inputMode?: 'VISUAL_REFERENCE' | 'TEXT_GROUNDED'
   generatedImage: ContentAssetWorkflowArtifact
-  uploadedFallback: ContentAssetWorkflowArtifact
+  uploadedFallback?: ContentAssetWorkflowArtifact
   /**
    * Any further accepted uploads beyond `uploadedFallback` — real customer photos that were never
    * otherwise shown anywhere in the brochure. Composing this is the difference between a
@@ -45,8 +46,9 @@ export function composeContentAssetBrochurePair(input: Readonly<{
 }>): ContentAssetBrochurePair {
   const specs = input.copies.map((copy) => composeContentAssetBrochureSpec({
     copy,
+    ...(input.inputMode ? { inputMode: input.inputMode } : {}),
     generatedImage: input.generatedImage,
-    uploadedFallback: input.uploadedFallback,
+    ...(input.uploadedFallback ? { uploadedFallback: input.uploadedFallback } : {}),
     additionalImages: input.additionalImages,
     angleImages: input.angleImages ?? [],
   })) as [
@@ -58,12 +60,14 @@ export function composeContentAssetBrochurePair(input: Readonly<{
 
 export function composeContentAssetBrochureSpec(input: Readonly<{
   copy: ContentAssetRegionalCopy
+  inputMode?: 'VISUAL_REFERENCE' | 'TEXT_GROUNDED'
   generatedImage: ContentAssetWorkflowArtifact
-  uploadedFallback: ContentAssetWorkflowArtifact
+  uploadedFallback?: ContentAssetWorkflowArtifact
   additionalImages: readonly ContentAssetWorkflowArtifact[]
   angleImages?: readonly ContentAssetWorkflowArtifact[]
 }>): ContentAssetBrochureSpec {
   const { copy, generatedImage, uploadedFallback, additionalImages } = input
+  const inputMode = input.inputMode ?? copy.inputMode ?? 'VISUAL_REFERENCE'
   const angleImages = input.angleImages ?? []
   const uploadedOverviewImages = additionalImages.slice(0, MAX_OVERVIEW_IMAGES)
   const angleOverviewImages = angleImages.slice(0, Math.max(0, MAX_OVERVIEW_IMAGES - uploadedOverviewImages.length))
@@ -71,13 +75,14 @@ export function composeContentAssetBrochureSpec(input: Readonly<{
     ...uploadedOverviewImages.map((artifact) => ({ artifact, role: 'UPLOADED' as const })),
     ...angleOverviewImages.map((artifact) => ({ artifact, role: 'GENERATED' as const })),
   ]
-  const shownFeatures = copy.visibleFeatures.slice(0, MAX_FEATURES_TOTAL)
+  const claims = inputMode === 'TEXT_GROUNDED' ? (copy.groundedFacts ?? []) : copy.visibleFeatures
+  const shownFeatures = claims.slice(0, MAX_FEATURES_TOTAL)
   const firstPageFeatures = shownFeatures.slice(0, MAX_FEATURES_PER_PAGE)
   const secondPageFeatures = shownFeatures.slice(MAX_FEATURES_PER_PAGE)
 
   const imageFingerprints = [...new Set([
     generatedImage.sha256,
-    uploadedFallback.sha256,
+    ...(uploadedFallback ? [uploadedFallback.sha256] : []),
     ...overviewImages.map(({ artifact }) => artifact.sha256),
   ])]
   const candidates = [
@@ -86,11 +91,11 @@ export function composeContentAssetBrochureSpec(input: Readonly<{
       assetId: generatedImage.artifactId,
       sha256: generatedImage.sha256,
     },
-    {
+    ...(uploadedFallback ? [{
       role: 'UPLOADED' as const,
       assetId: uploadedFallback.artifactId,
       sha256: uploadedFallback.sha256,
-    },
+    }] : []),
   ]
 
   const pages: ContentAssetBrochurePage[] = [
@@ -100,6 +105,15 @@ export function composeContentAssetBrochureSpec(input: Readonly<{
       heading: copy.title.text,
       blocks: [
         block('cover-title', 'HEADING', copy.title),
+        ...(inputMode === 'TEXT_GROUNDED' ? [{
+          blockId: 'conceptual-visual-label',
+          type: 'PARAGRAPH' as const,
+          claimStrength: 'SOFT' as const,
+          text: copy.locale === 'zh-CN'
+            ? '概念视觉：由已冻结的文字资料生成，不代表产品实拍或认证外观。'
+            : 'Conceptual visual generated from frozen text sources; it is not a product photograph or certified appearance.',
+          evidenceBlockIds: [],
+        }] : []),
         block('cover-cta', 'CTA', copy.cta),
       ],
       imageSlots: [{ slotId: 'slot-hero', altText: copy.title.text, candidates }],
@@ -129,7 +143,9 @@ export function composeContentAssetBrochureSpec(input: Readonly<{
   pages.push({
     pageId: 'page-visible-features',
     kind: 'VISIBLE_FEATURES',
-    heading: copy.locale === 'zh-CN' ? '可见特征' : 'Visible features',
+    heading: inputMode === 'TEXT_GROUNDED'
+      ? (copy.locale === 'zh-CN' ? '产品事实' : 'Product facts')
+      : (copy.locale === 'zh-CN' ? '可见特征' : 'Visible features'),
     blocks: [
       block('feature-summary', 'PARAGRAPH', copy.summary),
       ...firstPageFeatures.map((feature, index) => block(`feature-${index + 1}`, 'FEATURE', feature)),
@@ -151,7 +167,7 @@ export function composeContentAssetBrochureSpec(input: Readonly<{
   const pageCoverage = {
     additionalImagesObserved: additionalImages.length,
     additionalImagesShown: uploadedOverviewImages.length,
-    visibleFeaturesObserved: copy.visibleFeatures.length,
+    visibleFeaturesObserved: claims.length,
     visibleFeaturesShown: firstPageFeatures.length + secondPageFeatures.length,
   }
   const truncatedImages = pageCoverage.additionalImagesShown < pageCoverage.additionalImagesObserved

@@ -1,3 +1,4 @@
+import { icpRoleFromDisplayRole, type IcpBuyerRole } from '@/lib/search-leads/icp-vocabulary'
 import type { CompanyTradeSnapshotDto } from '@/lib/search-leads/client'
 
 /**
@@ -13,6 +14,7 @@ export interface SearchStrategy {
   role: string
   scale: string
   region: string
+  countries?: readonly string[]
   /** 关键词矩阵：德语 / 英语 / 其他语种 */
   keywordsDe: readonly string[]
   keywordsEn: readonly string[]
@@ -27,18 +29,43 @@ export interface Task3SearchIntentInput {
   limit: number
   location?: string
   country?: string
+  countries?: readonly string[]
   buyerType?: string
+  icp?: Task3SearchIcp
   detailLevel?: 'discovery' | 'full'
+}
+
+export interface Task3SearchIcp {
+  /**
+   * 决策人角色，取值是我们自己的词表（见 lib/search-leads/icp-vocabulary）。
+   * 供应商的 person_titles / seniorities / departments 由服务端在
+   * icp-provider-mapping 里翻译，浏览器不认识 Apollo 的词。
+   */
+  role?: IcpBuyerRole
+  industryKeywords?: readonly string[]
+  countries?: readonly string[]
+  personTitles?: readonly string[]
+  seniorities?: readonly string[]
+  employeeRanges?: readonly string[]
+  departments?: readonly string[]
+  annualPurchaseMin?: { amount: number; currency: 'EUR' | 'USD' | 'CNY' }
 }
 
 /** 根据自然语言查询生成搜索策略（默认口径见 search.md Section 2） */
 export function buildStrategy(query: string): SearchStrategy {
   const intent = parseSearchIntent(query)
   return {
-    industry: intent.product,
+    /*
+      界面上这一栏回答的是「我把你输入的话理解成了什么」，受众是人，
+      所以照原样显示、不加工——把「采购总监」从里面抹掉又不在别处补回来，
+      信息是净减少的。给供应商用的那份结构化条件在 buildTask3SearchInput 里，
+      两者受众不同，不该共用同一个加工结果。
+    */
+    industry: intent.displayProduct,
     role: intent.role,
     scale: intent.scale,
     region: intent.region,
+    countries: intent.countries,
     keywordsDe: [],
     keywordsEn: intent.keywords,
     qualifier: intent.qualifier,
@@ -61,7 +88,16 @@ export function buildTask3SearchInput(query: string): Task3SearchIntentInput {
     detailLevel: 'discovery',
     ...(intent.location ? { location: intent.location } : {}),
     ...(intent.country ? { country: intent.country } : {}),
+    ...(intent.countries.length > 0 ? { countries: intent.countries } : {}),
     ...(intent.buyerType ? { buyerType: intent.buyerType } : {}),
+    icp: {
+      industryKeywords: [intent.product],
+      countries: intent.countries,
+      // 只发角色枚举。Apollo 的 person_titles / seniorities / departments 由服务端翻译，
+      // 免得同一份词表在浏览器、服务端、以及将来的下拉里各存一份、彼此漂移。
+      ...(icpRoleFromDisplayRole(intent.role) ? { role: icpRoleFromDisplayRole(intent.role) } : {}),
+      ...(intent.annualPurchaseMin ? { annualPurchaseMin: intent.annualPurchaseMin } : {}),
+    },
   }
 }
 
@@ -75,45 +111,67 @@ export function foregroundSearchResultLimit(): number {
 
 function parseSearchIntent(query: string): {
   product: string
+  displayProduct: string
   role: string
   scale: string
   region: string
   keywords: string[]
   qualifier: string
+  countries: string[]
+  annualPurchaseMin?: { amount: number; currency: 'EUR' | 'USD' | 'CNY' }
   location?: string
   country?: string
   buyerType?: string
 } {
   const clean = query.trim().replace(/\s+/g, ' ')
   const normalized = clean.toLowerCase()
-  const country = detectCountry(normalized)
+  const countries = detectCountries(normalized)
+  const country = countries[0]
   const location = detectLocation(normalized)
   const product = inferProduct(clean, location)
+  const displayProduct = inferDisplayProduct(clean, location)
   const role = inferRole(normalized)
   const scale = inferScale(normalized)
+  /*
+    两个 buyerType，受众不同：
+      · displayBuyerType 用用户原话，进策略卡的关键词——人要看到自己说了什么
+      · buyerType 用拆过的行业词，随请求发给供应商
+    合成一个的话，界面就会跟着供应商口径变（真机上「采购总监」从行业里消失就是这么来的）。
+  */
+  const displayBuyerType = inferBuyerType({ product: displayProduct, role, scale, normalized })
   const buyerType = inferBuyerType({ product, role, scale, normalized })
   return {
     product,
+    displayProduct,
     role,
     scale,
-    region: formatIntentRegion({ country, location }),
-    keywords: uniqueIntentKeywords([product, buyerType, clean]),
+    region: formatIntentRegion({ countries, country, location }),
+    countries,
+    keywords: uniqueIntentKeywords([displayProduct, displayBuyerType, clean]),
     qualifier: inferQualifier({ role, scale, normalized }),
     location,
     country,
     buyerType,
+    annualPurchaseMin: inferAnnualPurchaseMin(normalized),
   }
 }
 
-function detectCountry(normalized: string): string | undefined {
-  if (/\b(canada|toronto|ontario|vancouver|montreal|calgary|ottawa)\b/.test(normalized)) return 'Canada'
-  if (/\b(united states|usa|u\.s\.|us|little rock|arkansas|california|texas|florida|new york|ohio|michigan|illinois|pennsylvania|dallas|chicago|los angeles|houston)\b/.test(normalized)) return 'United States'
-  if (/\b(mexico|méxico)\b|墨西哥/.test(normalized)) return 'Mexico'
-  if (/阿联酋|海湾|中东|\b(uae|dubai)\b/.test(normalized)) return 'United Arab Emirates'
-  if (/越南|\bvietnam\b/.test(normalized)) return 'Vietnam'
-  if (/德国|\bgermany\b/.test(normalized)) return 'Germany'
-  if (/波兰|\bpoland\b/.test(normalized)) return 'Poland'
-  return undefined
+function detectCountries(normalized: string): string[] {
+  const candidates: Array<[RegExp, string]> = [
+    [/\b(canada|toronto|ontario|vancouver|montreal|calgary|ottawa)\b/, 'Canada'],
+    [/\b(united states|usa|u\.s\.|us|little rock|arkansas|california|texas|florida|new york|ohio|michigan|illinois|pennsylvania|dallas|chicago|los angeles|houston)\b/, 'United States'],
+    [/\b(france|french)\b|法国/, 'France'],
+    [/\b(mexico|méxico)\b|墨西哥/, 'Mexico'],
+    [/阿联酋|海湾|中东|\b(uae|dubai)\b/, 'United Arab Emirates'],
+    [/越南|\bvietnam\b/, 'Vietnam'],
+    [/德国|\bgermany\b/, 'Germany'],
+    [/波兰|\bpoland\b/, 'Poland'],
+  ]
+  return candidates
+    .map(([pattern, country]) => ({ country, index: normalized.search(pattern) }))
+    .filter(({ index }) => index >= 0)
+    .sort((left, right) => left.index - right.index)
+    .map(({ country }) => country)
 }
 
 function detectLocation(normalized: string): string | undefined {
@@ -132,7 +190,15 @@ function detectLocation(normalized: string): string | undefined {
   return knownLocations.find(([pattern]) => pattern.test(normalized))?.[1]
 }
 
-function inferProduct(query: string, location: string | undefined): string {
+/**
+ * 界面上「行业」那一栏用的推导：只做英文那一层，中文原样保留。
+ *
+ * 这一层的受众是人——他要认出自己刚才说了什么。英文查询里把 "looking for"、
+ * "purchasing managers"、地名剥掉之后剩下的确实就是行业（"laundromats"），
+ * 剥掉是帮忙；中文查询里再把「采购总监」剥掉，就变成了从用户的话里删字，
+ * 而删掉的那部分没有在别处补回来，信息是净减少的。
+ */
+function inferDisplayProduct(query: string, location: string | undefined): string {
   let product = query
     .replace(/\b(need|needs|looking for|find|search for|only|with|who|that|are|is|located|under|over|less than|more than)\b/gi, ' ')
     .replace(/\b(owners?|founders?|presidents?|purchasing managers?|procurement managers?|sourcing managers?|buyers?|contacts?)\b/gi, ' ')
@@ -145,7 +211,37 @@ function inferProduct(query: string, location: string | undefined): string {
     }
   }
   product = product
-    .replace(/\b(canada|ontario|united states|usa|us|arkansas|california|texas|florida|mexico)\b/gi, ' ')
+    .replace(/\b(canada|ontario|united states|usa|us|arkansas|california|texas|florida|mexico|france|germany|poland)\b/gi, ' ')
+    // 中文的「脚手架」也要去掉：动词开头、国名、意图从句、采购规模、连词。
+    // 这些不是用户想找的东西，是他为了说清楚而搭的话。
+    .replace(/德国|法国|波兰|德国和法国|德国和波兰/g, ' ')
+    .replace(/^(?:帮我)?(?:找|寻找|搜索)\s*/u, ' ')
+    .replace(/(?:目标是|希望联系|优先联系).*/u, ' ')
+    .replace(/年采购(?:规模|额|金额|量)?\s*[\d,.]+\s*(?:万|亿)?\s*(?:欧元|美元|人民币|元)?(?:以上|以下|起)?/u, ' ')
+    .replace(/(?:和|的)/gu, ' ')
+    .replace(/[，,]\s*$/u, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return product || query.trim() || '目标客户'
+}
+
+/**
+ * 发给供应商的检索条件用的推导：在上面那层之上，再把中文的国家、职位、
+ * 采购规模、动词开头一并切掉，剩下的才是能当行业关键词用的东西。
+ *
+ * 和 inferDisplayProduct 分开是有意的：受众不同。这里多切一点是为了让
+ * Apollo 拿到的关键词更干净，界面不该跟着这个口径走。
+ */
+function inferProduct(query: string, location: string | undefined): string {
+  /*
+    比展示口径多切一样：中文职位。
+    职位不是「脚手架」——它是用户明确要找的人，所以界面上要原样留着；
+    但它进不了行业关键词（Apollo 的关键词标签是给公司行业用的），
+    它另有去处：intent.role → icp.role → 服务端翻译成 person_titles。
+    这一条就是展示口径与检索口径唯一的差别。
+  */
+  const product = inferDisplayProduct(query, location)
+    .replace(/采购负责人|采购经理|采购总监|采购主管|采购专员/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
   return product || query.trim() || '目标客户'
@@ -163,10 +259,23 @@ function inferScale(normalized: string): string {
   if (underEmployees?.[1]) return `under ${underEmployees[1]} employees`
   const overEmployees = normalized.match(/\b(?:over|more than|>)\s*(\d+)\s*(?:employees?|people|staff)\b/)
   if (overEmployees?.[1]) return `over ${overEmployees[1]} employees`
+  const annualPurchase = inferAnnualPurchaseMin(normalized)
+  if (annualPurchase) return `年采购规模 ≥ ${annualPurchase.amount.toLocaleString('en-US')} ${annualPurchase.currency}`
   return '按用户描述筛选'
 }
 
+function inferAnnualPurchaseMin(normalized: string): { amount: number; currency: 'EUR' | 'USD' | 'CNY' } | undefined {
+  const match = normalized.match(/年采购(?:规模|额|金额|量)?\s*(?:达到|超过|高于|大于|不少于|不低于|≥|>)?\s*([\d,.]+)\s*(万|亿)?\s*(欧元|美元|人民币|元|eur|usd|cny)?/u)
+  if (!match?.[1] || !match[3]) return undefined
+  const raw = Number(match[1].replace(/,/g, ''))
+  if (!Number.isFinite(raw) || raw <= 0) return undefined
+  const multiplier = match[2] === '亿' ? 100_000_000 : match[2] === '万' ? 10_000 : 1
+  const currency = match[3] === '美元' || match[3] === 'usd' ? 'USD' : match[3] === '人民币' || match[3] === '元' || match[3] === 'cny' ? 'CNY' : 'EUR'
+  return { amount: raw * multiplier, currency }
+}
+
 function inferBuyerType(input: { product: string; role: string; scale: string; normalized: string }): string {
+  if (input.role === 'Purchasing / Procurement' && input.scale.startsWith('年采购规模')) return input.role
   const rolePart = input.role === 'Owner / Founder' ? 'Owner-led' : input.role
   const scalePart = input.scale === '按用户描述筛选' ? '' : ` ${input.scale}`
   return `${rolePart} ${input.product}${scalePart}`.trim()
@@ -178,9 +287,9 @@ function inferQualifier(input: { role: string; scale: string; normalized: string
   return 'real-data search · company and contact verification'
 }
 
-function formatIntentRegion(input: { country?: string; location?: string }): string {
+function formatIntentRegion(input: { countries: string[]; country?: string; location?: string }): string {
   const parts = [
-    input.country,
+    ...(input.countries.length > 0 ? input.countries : [input.country]),
     ...(input.location ? input.location.split(',').map((item) => item.trim()).reverse() : []),
   ].filter(Boolean)
   return Array.from(new Set(parts)).join(' · ') || '目标市场'
@@ -231,6 +340,8 @@ export interface SignalItem {
 export interface ResultProfile {
   /** Persisted Web legacy Lead id used for detail/contact refresh. */
   leadId?: string
+  /** Company match only; null/undefined means the source did not provide a score. */
+  companyMatchScore?: number | null
   discoveryTier?: 'qualified' | 'expanded'
   /** 员工数（caption 展示） */
   employees: string

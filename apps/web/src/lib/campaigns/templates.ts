@@ -1,9 +1,9 @@
 /**
- * 触达/授权模板（真实可复用，localStorage 持久化）。
+ * 触达节奏模板（真实可复用，localStorage 持久化）。
  *
- * 统一「节奏模板库」与「授权模板」两个概念：一个模板 = 渠道 + 节奏节点 + 目标角色 +
- * 语气 + 授权范围。内置 12 套行业验证节奏；用户可在创建向导「另存为授权模板」保存自己的
- * 配置，跨会话复用（沿用 buyer-intelligence campaign-handoff 的 localStorage 先例）。
+ * 一个模板 = 渠道 + 节奏节点 + 目标角色 + 语气。内置 12 套行业验证节奏；用户可在创建
+ * 向导保存自己的配置，跨会话复用（沿用 buyer-intelligence campaign-handoff 的
+ * localStorage 先例）。模板不承载或授予免审权限。
  *
  * 原则：无 mock 假象——保存的是用户真实配置，读回即用；坏数据防御式跳过。
  */
@@ -23,7 +23,8 @@ export interface OutreachTemplate {
   rhythm: RhythmStep[]
   role: string
   tone: string
-  authScope: TemplateAuthScope
+  /** Legacy read-only field. Old stored templates may carry it; execution ignores it. */
+  authScope?: TemplateAuthScope
   /** 内置模板不可删除。 */
   builtin: boolean
   createdAt: string
@@ -215,7 +216,6 @@ export const BUILTIN_TEMPLATES: readonly OutreachTemplate[] = BUILTIN_SPECS.map(
     rhythm,
     role: spec.role ?? '采购负责人',
     tone: spec.tone ?? '正式商务',
-    authScope: 'batch',
     builtin: true,
     createdAt: '2026-01-01T00:00:00.000Z',
   }
@@ -252,7 +252,6 @@ export interface SaveOutreachTemplateInput {
   rhythm: RhythmStep[]
   role: string
   tone: string
-  authScope: TemplateAuthScope
 }
 
 export function saveOutreachTemplate(
@@ -267,7 +266,6 @@ export function saveOutreachTemplate(
     rhythm: input.rhythm,
     role: input.role,
     tone: input.tone,
-    authScope: input.authScope,
     builtin: false,
     createdAt: options.now ?? new Date().toISOString(),
   }

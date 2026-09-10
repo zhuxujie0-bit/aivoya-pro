@@ -26,6 +26,7 @@ import {
   type Prisma,
   ProductStore,
   QuotaService,
+  TEST_JOB_ENTITLEMENT_KEY,
   type TenantTransactionContext,
   withTenantTransaction,
 } from '@aivoya/database'
@@ -246,9 +247,12 @@ export class ProductsService {
           correlationId: randomUUID(),
           maxAttempts: this.config.reliability.jobAttempts,
         }, async () => {
-          await this.quota.reserve(tx, context, {
-            entitlementKey: PRODUCT_PARSE_ENTITLEMENT_KEY,
-            periodKey: productParsePeriodKey(),
+          const periodKey = productParsePeriodKey()
+          await this.quota.reserveFromCandidates(tx, context, {
+            candidates: [
+              { entitlementKey: PRODUCT_PARSE_ENTITLEMENT_KEY, periodKey },
+              { entitlementKey: TEST_JOB_ENTITLEMENT_KEY, periodKey },
+            ],
             amount: PRODUCT_PARSE_QUOTA_AMOUNT,
             operationKey: jobQuotaOperationKeys(jobId, 0).reserve,
           })

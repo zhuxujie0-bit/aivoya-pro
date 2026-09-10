@@ -43,13 +43,13 @@ function monthBoundaries(points: TrendPoint[]): string[] {
   return points.filter((point, index) => index > 0 && point.date.slice(0, 7) !== points[index - 1]!.date.slice(0, 7)).map((point) => point.label)
 }
 
-export function TrendChart({ points, replyRate, previousReplyRate, loading = false, error = null }: { points: TrendPoint[] | null; replyRate: number | null; previousReplyRate: number | null; loading?: boolean; error?: string | null }) {
+export function TrendChart({ points, replyRate, previousReplyRate, rangeDays, loading = false, error = null }: { points: TrendPoint[] | null; replyRate: number | null; previousReplyRate: number | null; rangeDays: number; loading?: boolean; error?: string | null }) {
   const { t } = useLanguage()
   const [activeKeys, setActiveKeys] = useState<MetricKey[]>(['reached', 'opened', 'replied', 'inquiry'])
   if (loading) return <AnalyticsLoading />
   if (error) return <AnalyticsUnavailable message={error} />
   if (!points) return null
-  if (points.length === 0) return <p className="py-12 text-center text-body-sm text-sand-500">{t('analytics.noTrendEvents')}</p>
+  if (points.length === 0) return <p className="py-12 text-center text-body-sm text-sand-500">{t('cx-analytics.noTrendEvents', { days: rangeDays })}</p>
 
   const toggle = (key: MetricKey) => setActiveKeys((prev) => prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key])
   const delta = replyRate !== null && previousReplyRate !== null ? replyRate - previousReplyRate : null
@@ -57,7 +57,7 @@ export function TrendChart({ points, replyRate, previousReplyRate, loading = fal
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <h3 className="inline-flex items-center gap-1.5 text-h3 text-sand-900">{t('analytics.growthTrend')}<InfoTip text={t('analytics.growthTrendTip')} /></h3>
+        <h3 className="inline-flex items-center gap-1.5 text-h3 text-sand-900">{t('cx-analytics.growthTrend', { days: rangeDays })}<InfoTip text={t('analytics.growthTrendTip')} /></h3>
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1 rounded bg-success-bg px-1.5 py-0.5 text-caption font-medium text-success"><TrendingUp size={11} />{t('analytics.replyRate')} {replyRate === null ? '—' : `${replyRate.toFixed(1)}%`} {delta === null ? '' : `${delta >= 0 ? '↑' : '↓'}${Math.abs(delta).toFixed(1)}pt`}</span>
           <span className="mx-1 h-4 w-px bg-sand-200" />

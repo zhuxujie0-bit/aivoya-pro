@@ -5,6 +5,7 @@ import { fmtNum } from '@/data/mock'
 import { WORLD_DOTS, WORLD_DOTS_COLS, WORLD_DOTS_ROWS } from '@/data/worldDots'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
+import { countryDisplayName } from '@/lib/country-normalization'
 
 const VW = 970
 const VH = 380
@@ -40,7 +41,7 @@ export interface WorldMarket {
  * + 右侧 Top 市场列表。租户所在地未由当前会话提供，不画出发点或连线。
  */
 export function WorldMapPanel({ markets, loading = false, error, showList = true, fallbackImage = false, className }: WorldMapPanelProps) {
-  const { t } = useLanguage()
+  const { locale, t } = useLanguage()
   const [hover, setHover] = useState<WorldMarket | null>(null)
   const sorted = [...markets].sort((a, b) => b.customers - a.customers)
   const maxCustomers = sorted[0]?.customers ?? 1
@@ -95,7 +96,7 @@ export function WorldMapPanel({ markets, loading = false, error, showList = true
               transform: 'translate(-50%, -120%)',
             }}
           >
-            <p className="font-medium">{hover.country}</p>
+            <p className="font-medium">{countryDisplayName(hover.iso, locale)}</p>
             <p className="text-pine-300">
               {t(hover.customers === 1 ? 'shared.oneCustomerThisMonth' : 'shared.customerCountThisMonth', {
                 customers: fmtNum(hover.customers),
@@ -129,7 +130,7 @@ export function WorldMapPanel({ markets, loading = false, error, showList = true
                 <span className="rounded bg-sand-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-sand-600">
                   {m.iso}
                 </span>
-                <span className="min-w-0 flex-1 truncate text-body-sm text-sand-800">{m.country}</span>
+                <span className="min-w-0 flex-1 truncate text-body-sm text-sand-800">{countryDisplayName(m.iso, locale)}</span>
                 <span className="flex flex-col items-end">
                   <span className="font-mono text-body-sm font-medium text-sand-900">{fmtNum(m.customers)}</span>
                   <span className="text-[10px] text-success">+{m.monthlyNew}</span>

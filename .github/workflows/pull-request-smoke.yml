@@ -28,10 +28,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Node.js 24
+      - name: Set up Node.js 26
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version-file: '.nvmrc'
           cache: npm
 
       - name: Set up npm 11
@@ -55,10 +55,10 @@ jobs:
           git diff --check "$BASE_SHA...HEAD"
 
       - name: Verify pull request workflow contract
-        run: AIVOYA_NODE24_BIN="$(dirname "$(command -v node)")" scripts/use-node24 node --test scripts/build-shared-workspaces.test.mjs scripts/pull-request-smoke.test.mjs scripts/check-interface-copy.test.mjs
+        run: AIVOYA_NODE26_BIN="$(dirname "$(command -v node)")" scripts/use-node26 node --test scripts/build-shared-workspaces.test.mjs scripts/pull-request-smoke.test.mjs scripts/check-interface-copy.test.mjs
 
       - name: Check bilingual interface copy
-        run: AIVOYA_NODE24_BIN="$(dirname "$(command -v node)")" scripts/use-node24 npm run check:i18n --workspace @aivoya/web
+        run: AIVOYA_NODE26_BIN="$(dirname "$(command -v node)")" scripts/use-node26 npm run check:i18n --workspace @aivoya/web
 
       - name: Type-check all workspaces
         run: npm run typecheck

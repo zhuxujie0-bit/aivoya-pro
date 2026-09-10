@@ -8,7 +8,7 @@ import { localErrorMessage } from '@/i18n/local-error'
 import { useEffect, useState, useLayoutEffect, useRef } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowRight, CalendarClock, ChevronRight, Loader2, MailOpen, Pause, Pencil, Play, Reply, ShieldCheck, X } from 'lucide-react'
+import { ArrowRight, CalendarClock, Check, ChevronRight, Loader2, MailOpen, Pause, Pencil, Play, RefreshCw, Reply, ShieldCheck, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -24,18 +24,23 @@ import { CampaignStatusBadge } from '@/components/pages/campaigns/bits'
 import { RhythmTimeline } from '@/components/pages/campaigns/RhythmTimeline'
 import type { CampaignCardStatus, RhythmStep } from '@/components/pages/campaigns/data'
 import { useLanguage } from '@/i18n/LanguageProvider'
-import { originalText, type TranslationKey } from '@/i18n/types'
+import type { TranslationKey } from '@/i18n/types'
 import {
   getCampaign,
-  normalizeCampaignsApiBaseUrl,
+  approveCampaignReview,
+  materializeCampaign,
+  startCampaign,
+  updateCampaignSteps,
   updateCampaignStatus,
   type AudienceMemberDto,
   type CampaignDto,
   type CampaignMetricsDto,
-  type CampaignsApiResponse,
+  type CampaignExecutionDto,
   type CampaignTrendPointDto,
   type CampaignStatus,
   type CampaignStepDto,
+  type ReviewItemDto,
+  type CampaignStartBlockerDto,
 } from '@/lib/campaigns/client'
 
 /* DTO status(draft|running|paused|done) → 徽章样式枚举(active|review|done|paused) */
@@ -63,64 +68,12 @@ function formatCreatedAt(iso: string): string {
   return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-/** PATCH :id/steps 的返回体（与 GET :id 同形，见 campaign-api handleUpdateSteps）。 */
-type UpdateStepsResponse = CampaignsApiResponse<{
-  campaign: CampaignDto
-  steps: CampaignStepDto[]
-  metrics: CampaignMetricsDto
-  trend: CampaignTrendPointDto[]
-}>
-
-interface UpdateStepsResult {
-  response: UpdateStepsResponse
-  localErrorKey?: TranslationKey
-}
-
-/**
- * 保存发送节奏（subject/body/dayOffset）。直接 fetch PATCH /steps，沿用
- * campaigns/client 的 base-url 约定与错误信封（client.ts 尚无对应导出）。
- */
-async function updateCampaignSteps(
-  id: string,
-  steps: readonly CampaignStepDto[],
-): Promise<UpdateStepsResult> {
-  const base = normalizeCampaignsApiBaseUrl(import.meta.env.VITE_API_BASE_URL)
-  try {
-    const response = await fetch(`${base}/api/v1/campaigns/${encodeURIComponent(id)}/steps`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        steps: steps.map((s) => ({ id: s.id, dayOffset: s.dayOffset, subject: s.subject, body: s.body })),
-      }),
-    })
-    try {
-      return { response: await response.json() as UpdateStepsResponse }
-    } catch {
-      return {
-        response: {
-          ok: false,
-          error: { category: 'malformed_provider_response', message: originalText('活动接口返回了无法识别的响应。'), retryable: false },
-        } as UpdateStepsResponse,
-        localErrorKey: 'campaigns.malformedResponse',
-      }
-    }
-  } catch {
-    return {
-      response: {
-        ok: false,
-        error: { category: 'network_error', message: originalText('无法连接活动服务，请确认服务正在运行后重试。'), retryable: true },
-      } as UpdateStepsResponse,
-      localErrorKey: 'campaigns.serviceUnavailableDetailed',
-    }
-  }
-}
-
 /** CampaignStepDto[] → RhythmTimeline 用的 RhythmStep[]（waitDays = 与上一节点的 dayOffset 差）。 */
-function toRhythmSteps(steps: readonly CampaignStepDto[], channel: ChannelKey, t: (key: TranslationKey, vars?: Record<string, string | number>) => string): RhythmStep[] {
+function toRhythmSteps(steps: readonly CampaignStepDto[], t: (key: TranslationKey, vars?: Record<string, string | number>) => string): RhythmStep[] {
   return steps.map((step, i) => ({
     day: `D${step.dayOffset}`,
     waitDays: i === 0 ? 0 : Math.max(1, step.dayOffset - (steps[i - 1]?.dayOffset ?? 0)),
-    channel,
+    channel: toChannelKey(step.channel),
     label: step.subject || t('campaigns.nodeNumber', { number: step.position + 1 }),
     done: false,
   }))
@@ -157,13 +110,20 @@ export default function CampaignDetail() {
   const tRef = useRef(t)
   useLayoutEffect(() => { tRef.current = t }, [t])
 
-  const [loading, setLoading] = useState(true)
-  const [notFound, setNotFound] = useState(false)
+  const [loading, setLoading] = useState(Boolean(id))
+  const [notFound, setNotFound] = useState(!id)
   const [campaign, setCampaign] = useState<CampaignDto | null>(null)
   const [steps, setSteps] = useState<CampaignStepDto[]>([])
   const [audience, setAudience] = useState<AudienceMemberDto[]>([])
   const [metrics, setMetrics] = useState<CampaignMetricsDto | null>(null)
   const [trend, setTrend] = useState<CampaignTrendPointDto[]>([])
+  const [execution, setExecution] = useState<CampaignExecutionDto | null>(null)
+  const [reviews, setReviews] = useState<ReviewItemDto[]>([])
+  const [startBlockers, setStartBlockers] = useState<CampaignStartBlockerDto[]>([])
+  const [reviewPending, setReviewPending] = useState<string | null>(null)
+  const [startPending, setStartPending] = useState(false)
+  const [materializePending, setMaterializePending] = useState(false)
+  const [senderEmail, setSenderEmail] = useState('')
   const [statusPending, setStatusPending] = useState(false)
   // 发送节奏编辑态：editingSteps 为草稿副本，保存/取消前不写回 steps。
   const [editingRhythm, setEditingRhythm] = useState(false)
@@ -174,14 +134,10 @@ export default function CampaignDetail() {
 
   useEffect(() => {
     if (!id) {
-      setNotFound(true)
-      setLoading(false)
       return
     }
     let alive = true
     const controller = new AbortController()
-    setLoading(true)
-    setNotFound(false)
     getCampaign(id, { signal: controller.signal })
       .then((res) => {
         if (!alive) return
@@ -194,6 +150,9 @@ export default function CampaignDetail() {
         setAudience(res.audience ?? [])
         setMetrics(res.metrics ?? null)
         setTrend(res.trend ?? [])
+        setExecution(res.execution ?? null)
+        setReviews(res.reviews ?? [])
+        setSenderEmail(res.sender?.email ?? '')
       })
       .finally(() => {
         if (alive) setLoading(false)
@@ -217,6 +176,64 @@ export default function CampaignDetail() {
     notify(tRef.current(next === 'paused' ? 'campaigns.pausedNotification' : 'campaigns.resumedNotification'))
   }
 
+  async function approveReview(messageId: string) {
+    if (reviewPending) return
+    setReviewPending(messageId)
+    const res = await approveCampaignReview(messageId)
+    setReviewPending(null)
+    if (!res.ok) {
+      toast.error(res.error?.message ?? t('cx-campaigns.approvalFailed'))
+      return
+    }
+    setReviews((current) => current.map((item) => item.messageId === messageId ? { ...item, status: 'approved' } : item))
+    setCampaign((current) => current ? { ...current, pendingReviewCount: Math.max(0, (current.pendingReviewCount ?? 0) - 1) } : current)
+    toast.success(t('cx-campaigns.approvedNotSent'), { description: t('cx-campaigns.approvedThenStart') })
+  }
+
+  async function startDraftCampaign() {
+    if (!id || startPending) return
+    if (!window.confirm(t('cx-campaigns.startConfirmation', { sender: senderEmail || t('cx-campaigns.connectedSender'), count: audience.length }))) return
+    setStartPending(true)
+    const res = await startCampaign(id)
+    setStartPending(false)
+    if (!res.ok || !res.campaign) {
+      const blockers = res.blockers ?? []
+      setStartBlockers(blockers)
+      toast.error(res.error?.message ?? t('cx-campaigns.notReadyToStart'))
+      return
+    }
+    setCampaign(res.campaign)
+    setReviews((current) => current.map((item) => item.status === 'approved' ? { ...item, status: 'scheduled' } : item))
+    setStartBlockers([])
+    toast.success(t('cx-campaigns.campaignStarted'), { description: t('cx-campaigns.jobsScheduled', { count: res.scheduled }) })
+  }
+
+  async function retryMaterialization() {
+    if (!id || materializePending) return
+    setMaterializePending(true)
+    const retry = await materializeCampaign(id)
+    if (!retry.ok) {
+      setMaterializePending(false)
+      toast.error(retry.error?.message ?? t('cx-campaigns.materializationRetryFailed'))
+      return
+    }
+    const refreshed = await getCampaign(id)
+    setMaterializePending(false)
+    if (!refreshed.ok || !refreshed.campaign) {
+      toast.error(t('cx-campaigns.materializationRefreshFailed'))
+      return
+    }
+    setCampaign(refreshed.campaign)
+    setSteps(refreshed.steps ?? [])
+    setAudience(refreshed.audience ?? [])
+    setMetrics(refreshed.metrics ?? null)
+    setTrend(refreshed.trend ?? [])
+    setExecution(refreshed.execution ?? null)
+    setReviews(refreshed.reviews ?? [])
+    setSenderEmail(refreshed.sender?.email ?? '')
+    toast.success(t('cx-campaigns.materializationRecovered'))
+  }
+
   function startEditRhythm() {
     // 深拷贝当前 steps 为草稿，编辑不影响展示直到保存。
     setRhythmDraft(steps.map((s) => ({ ...s })))
@@ -228,8 +245,23 @@ export default function CampaignDetail() {
     setRhythmDraft([])
   }
 
-  function patchDraft(index: number, patch: Partial<Pick<CampaignStepDto, 'subject' | 'body' | 'dayOffset'>>) {
+  function patchDraft(index: number, patch: Partial<Pick<CampaignStepDto, 'subject' | 'body' | 'dayOffset' | 'channel'>>) {
     setRhythmDraft((prev) => prev.map((s, i) => (i === index ? { ...s, ...patch } : s)))
+  }
+
+  /** 删掉一个节点并把其后节点的间隔原样平移，避免删完出现负的或重复的天数。 */
+  function removeDraftStep(index: number) {
+    setRhythmDraft((prev) => {
+      if (prev.length <= 1) return prev
+      const gaps = prev.map((step, i) => (i === 0 ? 0 : Math.max(1, step.dayOffset - (prev[i - 1]?.dayOffset ?? 0))))
+      const kept = prev.filter((_, i) => i !== index)
+      const keptGaps = gaps.filter((_, i) => i !== index)
+      let offset = 0
+      return kept.map((step, i) => {
+        if (i > 0) offset += keptGaps[i] ?? 1
+        return { ...step, position: i, dayOffset: offset }
+      })
+    })
   }
 
   async function saveRhythm() {
@@ -240,10 +272,12 @@ export default function CampaignDetail() {
       return
     }
     setRhythmSaving(true)
-    const { response: res, localErrorKey } = await updateCampaignSteps(id, rhythmDraft)
+    const res = await updateCampaignSteps(id, rhythmDraft)
     setRhythmSaving(false)
     if (!res.ok) {
-      toast.error(localErrorKey ? tRef.current(localErrorKey) : (localErrorMessage(res.error, tRef.current) ?? tRef.current('campaigns.rhythmSaveFailed')))
+      // main 上 updateCampaignSteps 会额外返回 localErrorKey；本分支的 client 没有那个
+      // 返回值，所以走 localErrorMessage 这条同样已本地化的路径。
+      toast.error(localErrorMessage(res.error, tRef.current) ?? tRef.current('campaigns.rhythmSaveFailed'))
       return
     }
     // 用后端回传的最新序列刷新展示。
@@ -251,9 +285,18 @@ export default function CampaignDetail() {
     if (res.campaign) setCampaign(res.campaign)
     if (res.metrics) setMetrics(res.metrics)
     if (res.trend) setTrend(res.trend)
+    if (res.execution) setExecution(res.execution)
     setEditingRhythm(false)
     setRhythmDraft([])
-    notify(tRef.current('campaigns.rhythmUpdated'))
+    // 保存成功不等于能发。执行器报告不可执行时必须说出来，否则用户以为已经排上了。
+    // 语言取 tRef.current：这是异步回调，期间可能已经切过语言。
+    if (res.execution?.executable === false) {
+      toast.warning(tRef.current('cx-campaigns.rhythmSavedCannotStart'), {
+        description: res.execution.blockers[0]?.message,
+      })
+    } else {
+      notify(tRef.current('campaigns.rhythmUpdated'))
+    }
   }
 
   if (loading) {
@@ -278,6 +321,7 @@ export default function CampaignDetail() {
   }
 
   const paused = campaign.status === 'paused'
+  const draft = campaign.status === 'draft'
   const channelKey = toChannelKey(campaign.channel)
   const openRate = metrics?.openRate ?? campaign.metrics.openRate
   const replyRateNum = parseRate(campaign.metrics.replyRate)
@@ -326,10 +370,17 @@ export default function CampaignDetail() {
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Button
+            {draft ? <Button
+              className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
+              disabled={startPending || campaign.materialization?.status !== 'ready' || reviews.length === 0 || reviews.some((item) => item.status !== 'approved') || execution?.executable === false}
+              onClick={startDraftCampaign}
+            >
+              {startPending ? <Loader2 size={14} className="mr-1.5 animate-spin" /> : <Play size={14} className="mr-1.5" />}
+              {t('cx-campaigns.startAndSchedule')}
+            </Button> : <Button
               variant="outline"
               className="cursor-pointer"
-              disabled={statusPending}
+              disabled={statusPending || (paused && execution?.executable === false)}
               onClick={() => changeStatus(paused ? 'running' : 'paused')}
             >
               {statusPending
@@ -338,10 +389,64 @@ export default function CampaignDetail() {
                   ? <Play size={14} className="mr-1.5" />
                   : <Pause size={14} className="mr-1.5" />}
               {t(paused ? 'campaigns.resumeCampaign' : 'campaigns.pauseCampaign')}
-            </Button>
+            </Button>}
           </div>
         </div>
       </div>
+
+      {execution?.executable === false ? (
+        <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-body-sm text-amber-900">
+          <p className="font-medium">{t('cx-campaigns.currentRhythmNotExecutable')}</p>
+          {execution.blockers.map((blocker) => <p key={blocker.code} className="mt-1 text-caption">{blocker.message}</p>)}
+        </div>
+      ) : null}
+
+      {campaign.materialization?.status !== 'ready' ? (
+        <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-body-sm text-amber-900">
+          <p className="font-medium">{t(campaign.materialization?.status === 'failed' ? 'cx-campaigns.materializationFailedTitle' : 'cx-campaigns.materializationPendingTitle')}</p>
+          <p className="mt-1 text-caption">{t('cx-campaigns.materializationFailedDescription')}</p>
+          {campaign.status === 'draft' ? (
+            <Button variant="outline" size="sm" className="mt-3 cursor-pointer border-amber-400 bg-white" disabled={materializePending} onClick={retryMaterialization}>
+              {materializePending ? <Loader2 size={13} className="mr-1.5 animate-spin" /> : <RefreshCw size={13} className="mr-1.5" />}
+              {t('cx-campaigns.retryMaterialization')}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+
+      {startBlockers.length > 0 ? (
+        <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-body-sm text-amber-900">
+          <p className="font-medium">{t('cx-campaigns.notReadyToStart')}</p>
+          {startBlockers.map((blocker) => <p key={blocker.code} className="mt-1 text-caption">{blocker.message}</p>)}
+        </div>
+      ) : null}
+
+      <SectionCard title={t('cx-campaigns.reviewSectionTitle', { count: reviews.length })} description={t('cx-campaigns.reviewSectionDescription')}>
+        <p className="mb-3 text-caption text-sand-600">{t('cx-campaigns.senderLabel', { sender: senderEmail || t('cx-campaigns.senderMissing') })}</p>
+        {reviews.length === 0 ? <p className="text-caption text-sand-500">{t('cx-campaigns.noReviewContent')}</p> : (
+          <div className="space-y-3">
+            {reviews.map((item) => (
+              <div key={item.messageId} className="rounded-lg border border-sand-200 bg-white p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-body-sm font-semibold text-sand-900">{item.leadCompany || item.recipient || t('cx-campaigns.unknownRecipient')}</p>
+                    <p className="mt-1 font-mono text-caption text-sand-600">{item.recipient || t('cx-campaigns.missingRecipientEmail')} · {CHANNEL_MAP[toChannelKey(item.channel)].label}</p>
+                  </div>
+                  <span className="rounded-full bg-sand-100 px-2 py-1 text-caption text-sand-700">
+                    {item.status === 'pending-approval' ? t('cx-campaigns.statusPendingReview') : item.status === 'approved' ? t('cx-campaigns.approvedNotSent') : item.status === 'pending' || item.status === 'scheduled' ? t('cx-campaigns.statusScheduled') : item.status === 'sent' ? t('cx-campaigns.statusSent') : item.status === 'failed' ? t('cx-campaigns.statusFailed') : item.status}
+                  </span>
+                </div>
+                <p className="mt-3 text-body-sm font-medium text-sand-900">{item.subject || t('cx-campaigns.noSubject')}</p>
+                <p className="mt-1 whitespace-pre-wrap text-body-sm leading-6 text-sand-700">{item.body}</p>
+                {item.status === 'pending-approval' ? <Button size="sm" className="mt-3 cursor-pointer bg-pine-800 text-white hover:bg-pine-700" disabled={reviewPending === item.messageId} onClick={() => approveReview(item.messageId)}>
+                  {reviewPending === item.messageId ? <Loader2 size={13} className="mr-1.5 animate-spin" /> : <Check size={13} className="mr-1.5" />}
+                  {t('cx-campaigns.approveContent')}
+                </Button> : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </SectionCard>
 
       {/* B1 — 效果指标行 */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4">
@@ -432,7 +537,9 @@ export default function CampaignDetail() {
         description={
           editingRhythm
             ? t('campaigns.editRhythmDescription')
-            : t('campaigns.rhythmDescription', { count: steps.length })
+            : execution?.executable === false
+              ? t('cx-campaigns.nonExecutableRhythmDescription', { count: steps.length })
+              : t('campaigns.rhythmDescription', { count: steps.length })
         }
         actions={
           editingRhythm ? (
@@ -472,8 +579,9 @@ export default function CampaignDetail() {
             {/* 时间线：编辑间隔天数（waitDays → 级联换算 dayOffset） */}
             <div className="px-2 pt-2">
               <RhythmTimeline
-                steps={toRhythmSteps(rhythmDraft, channelKey, t)}
+                steps={toRhythmSteps(rhythmDraft, t)}
                 editable
+                onChannelChange={(index, channel) => patchDraft(index, { channel })}
                 onWaitChange={(index, days) => {
                   // 该节点与上一节点的间隔变为 days，之后所有节点级联位移。
                   setRhythmDraft((prev) => {
@@ -496,6 +604,22 @@ export default function CampaignDetail() {
                       D{step.dayOffset}
                     </span>
                     <span className="text-caption text-sand-500">{t('campaigns.nodeNumber', { number: i + 1 })}</span>
+                    <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{CHANNEL_MAP[toChannelKey(step.channel)].label}</span>
+                    {/*
+                      向导里写着「节点可增删」，这里却只能改字：一个执行器跑不了的节点
+                      （比如只选了 Email 的活动里混进的 LinkedIn 节点）会让活动永远
+                      「不可执行」，而界面上没有任何办法把它拿掉，只能重建活动。
+                      最后一个节点不给删——没有节点的活动没有意义。
+                    */}
+                    <button
+                      type="button"
+                      disabled={rhythmDraft.length <= 1}
+                      title={rhythmDraft.length <= 1 ? t('campaigns.lastNodeCannotBeRemoved') : undefined}
+                      onClick={() => removeDraftStep(i)}
+                      className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-caption text-sand-500 transition-colors hover:bg-red-50 hover:text-red-700 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-sand-500"
+                    >
+                      <Trash2 size={13} /> {t('campaigns.removeNode')}
+                    </button>
                   </div>
                   <label className="mb-1 block text-caption text-sand-600">{t('campaigns.subject')}</label>
                   <input
@@ -521,7 +645,8 @@ export default function CampaignDetail() {
           <div className="overflow-x-auto pb-1 px-2 pt-2">
             <div className="flex min-w-[640px] items-start">
               {steps.map((step, i) => {
-                const color = CHANNEL_MAP[channelKey].color
+                const stepChannel = toChannelKey(step.channel)
+                const color = CHANNEL_MAP[stepChannel].color
                 return (
                   <div key={step.id} className="flex flex-1 items-start last:flex-none">
                     <div className="relative flex w-[150px] shrink-0 flex-col items-center text-center">
@@ -529,9 +654,10 @@ export default function CampaignDetail() {
                         className="flex h-10 w-10 items-center justify-center rounded-full border-2 bg-white"
                         style={{ borderColor: color }}
                       >
-                        <ChannelIcon channel={channelKey} size={16} />
+                        <ChannelIcon channel={stepChannel} size={16} />
                       </span>
                       <p className="mt-2 font-mono text-caption font-semibold text-sand-900">D{step.dayOffset}</p>
+                      <p className="mt-0.5 text-caption font-medium" style={{ color }}>{CHANNEL_MAP[stepChannel].label}</p>
                       <p className="max-w-[150px] truncate text-body-sm font-medium text-sand-800" title={step.subject || t('campaigns.nodeNumber', { number: step.position + 1 })}>
                         {step.subject || t('campaigns.nodeNumber', { number: step.position + 1 })}
                       </p>

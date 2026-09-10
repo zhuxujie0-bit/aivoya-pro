@@ -2,8 +2,8 @@
 /**
  * HS 编码判定的旁路触发器。
  *
- *   ./scripts/use-node24 npx tsx scripts/hscode-sidecar.mts --image <路径>
- *   ./scripts/use-node24 npx tsx scripts/hscode-sidecar.mts --text "描述"
+ *   ./scripts/use-node26 npx tsx scripts/hscode-sidecar.mts --image <路径>
+ *   ./scripts/use-node26 npx tsx scripts/hscode-sidecar.mts --text "描述"
  *
  * 为什么是旁路而不是手册链路的一个检查点：
  * 手册链路由 11 个固定检查点串联，完工校验按检查点数量核对，数量不符或任一未成功
@@ -33,7 +33,7 @@ type StepResult = {
 function runStep(step: string, script: string, args: string[]): Promise<StepResult> {
   return new Promise((done) => {
     const child = spawn(
-      resolve(HERE, 'use-node24'),
+      resolve(HERE, 'use-node26'),
       ['npx', 'tsx', resolve(HERE, script), ...args],
       { cwd: resolve(HERE, '..'), stdio: ['ignore', 'pipe', 'pipe'] },
     )

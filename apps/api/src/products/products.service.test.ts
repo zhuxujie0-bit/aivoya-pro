@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
+import {
+  PRODUCT_PARSE_ENTITLEMENT_KEY,
+  TEST_JOB_ENTITLEMENT_KEY,
+  productParsePeriodKey,
+} from '@aivoya/database'
 
 import type { AuthContext } from '../auth/auth-context.js'
 import { productEvidenceParseRequestSchema, ProductsService } from './products.service.js'
@@ -21,7 +26,7 @@ function serviceWith(dependencies: {
     createEvidencePreparationJob: ReturnType<typeof vi.fn>
     listParseJobs?: ReturnType<typeof vi.fn>
   }
-  quota?: { reserve: ReturnType<typeof vi.fn> }
+  quota?: { reserveFromCandidates: ReturnType<typeof vi.fn> }
   audit?: { append: ReturnType<typeof vi.fn> }
   storage?: { headObject: ReturnType<typeof vi.fn>; getObject: ReturnType<typeof vi.fn> }
   runTransaction?: ReturnType<typeof vi.fn>
@@ -34,7 +39,7 @@ function serviceWith(dependencies: {
     })),
   }
   const productJobs = dependencies.productJobs ?? { createEvidencePreparationJob: vi.fn() }
-  const quota = dependencies.quota ?? { reserve: vi.fn(async () => undefined) }
+  const quota = dependencies.quota ?? { reserveFromCandidates: vi.fn(async () => undefined) }
   const audit = dependencies.audit ?? { append: vi.fn(async () => undefined) }
   const storage = dependencies.storage ?? { headObject: vi.fn(), getObject: vi.fn() }
   const runTransaction = dependencies.runTransaction ?? vi.fn(async (_context: unknown, callback: (value: unknown) => Promise<unknown>) => callback(tx))
@@ -80,7 +85,7 @@ describe('ProductsService product evidence trigger', () => {
     })
     const reserve = vi.fn(async () => undefined)
     const audit = { append: vi.fn(async () => undefined) }
-    const { service } = serviceWith({ productJobs: { createEvidencePreparationJob }, quota: { reserve }, audit })
+    const { service } = serviceWith({ productJobs: { createEvidencePreparationJob }, quota: { reserveFromCandidates: reserve }, audit })
 
     await expect(service.parse(auth, 'request-1', 'parse-key', productId, productFileId)).resolves.toMatchObject({
       statusCode: 202,
@@ -96,6 +101,14 @@ describe('ProductsService product evidence trigger', () => {
       profiles: ['METADATA', 'OCR', 'TABLE', 'TEXT', 'VISION'],
     }), expect.any(Function))
     expect(reserve).toHaveBeenCalledOnce()
+    expect(reserve).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
+      candidates: [
+        { entitlementKey: PRODUCT_PARSE_ENTITLEMENT_KEY, periodKey: productParsePeriodKey() },
+        { entitlementKey: TEST_JOB_ENTITLEMENT_KEY, periodKey: productParsePeriodKey() },
+      ],
+      amount: 1n,
+      operationKey: expect.stringMatching(/^job:.*:g0:reserve$/u),
+    })
     expect(audit.append).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({
       action: 'PRODUCT_EVIDENCE_ACCEPTED',
     }))

@@ -40,6 +40,8 @@ export interface Task3DisplayResult {
   credibility: number
   maturity: number
   priority: number
+  /** Company match score only; null means the provider did not return a score. */
+  companyMatchScore?: number | null
   reasons: string[]
   fitSummary: string
   companyOverview: string
@@ -116,6 +118,7 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
     credibility: numberValue(scores.credibility),
     maturity: numberValue(scores.maturity),
     priority: numberValue(scores.priority),
+    companyMatchScore: scoreValue(scores.priority ?? scores.credibility),
     reasons: redactProviderNameList(arrayOfStrings(scores.reasons)),
     fitSummary: ensureChineseText(
       redactProviderNames(stringValue(intelligence.fitSummary)),
@@ -241,6 +244,7 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
       entryPoint: row.outreachAngle || row.fitSummary || reasons[0],
       europeGrid: null,
       website,
+      companyMatchScore: row.companyMatchScore,
       socials: Object.keys(row.socialLinks).length > 0 ? row.socialLinks : undefined,
       importYetiSlug: row.importYetiSlug || undefined,
       tradeSnapshot: hasTradeStats(row.tradeStats)
@@ -259,13 +263,22 @@ export function task3DisplayResultsToProfiles(rows: readonly Task3DisplayResult[
         row.buyingLikelihood ? `采购可能性${row.buyingLikelihood}` : "",
       ].filter(Boolean),
       leadId: row.leadId || undefined,
-      contacts: hasKnownContact(row) ? [{
-        name: row.contact,
-        title: row.whoToContact || row.title,
-        channel: row.email ? "email" : "linkedin",
-        value: row.email || row.linkedinUrl,
-        verified: row.emailVerificationStatus === "verified" || Boolean(row.linkedinUrl),
-      }] : [],
+      contacts: hasKnownContact(row) ? [
+        ...(row.email ? [{
+          name: row.contact,
+          title: row.whoToContact || row.title,
+          channel: "email" as const,
+          value: row.email,
+          verified: row.emailVerificationStatus === "verified",
+        }] : []),
+        ...(row.linkedinUrl ? [{
+          name: row.contact,
+          title: row.whoToContact || row.title,
+          channel: "linkedin" as const,
+          value: row.linkedinUrl,
+          verified: true,
+        }] : []),
+      ] : [],
       signals: [
         ...row.evidenceSummary.map((text, index) => ({
           date: index === 0 ? "证据" : "补充",
@@ -613,7 +626,9 @@ export function task3DisplayResultsToSearchStrategy(input: {
     industry: input.query,
     role: first?.title || first?.whoToContact || "采购 / 负责人",
     scale: "按真实供应商数据和联系人可达性筛选",
-    region: first?.country || "目标市场",
+    region: first
+      ? [first.country, first.state, first.city].filter(Boolean).join(" · ") || "目标市场"
+      : "目标市场",
     keywordsDe: [],
     keywordsEn: input.query.split(/[,，]/).map((item) => item.trim()).filter(Boolean),
     qualifier: "买家信号 + 企业资料核验 + 联系人补全 + AI 解读",
@@ -633,6 +648,12 @@ function stringValue(value: unknown): string {
 
 function numberValue(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0
+}
+
+function scoreValue(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100
+    ? Math.round(value)
+    : null
 }
 
 function arrayOfStrings(value: unknown): string[] {

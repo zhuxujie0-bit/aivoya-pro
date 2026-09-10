@@ -1,3 +1,6 @@
+import { isIcpBuyerRole, type IcpBuyerRole } from "../lib/search-leads/icp-vocabulary"
+import { apolloBuyerVocabulary } from "./icp-provider-mapping"
+import { isEmailSyntaxValid } from "../lib/email/email-syntax"
 import { randomUUID } from "node:crypto"
 
 import { buyerSearchStrategySchema } from "@aivoya/contracts"
@@ -108,12 +111,15 @@ export interface MyLeadRelation {
 }
 
 export interface SearchIcp {
+  /** 我们自己的角色枚举。供应商词汇在 icp-provider-mapping 里翻译，不进这个接口。 */
+  role?: IcpBuyerRole
   industryKeywords?: string[]
   countries?: string[]
   personTitles?: string[]
   seniorities?: string[]
   employeeRanges?: string[]
   departments?: string[]
+  annualPurchaseMin?: { amount: number; currency: "EUR" | "USD" | "CNY" }
 }
 
 export interface SearchJobInput {
@@ -122,6 +128,7 @@ export interface SearchJobInput {
   location?: string
   radiusMiles?: number
   country?: string
+  countries?: string[]
   buyerType?: string
   /** "discovery" returns company-only results fast (skips per-company contact/email/AI enrichment). */
   detailLevel?: "discovery" | "full"
@@ -221,6 +228,15 @@ export interface CompanyRecord {
   sourceIds: string[]
   createdAt: string
   updatedAt: string
+}
+
+/**
+ * 改邮箱的结果。改完必须把验证状态退回 unknown：旧地址验过不代表新地址收得到，
+ * 沿用旧徽章会让人以为这封一定送得达。
+ */
+export interface UpdateLeadContactEmailResult {
+  lead: LeadRecord
+  contact: ContactRecord
 }
 
 export interface ContactRecord {
@@ -594,6 +610,7 @@ export interface SearchLeadsRepository {
   appendStageHistory(entry: LeadStageHistory): Promise<void>
   listStageHistory(leadId: string): Promise<LeadStageHistory[]>
   updateLeadStage(leadId: string, stage: LeadStage, now: string): Promise<LeadRecord | null>
+  updateLeadContactEmail(leadId: string, email: string, now: string): Promise<UpdateLeadContactEmailResult | null>
   saveManualCustomer(input: SaveManualCustomerInput): Promise<SaveManualCustomerResult>
   claimLead(leadId: string, userId: string, now: string): Promise<{ outcome: "CLAIMED" | "REACTIVATED" | "ALREADY_IN_MY_LEADS"; relation: MyLeadRelation | null; claimState: LeadClaimState }>
   releaseLead(leadId: string, userId: string, now: string): Promise<{ outcome: "RELEASED" | "ALREADY_RELEASED"; releasedRelationTypes: UserLeadRelationType[]; releasedAt?: string }>
@@ -937,6 +954,17 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
       leads.set(leadId, updated)
       return updated
     },
+    async updateLeadContactEmail(leadId, email, now) {
+      const lead = leads.get(leadId)
+      if (!lead?.contactId) return null
+      const contact = contacts.get(lead.contactId)
+      if (!contact) return null
+      const nextContact: ContactRecord = { ...contact, email, verificationStatus: "unknown", updatedAt: now }
+      contacts.set(contact.id, nextContact)
+      const nextLead = { ...lead, verificationStatus: "unknown" as VerificationStatus, updatedAt: now }
+      leads.set(leadId, nextLead)
+      return { lead: nextLead, contact: nextContact }
+    },
     async saveManualCustomer(input) {
       const stagedSources = new Map(sources)
       const stagedCompanies = new Map(companies)
@@ -1246,6 +1274,11 @@ export async function handleSearchLeadsApiRequest(
 
   if (path === "/api/v1/leads/batch-verify") {
     return requireMethod(request, "POST") ?? handleBatchVerifyLeads(request, context)
+  }
+
+  const leadContactMatch = path.match(/^\/api\/v1\/leads\/([^/]+)\/contact$/)
+  if (leadContactMatch) {
+    return requireMethod(request, "PATCH") ?? handleUpdateLeadContactEmail(decodeURIComponent(leadContactMatch[1]), request, context)
   }
 
   const leadStageMatch = path.match(/^\/api\/v1\/leads\/([^/]+)\/stage$/)
@@ -2532,6 +2565,25 @@ async function handleUpdateLeadStage(leadId: string, request: Request, context: 
   return jsonResponse({ ok: true, lead: updated, history: await context.repository.listStageHistory(leadId) })
 }
 
+/**
+ * 改联系人邮箱。之前填错一个字母就只能重建线索——公司、评分、证据、认领关系全部重来。
+ */
+async function handleUpdateLeadContactEmail(leadId: string, request: Request, context: SearchLeadsServerContext): Promise<Response> {
+  const lead = await context.repository.getLead(leadId)
+  if (!lead) return jsonResponse({ ok: false, error: providerError("task3", "record_not_found", `Lead ${leadId} was not found.`, false) }, 404)
+  const body = recordValue(await readJsonBody(request))
+  const email = cleanString(body.email)?.toLowerCase()
+  // 只挡明显不是邮箱的输入。真送不送得达由验证那一步回答，不在这里预判。
+  if (!email || !isEmailSyntaxValid(email)) {
+    return jsonResponse({ ok: false, error: providerError("task3", "validation_failed", "A valid contact email is required.", false) }, 400)
+  }
+  const updated = await context.repository.updateLeadContactEmail(leadId, email, context.now())
+  if (!updated) {
+    return jsonResponse({ ok: false, error: providerError("task3", "record_not_found", `Lead ${leadId} has no contact to update.`, false) }, 404)
+  }
+  return jsonResponse({ ok: true, lead: updated.lead, contact: updated.contact })
+}
+
 function handleProviderUsage(context: SearchLeadsServerContext): Promise<Response> {
   return context.repository.listUsage().then((records) => jsonResponse({
     ok: true,
@@ -2617,11 +2669,23 @@ async function normalizeSearchInputWithAI(input: SearchJobInput, context: Search
       // but the post-filter demands the city → every result is dropped → 0 hits.
       location: cleanString(input.location) || translatedLocation || undefined,
       buyerType: input.buyerType && [...input.buyerType].some((ch) => ch.charCodeAt(0) > 127) ? undefined : input.buyerType,
-      icp: hasIcp ? icp : input.icp,
+      countries: input.countries?.length ? input.countries : icp.countries,
+      icp: hasIcp ? mergeSearchIcp(input.icp, icp) : input.icp,
     }
   } catch {
     return input
   }
+}
+
+function mergeSearchIcp(base: SearchIcp | undefined, learned: SearchIcp): SearchIcp {
+  if (!base) return learned
+  const merged: SearchIcp = { ...base }
+  for (const key of ["industryKeywords", "countries", "personTitles", "seniorities", "employeeRanges", "departments"] as const) {
+    const values = [...(base[key] ?? []), ...(learned[key] ?? [])]
+    if (values.length) merged[key] = [...new Set(values)]
+  }
+  if (!merged.annualPurchaseMin && learned.annualPurchaseMin) merged.annualPurchaseMin = learned.annualPurchaseMin
+  return merged
 }
 
 function createCompanyDiscoveryProvider(context: SearchLeadsServerContext, input: SearchJobInput) {
@@ -2631,7 +2695,12 @@ function createCompanyDiscoveryProvider(context: SearchLeadsServerContext, input
   const leadProvider = normalizeProviderName(context.env.LEAD_SEARCH_PROVIDER, "mock")
   // Apollo People search (free) targets companies that HAVE the ICP's decision-maker role; otherwise
   // Apollo org search returns companies by industry.
-  const hasBuyerIcp = Boolean(input.icp && ((input.icp.personTitles?.length ?? 0) > 0 || (input.icp.seniorities?.length ?? 0) > 0))
+  // 角色枚举与供应商词汇等价：前端现在只发 role，AI 归一化仍可能补出 personTitles。
+  const hasBuyerIcp = Boolean(input.icp && (
+    Boolean(apolloBuyerVocabulary(input.icp.role))
+    || (input.icp.personTitles?.length ?? 0) > 0
+    || (input.icp.seniorities?.length ?? 0) > 0
+  ))
   const apollo = () => hasBuyerIcp ? createApolloPeopleDiscoveryProvider(context) : createApolloCompanyDiscoveryProvider(context)
 
   // Explicit single-provider override.
@@ -2966,13 +3035,21 @@ function createApolloPeopleDiscoveryProvider(context: SearchLeadsServerContext) 
       if (!apiKey) throw new SearchLeadProviderError(providerError("apollo", "missing_config", "Apollo API key is required for people discovery.", false))
       if (!context.fetch) throw new SearchLeadProviderError(providerError("apollo", "provider_unavailable", "No server-side fetch implementation is available.", true))
       const icp = input.icp ?? {}
+      // 内部角色枚举 → Apollo 词汇。AI 归一化补出来的 personTitles 优先（它更贴合具体查询），
+      // 没有时才用角色映射表，两者都没有才落到默认买家职位。
+      const roleVocabulary = apolloBuyerVocabulary(icp.role)
 
       const body: Record<string, unknown> = {
         page: 1,
         per_page: clampInt(input.limit, 1, 100),
-        person_titles: icp.personTitles?.length ? icp.personTitles : APOLLO_DEFAULT_BUYER_TITLES,
+        person_titles: icp.personTitles?.length
+          ? icp.personTitles
+          : roleVocabulary?.personTitles.length
+            ? roleVocabulary.personTitles
+            : APOLLO_DEFAULT_BUYER_TITLES,
       }
-      if (icp.seniorities?.length) body.person_seniorities = icp.seniorities
+      const seniorities = icp.seniorities?.length ? icp.seniorities : roleVocabulary?.seniorities ?? []
+      if (seniorities.length) body.person_seniorities = seniorities
       const locations = icp.countries?.length ? icp.countries : (input.country ? [input.country] : [])
       if (locations.length) body.organization_locations = locations
       if (icp.employeeRanges?.length) body.organization_num_employees_ranges = icp.employeeRanges
@@ -4756,7 +4833,34 @@ function csvRowFromRecord(row: Record<string, unknown>): CsvLeadRow {
   }
 }
 
-function parseSearchJobInputResult(value: unknown): { ok: true; input: SearchJobInput } | { ok: false; error: ProviderErrorBody } {
+function stringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const values = value.map(cleanString).filter((item): item is string => Boolean(item))
+  return values.length ? [...new Set(values)].slice(0, 32) : undefined
+}
+
+function parseSearchIcp(value: unknown): SearchIcp | undefined {
+  const body = recordValue(value)
+  const annual = recordValue(body.annualPurchaseMin)
+  const amount = numberValue(annual.amount)
+  const currency = cleanString(annual.currency)
+  const annualPurchaseMin: SearchIcp["annualPurchaseMin"] = amount && amount > 0 && (currency === "EUR" || currency === "USD" || currency === "CNY")
+    ? { amount, currency: currency as "EUR" | "USD" | "CNY" }
+    : undefined
+  const icp: SearchIcp = {
+    ...(isIcpBuyerRole(body.role) ? { role: body.role } : {}),
+    industryKeywords: stringArray(body.industryKeywords),
+    countries: stringArray(body.countries),
+    personTitles: stringArray(body.personTitles),
+    seniorities: stringArray(body.seniorities),
+    employeeRanges: stringArray(body.employeeRanges),
+    departments: stringArray(body.departments),
+    annualPurchaseMin,
+  }
+  return Object.values(icp).some((value) => value !== undefined && (Array.isArray(value) ? value.length > 0 : true)) ? icp : undefined
+}
+
+export function parseSearchJobInputResult(value: unknown): { ok: true; input: SearchJobInput } | { ok: false; error: ProviderErrorBody } {
   const body = recordValue(value)
   const query = cleanString(body.query)
   if (!query) return { ok: false, error: providerError("task3", "validation_failed", "Search query is required.", false) }
@@ -4772,7 +4876,9 @@ function parseSearchJobInputResult(value: unknown): { ok: true; input: SearchJob
       location: cleanString(body.location),
       radiusMiles: numberValue(body.radiusMiles),
       country: cleanString(body.country),
+      countries: stringArray(body.countries),
       buyerType: cleanString(body.buyerType),
+      icp: parseSearchIcp(body.icp),
       detailLevel,
     },
   }
@@ -4789,7 +4895,9 @@ function canonicalSearchInput(input: SearchJobInput): SearchJobInput {
     location: normalizeName(input.location ?? ""),
     radiusMiles: input.radiusMiles,
     country: normalizeName(input.country ?? ""),
+    countries: input.countries?.map(normalizeName).filter(Boolean),
     buyerType: normalizeName(input.buyerType ?? ""),
+    icp: input.icp,
   }
 }
 

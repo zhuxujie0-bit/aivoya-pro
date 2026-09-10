@@ -1,5 +1,8 @@
 import { z } from 'zod'
 import { productImageProgressSchema } from './products.js'
+import { jobStatusSchema } from './job-reads.js'
+export { jobListItemSchema, jobListQuerySchema, jobListResponseSchema, jobStatusSchema } from './job-reads.js'
+export type { JobListItem, JobListQuery, JobListResponse, JobStatus } from './job-reads.js'
 
 export const skillResultStatusSchema = z.enum(['completed', 'needs_review', 'stopped', 'failed'])
 export type SkillResultStatus = z.infer<typeof skillResultStatusSchema>
@@ -179,9 +182,6 @@ export const jobTypeSchema = z.enum([
   CONTENT_ASSET_WORKFLOW_JOB_TYPE,
   FIXED_CONTENT_ASSET_JOB_TYPE,
   FIND_CUSTOMERS_JOB_TYPE,
-])
-export const jobStatusSchema = z.enum([
-  'ACCEPTED', 'QUEUED', 'RUNNING', 'SUCCEEDED', 'DEAD', 'CANCELLED', 'BLOCKED',
 ])
 
 export const jobEnvelopeSchema = z.object({

@@ -101,7 +101,7 @@ function toCampaignItem(dto: CampaignDto, t: (key: TranslationKey, vars?: Record
       bounce: dto.metrics.bounceRate ?? undefined,
     },
     rhythm: [],
-    ...(cardStatus === 'review' ? { reviewCount: dto.audienceCount } : {}),
+    ...(cardStatus === 'review' ? { reviewCount: dto.pendingReviewCount ?? 0 } : {}),
   }
 }
 
@@ -153,7 +153,7 @@ export default function Campaigns() {
 
   const items = campaigns.map((campaign) => toCampaignItem(campaign, t))
   const activeCount = campaigns.filter((c) => c.status === 'running').length
-  const reviewCount = campaigns.filter((c) => c.status === 'draft').length
+  const reviewCount = campaigns.reduce((total, campaign) => total + (campaign.pendingReviewCount ?? 0), 0)
   // Real aggregates from each campaign's server-computed metrics. Open-rate is intentionally NOT a
   // headline number — open tracking (pixel/webhook) isn't implemented, so a fabricated rate would
   // be dishonest; sent/replied come from real message rows.
@@ -197,7 +197,7 @@ export default function Campaigns() {
     toast.success(t('campaigns.removedFromLaunchList'))
   }
 
-  // 模板库：内置 12 套 + 用户「另存为授权模板」保存的（localStorage）。打开时刷新，
+  // 模板库：内置 12 套 + 用户保存的触达节奏模板（localStorage）。打开时刷新，
   // 以便刚在向导保存的模板即时出现。
   const openTemplates = () => {
     setTemplates(getOutreachTemplates())
@@ -249,7 +249,9 @@ export default function Campaigns() {
       >
         <StatCard label={t('campaigns.activeCampaigns')} value={activeCount} icon={Send} deltaLabel={t(campaigns.length === 1 ? 'campaigns.totalOneCampaign' : 'campaigns.totalCampaigns', { count: campaigns.length })} />
         <StatCard label={t('campaigns.totalSent')} value={totalSent} icon={Gauge} deltaLabel={t('campaigns.realSendCount')} />
-        <StatCard label={t('campaigns.replyRate')} value={totalSent > 0 ? replyRate : 0} icon={MailOpen} decimals={1} suffix="%" deltaLabel={totalSent > 0 ? t('campaigns.repliedFraction', { replied: totalReplied, sent: totalSent }) : t('campaigns.trackingUnavailable')} />
+        {/* 一封没发算不出回复率。页头副标题一直显示「—」，这张卡却显示 0%，
+            同一页两个口径；0 分母的比例是未知，不是零。 */}
+        <StatCard label={t('campaigns.replyRate')} value={replyRate} unavailable={totalSent === 0} icon={MailOpen} decimals={1} suffix="%" deltaLabel={totalSent > 0 ? t('campaigns.repliedFraction', { replied: totalReplied, sent: totalSent }) : t('campaigns.trackingUnavailable')} />
         <div
           role="button"
           tabIndex={0}
@@ -399,9 +401,9 @@ export default function Campaigns() {
             setPreselectLeads([])
           }
         }}
-        onCreated={() => {
-          toast.success(t('campaigns.createdToast'), { description: t('campaigns.createdToastDescription') })
-          void loadCampaigns()
+        onCreated={(campaignId) => {
+          toast.success(t('cx-campaigns.createdReviewThenStart'), { description: t('cx-campaigns.approvalDoesNotSend') })
+          navigate(`/campaigns/${campaignId}`)
         }}
       />
 
@@ -419,7 +421,7 @@ export default function Campaigns() {
               <h3 className="text-body font-semibold text-sand-900">{t('campaigns.rhythmTemplateLibrary')}</h3>
               <button type="button" className="cursor-pointer rounded-md p-1 text-sand-400 hover:bg-sand-100" onClick={() => setTemplatesOpen(false)}>✕</button>
             </div>
-            <p className="mb-4 text-caption text-sand-500">{t('campaigns.templateLibraryDescription')}</p>
+            <p className="mb-4 text-caption text-sand-500">{t('cx-campaigns.templateLibraryDescription')}</p>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               {templates.map((template) => (
                 <div key={template.id} className="rounded-lg border border-sand-200 p-3 transition-colors hover:border-pine-400">

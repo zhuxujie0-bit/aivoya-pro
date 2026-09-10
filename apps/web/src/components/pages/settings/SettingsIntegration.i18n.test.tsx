@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { toast } from 'sonner'
 
+import { MemoryRouter } from 'react-router'
+
 import { LanguageProvider } from '@/i18n/LanguageProvider'
 import { LanguageToggle } from '@/i18n/LanguageToggle'
 import { BillingSection } from './BillingSection'
@@ -66,7 +68,7 @@ describe('settings merge preserves current flows in both languages', () => {
       entitlements: [],
     }))
     vi.stubGlobal('fetch', fetcher)
-    render(<LanguageProvider><LanguageToggle /><BillingSection readOnly /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><LanguageToggle /><BillingSection readOnly /></LanguageProvider></MemoryRouter>)
     expect(await screen.findByText(planName)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'English' }))
     expect(screen.getByText(englishName)).toBeTruthy()
@@ -84,7 +86,7 @@ describe('settings merge preserves current flows in both languages', () => {
       entitlements: [{ key: 'lead.search', kind: 'QUOTA', enabled: true, limit: '100', used: '95', reserved: '0' }],
     }))
     vi.stubGlobal('fetch', fetcher)
-    render(<LanguageProvider><LanguageToggle /><BillingSection readOnly /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><LanguageToggle /><BillingSection readOnly /></LanguageProvider></MemoryRouter>)
     expect(await screen.findByText('Overseas buyer search')).toBeTruthy()
     expect(screen.getByText('5')).toBeTruthy()
     expect(screen.getByText('(95/100)')).toBeTruthy()
@@ -105,7 +107,7 @@ describe('settings merge preserves current flows in both languages', () => {
       if (input === '/api/v1/me/billing-intent') { purchases.push(init!); return pendingIntent.promise }
       return json({ entitlements: [{ key: 'lead.search', kind: 'QUOTA', enabled: true, limit: '100', used: '95', reserved: '0' }] })
     })
-    render(<LanguageProvider><LanguageToggle /><BillingSection /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><LanguageToggle /><BillingSection /></LanguageProvider></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Running low · Buy credits →' }))
     expect(screen.getByText('Buy · Search pack')).toBeTruthy()
     expect(screen.getByText('Overseas buyer search · 100 credits per pack · ¥149')).toBeTruthy()
@@ -132,7 +134,7 @@ describe('settings merge preserves current flows in both languages', () => {
       if (input === '/api/v1/me/billing-intent') return pendingIntent.promise
       return json({ entitlements: [{ key: 'lead.search', kind: 'QUOTA', enabled: true, limit: '100', used: '95', reserved: '0' }] })
     })
-    render(<LanguageProvider><LanguageToggle /><BillingSection /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><LanguageToggle /><BillingSection /></LanguageProvider></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Running low · Buy credits →' }))
     fireEvent.click(screen.getByText('中文'))
     fireEvent.click(screen.getByRole('button', { name: '确认购买' }))
@@ -159,7 +161,7 @@ describe('settings merge preserves current flows in both languages', () => {
       }
       return json({ members: [member] })
     })
-    render(<LanguageProvider><TeamSection /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><TeamSection /></LanguageProvider></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Invite Member' }))
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'Colleague@example.com' } })
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: '李四' } })
@@ -179,7 +181,7 @@ describe('settings merge preserves current flows in both languages', () => {
       if (input.endsWith('/invites')) return json({ invites: [invite] })
       return json({ members: [member] })
     })
-    render(<LanguageProvider><TeamSection /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><TeamSection /></LanguageProvider></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }))
     expect(await screen.findByText('Invitation to colleague@example.com revoked')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Reset Password' }))
@@ -206,7 +208,7 @@ describe('settings merge preserves current flows in both languages', () => {
       }
       return json({ members: [member] })
     })
-    render(<LanguageProvider><LanguageToggle /><TeamSection /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><LanguageToggle /><TeamSection /></LanguageProvider></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Invite Member' }))
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'Colleague@example.com' } })
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: '李四' } })
@@ -240,7 +242,7 @@ describe('settings merge preserves current flows in both languages', () => {
       if (input.endsWith('/invites')) return json({ invites: [] })
       return json({ members: [member] })
     })
-    render(<LanguageProvider><LanguageToggle /><TeamSection /></LanguageProvider>)
+    render(<MemoryRouter><LanguageProvider><LanguageToggle /><TeamSection /></LanguageProvider></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: 'Reset Password' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Copy Link' }))
     fireEvent.click(screen.getByText('中文'))

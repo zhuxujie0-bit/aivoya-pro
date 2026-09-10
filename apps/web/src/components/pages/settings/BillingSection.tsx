@@ -133,11 +133,11 @@ export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}
       : '—'
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex min-w-0 flex-col gap-4">
       {/* 当前计划卡（深底） */}
       <motion.div
         id="billing"
-        className="scroll-mt-24 rounded-xl bg-pine-950 p-6 shadow-card"
+        className="scroll-mt-24 min-w-0 rounded-xl bg-pine-950 p-6 shadow-card"
         initial={{ opacity: 0, y: 16 }}
         whileInView={{ opacity: 1, y: 0 }}
         viewport={{ once: true, amount: 0.2 }}
@@ -256,7 +256,7 @@ export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}
               : t('settings.billing.avatarQuotaRemaining', { count: fmtNum(remaining) })
           const avatarPack = PACKS.find((pack) => pack.creditKey === 'digital_human.avatars')
           return (
-            <div className="mt-5 flex items-center gap-3 rounded-md border border-sand-200 bg-sand-50 p-4">
+            <div className="mt-5 flex min-w-0 flex-wrap items-center gap-3 rounded-md border border-sand-200 bg-sand-50 p-4">
               <span className="flex h-9 w-9 items-center justify-center rounded-md bg-pine-100 text-pine-600">
                 <Bot size={16} />
               </span>
@@ -267,7 +267,7 @@ export function BillingSection({ readOnly = false }: { readOnly?: boolean } = {}
                 <p className="text-caption text-sand-500">{status}</p>
               </div>
               {avatarPack && (
-                <Button variant="ghost" size="sm" onClick={() => setBuyPack(avatarPack)}>
+                <Button className="ml-auto" variant="ghost" size="sm" onClick={() => setBuyPack(avatarPack)}>
                   <Plus size={14} />
                   {t('settings.billing.purchase')}
                 </Button>

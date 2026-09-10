@@ -72,6 +72,7 @@ export function createExistingUploadAdmissionPort(
 
 export type AivoInternalSubmitInput = Readonly<{
   operation: 'product-image'
+  inputMode: 'VISUAL_REFERENCE' | 'TEXT_GROUNDED'
   requestKeyHash: string
   prompt: string
   model: ContentAssetProviderIdentity['modelId']
@@ -111,13 +112,15 @@ export function createAivoInternalImageGenerationPort(options: Readonly<{
   return {
     identity: Object.freeze({ ...options.identity }),
     async submit(input) {
-      if (input.request.references.length < 1
-        || input.request.promptProfileVersion !== options.identity.profileVersion) {
-        throw new AivoInternalTerminalError('AIVO_INTERNAL_R9_REQUEST_INVALID')
+      if ((input.request.inputMode === 'VISUAL_REFERENCE' && input.request.references.length < 1)
+        || (input.request.inputMode === 'TEXT_GROUNDED' && input.request.references.length !== 0)
+        || !input.request.promptProfileVersion.trim()) {
+        throw new AivoInternalTerminalError('AIVO_INTERNAL_R11_REQUEST_INVALID')
       }
       try {
         return await options.client.submit({
           operation: 'product-image',
+          inputMode: input.request.inputMode,
           requestKeyHash: input.requestKeyHash,
           prompt: input.request.prompt,
           model: options.identity.modelId,
@@ -176,6 +179,7 @@ export function createRegionalCopyPaidProviderPort(
           signal: input.signal,
         }).generate({
           locale: input.request.locale,
+          inputMode: input.request.inputMode ?? 'VISUAL_REFERENCE',
           profileReviewStatus: input.request.profileReviewStatus,
           productProfile: input.request.productProfile,
           evidenceRefs: input.request.evidenceRefs,

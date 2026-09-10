@@ -74,14 +74,15 @@ export default defineConfig([
 
 ## Phase 1 backend verification
 
-The backend acceptance gate requires Node 24 and npm 11 plus a running Docker daemon. Testcontainers pulls PostgreSQL 16, Redis 7, and MinIO images as needed.
+The backend acceptance gate requires Node 26 and npm 11 plus a running Docker daemon. Testcontainers pulls PostgreSQL 16, Redis 7, and MinIO images as needed.
 
 Local Compose uses one `pgvector/pgvector:pg16` PostgreSQL service with two isolated databases: `aivoya` for canonical business data and `hindsight` for Agent Memory. Start the memory profile with `docker compose --profile memory up -d`; a fresh PostgreSQL volume creates the Hindsight role, database, and `vector` extension automatically. Initialization files run only when the PostgreSQL data directory is first created. If an existing `hindsight-postgres-data` volume contains memory data, export it with `pg_dump` and restore it into the shared `hindsight` database before removing the old volume.
 
 ```bash
-export PATH=/opt/homebrew/opt/node@24/bin:$PATH
-npm run verify:runtime
-npm run verify:phase-one
+nvm install  # reads .nvmrc; alternatively select Node 26 in your version manager
+nvm use
+scripts/use-node26 npm run verify:runtime
+scripts/use-node26 npm run verify:phase-one
 ```
 
 `verify:phase-one` runs all backend gates serially and stops at the first failure.

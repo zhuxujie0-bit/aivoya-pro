@@ -1,6 +1,6 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common'
 import type { NodeConfig } from '@aivoya/config'
-import type { JobView } from '@aivoya/contracts'
+import type { JobListResponse, JobView } from '@aivoya/contracts/jobs'
 import { EventStore, JobStore, OutboxStore, withTenantTransaction } from '@aivoya/database'
 
 import type { AuthContext } from '../auth/auth-context.js'
@@ -32,6 +32,13 @@ export class JobsService {
       if (hasCode(error, 'P2025')) throw new NotFoundException({ code: 'JOB_NOT_FOUND' })
       throw error
     }
+  }
+
+  async list(auth: AuthContext, requestId: string, limit: number): Promise<JobListResponse> {
+    return withTenantTransaction(
+      { tenantId: auth.tenantId, actorId: auth.actorId, requestId },
+      (tx) => this.jobs.listView(tx, auth.tenantId, limit),
+    )
   }
 }
 

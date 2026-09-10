@@ -69,7 +69,7 @@ CONFIRMED 给编码与裁定编号 ／ DISPUTED 报出争议 ／ NO_BASIS 不给
 ## 用产品图跑
 
 ```bash
-./scripts/use-node24 npx tsx scripts/hscode-resolve.mts --image <图片路径>
+./scripts/use-node26 npx tsx scripts/hscode-resolve.mts --image <图片路径>
 ```
 
 演示包里不附产品图——客户素材不进仓库。用你自己的产品照片即可，正面清晰、主体完整就行。
@@ -81,7 +81,7 @@ CONFIRMED 给编码与裁定编号 ／ DISPUTED 报出争议 ／ NO_BASIS 不给
 预置缓存会让命令秒回。想看真实调用过程：
 
 ```bash
-./scripts/use-node24 npx tsx scripts/hscode-resolve.mts --text "你的产品描述" --no-cache
+./scripts/use-node26 npx tsx scripts/hscode-resolve.mts --text "你的产品描述" --no-cache
 ```
 
 需要先在项目根 `.env` 配好 `OPENAI_API_KEY`。单次约 20 到 35 秒。
@@ -91,7 +91,7 @@ CONFIRMED 给编码与裁定编号 ／ DISPUTED 报出争议 ／ NO_BASIS 不给
 ## 接进析微产品画像
 
 ```bash
-./scripts/use-node24 npx tsx scripts/hscode-to-xiwei.mts data/hscode-multisource/resolve-text.json
+./scripts/use-node26 npx tsx scripts/hscode-to-xiwei.mts data/hscode-multisource/resolve-text.json
 ```
 
 判定结果写成析微的一条产品观察：判据 `identity.hsCodes`、状态取自结论、每条同物裁定作为一段证据（来源类型 `trade`，来源标识为裁定详情页）。
@@ -103,7 +103,7 @@ CONFIRMED 给编码与裁定编号 ／ DISPUTED 报出争议 ／ NO_BASIS 不给
 ## 旁路触发
 
 ```bash
-./scripts/use-node24 npx tsx scripts/hscode-sidecar.mts --text "你的产品描述"
+./scripts/use-node26 npx tsx scripts/hscode-sidecar.mts --text "你的产品描述"
 ```
 
 判定跑在独立子进程里，**无论失败、超时还是崩溃，触发器都以 0 退出**。HS 编码是附加值，不应具备阻断手册产出的能力。

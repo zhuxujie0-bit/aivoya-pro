@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
@@ -11,6 +11,8 @@ import { cn } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
 import { setSession, type WorkspaceSession } from '@/lib/team/session'
 import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
+import { loginFailureKey, loginResponseError } from '@/lib/team/login-errors'
+import { HelpDialog } from '@/components/shared/HelpDialog'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { LanguageToggle } from '@/i18n/LanguageToggle'
 import { originalText, type TranslationKey } from '@/i18n/types'
@@ -123,6 +125,26 @@ export default function Login() {
   const [errorMessageKey, setErrorMessageKey] = useState<TranslationKey | null>(null)
   const [loading, setLoading] = useState(false)
   const [captchaOpen, setCaptchaOpen] = useState(false)
+  const captchaHostRef = useRef<HTMLDivElement>(null)
+  /**
+   * ClawCaptcha 把键盘处理挂在它自己那个 tabIndex=0 的元素上。弹窗打开时没有任何东西
+   * 拿到焦点，键盘事件仍然落在背后的登录表单里——用户必须先用鼠标点一下验证框才能用
+   * 键盘。弹窗一出现就把焦点送进去，这既是模态框本来就该有的行为，也让纯键盘可用。
+   */
+  useEffect(() => {
+    if (!captchaOpen) return
+    let frame = 0
+    const focusWidget = (attempt: number) => {
+      const host = captchaHostRef.current
+      const widget = host?.querySelector<HTMLElement>('[tabindex="0"]')
+      if (widget) { widget.focus(); return }
+      // 弹窗有入场动画，首帧可能还没挂上；再试几帧，失败就退回聚焦对话框本身。
+      if (attempt < 10) frame = requestAnimationFrame(() => focusWidget(attempt + 1))
+      else host?.focus()
+    }
+    focusWidget(0)
+    return () => { if (frame) cancelAnimationFrame(frame) }
+  }, [captchaOpen])
   const [challengeId, setChallengeId] = useState<string | null>(null)
   const [leaving, setLeaving] = useState(false)
 
@@ -149,24 +171,23 @@ export default function Login() {
           ...(humanVerificationProof ? { humanVerificationProof } : {}),
         }),
       })
-      if (!loginResponse.ok) throw new Error('AUTH_INVALID_CREDENTIALS')
+      if (!loginResponse.ok) throw await loginResponseError(loginResponse, 'login')
 
       const meResponse = await fetch('/api/v1/me', {
         method: 'GET',
         credentials: 'include',
         headers: { Accept: 'application/json' },
       })
-      if (!meResponse.ok) throw new Error('AUTH_REQUIRED')
+      if (!meResponse.ok) throw await loginResponseError(meResponse, 'workspace')
       const current = await meResponse.json() as MeSnapshot
       // 会话（角色 + 已授权功能）统一由 /me 的真实权限派生 — 见 sessionFromMe。
       // 内部运营账号（system.admin）直达运营后台，绕过客户仪表盘。
       const destination = current.permissions?.includes('system.admin') ? '/admin/billing' : '/'
       enterWith(sessionFromMe(current), destination)
-    } catch {
+    } catch (failure) {
       setError(true)
-      setErrorMessageKey('auth.login.invalidCredentials')
+      setErrorMessageKey(loginFailureKey(failure))
       setLoading(false)
-      window.setTimeout(() => setError(false), 1800)
     }
   }
 
@@ -397,13 +418,7 @@ export default function Login() {
                 <Checkbox checked={remember} onCheckedChange={(v) => setRemember(v === true)} />
                 {t('auth.login.remember')}
               </label>
-              <button
-                type="button"
-                className="cursor-pointer text-body-sm text-pine-700 hover:text-pine-600"
-                tabIndex={-1}
-              >
-                {t('auth.login.forgotPassword')}
-              </button>
+              <HelpDialog recovery />
             </div>
 
             <button
@@ -444,10 +459,12 @@ export default function Login() {
             exit={{ opacity: 0 }}
           >
             <motion.div
+              ref={captchaHostRef}
+              tabIndex={-1}
               role="dialog"
               aria-modal="true"
               aria-label={t('auth.login.verificationTitle')}
-              className="relative my-auto w-full max-w-[500px] rounded-xl border border-sand-200 bg-white p-4 shadow-2xl sm:p-6"
+              className="relative my-auto w-full max-w-[500px] rounded-xl border border-sand-200 bg-white p-4 shadow-2xl outline-none sm:p-6"
               initial={{ y: 18, scale: 0.98 }}
               animate={{ y: 0, scale: 1 }}
               exit={{ y: 18, scale: 0.98 }}

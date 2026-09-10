@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useLayoutEffect } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Boxes, File, LoaderCircle, Pencil, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react'
+import { ArrowLeft, Boxes, File, LoaderCircle, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import type { KnowledgeEntryView, ProductFileView, ProductParseJobView, ProductView } from '@aivoya/contracts/products'
@@ -26,11 +26,12 @@ import {
   type ProductDimensionScores, type ProductProfileImageState,
 } from '@/lib/products/client'
 import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAssetWorkflowDialog'
-import { ProductEvidencePanel } from '@/components/pages/products/ProductEvidencePanel'
-import { productEvidenceFromJob } from '@/components/pages/products/product-evidence'
 import { CanonicalKnowledgePanel } from '@/components/pages/products/CanonicalKnowledgePanel'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
 import { ProductGeneratedImage, type GeneratedImageState } from '@/components/pages/products/ProductGeneratedImage'
+import { MaterialReadOutcome } from '@/components/pages/products/MaterialReadOutcome'
+import { productEvidenceFromJob, type ProductEvidenceOutcome } from '@/components/pages/products/product-evidence'
 import { ProductRadarChart, type ProductRadarScores } from '@/components/pages/products/ProductRadarChart'
 import { PRODUCT_FILE_KIND_ICON, PRODUCT_FILE_KIND_TINT } from '@/components/pages/products/ProductFilesPreview'
 
@@ -69,7 +70,7 @@ function fileKindTint(kind: ProductFileView['kind'] | undefined): string {
 }
 
 /** 产品简介默认展开的条数：够看出这个产品是什么，又不把下面的区块推出屏幕。 */
-const OVERVIEW_COLLAPSED_COUNT = 6
+const OVERVIEW_COLLAPSED_COUNT = 3
 
 function radarScoresFromProjection(projection: ProductDimensionScores): ProductRadarScores {
   return Object.fromEntries(projection.dimensions.map(({ key, score, hasData }) => [key, hasData ? score : null])) as ProductRadarScores
@@ -335,7 +336,7 @@ function CanonicalProductDetail({
   onKnowledgeErrorChange: (error: string) => void
   onBack: () => void
 }) {
-  const { t } = useLanguage()
+  const { t, locale } = useLanguage()
   const tRef = useRef(t)
   useLayoutEffect(() => { tRef.current = t }, [t])
   const [generationOpen, setGenerationOpen] = useState(false)
@@ -357,7 +358,7 @@ function CanonicalProductDetail({
     avatar: ProductProfileImageState
     cover: ProductProfileImageState
   }>()
-  const addMaterialPicker = useRef<() => void>(() => {})
+  const [addMaterialOpen, setAddMaterialOpen] = useState(false)
   const growthRun = useGrowthRunRef(product.id)
   const refreshSequence = useRef(0)
   const parsedCount = files.filter((file) => file.status === 'PARSED' || hasSucceededParseJob(file, parseJobs)).length
@@ -382,15 +383,30 @@ function CanonicalProductDetail({
         if (active) setScoreLoading(false)
       })
 
-    void getProductProfileImages(product.id)
-      .then((images) => {
-        if (active) setProfileImages({ avatar: images.avatar, cover: images.cover })
-      })
-      .catch(() => {
-        // 视觉素材是可选增强；读取失败时交给 ProductGeneratedImage 的中性占位。
-      })
+    /*
+      视觉素材只在进页面时读一次。生成要跑几十秒到几分钟，期间状态一直停在
+      「正在生成」，除非用户自己刷新——真机上等了半小时才看见结果，就是因为这个。
+      有素材还在生成时接着轮询，两张都落定（ready / failed）就停。
+    */
+    let imagePoll: ReturnType<typeof setTimeout> | undefined
+    const readImages = () => {
+      void getProductProfileImages(product.id)
+        .then((images) => {
+          if (!active) return
+          setProfileImages({ avatar: images.avatar, cover: images.cover })
+          const pending = images.avatar?.status === 'pending' || images.cover?.status === 'pending'
+          if (pending) imagePoll = setTimeout(readImages, PROFILE_IMAGE_POLL_MS)
+        })
+        .catch(() => {
+          // 视觉素材是可选增强；读取失败时交给 ProductGeneratedImage 的中性占位。
+        })
+    }
+    readImages()
 
-    return () => { active = false }
+    return () => {
+      active = false
+      if (imagePoll) clearTimeout(imagePoll)
+    }
   }, [product.id])
 
   const refreshKnowledge = useCallback(async () => {
@@ -517,7 +533,12 @@ function CanonicalProductDetail({
         <ArrowLeft size={14} /> {t('products.backToLibrary')}
       </button>
       <section className="rounded-lg border border-sand-200 bg-white p-6 shadow-card">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+        {/*
+          1024 宽下右侧那块（180px 雷达图 + 标签留白 + 两个按钮）是 shrink-0，而左侧
+          min-w-0 允许一直压到零宽，于是 flex-wrap 永远不触发：产品名被挤成一字一行，
+          徽章竖成一列，雷达图压住标题。窄屏改为上下堆叠，够宽了才并排。
+        */}
+        <div className="flex flex-col gap-4 xl:flex-row xl:flex-wrap xl:items-start xl:justify-between">
           <div className="flex min-w-0 flex-1 items-start gap-4">
             {/* AI 生成的档案封面图；empty 或读取失败时由组件展示中性占位。 */}
             <ProductGeneratedImage
@@ -569,26 +590,23 @@ function CanonicalProductDetail({
               </div>
             </div>
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-4">
+          <div className="flex flex-wrap items-center gap-4 xl:shrink-0">
             {/* 六维评分：后端没有数据的维度显式映射为 null，绝不当作 0。 */}
             <ProductRadarChart
               scores={dimensionScores ? radarScoresFromProjection(dimensionScores) : undefined}
               size={180}
               showLabels
+              // 还有资料在解析时，空态说的是「稍后出来」而不是「暂无」——分不是没有，是还没算。
+              parsing={files.some((file) => file.status === 'PROCESSING' || isParseActive(file, parseJobs))}
               className="shrink-0"
             />
             <div className="flex flex-wrap items-center gap-2">
               {/*
-                「添加资料」原本只在页面最底部，被资料列表和解析内容压住，等于没有。
-                它是这个页面最高频的动作，放在主操作区最前面。底部那个按钮保留——
-                在资料列表旁边就近操作也是合理的，两处指向同一个文件选择器。
+                这里曾经也放过一个「添加资料」，为的是它在页面底部不够显眼。但两个同名
+                按钮同屏出现，读者要先判断它们是不是同一件事——铭哥看真机时就卡在这里。
+                入口保留在「产品资料」区块的标题行：那里紧挨着资料列表，是找它的人本来
+                就会去的地方。主操作区只留这个页面真正的主 CTA。
               */}
-              <Button
-                variant="outline"
-                onClick={() => addMaterialPicker.current()}
-              >
-                <Upload size={15} /> {t('products.addMaterials')}
-              </Button>
               <Button
                 className="bg-pine-800 text-white hover:bg-pine-700"
                 disabled={parsedCount === 0}
@@ -626,16 +644,71 @@ function CanonicalProductDetail({
           <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">{t('products.productOverviewUnavailable')}</p>
         )}
         {!scoreLoading && dimensionScores && !dimensionScores.overview.hasData && (
-          <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">{t('products.noProductOverviewEvidence')}</p>
+          <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">
+            {/* 资料已经解析完却一条事实都没有，不等于「资料里没有证据」——提炼环节自己
+                失败时也是这个状态。断言前者会把一次真实故障讲成正常空态。 */}
+            {dimensionScores.materialSummary.parsed > 0
+              ? t('products.overviewParsedButEmpty', { parsed: dimensionScores.materialSummary.parsed })
+              : t('products.noProductOverviewEvidence')}
+          </p>
         )}
+        {/*
+          定位短文：读者要的是「这是个什么产品、给谁用」，而不是自己把六条参数拼起来。
+          事实清单仍然在下面，随时能核对。模型不可用或事实太少时这段不出现，不编。
+        */}
+        {dimensionScores?.overview.summary && (() => {
+          const summary = dimensionScores.overview.summary
+          const positioning = summary.positioning
+            ? (locale === 'en' ? summary.positioning.en : summary.positioning.zh)
+            : undefined
+          const lines: readonly (readonly [string, string])[] = positioning
+            ? ([
+              ['products.positioningBuyer', positioning.buyer],
+              ['products.positioningScenario', positioning.scenario],
+              ['products.positioningConstraint', positioning.constraint],
+            ] as const).filter(([, value]) => value.length > 0)
+            : []
+          return (
+            <div className="mt-4 space-y-4">
+              <div>
+                <p className="text-micro-upper text-sand-400">{t('products.overviewHeading')}</p>
+                <p className="mt-1 whitespace-pre-wrap text-body leading-relaxed text-sand-800">
+                  {locale === 'en' ? summary.en : summary.zh}
+                </p>
+              </div>
+              {lines.length > 0 && (
+                <div>
+                  <p className="text-micro-upper text-sand-400">{t('products.positioningHeading')}</p>
+                  <dl className="mt-1 grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-3">
+                    {lines.map(([labelKey, value]) => (
+                      <div key={labelKey} className="min-w-0">
+                        <dt className="text-caption text-sand-500">{t(labelKey as never)}</dt>
+                        <dd className="mt-0.5 text-body-sm leading-relaxed text-sand-800">{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              )}
+            </div>
+          )
+        })()}
         {dimensionScores?.overview.hasData && (
           <>
+            {dimensionScores.overview.summary && (
+              <p className="mt-4 text-caption text-sand-500">{t('products.traceableFactsBelow')}</p>
+            )}
             {/*
               这一段会把资料里的每一条事实都渲染出来，真实产品上是 134 条。全量铺开
               时它单独占了整页 86% 的高度，把「产品资料」和上传确认条推到 20 屏之外，
-              等于把页面其余部分埋了。默认只给前 6 条，展开也钉死在一个滚动容器里。
+              等于把页面其余部分埋了。默认只给前 3 条，展开也钉死在一个滚动容器里。
             */}
-            <div className={cn('mt-4 space-y-1.5', overviewExpanded && 'max-h-[560px] overflow-y-auto pr-1')}>
+            {/*
+              这里曾经在展开时套一个 560px 的滚动容器。它带来的不是「更紧凑」，而是滚轮
+              在容器和整页之间来回争夺：滚到容器尽头页面不接手，手感是卡住加回弹。
+              默认只显示前三条已经解决了「一屏被事实清单占满」的问题，展开就让它跟着
+              整页滚，不再套矮容器。
+            */}
+            <div className="mt-4 space-y-1.5">
               {(overviewExpanded
                 ? dimensionScores.overview.items
                 : dimensionScores.overview.items.slice(0, OVERVIEW_COLLAPSED_COUNT)
@@ -647,11 +720,12 @@ function CanonicalProductDetail({
                   <p className="text-caption text-sand-500">
                     {item.sources.length > 0
                       ? item.sources.map((source, sourceIndex) => (
-                        <span key={`${source.fileName}-${source.location}`}>
+                        <span key={source.id ?? source.evidenceId ?? `${source.productFileId ?? source.fileName}-${source.location}`}>
                           {sourceIndex > 0 && <span className="px-1 text-sand-300">·</span>}
                           <span className="text-sand-600">{source.fileName}</span>
                           <span className="px-1 text-sand-400">·</span>
                           <span>{source.location}</span>
+                          {source.createdAt && <><span className="px-1 text-sand-300">·</span><span>{t('cx-discovery.productSourceDate', { date: source.createdAt.slice(0, 10) })}</span></>}
                         </span>
                       ))
                       : <span className="text-sand-400">{t('products.sourceNotLocated')}</span>}
@@ -676,7 +750,11 @@ function CanonicalProductDetail({
       <section className="mt-4 rounded-lg border border-sand-200 bg-white p-5 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-h3 text-sand-900">{t(files.length === 1 ? 'products.productMaterialOne' : 'products.productMaterialsMany')}</h2>
-          <Button variant="outline" size="sm" onClick={() => addMaterialPicker.current()}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setAddMaterialOpen(true)}
+          >
             {t('products.addMaterials')}
           </Button>
         </div>
@@ -721,6 +799,16 @@ function CanonicalProductDetail({
                       <Trash2 size={13} /> {t('products.removeFromProduct')}
                     </Button>
                   </div>
+                  {/*
+                    读取结论跟着这份资料走。它原来是「资料读取结果」那块面板的抬头，面板撤了
+                    是因为它把抽取出的原文又铺了一遍、和「已解析知识」重复；结论本身不重复——
+                    只有它回答「这份 PDF 是只读了文字，还是图片也读了」。状态属于它描述的那个
+                    对象，所以放回文件行，而不是另开一块。
+                  */}
+                  {(() => {
+                    const outcome = fileReadOutcome(file, parseJobs)
+                    return outcome ? <MaterialReadOutcome outcome={outcome} className="mt-2" /> : null
+                  })()}
                 </div>
               </li>
             )
@@ -728,23 +816,33 @@ function CanonicalProductDetail({
         </ul>
         {parsedCount === 0 && <p className="mt-3 text-caption text-amber-700">{t('products.materialsNotParsed')}</p>}
       </section>
-      <div className="mt-4">
-        <UploadPanel
-          compact
-          openPickerRef={addMaterialPicker}
-          targetProductId={product.id}
-          targetProductName={displayName}
-          onCanonicalProductChanged={() => void refreshFiles()}
-        />
-      </div>
-      {(() => {
-        const evidenceJob = parseJobs.find((job) => job.type === 'product.prepare-evidence.v2'
-          && job.status === 'SUCCEEDED' && job.result !== null)
-        if (!evidenceJob) return null
-        const sourceName = files.find(({ id }) => id === evidenceJob.productFileId)?.originalName
-        const evidence = productEvidenceFromJob(evidenceJob, sourceName, { productId: product.id, jobId: evidenceJob.id })
-        return <div className="mt-4"><ProductEvidencePanel evidence={evidence} /></div>
-      })()}
+      {/*
+        「添加资料」原来是页面底部的一整块面板，而按钮在资料区标题行——按了之后要往下
+        找二十屏才看得到发生了什么，所以那颗按钮改成直接唤起系统文件框，结果是点了
+        以后页面上一点反馈都没有。现在改成浮层：按钮开浮层，浮层里既能拖进来也能点开
+        文件夹，队列和确认都在同一个视野里。顺带把那条"按钮静默失效"的路径整个去掉了
+        ——现在开的是 React 状态，不是对一个隐藏 input 的 click()。
+      */}
+      <Dialog open={addMaterialOpen} onOpenChange={setAddMaterialOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{t('products.addMaterials')}</DialogTitle>
+            <DialogDescription>{t('products.compactUploadDescription')}</DialogDescription>
+          </DialogHeader>
+          <UploadPanel
+            bare
+            targetProductId={product.id}
+            targetProductName={displayName}
+            onCanonicalProductChanged={() => void refreshFiles()}
+          />
+        </DialogContent>
+      </Dialog>
+      {/*
+        「资料读取结果」曾在这里铺开解析出来的每一条原文片段。那是加工过程，不是结果：
+        同样的内容会在下面的「已解析知识」里再出现一遍，读者要在两处之间自己对照。
+        只撤下界面——解析结果仍然照常落库，证据链、来源定位、置信度都没有动，
+        ProductEvidencePanel 组件也留着，将来要做「查看原文」时直接复用。
+      */}
       {growthRun && (
         <div className="mt-4">
           <GrowthRunPanel runId={growthRun.runId} />
@@ -866,6 +964,24 @@ function productFileStatusLabel(file: ProductFileView, parseJobs: readonly Produ
   if (file.status === 'DELETED') return t('products.statusDeleted')
   return String(file.status)
 }
+
+/**
+ * 这份资料读到了什么。只有解析成功的证据作业才有结论——还在跑、失败、或者根本没跑过的
+ * 一律返回 undefined，由调用方隐藏，绝不拿一个默认值冒充读取结果。
+ */
+function fileReadOutcome(
+  file: ProductFileView,
+  parseJobs: readonly ProductParseJobView[],
+): ProductEvidenceOutcome | undefined {
+  const job = parseJobs.find((entry) => entry.productFileId === file.id
+    && entry.type === 'product.prepare-evidence.v2'
+    && entry.status === 'SUCCEEDED'
+    && entry.result !== null)
+  return job ? productEvidenceFromJob(job, file.originalName).outcome : undefined
+}
+
+/** 生成一张图要几十秒到几分钟，五秒一问既不迟钝也不吵。 */
+const PROFILE_IMAGE_POLL_MS = 5_000
 
 function isParseActive(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): boolean {
   const job = parseJobs.find(({ productFileId }) => productFileId === file.id)

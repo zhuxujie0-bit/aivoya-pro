@@ -180,7 +180,31 @@ function logImapFailure(account: ChannelAccountRecord, error: unknown): void {
     responseTextCode: typeof record.responseTextCode === "string" ? record.responseTextCode : null,
     command: typeof record.command === "string" ? record.command : null,
     // Never log provider response text: it may contain mailbox or credential data.
+    // 但传输层的失败（连不上、TLS 不通、DNS 解析不了）不是服务器的应答，
+    // 它里面没有邮箱内容也没有凭据——只记 name 的话，一个 `TypeError` 就完全无从下手，
+    // 而这正是真机上「回信一直进不来」卡住的那个错。所以只在**没有任何应答字段**时
+    // 才带上消息与底层 syscall 码。
+    ...(hasProviderResponse(record) ? {} : {
+      transportMessage: typeof record.message === "string" ? record.message : null,
+      causeCode: causeCodeOf(record.cause),
+    }),
   })
+}
+
+/** 有任何一个应答字段，就说明这是服务器回的话，消息不能进日志。 */
+function hasProviderResponse(record: Record<string, unknown>): boolean {
+  return typeof record.responseStatus === "string"
+    || typeof record.responseTextCode === "string"
+    || typeof record.command === "string"
+    || typeof record.response === "string"
+    || record.authenticationFailed === true
+}
+
+/** Node 的 socket / TLS 错误把真正的原因放在 cause.code：ECONNREFUSED、ETIMEDOUT、CERT_HAS_EXPIRED… */
+function causeCodeOf(cause: unknown): string | null {
+  if (!cause || typeof cause !== "object") return null
+  const code = (cause as Record<string, unknown>).code
+  return typeof code === "string" ? code : null
 }
 
 export type { EmailSyncStateRecord }

@@ -18,7 +18,7 @@ export function SettingsSection({ id, title, description, actions, noPadding, ch
   return (
     <motion.div
       id={id}
-      className="scroll-mt-24"
+      className="scroll-mt-24 min-w-0"
       initial={{ opacity: 0, y: 16 }}
       whileInView={{ opacity: 1, y: 0 }}
       viewport={{ once: true, amount: 0.1 }}

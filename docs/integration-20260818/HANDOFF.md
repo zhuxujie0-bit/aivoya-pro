@@ -1,5 +1,7 @@
 # 交接 — `local/integration-20260817`，2026-08-18
 
+> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已转发到26，不要按旧 PATH 强制切回24。
+
 八条 Agent 分支已全部融合进这一条线。这份文档回答三件事：**哪一段是真的、哪一段是假的、谁欠着什么。**
 
 环境：node **v24.16.0**（`export PATH="/opt/homebrew/opt/node@24/bin:$PATH"`，机器默认是 v26，用错了结论不成立）。

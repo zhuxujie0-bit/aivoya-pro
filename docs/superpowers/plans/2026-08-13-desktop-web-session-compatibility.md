@@ -1,5 +1,7 @@
 # Aivoya Desktop Web Session Compatibility Implementation Plan
 
+> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已转发到26，不要按旧 PATH 强制切回24。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build and package Aivoya Lead Collector 0.1.1 so the existing online admin account can sign in against `aivoya.szyqai.com`, using the formal desktop-token flow when available and a secure Web-session fallback while the formal route is absent.

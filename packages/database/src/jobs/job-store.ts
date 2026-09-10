@@ -1,4 +1,4 @@
-import { jobViewSchema, type JobView } from '@aivoya/contracts'
+import { jobListResponseSchema, jobViewSchema, type JobListResponse, type JobView } from '@aivoya/contracts/jobs'
 import {
   PRODUCT_PREPARE_EVIDENCE_JOB_TYPE,
   productImageProgressSchema,
@@ -203,6 +203,60 @@ export class JobStore {
     })
   }
 
+  /** Read recent non-Agent jobs with only safe lifecycle and known object identity fields. */
+  async listView(tx: Prisma.TransactionClient, tenantId: string, limit: number): Promise<JobListResponse> {
+    const rows = await tx.backgroundJob.findMany({
+      where: { tenantId, NOT: { type: { startsWith: 'agent.' } } },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+      take: limit,
+      select: {
+        id: true, type: true, status: true, progress: true, errorCode: true,
+        createdAt: true, updatedAt: true, result: true,
+        parseJob: { select: { productId: true, productFileId: true } },
+        generationRecord: { select: { requestSnapshot: true, assetVersion: { select: { assetId: true, asset: { select: { productId: true } } } } } },
+      },
+    })
+    const identities = rows.map((row) => {
+      const result = jsonRecord(row.result)
+      const generationAsset = row.generationRecord?.assetVersion
+      const generationRequest = jsonRecord(jsonRecord(row.generationRecord?.requestSnapshot).request)
+      return {
+        row,
+        productId: row.parseJob?.productId ?? generationAsset?.asset.productId ?? uuidValue(generationRequest.productId),
+        productFileId: row.parseJob?.productFileId ?? null,
+        assetId: generationAsset?.assetId ?? uuidValue(result.contentAssetId),
+      }
+    })
+    const productIds = [...new Set(identities.flatMap(({ productId }) => productId ? [productId] : []))]
+    const productFileIds = [...new Set(identities.flatMap(({ productFileId }) => productFileId ? [productFileId] : []))]
+    const [products, productFiles] = await Promise.all([
+      productIds.length > 0 ? tx.product.findMany({
+        where: { tenantId, id: { in: productIds } },
+        select: { id: true, name: true },
+      }) : [],
+      productFileIds.length > 0 ? tx.productFile.findMany({
+        where: { tenantId, id: { in: productFileIds } },
+        select: { id: true, originalName: true },
+      }) : [],
+    ])
+    const productNames = new Map(products.map((product) => [product.id, product.name] as const))
+    const sourceFileNames = new Map(productFiles.map((file) => [file.id, file.originalName] as const))
+    return jobListResponseSchema.parse({ items: identities.map(({ row, productId, productFileId, assetId }) => ({
+        id: row.id,
+        type: row.type,
+        status: row.status,
+        progress: row.progress,
+        errorCode: row.errorCode,
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+        productId,
+        productName: productId ? productNames.get(productId) ?? null : null,
+        productFileId,
+        sourceFileName: productFileId ? sourceFileNames.get(productFileId) ?? null : null,
+        assetId,
+      })) })
+  }
+
   /** Read the latest valid visual-image checkpoint emitted by the worker. */
   async getImageProgress(tx: Prisma.TransactionClient, jobId: string) {
     const event = await tx.systemEvent.findFirst({
@@ -217,4 +271,14 @@ export class JobStore {
     const parsed = productImageProgressSchema.safeParse((checkpoint as Record<string, unknown>).imageProgress)
     return parsed.success ? parsed.data : undefined
   }
+}
+
+function jsonRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+}
+
+function uuidValue(value: unknown): string | null {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(value)
+    ? value
+    : null
 }

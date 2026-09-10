@@ -2,7 +2,7 @@
 /**
  * 把 HS 编码判定结果接进析微的产品画像。
  *
- *   ./scripts/use-node24 npx tsx scripts/hscode-to-xiwei.mts <resolve-*.json>
+ *   ./scripts/use-node26 npx tsx scripts/hscode-to-xiwei.mts <resolve-*.json>
  *
  * 为什么是析微而不是新建表：`identity.hsCodes` 这个判据在析微里早就存在，
  * 值类型是字符串数组，状态枚举、置信度、证据绑定、过期时间全都现成。

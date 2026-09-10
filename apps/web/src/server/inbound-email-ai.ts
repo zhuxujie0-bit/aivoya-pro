@@ -1,6 +1,7 @@
 import { z } from "zod"
 
 import { INBOX_INTENTS, type InboxIntent } from "./inbound-email-message"
+import { outboundFetch } from "./openai-outbound-fetch"
 
 export interface ConversationEvidenceContext {
   contact?: { id: string; fullName: string; title: string; email: string }
@@ -52,7 +53,7 @@ export async function classifyAndDraftInbound(input: {
   fetch?: typeof fetch
 }): Promise<InboundAiResult | null> {
   const apiKey = input.env.OPENAI_API_KEY?.trim()
-  const requestFetch = input.fetch ?? globalThis.fetch
+  const requestFetch = input.fetch ?? outboundFetch
   if (!apiKey || !requestFetch) return null
 
   const baseUrl = input.env.OPENAI_BASE_URL?.trim().replace(/\/+$/, "") || "https://api.openai.com"
@@ -107,7 +108,10 @@ export async function classifyAndDraftInbound(input: {
       ...result.data,
       intent: result.data.confidence < 0.55 ? "一般沟通" : result.data.intent,
     }
-  } catch {
+  } catch (error) {
+    // Falling back to no AI draft is intended degradation, but a dead egress path
+    // must not look identical to "the model declined" — log the cause once.
+    console.warn("[inbound-email-ai] draft generation failed:", error)
     return null
   }
 }

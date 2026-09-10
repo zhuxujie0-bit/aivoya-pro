@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { MemoryRouter } from "react-router"
+import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router"
 import { toast } from "sonner"
 
 import Leads from "./Leads"
@@ -45,6 +45,33 @@ afterEach(() => {
 })
 
 describe("Leads", () => {
+  it("keeps the selected customer when starting outreach from details", async () => {
+    const target = persistedManualLead({ id: "lead-detail-outreach", contact: { fullName: "Buyer", email: "buyer@example.com" } })
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => String(input) === "/api/v1/leads/lead-detail-outreach"
+      ? json({ ok: true, lead: target }) : json(pageResponse([target])))
+    const router = createMemoryRouter([
+      { path: "/leads", element: <Leads /> },
+      { path: "/campaigns", element: <div data-testid="outreach-route">Campaign</div> },
+      { path: "/inbox", element: <div>Unrelated inbox</div> },
+    ], { initialEntries: ["/leads?leadId=lead-detail-outreach"] })
+    render(<RouterProvider router={router} />)
+    await screen.findByRole("button", { name: "发起触达" })
+    fireEvent.click(screen.getByRole("button", { name: "发起触达" }))
+    expect(vi.mocked(toast.info).mock.calls).toEqual([])
+    expect(await screen.findByTestId("outreach-route")).toBeTruthy()
+    expect(router.state.location.state.preselectLeads[0].id).toBe("lead-detail-outreach")
+  })
+
+  it("does not offer a fake assignment or quote generation for an ordinary member", async () => {
+    const target = persistedManualLead({ id: "lead-detail-actions" })
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => String(input) === "/api/v1/leads/lead-detail-actions"
+      ? json({ ok: true, lead: target }) : json(pageResponse([target])))
+    render(<MemoryRouter initialEntries={["/leads?leadId=lead-detail-actions"]}><Leads /></MemoryRouter>)
+    await screen.findByRole("button", { name: "发起触达" })
+    expect(screen.queryByRole("button", { name: "转交同事" })).toBeNull()
+    expect((screen.getByRole("button", { name: "生成报价资料" }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it.each([
     { button: "认领", title: "Claim failed", description: "Claim failed" },
     { button: "批量验证", title: "Three-level verification failed", description: "The three-level verification service is temporarily unavailable" },
@@ -155,6 +182,47 @@ describe("Leads", () => {
     expect(screen.getByText(/暂无邮箱/)).toBeTruthy()
   })
 
+  it("explains the email requirement and opens customer details before campaign entry", async () => {
+    vi.stubGlobal("fetch", async () => json(pageResponse([
+      persistedManualLead({
+        id: "lead-campaign-email-pending",
+        company: { name: "Campaign Email Pending Co", country: "Germany" },
+      }),
+    ])))
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    await screen.findByText("Campaign Email Pending Co")
+    fireEvent.click(screen.getByRole("button", { name: "发内容" }))
+
+    expect(toast.info).toHaveBeenCalledWith("暂不能进入活动", {
+      description: "请先在客户详情补全有效邮箱；未验证的有效邮箱也可创建草稿。",
+    })
+    expect(screen.getByRole("dialog")).toBeTruthy()
+  })
+
+  it("navigates selected leads to the campaign wizard instead of reporting a fixed campaign success", async () => {
+    const target = persistedManualLead({
+      id: "lead-batch-campaign",
+      company: { name: "Batch Campaign Buyer", country: "Germany" },
+      contact: { fullName: "Jan Becker", title: "采购经理", email: "buyer@example.com" },
+    })
+    vi.stubGlobal("fetch", async () => json(pageResponse([target])))
+    const router = createMemoryRouter([
+      { path: "/leads", element: <Leads /> },
+      { path: "/campaigns", element: <div data-testid="campaigns-route">Campaign wizard</div> },
+    ], { initialEntries: ["/leads"] })
+
+    render(<RouterProvider router={router} />)
+
+    await screen.findByText("Batch Campaign Buyer")
+    fireEvent.click(screen.getByRole("checkbox", { name: "选择 Batch Campaign Buyer", hidden: true }))
+    fireEvent.click(screen.getByRole("button", { name: "加入活动" }))
+
+    expect(await screen.findByTestId("campaigns-route")).toBeTruthy()
+    expect(toast.success).not.toHaveBeenCalledWith("已加入活动", expect.anything())
+  })
+
   it("keeps square source metadata and the AI insight in the expandable row", async () => {
     const target = persistedManualLead({
       sourceCategory: "海外展会",
@@ -178,6 +246,31 @@ describe("Leads", () => {
 
     expect(await screen.findByText("广场还没有线索")).toBeTruthy()
     expect(screen.getByText("运行一次客户搜索，搜索结果会自动出现在这里。")).toBeTruthy()
+  })
+
+  it("shows a filtered empty state and clears the active filter without claiming the pool is empty", async () => {
+    const target = persistedManualLead({ company: { name: "Filtered Target", country: "Germany" } })
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://aivoya.test")
+      return url.searchParams.get("q")
+        ? json({ ...pageResponse([], { total: 0 }), summary: { ...pageResponse([target]).summary, leadCount: 1, companyCount: 1 } })
+        : json(pageResponse([target]))
+    })
+    vi.stubGlobal("fetch", fetch)
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+    expect(await screen.findByText("Filtered Target")).toBeTruthy()
+
+    fireEvent.change(screen.getByPlaceholderText("搜索公司 / 联系人"), { target: { value: "does-not-exist" } })
+    expect(await screen.findByText("没有符合筛选的客户")).toBeTruthy()
+    expect(screen.getByRole("button", { name: "清空筛选" })).toBeTruthy()
+    expect(screen.queryByText("广场还没有线索")).toBeNull()
+    expect(screen.queryByRole("button", { name: "去搜索" })).toBeNull()
+
+    fireEvent.click(screen.getByRole("button", { name: "清空筛选" }))
+    await screen.findByText("Filtered Target")
+    const lastRequest = String(fetch.mock.calls.at(-1)?.[0])
+    expect(lastRequest).not.toContain("q=does-not-exist")
   })
 
   it("preserves available and disabled claim states in square list rows", async () => {

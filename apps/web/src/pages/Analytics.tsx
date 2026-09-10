@@ -21,6 +21,7 @@ import { InfoTip } from '@/components/pages/analytics/InfoTip'
 import { getAnalytics, formatAnalyticsTimestamp } from '@/lib/analytics/client'
 import type { AnalyticsDto } from '@/server/analytics-api'
 import { useLanguage } from '@/i18n/LanguageProvider'
+import type { TranslationKey } from '@/i18n/types'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -40,6 +41,15 @@ function Section({ i, className, children }: { i: number; className?: string; ch
 }
 
 const RANGE_DAYS: Record<string, number> = { '7d': 7, '30d': 30, '90d': 90 }
+const FUNNEL_LABEL_KEYS: Record<AnalyticsDto['funnel'][number]['key'], TranslationKey> = {
+  discovered: 'analytics.loopDiscover',
+  verified: 'analytics.loopVerify',
+  reached: 'analytics.metricReached',
+  opened: 'analytics.metricOpened',
+  replied: 'analytics.metricReplied',
+  inquiry: 'analytics.metricInquiry',
+  deal: 'analytics.metricDeal',
+}
 
 export default function Analytics() {
   const { locale, t } = useLanguage()
@@ -152,7 +162,7 @@ export default function Analytics() {
         <Section i={1}>
           <SectionCard noPadding>
             <div className="p-6">
-              <TrendChart points={analytics?.trend ?? null} replyRate={analytics?.loop.replyRate ?? null} previousReplyRate={analytics?.loop.previousReplyRate ?? null} loading={analyticsLoading} error={analyticsErrorMessage} />
+              <TrendChart points={analytics?.trend ?? null} replyRate={analytics?.loop.replyRate ?? null} previousReplyRate={analytics?.loop.previousReplyRate ?? null} rangeDays={rangeDays} loading={analyticsLoading} error={analyticsErrorMessage} />
             </div>
           </SectionCard>
         </Section>
@@ -168,7 +178,7 @@ export default function Analytics() {
               </span>
             }
           >
-            <CompareFunnel compare={compare} funnel={analytics?.funnel.map((stage, index) => ({ ...stage, prev: analytics.previousFunnel[index]?.value ?? 0 })) ?? null} loading={analyticsLoading} error={analyticsErrorMessage} />
+            <CompareFunnel compare={compare} funnel={analytics?.funnel.map((stage, index) => ({ ...stage, label: t(FUNNEL_LABEL_KEYS[stage.key]), prev: analytics.previousFunnel[index]?.value ?? 0 })) ?? null} loading={analyticsLoading} error={analyticsErrorMessage} />
           </SectionCard>
 
           <SectionCard
@@ -179,7 +189,7 @@ export default function Analytics() {
               </span>
             }
           >
-            <StageInsights funnel={analytics?.funnel.map((stage, index) => ({ ...stage, prev: analytics.previousFunnel[index]?.value ?? 0 })) ?? null} loading={analyticsLoading} error={analyticsErrorMessage} />
+            <StageInsights funnel={analytics?.funnel.map((stage, index) => ({ ...stage, label: t(FUNNEL_LABEL_KEYS[stage.key]), prev: analytics.previousFunnel[index]?.value ?? 0 })) ?? null} loading={analyticsLoading} error={analyticsErrorMessage} />
           </SectionCard>
         </Section>
 

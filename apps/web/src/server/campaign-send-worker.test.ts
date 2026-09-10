@@ -20,6 +20,7 @@ function dueJob(overrides: Partial<DueSendJob> = {}): DueSendJob {
     campaignId: "campaign-1",
     leadId: "lead-1",
     stepId: "step-2",
+    channel: "email",
     subject: "Following up",
     body: "Just checking in.",
     email: "buyer@example.com",
@@ -135,6 +136,29 @@ describe("runCampaignFollowups — actually sends due steps", () => {
     expect(failures[0]).toMatchObject({ error: "empty_step_content", permanent: true })
     expect(result).toMatchObject({ skipped: 1 })
   })
+
+  it.each(["linkedin", "whatsapp"] as const)(
+    "marks a %s step explicitly unsupported and never routes it through SMTP",
+    async (channel) => {
+      const send = vi.fn(okSender)
+      const failures: SendJobFailureUpdate[] = []
+      const repository = fakeRepository({
+        listDueSendJobs: async () => [dueJob({ channel })],
+        markSendJobFailed: async (_tenant, _jobId, update) => {
+          failures.push(update)
+        },
+      })
+
+      const result = await runCampaignFollowups({ tenantId: "default", repository, send, now })
+
+      expect(send).not.toHaveBeenCalled()
+      expect(failures[0]).toMatchObject({
+        error: `unsupported_campaign_channel:${channel}`,
+        permanent: true,
+      })
+      expect(result).toMatchObject({ sent: 0, skipped: 1 })
+    },
+  )
 
   it("reschedules (not permanent) a transient send failure with a future retry", async () => {
     const failures: SendJobFailureUpdate[] = []

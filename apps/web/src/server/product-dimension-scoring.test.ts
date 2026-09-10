@@ -18,9 +18,27 @@ describe("product dimension scoring", () => {
     expect(result.overview).toMatchObject({ hasData: true, items: [{ content: "适用于工业流体输送的高压泵。" }] })
     expect(result.dimensions.map(({ key }) => key)).toEqual(PRODUCT_SCORE_DIMENSIONS)
     expect(result.dimensions).not.toContainEqual(expect.objectContaining({ key: "facts" }))
+    // 这个用例没有任何资料，所以六维确实无从评分。
     expect(result.dimensions).toEqual(expect.arrayContaining([
-      expect.objectContaining({ score: 0, hasData: false, reason: expect.stringContaining("暂无") }),
+      expect.objectContaining({ score: 0, hasData: false, reason: expect.stringContaining("还没有已解析的资料") }),
     ]))
+  })
+
+  it("只要有已解析资料，六个维度一律给分——没有支撑是低分，不是缺口", () => {
+    // 缺口会让客户以为系统没读这一块；实际是读了、资料里没写。这两件事对采购方
+    // 的含义完全不同，所以有资料时不允许出现「暂无数据」的维度。
+    const result = calculateProductScoreProjection({
+      productId: "11111111-1111-4111-8111-111111111111",
+      materials: [material("file-1")],
+      items: [item({ id: "only", dimension: "advantages", body: "整机效率较同级高 8%", evidence: [evidence("file-1", 2)] })],
+    }, "2026-09-07T00:00:00.000Z")
+
+    expect(result.dimensions).toHaveLength(PRODUCT_SCORE_DIMENSIONS.length)
+    expect(result.dimensions.every(({ hasData }) => hasData)).toBe(true)
+    const unsupported = result.dimensions.filter(({ key }) => key !== "advantages")
+    expect(unsupported.every(({ score }) => score === 0)).toBe(true)
+    expect(unsupported[0]!.reason).toContain("没有支撑这一维度的内容")
+    expect(result.dimensions.find(({ key }) => key === "advantages")!.score).toBeGreaterThan(0)
   })
 
   it("clearly separates one thin unsupported item from eight substantial precisely sourced items", () => {
@@ -74,6 +92,51 @@ describe("product dimension scoring", () => {
     expect(calculateProductScoreProjection(source, "2026-09-07T00:00:00.000Z"))
       .toEqual(calculateProductScoreProjection(reordered, "2026-09-07T00:00:00.000Z"))
   })
+
+  it("orders overview facts by latest source time and keeps duplicate filenames traceable by evidence id", () => {
+    const source: ProductKnowledgeSource = {
+      productId: "11111111-1111-4111-8111-111111111111",
+      materials: [
+        material("old-file", { fileName: "manual.pdf", createdAt: "2026-08-01T00:00:00.000Z" }),
+        material("new-file", { fileName: "manual.pdf", createdAt: "2026-09-01T00:00:00.000Z" }),
+      ],
+      items: [
+        item({ id: "fact-old", dimension: "facts", title: "旧事实", evidence: [{ id: "evidence-old", productFileId: "old-file", locator: { type: "PAGE", pageNumber: 1 }, excerpt: "old" }] }),
+        item({ id: "fact-new", dimension: "facts", title: "新事实", evidence: [{ id: "evidence-new", productFileId: "new-file", locator: { type: "PAGE", pageNumber: 1 }, excerpt: "new" }] }),
+      ],
+    }
+
+    const overview = calculateProductScoreProjection(source).overview.items
+
+    expect(overview.map(({ title }) => title)).toEqual(["新事实", "旧事实"])
+    expect(overview.map(({ id }) => id)).toEqual(["fact-new", "fact-old"])
+    expect(overview[0]?.sources[0]).toMatchObject({
+      id: "evidence-new",
+      evidenceId: "evidence-new",
+      productFileId: "new-file",
+      fileName: "manual.pdf",
+      createdAt: "2026-09-01T00:00:00.000Z",
+    })
+    expect(overview[1]?.sources[0]?.id).toBe("evidence-old")
+  })
+
+  it("uses stable content based ids and ordering when legacy facts have no timestamps", () => {
+    const source: ProductKnowledgeSource = {
+      productId: "11111111-1111-4111-8111-111111111111",
+      materials: [material("same-file", { fileName: "manual.pdf" })],
+      items: [
+        item({ id: "fact-b", dimension: "facts", title: "B", evidence: [{ productFileId: "same-file", locator: { type: "PAGE", pageNumber: 2 }, excerpt: "b" }] }),
+        item({ id: "fact-a", dimension: "facts", title: "A", evidence: [{ productFileId: "same-file", locator: { type: "PAGE", pageNumber: 1 }, excerpt: "a" }] }),
+      ],
+    }
+
+    const first = calculateProductScoreProjection(source).overview.items
+    const second = calculateProductScoreProjection({ ...source, items: [...source.items].reverse() }).overview.items
+
+    expect(first.map(({ title }) => title)).toEqual(["A", "B"])
+    expect(first.map(({ id }) => id)).toEqual(second.map(({ id }) => id))
+    expect(first[0]?.sources[0]?.id).not.toBe(first[1]?.sources[0]?.id)
+  })
 })
 
 function item(input: Partial<ProductKnowledgeItem> & Pick<ProductKnowledgeItem, "id" | "dimension">): ProductKnowledgeItem {
@@ -87,8 +150,8 @@ function item(input: Partial<ProductKnowledgeItem> & Pick<ProductKnowledgeItem, 
   }
 }
 
-function material(id: string) {
-  return { id, fileName: `${id}.pdf`, status: "PARSED", sha256: id.padEnd(64, "0") }
+function material(id: string, overrides: Partial<{ fileName: string; createdAt: string }> = {}) {
+  return { id, fileName: overrides.fileName ?? `${id}.pdf`, status: "PARSED", sha256: id.padEnd(64, "0"), ...overrides }
 }
 
 function evidence(productFileId: string, pageNumber: number) {

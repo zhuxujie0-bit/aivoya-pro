@@ -1,3 +1,4 @@
+import { isDisposableEmail, isEmailSyntaxValid } from "@/lib/email/email-syntax"
 import type { VerificationStatus } from "@/data/mock"
 import { originalText } from "@/i18n/types"
 import { setLeadPresentation, type Lead, type LeadPresentation, type LeadStageEx } from "./leads-data"
@@ -94,14 +95,17 @@ export function task3LeadToLead(value: unknown): Lead {
         verifiedAt: capturedAt.slice(0, 10) || originalText("待验证"),
       }
       : null,
+    // format 与 disposable 此前是写死的 true / false：不管填什么地址，界面都盖一个
+    // 「格式 ✓」「非一次性邮箱」。同一张卡片里 mx / smtp 是真的，于是四个结论里两真两假，
+    // 用户没法分辨哪个能信。现在两者都按地址真算。
     email: stringValue(contact.email)
       ? {
         address: stringValue(contact.email),
-        format: true,
+        format: isEmailSyntaxValid(stringValue(contact.email)),
         mx: emailVerification === "pass",
         smtp: emailVerification === "pass",
         risk: emailVerification === "pass" ? originalText("低") : emailVerification === "fail" ? originalText("高") : originalText("中"),
-        disposable: false,
+        disposable: isDisposableEmail(stringValue(contact.email)),
       }
       : null,
     customs: customsVerification === "pending" && !customsEvidence

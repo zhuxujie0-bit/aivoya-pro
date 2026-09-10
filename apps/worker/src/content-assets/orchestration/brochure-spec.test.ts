@@ -166,4 +166,23 @@ describe('composeContentAssetBrochureSpec', () => {
       expect(block.evidenceBlockIds.length).toBeGreaterThan(0)
     }
   })
+
+  it('uses generated-only slots and labels the visual as conceptual for TEXT_GROUNDED', () => {
+    const spec = composeContentAssetBrochureSpec({
+      inputMode: 'TEXT_GROUNDED',
+      copy: copyFixture({
+        inputMode: 'TEXT_GROUNDED',
+        visibleFeatures: [],
+        groundedFacts: [feature('a', '产品型号为 BX-240。')],
+      }),
+      generatedImage,
+      additionalImages: [],
+    })
+
+    expect(spec.pages.flatMap(({ imageSlots }) => imageSlots)
+      .every(({ candidates }) => candidates.every(({ role }) => role === 'GENERATED'))).toBe(true)
+    expect(spec.pages.find(({ kind }) => kind === 'COVER')?.blocks)
+      .toContainEqual(expect.objectContaining({ blockId: 'conceptual-visual-label' }))
+    expect(spec.pages.find(({ kind }) => kind === 'VISIBLE_FEATURES')?.heading).toBe('产品事实')
+  })
 })

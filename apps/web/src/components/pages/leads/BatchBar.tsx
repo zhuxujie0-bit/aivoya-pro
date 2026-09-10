@@ -1,4 +1,4 @@
-import { FolderPlus, ShieldCheck, Trash2, UserRoundPlus, X } from 'lucide-react'
+import { FolderPlus, ShieldCheck, UserRoundMinus, UserRoundPlus, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Button } from '@/components/ui/button'
 import { useLanguage } from '@/i18n/LanguageProvider'
@@ -10,14 +10,15 @@ interface BatchBarProps {
   onAddToCampaign: () => void
   onAssign: () => void
   onExport: () => void
-  onDelete: () => void
+  /** 只解除当前用户与线索的关系，线索仍留在线索广场。故意不叫 onDelete。 */
+  onRemove: () => void
   onClear: () => void
   /** Hide the assign action when the signed-in user cannot reassign owners (non-admin). */
   showAssign?: boolean
 }
 
 /** 多选行后底部浮起批量条（leads.md §交互补充） */
-export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAssign, onExport, onDelete, onClear, showAssign = true }: BatchBarProps) {
+export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAssign, onExport, onRemove, onClear, showAssign = true }: BatchBarProps) {
   const { t } = useLanguage()
   return (
     <AnimatePresence>
@@ -54,9 +55,14 @@ export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAssign
           <Button size="sm" variant="ghost" className="text-sand-600" onClick={onExport} disabled={verifying}>
             {t('leads.export')}
           </Button>
-          <Button size="sm" variant="ghost" className="text-danger hover:bg-danger-bg" onClick={onDelete} disabled={verifying}>
-            <Trash2 size={14} />
-            {t('leads.delete')}
+          {/*
+            这个动作只解除当前用户与线索的关系，线索仍留在线索广场，团队其他人不受影响。
+            此前它叫「删除」、配红色和垃圾桶图标，在陈述一个不会发生的后果。「删除」一词
+            留给将来真正的全局删除（从线索库移除），届时需要管理员权限并留痕。
+          */}
+          <Button size="sm" variant="ghost" className="text-sand-600" onClick={onRemove} disabled={verifying}>
+            <UserRoundMinus size={14} />
+            {t('leads.removeFromMyLeads')}
           </Button>
           <button
             type="button"

@@ -29,6 +29,15 @@ fi
   exit 1
 }
 
+NODE_RUNTIME_VERSION="$(node --version 2>/dev/null)" || {
+  printf '%s\n' 'worker Node runtime unavailable on standard PATH' >&2
+  exit 1
+}
+[[ "$NODE_RUNTIME_VERSION" =~ ^v26\.[0-9]+\.[0-9]+$ ]] || {
+  printf '%s\n' 'worker Node runtime version is unsupported; install Node 26 on the standard PATH before starting the worker' >&2
+  exit 1
+}
+
 # Production gets this invariant from the deployment contract even when the
 # shared file deliberately leaves the setting false for the web runtime.
 CONTENT_ASSET_REQUIRE_PROVIDER=true

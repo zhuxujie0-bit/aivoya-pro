@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => {
   }
   return {
     uploadProductMaterial: vi.fn(), createProduct: vi.fn(), archiveProduct: vi.fn(), attachProductFile: vi.fn(),
-    parseProductFile: vi.fn(), getProductJob: vi.fn(), getProduct: vi.fn(),
+    parseProductFile: vi.fn(), getProductJob: vi.fn(), getProduct: vi.fn(), listProductFiles: vi.fn(),
     listProductKnowledge: vi.fn(), startGrowthRun: vi.fn(), getGrowthRun: vi.fn(),
     getProductDimensionScores: vi.fn(), requestProductProfileImages: vi.fn(),
     ProductsApiError: TestProductsApiError,
@@ -40,10 +40,18 @@ import { UploadPanel } from './UploadPanel'
 import { toast } from 'sonner'
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
 
+/** 已有产品现在是 combobox：先点开下拉，再按下选项（提交走 mousedown，click 时输入框已失焦）。 */
+async function pickExistingProduct(name: string) {
+  fireEvent.click(screen.getByRole('combobox'))
+  fireEvent.mouseDown(await screen.findByRole('button', { name }))
+}
+
 function chooseFiles(input: HTMLInputElement, files: File[]) {
   fireEvent.change(input, { target: { files } })
   fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
 }
+
+const PRODUCT_ID = '11111111-1111-4111-8111-111111111111'
 
 describe('UploadPanel canonical material ingestion', () => {
   afterEach(() => { cleanup(); localStorage.removeItem('aivoya_locale') })
@@ -61,6 +69,7 @@ describe('UploadPanel canonical material ingestion', () => {
     mocks.getProductJob.mockResolvedValue({ status: 'RUNNING', progress: 17 })
     mocks.getProduct.mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', name: '真实产品', description: '产品描述' })
     mocks.listProductKnowledge.mockResolvedValue({ items: [] })
+    mocks.listProductFiles.mockResolvedValue({ items: [], nextCursor: null })
     mocks.startGrowthRun.mockResolvedValue({ runId: 'growth-run-1' })
     mocks.getGrowthRun.mockResolvedValue({ status: 'done', agents: [] })
     mocks.getProductDimensionScores.mockResolvedValue({ dimensions: [], overview: { items: [] }, materialSummary: { total: 1, parsed: 1 } })
@@ -85,6 +94,58 @@ describe('UploadPanel canonical material ingestion', () => {
     expect(toast.success).toHaveBeenCalledWith('Material read', { description: '中文资料.pdf' })
     expect(mocks.uploadProductMaterial).toHaveBeenCalledOnce()
     expect(mocks.getProductJob).toHaveBeenCalledOnce()
+  })
+
+  it('refuses to re-parse a byte-identical material and says which file it skipped', async () => {
+    // 静默重复的代价是双份：解析费付两次，知识里多出一条一模一样的条目。
+    const bytes = new TextEncoder().encode('identical-manual')
+    const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
+      .map((byte) => byte.toString(16).padStart(2, '0')).join('')
+    mocks.listProductFiles.mockResolvedValue({ items: [{ id: 'f1', sha256, originalName: '手册.pdf' }], nextCursor: null })
+    render(<LanguageProvider><UploadPanel targetProductId={PRODUCT_ID} targetProductName="真实产品" /></LanguageProvider>)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+
+    chooseFiles(input, [new File([bytes], '手册副本.pdf', { type: 'application/pdf' })])
+
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('已跳过重复的文件', expect.objectContaining({
+      description: expect.stringContaining('手册副本.pdf'),
+    })))
+    expect(mocks.uploadProductMaterial).not.toHaveBeenCalled()
+  })
+
+  it('lets a genuinely different file through even when the name matches', async () => {
+    // 同名修订版是正常的；按名字挡才是错的。
+    mocks.listProductFiles.mockResolvedValue({ items: [{ id: 'f1', sha256: 'b'.repeat(64), originalName: '手册.pdf' }], nextCursor: null })
+    render(<LanguageProvider><UploadPanel targetProductId={PRODUCT_ID} targetProductName="真实产品" /></LanguageProvider>)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+
+    chooseFiles(input, [new File(['revised'], '手册.pdf', { type: 'application/pdf' })])
+
+    await waitFor(() => expect(mocks.uploadProductMaterial).toHaveBeenCalledTimes(1))
+  })
+
+  it('also de-duplicates from the products library entry, where the target is chosen at confirm time', async () => {
+    // 这个入口此前完全不去重：选文件那一刻还不知道要传给哪个产品，无从比对。
+    const bytes = new TextEncoder().encode('library-duplicate')
+    const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
+      .map((byte) => byte.toString(16).padStart(2, '0')).join('')
+    mocks.listProductFiles.mockResolvedValue({ items: [{ id: 'f1', sha256, originalName: '已有.pdf' }], nextCursor: null })
+    render(
+      <LanguageProvider>
+        <UploadPanel products={[{ id: PRODUCT_ID, name: '真实产品' } as never]} />
+      </LanguageProvider>,
+    )
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+
+    fireEvent.change(input, { target: { files: [new File([bytes], '又一份.pdf', { type: 'application/pdf' })] } })
+    fireEvent.click(screen.getByRole('radio', { name: '添加到已有产品' }))
+    await pickExistingProduct('真实产品')
+    fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
+
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith('已跳过重复的文件', expect.objectContaining({
+      description: expect.stringContaining('又一份.pdf'),
+    })))
+    expect(mocks.uploadProductMaterial).not.toHaveBeenCalled()
   })
 
   it('offers only honestly supported required formats and excludes RAR/PPT', () => {
@@ -321,8 +382,28 @@ describe('UploadPanel canonical material ingestion', () => {
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
     chooseFiles(input, [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })])
 
+    // 读取结论跟着队列行走：那块把原文又铺一遍的证据面板撤了，结论本身留着。
     expect(await screen.findByText('已读取完整', {}, { timeout: 4_000 })).toBeTruthy()
+    expect(screen.getByText('这份资料的内容已经全部读取。')).toBeTruthy()
+    expect(screen.queryByText('本次上传的读取结果')).toBeNull()
     expect(mocks.getProductJob).toHaveBeenCalledTimes(2)
+  })
+
+  it('names what is still missing when a picture-heavy material is only half read', async () => {
+    // 「图片还没读」是别处没有的信息，不能因为撤掉面板就一起丢了。
+    mocks.getProductJob.mockResolvedValue({
+      id: '33333333-3333-4333-8333-333333333333', type: 'product.prepare-evidence.v2', status: 'SUCCEEDED', progress: 100,
+      result: {
+        productId: '11111111-1111-4111-8111-111111111111', productFileId: '22222222-2222-4222-8222-222222222222',
+        businessOutcome: 'NEEDS_VISION', blocks: [],
+      },
+    })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    chooseFiles(input, [new File(['pdf'], '画册.pdf', { type: 'application/pdf' })])
+
+    expect(await screen.findByText('正在读取图片内容', {}, { timeout: 4_000 })).toBeTruthy()
+    expect(screen.getByText('这份资料以图片为主，图片内容仍在读取。')).toBeTruthy()
   })
 
   it('resets accepted parse progress to server zero instead of presenting a fixed percentage', async () => {
@@ -439,7 +520,7 @@ describe('UploadPanel canonical material ingestion', () => {
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
     fireEvent.change(input, { target: { files: [new File(['pdf'], 'append.pdf', { type: 'application/pdf' })] } })
     fireEvent.click(screen.getByRole('radio', { name: '添加到已有产品' }))
-    fireEvent.click(screen.getByRole('button', { name: '已有产品' }))
+    await pickExistingProduct('已有产品')
     fireEvent.click(screen.getByRole('button', { name: '开始上传' }))
 
     await waitFor(() => expect(mocks.attachProductFile).toHaveBeenCalledOnce())

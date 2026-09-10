@@ -471,6 +471,11 @@ model Campaign {
   // Canonical User.id of the creator. Members only see their own campaigns; NULL
   // (all pre-RBAC rows) means admin-only visibility.
   createdByUserId   String?
+  startedAt         DateTime?
+  reviewMaterializationStatus    String    @default("pending") // pending | ready | failed
+  reviewMaterializationError     String?
+  reviewMaterializationAttempts  Int       @default(0)
+  reviewMaterializationUpdatedAt DateTime?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
@@ -495,6 +500,7 @@ model CampaignStep {
   campaignId String
   position   Int
   dayOffset  Int      @default(0)
+  channel    String   @default("email")
   subject    String   @default("")
   body       String
   createdAt  DateTime @default(now())
@@ -693,7 +699,7 @@ model Message {
   rfcMessageId      String    @default("")
   inReplyTo         String    @default("")
   references        Json?
-  status            String    @default("received") // received | draft-suggested | pending-approval | pending | sending | provider-accepted | sent | delivered | read | manual-review | failed
+  status            String    @default("received") // received | draft-suggested | pending-approval | approved | scheduled | sending | provider-accepted | sent | delivered | read | manual-review | failed
   sendAttemptToken  String?
   sendStartedAt     DateTime?
   sendReviewRequiredAt DateTime?

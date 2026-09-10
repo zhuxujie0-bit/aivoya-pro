@@ -14,6 +14,7 @@ const CREDENTIALS_PATH = fileURLToPath(new URL(`../${CREDENTIALS_FILE}`, import.
 const GITIGNORE_PATH = fileURLToPath(new URL('../.gitignore', import.meta.url))
 const DEFAULT_SLUG = 'demo-mingge'
 const DEFAULT_NAME = '体验租户 demo-mingge'
+const CUSTOMER_ADMIN_PERMISSIONS = PERMISSION_KEYS.filter((key) => key !== 'system.admin')
 
 type AccountSpec = {
   localPart: string
@@ -163,7 +164,7 @@ try {
     })
     await tx.rolePermission.deleteMany({ where: { tenantId, roleId: adminRole.id } })
     await tx.rolePermission.createMany({
-      data: PERMISSION_KEYS.map((permissionKey) => ({ tenantId, roleId: adminRole.id, permissionKey })),
+      data: CUSTOMER_ADMIN_PERMISSIONS.map((permissionKey) => ({ tenantId, roleId: adminRole.id, permissionKey })),
     })
 
     for (const account of accounts) {
@@ -238,7 +239,7 @@ try {
     tenantId,
     slug,
     memberCount: accounts.length,
-    adminPermissionCount: PERMISSION_KEYS.length,
+    adminPermissionCount: CUSTOMER_ADMIN_PERMISSIONS.length,
     credentialsFile: CREDENTIALS_FILE,
   })}\n`)
 } finally {

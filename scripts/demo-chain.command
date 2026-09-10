@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Double-click to walk the delivery chain on preset data.
-# Node 24 is pinned because the workspace is, and a demo that runs on a different runtime than the
+# Node 26 is pinned because the workspace is, and a demo that runs on a different runtime than the
 # product proves nothing about the product.
-export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
+AIVOYA_RUNTIME_WRAPPER="$(cd "$(dirname "$0")" && pwd)/use-node26"
+aivoya_runtime_node="$("$AIVOYA_RUNTIME_WRAPPER" node -p 'process.execPath')" || exit $?
+export PATH="$(dirname "$aivoya_runtime_node"):$PATH"
 cd "$(dirname "$0")/.." || exit 1
 node scripts/demo-chain.mjs
 status=$?

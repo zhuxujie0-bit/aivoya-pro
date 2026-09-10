@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { StrictMode } from 'react'
 
-import { getGrowthRunAgentStats, listGrowthRuns, type GrowthRunAgentStatsResponse, type GrowthRunRecord } from '@/lib/products/client'
+import { listGrowthRuns, type GrowthRunRecord } from '@/lib/products/client'
+import { CAMPAIGN_REVIEWS_CHANGED_EVENT, listCampaignReviews, listCampaigns } from '@/lib/campaigns/client'
 import Agents from './Agents'
 
 vi.mock('@/lib/products/client', () => ({
@@ -11,24 +13,46 @@ vi.mock('@/lib/products/client', () => ({
 }))
 
 vi.mock('@/lib/agent-runs/use-agent-runs', () => ({
-  useAgentRunsPolling: () => ({ loading: false, error: false, summary: null, recent: [], stale: false }),
+  useAgentRunsPolling: () => ({
+    loading: false,
+    error: false,
+    stale: false,
+    summary: {
+      statusCounts: { RUNNING: 0, SUCCEEDED: 1, FAILED: 0, CANCELLED: 0, BLOCKED: 0, ABORTED: 0 },
+      completedLast24Hours: 1,
+      lastUpdatedAt: '2026-09-06T03:05:00.000Z',
+      today: { executionCount: 1, successRate: 1, averageDurationMs: 60_000 },
+      byKind: [{ kind: 'xiwei', running: 0, succeededLast24Hours: 1, failedLast24Hours: 0, todayExecutionCount: 1, todaySuccessRate: 1, todayAverageDurationMs: 60_000 }],
+    },
+    recent: [{ id: '11111111-1111-4111-8111-111111111111', kind: 'xiwei', status: 'SUCCEEDED', createdAt: '2026-09-06T03:00:00.000Z', updatedAt: '2026-09-06T03:01:00.000Z', summary: '页面拿到的真实 Agent 摘要' }],
+  }),
+}))
+
+vi.mock('@/lib/jobs/use-related-jobs', () => ({
+  useRelatedJobsPolling: () => ({ jobs: [], loading: false, error: false, stale: false }),
 }))
 
 vi.mock('@/lib/campaigns/client', () => ({
+  CAMPAIGN_REVIEWS_CHANGED_EVENT: 'aivoya:campaign-reviews-changed',
   approveCampaignReview: vi.fn(),
   listCampaignReviews: vi.fn(),
   listCampaigns: vi.fn(),
   rejectCampaignReview: vi.fn(),
 }))
 
-vi.mock('@/components/pages/agents/StatusBar', () => ({ StatusBar: () => null }))
+vi.mock('@/components/pages/agents/StatusBar', () => ({ StatusBar: () => <div data-testid="status-bar" /> }))
 vi.mock('@/components/pages/agents/AgentGrid', () => ({ AgentGrid: (props: { stats: readonly { agentKey: string; latest: { summary: string | null } | null }[]; loading: boolean; error: boolean }) => (
   <div data-testid="agent-grid-state">
     {props.loading ? '正在加载运行统计' : props.error ? '运行统计加载失败' : props.stats.find((item) => item.agentKey === 'xiwei')?.latest?.summary ?? '近期暂无运行记录'}
   </div>
 ) }))
 vi.mock('@/components/pages/agents/TaskLog', () => ({ TaskLog: () => null }))
-vi.mock('@/components/pages/agents/ReviewQueue', () => ({ ReviewQueue: () => null }))
+vi.mock('@/components/pages/agents/ReviewQueue', () => ({ ReviewQueue: (props: { items: readonly { id: string; title: string }[]; loading: boolean; error: boolean; stale: boolean; onRetry(): void }) => (
+  <div data-testid="review-queue-state" data-count={props.items.length} data-loading={String(props.loading)} data-error={String(props.error)} data-stale={String(props.stale)}>
+    {props.items.map((item) => <span key={item.id}>{item.title}</span>)}
+    <button type="button" onClick={props.onRetry}>retry reviews</button>
+  </div>
+) }))
 vi.mock('@/components/pages/agents/AgentDrawer', () => ({ AgentDrawer: () => null }))
 
 const RUN: GrowthRunRecord = {
@@ -67,11 +91,8 @@ function renderAgents() {
 
 beforeEach(() => {
   vi.mocked(listGrowthRuns).mockResolvedValue({ runs: [RUN] })
-  vi.mocked(getGrowthRunAgentStats).mockResolvedValue({
-    agents: [{ agentKey: 'xiwei', running: 0, succeededLast24Hours: 1, failedLast24Hours: 0, latest: { status: 'done', summary: '页面拿到的真实 Agent 摘要', finishedAt: RUN.finishedAt } }],
-    today: { executionCount: 1, successRate: 1, averageDurationMs: 60_000 },
-    running: 0,
-  } satisfies GrowthRunAgentStatsResponse)
+  vi.mocked(listCampaigns).mockResolvedValue({ ok: true, campaigns: [] })
+  vi.mocked(listCampaignReviews).mockResolvedValue({ ok: true, items: [] })
   vi.stubGlobal('IntersectionObserver', class {
     readonly root = null
     readonly rootMargin = '0px'
@@ -98,6 +119,61 @@ beforeEach(() => {
   })
 })
 
+const REVIEW = {
+  messageId: 'message-1', campaignId: 'campaign-1', campaignName: '德国客户触达', leadCompany: 'Bayern GmbH',
+  recipient: 'buyer@example.com', channel: 'email', status: 'pending-approval', subject: 'Hello', body: 'Body',
+  submittedBy: 'zhibi' as const, createdAt: '2026-09-08T00:00:00.000Z',
+}
+
+describe('Agents review queue consistency', () => {
+  it('loads after the StrictMode cancellation/remount cycle', async () => {
+    vi.mocked(listCampaigns).mockResolvedValue({ ok: true, campaigns: [{ id: 'campaign-1', pendingReviewCount: 1 } as never] })
+    vi.mocked(listCampaignReviews).mockResolvedValue({ ok: true, items: [REVIEW] })
+    render(<StrictMode><Agents /></StrictMode>)
+    expect(await screen.findByText('德国客户触达 · Bayern GmbH')).toBeTruthy()
+  })
+
+  it('distinguishes initial failure from a successful empty queue', async () => {
+    vi.mocked(listCampaigns).mockResolvedValue({ ok: false, campaigns: [], error: { message: 'offline' } })
+    renderAgents()
+    await waitFor(() => expect(screen.getByTestId('review-queue-state').dataset.error).toBe('true'))
+    expect(screen.getByTestId('review-queue-state').dataset.count).toBe('0')
+  })
+
+  it('does not swallow a campaign review request failure and can retry', async () => {
+    vi.mocked(listCampaigns).mockResolvedValue({ ok: true, campaigns: [{ id: 'campaign-1', pendingReviewCount: 1 } as never] })
+    vi.mocked(listCampaignReviews).mockResolvedValueOnce({ ok: false, items: [], error: { message: 'offline' } })
+      .mockResolvedValue({ ok: true, items: [REVIEW] })
+    renderAgents()
+    await waitFor(() => expect(screen.getByTestId('review-queue-state').dataset.error).toBe('true'))
+    fireEvent.click(screen.getByRole('button', { name: 'retry reviews' }))
+    expect(await screen.findByText('德国客户触达 · Bayern GmbH')).toBeTruthy()
+    expect(screen.getByTestId('review-queue-state').dataset.error).toBe('false')
+  })
+
+  it('event refresh clears the queue only after a complete successful zero result', async () => {
+    vi.mocked(listCampaigns).mockResolvedValueOnce({ ok: true, campaigns: [{ id: 'campaign-1', pendingReviewCount: 1 } as never] })
+      .mockResolvedValue({ ok: true, campaigns: [] })
+    vi.mocked(listCampaignReviews).mockResolvedValue({ ok: true, items: [REVIEW, REVIEW] })
+    renderAgents()
+    await waitFor(() => expect(screen.getByTestId('review-queue-state').dataset.count).toBe('1'))
+    window.dispatchEvent(new Event(CAMPAIGN_REVIEWS_CHANGED_EVENT))
+    await waitFor(() => expect(screen.getByTestId('review-queue-state').dataset.count).toBe('0'))
+    expect(screen.getByTestId('review-queue-state').dataset.error).toBe('false')
+  })
+
+  it('preserves the last successful items as stale when refresh fails', async () => {
+    vi.mocked(listCampaigns).mockResolvedValueOnce({ ok: true, campaigns: [{ id: 'campaign-1', pendingReviewCount: 1 } as never] })
+      .mockResolvedValue({ ok: false, campaigns: [], error: { message: 'offline' } })
+    vi.mocked(listCampaignReviews).mockResolvedValue({ ok: true, items: [REVIEW] })
+    renderAgents()
+    await screen.findByText('德国客户触达 · Bayern GmbH')
+    window.dispatchEvent(new Event(CAMPAIGN_REVIEWS_CHANGED_EVENT))
+    await waitFor(() => expect(screen.getByTestId('review-queue-state').dataset.stale).toBe('true'))
+    expect(screen.getByTestId('review-queue-state').dataset.count).toBe('1')
+  })
+})
+
 afterEach(() => {
   cleanup()
   vi.resetAllMocks()
@@ -105,6 +181,15 @@ afterEach(() => {
 })
 
 describe('Agents growth-run orchestration canvas', () => {
+  it('places material and asset progress immediately after the status bar, before the orchestration canvas', async () => {
+    renderAgents()
+    const status = screen.getByTestId('status-bar')
+    const panel = await screen.findByLabelText('资料与资产任务')
+    const canvas = await screen.findByTestId('growth-run-product')
+    expect(status.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(panel.compareDocumentPosition(canvas) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('renders each node from the persisted step status and identifies the persisted run', async () => {
     renderAgents()
 
@@ -198,14 +283,6 @@ describe('Agents growth-run orchestration canvas', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('运行记录加载失败，请稍后重试')
     expect(screen.queryByText('尚无运行记录')).toBeNull()
     expect(screen.queryByText(/演示数据/)).toBeNull()
-  })
-
-  it('shows a distinct failure state when Agent stats request fails', async () => {
-    vi.mocked(getGrowthRunAgentStats).mockRejectedValue(new Error('stats unavailable'))
-    renderAgents()
-
-    expect(await screen.findByText('运行统计加载失败')).toBeTruthy()
-    expect(screen.queryByText('近期暂无运行记录')).toBeNull()
   })
 
   it('shows loading and empty states without inventing a run', async () => {

@@ -5,7 +5,9 @@
 # 单独开窗是刻意的：盘点不该挤在正在跑的开发里，也不该占着对话。
 set -uo pipefail
 
-export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
+AIVOYA_RUNTIME_WRAPPER="$(cd "$(dirname "$0")" && pwd)/use-node26"
+aivoya_runtime_node="$("$AIVOYA_RUNTIME_WRAPPER" node -p 'process.execPath')" || exit $?
+export PATH="$(dirname "$aivoya_runtime_node"):$PATH"
 ROOT="/Users/eric-mingle-69/Documents/Local send/NB引擎数智"
 REPO="$ROOT/00_Aivoya"
 WORKTREES="$REPO/.claude/worktrees"

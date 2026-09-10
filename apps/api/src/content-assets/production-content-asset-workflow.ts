@@ -18,6 +18,8 @@ import {
   EventStore,
   OutboxStore,
   QuotaService,
+  TEST_JOB_ENTITLEMENT_KEY,
+  contentGenerationPeriodKey,
   jobQuotaOperationKeys,
   withTenantTransaction,
   type Prisma,
@@ -42,10 +44,10 @@ import type {
 } from '@aivoya/contracts'
 
 const MAX_ATTEMPTS = 3
-// Dev entitlement seeded by db:seed (quotaBucket phase0.test.jobs / development). The worker's
-// JobRunner.succeed() commits this reservation on success; without a reservation the commit throws
-// QUOTA_RESERVATION_NOT_FOUND and the SUCCEEDED transition rolls back (job loops in RUNNING).
-const CONTENT_ASSET_ENTITLEMENT_KEY = 'phase0.test.jobs'
+// Published plans grant the AI-task entitlement in monthly buckets. Older development tenants may
+// still have only the legacy development-period bucket; reservation routing below keeps that
+// compatibility without letting an exhausted monthly bucket fall through.
+const CONTENT_ASSET_ENTITLEMENT_KEY = TEST_JOB_ENTITLEMENT_KEY
 const CONTENT_ASSET_PERIOD_KEY = 'development'
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 const assetSha256Pattern = /^[a-f0-9]{64}$/u
@@ -169,14 +171,6 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
           ? await this.resolveEvidenceAssets(tx, context.tenantId, input.productId, sourceFileIds, options.signal)
           : []
         const evidenceAssetSha256s = evidenceAssets.map(({ assetSha256 }) => assetSha256)
-        if (sourceUploadIds.length === 0 && evidenceAssetSha256s.length === 0) {
-          throw new ContentAssetWorkflowError('CONTENT_ASSET_REFERENCE_IMAGE_REQUIRED', 400)
-        }
-        const resolvedInput = {
-          ...input,
-          sourceFileIds,
-          ...(evidenceAssetSha256s.length === 0 ? {} : { evidenceAssetSha256s }),
-        }
         const evidenceRows = await tx.knowledgeEvidence.findMany({
           where: { tenantId: context.tenantId, productFileId: { in: sourceFileIds } },
           select: {
@@ -207,6 +201,17 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
         if (knowledgeVersionIds.length === 0) {
           throw new ContentAssetWorkflowError('CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED', 400)
         }
+        const hasReferenceImage = sourceUploadIds.length > 0 || evidenceAssetSha256s.length > 0
+        if (!hasReferenceImage && input.generationType !== 'PRODUCT_MANUAL') {
+          throw new ContentAssetWorkflowError('CONTENT_ASSET_REFERENCE_IMAGE_REQUIRED', 400)
+        }
+        const inputMode = hasReferenceImage ? 'VISUAL_REFERENCE' as const : 'TEXT_GROUNDED' as const
+        const resolvedInput = {
+          ...input,
+          sourceFileIds,
+          inputMode,
+          ...(evidenceAssetSha256s.length === 0 ? {} : { evidenceAssetSha256s }),
+        }
         const result = await this.store.createOrReplay(tx, {
           jobId,
           tenantId: context.tenantId,
@@ -214,6 +219,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
           requestId: context.requestId,
           correlationId: context.requestId,
           idempotencyKey: options.idempotencyKey,
+          inputMode,
           sourceUploadIds,
           evidenceAssets,
           generationRequest: resolvedInput,
@@ -240,12 +246,13 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
             purpose: 'PRODUCT_INTRODUCTION',
             status: 'PENDING',
             promptTemplateKey: `content-asset/${input.generationType.toLowerCase()}`,
-            promptTemplateVersion: 'fixed-generation/1',
+            promptTemplateVersion: inputMode === 'TEXT_GROUNDED' ? 'text-grounded/1' : 'visual-reference/1',
             requestHash: result.inputFingerprint,
             requestSnapshot: {
               schemaVersion: 'content-asset-generation-request/1',
               sourceSelection: automatic ? 'AUTO_ALL_PARSED' : 'EXPLICIT',
               resolvedSourceCount: sourceFileIds.length,
+              inputMode,
               request: resolvedInput,
               sourceFiles,
               knowledgeVersionIds,
@@ -265,10 +272,16 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
         await this.reserveQuota(tx, context, result.jobId)
         return result
       })
-      const view = await withTenantTransaction(this.txContext(context), (tx) =>
-        this.store.getView(tx, created.jobId),
-      )
-      return { body: toBackendJob(view), replayed: created.replayed }
+      try {
+        const view = await withTenantTransaction(this.txContext(context), (tx) =>
+          this.store.getView(tx, created.jobId),
+        )
+        return { body: toBackendJob(view), replayed: created.replayed }
+      } catch {
+        // The transaction above already committed the job, outbox and quota reservation.
+        // A failed readback is an uncertain response, never a rejected submission.
+        throw new ContentAssetWorkflowError('CONTENT_ASSET_SUBMISSION_READBACK_UNAVAILABLE', 503)
+      }
     } catch (error) {
       throw mapStoreError(error)
     }
@@ -565,9 +578,11 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
     context: ContentAssetWorkflowContext,
     backgroundJobId: string,
   ) {
-    return this.quota.reserve(tx, this.txContext(context), {
-      entitlementKey: CONTENT_ASSET_ENTITLEMENT_KEY,
-      periodKey: CONTENT_ASSET_PERIOD_KEY,
+    return this.quota.reserveFromCandidates(tx, this.txContext(context), {
+      candidates: [
+        { entitlementKey: CONTENT_ASSET_ENTITLEMENT_KEY, periodKey: contentGenerationPeriodKey() },
+        { entitlementKey: CONTENT_ASSET_ENTITLEMENT_KEY, periodKey: CONTENT_ASSET_PERIOD_KEY },
+      ],
       amount: 1n,
       operationKey: jobQuotaOperationKeys(backgroundJobId, 0).reserve,
     })
@@ -750,8 +765,15 @@ function automaticRequestMatchesSnapshot(
     return false
   }
   const storedIntent = { ...request }
+  const storedInputMode = storedIntent.inputMode
+  if (storedInputMode !== undefined
+    && ((storedInputMode !== 'VISUAL_REFERENCE' && storedInputMode !== 'TEXT_GROUNDED')
+      || snapshot.inputMode !== storedInputMode)) {
+    return false
+  }
   delete storedIntent.sourceFileIds
   delete storedIntent.evidenceAssetSha256s
+  delete storedIntent.inputMode
   const parsedStoredIntent = contentAssetGenerationRequestSchema.safeParse(storedIntent)
   if (!parsedStoredIntent.success) return false
   const currentIntent = {

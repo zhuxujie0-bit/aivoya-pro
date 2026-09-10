@@ -207,7 +207,15 @@ function PreviewMessage({ icon: Icon, text, spin = false }: { icon: typeof FileT
 }
 
 function Metadata({ label, children }: { label: string; children: React.ReactNode }) {
-  return <div><p className="text-caption text-sand-500">{label}</p><div className="mt-0.5 text-sand-800">{children}</div></div>
+  // 有标题没有值时，这一格看起来像渲染丢了（「目标市场」下面直接贴着「语言」）。
+  // 空值就明说是空，不要留白。
+  const empty = children === null || children === undefined || children === '' || children === false
+  return (
+    <div>
+      <p className="text-caption text-sand-500">{label}</p>
+      <div className={empty ? 'mt-0.5 text-sand-400' : 'mt-0.5 text-sand-800'}>{empty ? '—' : children}</div>
+    </div>
+  )
 }
 
 function downloadError(error: unknown, t: (key: TranslationKey) => string): string {

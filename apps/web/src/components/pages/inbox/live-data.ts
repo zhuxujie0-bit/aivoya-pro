@@ -1,6 +1,6 @@
 import type { LeadStage } from '@/data/mock'
 import type { LiveConversationDto } from '@/lib/email/inbox-client'
-import { originalText } from '@/i18n/types'
+import { originalText, type TranslationKey } from '@/i18n/types'
 import {
   setInboxPresentation,
   type ChatMessage,
@@ -22,7 +22,8 @@ export function mapLiveConversation(dto: LiveConversationDto): Conversation {
       ?? (channel === 'email' ? emailDomain(dto.customerHandle) : null)
   const displayName = contactName
     ?? (companyName ? `${originalText('未识别联系人 · ')}${companyName}` : dto.customerHandle)
-  const customerResult = mapCustomer(dto, uncertain, { displayName, companyName, channel })
+  const hasIncomingMessage = dto.messages.some((message) => message.direction === 'incoming')
+  const customerResult = mapCustomer(dto, uncertain, { displayName, companyName, channel }, hasIncomingMessage)
   const customer = customerResult.customer
   const draft = uncertain ? null : dto.draft
   const conversation: Conversation = {
@@ -149,6 +150,7 @@ function mapCustomer(
     companyName: string | null
     channel: Conversation['channel']
   },
+  hasIncomingMessage: boolean,
 ): { customer: InboxCustomer; presentation: InboxPresentation } {
   const fallbackRole = identity.channel === 'whatsapp'
     ? originalText('WhatsApp 联系人')
@@ -157,6 +159,7 @@ function mapCustomer(
     ? 'inbox.whatsappContact'
     : identity.channel === 'linkedin' ? 'inbox.linkedinContact' : 'inbox.emailContact'
   if (uncertain) {
+    const stage = leadStage(undefined, hasIncomingMessage)
     return { customer: {
       id: dto.id,
       company: identity.companyName ?? originalText('未知公司'),
@@ -166,12 +169,12 @@ function mapCustomer(
       contact: { name: identity.displayName, title: fallbackRole },
       verification: ['pending', 'pending', 'pending'],
       scores: { credibility: null, maturity: null, priority: null },
-      stage: originalText('已回复'),
+      stage,
     }, presentation: {
       ...(identity.companyName === null ? { customerCompany: { key: 'inbox.unknownCompany' } } : {}),
       customerCountry: { key: 'inbox.unknown' },
       customerTitle: { key: fallbackRoleKey },
-      customerStage: { key: 'inbox.stageReplied' },
+      customerStage: { key: stageKey(stage) },
     } }
   }
   const live = dto.customer
@@ -186,7 +189,7 @@ function mapCustomer(
     ? persistedScores
     : scoreRecord(live?.scores)
   const contactTitle = identityText(live?.contactTitle)
-  const stage = leadStage(live?.stage)
+  const stage = leadStage(live?.stage, hasIncomingMessage)
   return { customer: {
     id: dto.id,
     company: identity.companyName ?? originalText('未知公司'),
@@ -265,14 +268,16 @@ function calibratedConversion(dto: LiveConversationDto): number | null {
   return Math.round(Math.max(0, Math.min(1, value)) * 100)
 }
 
-function leadStage(value: string | undefined): LeadStage {
-  if (value === 'qualified') return originalText('询盘中')
+function leadStage(value: string | undefined, hasIncomingMessage: boolean): LeadStage {
+  if (hasIncomingMessage) return originalText('已回复')
+  if (value === 'new') return originalText('新发现')
+  if (value === 'qualified' || value === 'verified') return originalText('已验证')
   if (value === 'in_campaign') return originalText('已触达')
-  if (value === 'verified') return originalText('已验证')
-  return originalText('已回复')
+  return originalText('新发现')
 }
 
-function stageKey(stage: LeadStage): string {
+function stageKey(stage: LeadStage): TranslationKey {
+  if (stage === originalText('新发现')) return 'inbox.stageNew'
   if (stage === originalText('询盘中')) return 'inbox.stageInquiry'
   if (stage === originalText('已触达')) return 'inbox.stageContacted'
   if (stage === originalText('已验证')) return 'inbox.stageVerified'

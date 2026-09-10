@@ -8,6 +8,12 @@ import {
   type ProductScoreProjection,
 } from "./product-dimension-scoring"
 import type { ProductDimensionScoreRepository } from "./product-dimension-score-repository"
+import {
+  overviewSummaryCacheKey,
+  summarizeProductPositioning,
+  type ProductOverviewSummary,
+  type ProductOverviewSummaryEnv,
+} from "./product-overview-summary"
 import { actorCan, type ActorResolver } from "./request-actor"
 
 const PRODUCT_INSIGHTS_PREFIX = "/api/v1/product-insights"
@@ -31,13 +37,16 @@ export interface ProductInsightsContext {
   repository: ProductDimensionScoreRepository
   source: ProductKnowledgeSourceClient
   now?: () => Date
+  /** 缺省时不生成定位短文，接口其余部分照常工作。 */
+  summaryEnv?: ProductOverviewSummaryEnv
+  summaryFetch?: typeof fetch
 }
 
 export interface ProductInsightsDto {
   ok: true
   productId: string
   calculatedAt: string
-  overview: ProductScoreProjection["overview"]
+  overview: ProductScoreProjection["overview"] & { summary?: ProductOverviewSummary }
   materialSummary: ProductScoreProjection["materialSummary"]
   dimensions: ProductScoreProjection["dimensions"]
 }
@@ -77,7 +86,18 @@ export async function handleProductInsightsRequest(
       request,
       context,
     })
-    return json(toDto(projection), 200, { "Cache-Control": "no-store" })
+    // 定位短文按知识指纹缓存，知识没变就不再调模型。写不出来时这一栏留空，
+    // 事实清单照常展示——绝不因为少一段话就让整个评分接口失败。
+    const summary = context.summaryEnv && context.summaryFetch
+      ? await summarizeProductPositioning({
+        cacheKey: overviewSummaryCacheKey(actor.tenantId, projection),
+        productName: productId,
+        projection,
+        env: context.summaryEnv,
+        fetchImpl: context.summaryFetch,
+      })
+      : null
+    return json(toDto(projection, summary), 200, { "Cache-Control": "no-store" })
   } catch (error) {
     if (error instanceof ProductKnowledgeSourceError) {
       if (error.status === 401) return json({ ok: false, error: { message: "请先登录。" } }, 401)
@@ -183,6 +203,7 @@ function parseMaterial(value: unknown): ProductKnowledgeMaterial {
     fileName: requiredString(item.originalName),
     status: requiredString(item.status),
     sha256: requiredString(item.sha256),
+    createdAt: optionalString(item.createdAt),
   }
 }
 
@@ -198,6 +219,7 @@ function parseKnowledgeItem(value: unknown): ProductKnowledgeItem {
     dimension,
     versionId: requiredString(currentVersion.id),
     versionNumber: requiredNumber(currentVersion.versionNumber),
+    versionCreatedAt: optionalString(currentVersion.createdAt),
     title: requiredString(currentVersion.title),
     body: requiredString(currentVersion.body),
     evidence: rawEvidence.map(parseEvidence),
@@ -207,6 +229,7 @@ function parseKnowledgeItem(value: unknown): ProductKnowledgeItem {
 function parseEvidence(value: unknown): ProductKnowledgeEvidence {
   const item = requiredRecord(value)
   return {
+    id: optionalString(item.id),
     productFileId: requiredString(item.productFileId),
     locator: item.locator,
     excerpt: requiredString(item.excerpt),
@@ -222,12 +245,12 @@ function canonicalHeaders(request: Request): Headers {
   return headers
 }
 
-function toDto(projection: ProductScoreProjection): ProductInsightsDto {
+function toDto(projection: ProductScoreProjection, summary: ProductOverviewSummary | null): ProductInsightsDto {
   return {
     ok: true,
     productId: projection.productId,
     calculatedAt: projection.calculatedAt,
-    overview: projection.overview,
+    overview: summary ? { ...projection.overview, summary } : projection.overview,
     materialSummary: projection.materialSummary,
     dimensions: projection.dimensions,
   }
@@ -260,6 +283,10 @@ function requiredString(value: unknown): string {
 function requiredNumber(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value)) throw new ProductKnowledgeSourceError(502)
   return value
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === "string" && value ? value : undefined
 }
 
 function ensureTrailingSlash(value: string): string {

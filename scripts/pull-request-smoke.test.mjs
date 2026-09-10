@@ -34,9 +34,9 @@ test('pull request smoke checks the exact base before focused verification', () 
       with: { 'fetch-depth': 0, 'persist-credentials': false },
     },
     {
-      name: 'Set up Node.js 24',
+      name: 'Set up Node.js 26',
       uses: 'actions/setup-node@v4',
-      with: { 'node-version': '24', cache: 'npm' },
+      with: { 'node-version-file': '.nvmrc', cache: 'npm' },
     },
   ])
 
@@ -56,8 +56,8 @@ test('pull request smoke checks the exact base before focused verification', () 
       'git merge-base --is-ancestor "$BASE_SHA" HEAD',
       'git diff --check "$BASE_SHA...HEAD"',
     ].join('\n'),
-    'AIVOYA_NODE24_BIN="$(dirname "$(command -v node)")" scripts/use-node24 node --test scripts/build-shared-workspaces.test.mjs scripts/pull-request-smoke.test.mjs scripts/check-interface-copy.test.mjs',
-    'AIVOYA_NODE24_BIN="$(dirname "$(command -v node)")" scripts/use-node24 npm run check:i18n --workspace @aivoya/web',
+    'AIVOYA_NODE26_BIN="$(dirname "$(command -v node)")" scripts/use-node26 node --test scripts/build-shared-workspaces.test.mjs scripts/pull-request-smoke.test.mjs scripts/check-interface-copy.test.mjs',
+    'AIVOYA_NODE26_BIN="$(dirname "$(command -v node)")" scripts/use-node26 npm run check:i18n --workspace @aivoya/web',
     'npm run typecheck',
     'npm test --workspace @aivoya/desktop -- src/renderer/features/planner/DirectSearch.test.tsx',
     'npm test --workspace @aivoya/provider-sdk -- src/llm/llm-provider.test.ts',

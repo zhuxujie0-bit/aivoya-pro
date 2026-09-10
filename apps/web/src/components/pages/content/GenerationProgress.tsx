@@ -34,6 +34,12 @@ interface GenerationProgressProps {
   readonly checkpoints: ReadonlyArray<{ step: string; status: string }>
   /** When the job started, used to render a live mm:ss elapsed timer. Omit to hide the timer. */
   readonly startedAt?: string | Date
+  /**
+   * When the job last changed. A finished run must measure against this, not against the
+   * current clock: reopening a completed job hours later would otherwise report the wall
+   * time since it was queued as if the run itself had taken that long.
+   */
+  readonly finishedAt?: string | Date
   readonly className?: string
 }
 
@@ -43,7 +49,7 @@ interface GenerationProgressProps {
  * and stalls are visible. Purely presentational; the caller (e.g. ContentAssetWorkflowDialog)
  * supplies the checkpoints it already polls and never has this component fetch anything itself.
  */
-export function GenerationProgress({ checkpoints, startedAt, className }: GenerationProgressProps) {
+export function GenerationProgress({ checkpoints, startedAt, finishedAt, className }: GenerationProgressProps) {
   const { t } = useLanguage()
   const normalized = useMemo<readonly GenerationCheckpoint[]>(
     () => checkpoints.map(({ step, status }) => ({ step, status })),
@@ -52,7 +58,7 @@ export function GenerationProgress({ checkpoints, startedAt, className }: Genera
   const percent = useMemo(() => computeWeightedProgress(normalized), [normalized])
   const phaseStates = useMemo(() => computePhaseStates(normalized), [normalized])
   const current = useMemo(() => currentPhase(normalized), [normalized])
-  const elapsedLabel = useElapsedLabel(startedAt, percent >= 100)
+  const elapsedLabel = useElapsedLabel(startedAt, percent >= 100, finishedAt)
 
   const headlineLabel = current.phase ? t(PHASE_LABEL_KEYS[current.phase.id]) : t('content.completed')
   const detailLine = current.phase ? phaseDetailLine(current.phase.id, current.state, t) : ''
@@ -131,12 +137,13 @@ function phaseBarClassName(state: PhaseRenderState): string {
   }
 }
 
-function useElapsedLabel(startedAt: string | Date | undefined, frozen = false): string {
-  const startedAtMs = useMemo(() => {
-    if (!startedAt) return undefined
-    const parsed = startedAt instanceof Date ? startedAt.getTime() : new Date(startedAt).getTime()
-    return Number.isFinite(parsed) ? parsed : undefined
-  }, [startedAt])
+function useElapsedLabel(
+  startedAt: string | Date | undefined,
+  frozen = false,
+  finishedAt?: string | Date,
+): string {
+  const startedAtMs = useMemo(() => toEpochMs(startedAt), [startedAt])
+  const finishedAtMs = useMemo(() => toEpochMs(finishedAt), [finishedAt])
 
   const [, setTick] = useState(0)
 
@@ -150,12 +157,21 @@ function useElapsedLabel(startedAt: string | Date | undefined, frozen = false): 
   }, [startedAtMs, frozen])
 
   if (startedAtMs === undefined) return ''
-  return formatElapsed(computeElapsedSeconds(startedAtMs))
+  // Reopening a finished job must report how long the run took, not how long ago it was
+  // queued — a 35-second manual was otherwise shown as "95:55" an hour and a half later.
+  const endMs = frozen && finishedAtMs !== undefined ? finishedAtMs : Date.now()
+  return formatElapsed(computeElapsedSeconds(startedAtMs, endMs))
 }
 
-function computeElapsedSeconds(startedAtMs: number | undefined): number {
+function toEpochMs(value: string | Date | undefined): number | undefined {
+  if (!value) return undefined
+  const parsed = value instanceof Date ? value.getTime() : new Date(value).getTime()
+  return Number.isFinite(parsed) ? parsed : undefined
+}
+
+function computeElapsedSeconds(startedAtMs: number | undefined, endMs: number): number {
   if (startedAtMs === undefined) return 0
-  return Math.max(0, Math.floor((Date.now() - startedAtMs) / 1_000))
+  return Math.max(0, Math.floor((endMs - startedAtMs) / 1_000))
 }
 
 function formatElapsed(totalSeconds: number): string {

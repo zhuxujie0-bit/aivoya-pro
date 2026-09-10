@@ -31,6 +31,9 @@ function contextFor(populated = false): AnalyticsContext {
         { id: 'lead-b', companyId: 'company-a', verificationStatus: 'unknown', createdAt: at },
       ] : [] },
       verificationResult: { findMany },
+      // 本分支的渠道聚合按活动步骤的真实渠道统计，不再按线索上的静态字段猜；
+      // 这张表 main 上的实现不查，所以原来的 fixture 没有它。
+      campaignStep: { findMany },
       sendJob: { findMany },
       interactionEvent: { findMany },
       conversation: { findMany },

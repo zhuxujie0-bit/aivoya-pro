@@ -5,7 +5,13 @@ import {
   CONTENT_ASSET_WORKFLOW_CHECKPOINT_STEPS,
   contentAssetWorkflowRequestSchema,
 } from '@aivoya/contracts'
-import { canonicalValueHash } from '@aivoya/database'
+import {
+  canonicalValueHash,
+  ContentAssetWorkflowStoreError,
+  contentGenerationPeriodKey,
+  TEST_JOB_ENTITLEMENT_KEY,
+  TEST_JOB_PERIOD_KEY,
+} from '@aivoya/database'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ContentAssetWorkflowError } from './content-asset-workflow.port.js'
@@ -167,10 +173,12 @@ function subject(
 ) {
   const workflow = new ProductionContentAssetWorkflow(config(aivoProvider, configOverrides))
   const createOrReplay = vi.fn(async (_tx: unknown, input: {
+    inputMode: 'VISUAL_REFERENCE' | 'TEXT_GROUNDED'
     sourceUploadIds: readonly string[]
     evidenceAssets?: readonly { assetSha256: string }[]
   }) => {
     contentAssetWorkflowRequestSchema.parse({
+      inputMode: input.inputMode,
       sourceUploadIds: input.sourceUploadIds,
       ...(input.evidenceAssets?.length
         ? { evidenceAssetSha256s: input.evidenceAssets.map(({ assetSha256 }) => assetSha256) }
@@ -211,20 +219,36 @@ function subject(
     updatedAt: '2026-08-28T00:00:00.000Z',
   }))
   const reserve = vi.fn(async () => ({}))
+  const reserveFromCandidates = vi.fn(async () => ({}))
   const enqueue = vi.fn(async () => undefined)
   const append = vi.fn(async () => undefined)
   Object.assign(workflow as object, {
     store: { createOrReplay, getView },
-    quota: { reserve },
+    quota: { reserve, reserveFromCandidates },
     outbox: { enqueue },
     events: { append },
     s3: { send: headObject },
   })
-  return { workflow, createOrReplay, reserve, enqueue, append, headObject }
+  return { workflow, createOrReplay, getView, reserve, reserveFromCandidates, enqueue, append, headObject }
 }
 
 describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER) is unaffected', () => {
   beforeEach(() => { state.tx = tx() })
+
+  it.each(['CONTENT_ASSET_WORKFLOW_NOT_FOUND', 'CONTENT_ASSET_WORKFLOW_INCOMPLETE'])(
+    'keeps post-commit %s readback failure retryable with the original operation key', async code => {
+      const { workflow, createOrReplay, getView, reserveFromCandidates } = subject()
+      getView.mockRejectedValueOnce(new ContentAssetWorkflowStoreError(code))
+      const request = { productId, generationType: 'PRODUCT_MANUAL' as const }
+      const options = { idempotencyKey: 'accepted-readback-failure', signal: new AbortController().signal }
+      await expect(workflow.createJob({ tenantId, actorId, requestId: jobId }, request, options))
+        .rejects.toMatchObject({ code: 'CONTENT_ASSET_SUBMISSION_READBACK_UNAVAILABLE', status: 503 })
+      expect(createOrReplay).toHaveBeenCalledTimes(1)
+      expect(reserveFromCandidates).toHaveBeenCalledTimes(1)
+      await expect(workflow.createJob({ tenantId, actorId, requestId: jobId }, request, options))
+        .resolves.toMatchObject({ body: { jobId } })
+    },
+  )
 
   it('reads a tenant-owned locale poster only from the persisted result object key', async () => {
     const bytes = Buffer.from([137, 80, 78, 71])
@@ -320,14 +344,14 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
     const resolvedSourceFileIds = manyProductFileRows.map(({ id }) => id)
     expect(createOrReplay).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       sourceUploadIds: manyProductFileRows.map(({ uploadId }) => uploadId),
-      generationRequest: { ...request, sourceFileIds: resolvedSourceFileIds },
+      generationRequest: { ...request, sourceFileIds: resolvedSourceFileIds, inputMode: 'VISUAL_REFERENCE' },
     }))
     expect(currentTx.generationRecord.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         requestSnapshot: expect.objectContaining({
           sourceSelection: 'AUTO_ALL_PARSED',
           resolvedSourceCount: 10,
-          request: { ...request, sourceFileIds: resolvedSourceFileIds },
+          request: { ...request, sourceFileIds: resolvedSourceFileIds, inputMode: 'VISUAL_REFERENCE' },
           sourceFiles: manyProductFileRows.map((file) => ({ ...file, size: String(file.size) })),
         }),
       }),
@@ -414,6 +438,7 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
         productId,
         sourceFileIds: [pdfFileId],
         generationType: 'POSTER',
+        inputMode: 'VISUAL_REFERENCE',
         evidenceAssetSha256s: [evidenceAssetSha256],
       },
     }))
@@ -441,7 +466,61 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
     expect(createOrReplay).not.toHaveBeenCalled()
   })
 
-  it('replays an automatic request from its frozen snapshot without rebinding later product-file changes', async () => {
+  it('accepts a PRODUCT_MANUAL with frozen grounded Knowledge and no reference image', async () => {
+    state.tx = tx({ files: [productFileRows[0]!], parseJobs: [] })
+    const { workflow, createOrReplay, reserveFromCandidates } = subject()
+
+    const result = await workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      sourceFileIds: [pdfFileId],
+      generationType: 'PRODUCT_MANUAL',
+    }, {
+      idempotencyKey: 'text-grounded-manual',
+      signal: new AbortController().signal,
+    })
+
+    expect(result).toMatchObject({ replayed: false, body: { jobId } })
+    expect(createOrReplay).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      inputMode: 'TEXT_GROUNDED',
+      sourceUploadIds: [],
+      evidenceAssets: [],
+      generationRequest: expect.objectContaining({ inputMode: 'TEXT_GROUNDED' }),
+    }))
+    expect((state.tx as Tx).generationRecord.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        requestSnapshot: expect.objectContaining({
+          inputMode: 'TEXT_GROUNDED',
+          knowledgeVersionIds: [knowledgeVersionId],
+          evidenceIds: [evidenceId],
+        }),
+      }),
+    })
+    expect(reserveFromCandidates).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
+      candidates: [
+        { entitlementKey: TEST_JOB_ENTITLEMENT_KEY, periodKey: contentGenerationPeriodKey() },
+        { entitlementKey: TEST_JOB_ENTITLEMENT_KEY, periodKey: TEST_JOB_PERIOD_KEY },
+      ],
+      amount: 1n,
+      operationKey: `job:${jobId}:g0:reserve`,
+    })
+  })
+
+  it('rejects a text-only manual without grounded Knowledge before creating a job', async () => {
+    state.tx = tx({ files: [productFileRows[0]!], parseJobs: [], evidence: [] })
+    const { workflow, createOrReplay } = subject()
+
+    await expect(workflow.createJob({ tenantId, actorId, requestId: jobId }, {
+      productId,
+      sourceFileIds: [pdfFileId],
+      generationType: 'PRODUCT_MANUAL',
+    }, {
+      idempotencyKey: 'text-grounded-without-knowledge',
+      signal: new AbortController().signal,
+    })).rejects.toMatchObject({ code: 'CONTENT_ASSET_GROUNDED_KNOWLEDGE_REQUIRED', status: 400 })
+    expect(createOrReplay).not.toHaveBeenCalled()
+  })
+
+  it('replays an automatic TEXT_GROUNDED request from its frozen snapshot without rebinding later files', async () => {
     const currentTx = tx({ files: manyProductFileRows })
     currentTx.contentAssetWorkflowRun.findUnique = vi.fn(async () => ({
       backgroundJobId: jobId,
@@ -453,15 +532,16 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
       requestSnapshot: {
         schemaVersion: 'content-asset-generation-request/1',
         sourceSelection: 'AUTO_ALL_PARSED',
-        resolvedSourceCount: 2,
+        resolvedSourceCount: 1,
+        inputMode: 'TEXT_GROUNDED',
         request: {
           productId,
-          sourceFileIds: [pdfFileId, imageFileId],
+          sourceFileIds: [pdfFileId],
           generationType: 'PRODUCT_MANUAL',
-          evidenceAssetSha256s: [evidenceAssetSha256],
+          inputMode: 'TEXT_GROUNDED',
         },
         sourceFiles: productFileRows
-          .filter(({ id }) => id === pdfFileId || id === imageFileId)
+          .filter(({ id }) => id === pdfFileId)
           .map(({ id, sha256, mimeType }) => ({ id, sha256, mimeType })),
         knowledgeVersionIds: [knowledgeVersionId],
         evidenceIds: [evidenceId],
@@ -535,7 +615,7 @@ describe('ProductionContentAssetWorkflow manual pipeline (PRODUCT_MANUAL/POSTER)
 
     expect(createOrReplay).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       sourceUploadIds: [imageUploadId],
-      generationRequest: request,
+      generationRequest: { ...request, inputMode: 'VISUAL_REFERENCE' },
     }))
     expect((state.tx as Tx).generationRecord.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -642,7 +722,7 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
   })
 
   it('FACTORY_TOUR freezes selected ProductFiles and current grounded knowledge, and never calls createOrReplay', async () => {
-    const { workflow, createOrReplay, enqueue, append, reserve } = subject()
+    const { workflow, createOrReplay, enqueue, append, reserveFromCandidates } = subject()
     const currentTx = state.tx as Tx
     const request = {
       productId,
@@ -707,7 +787,7 @@ describe('ProductionContentAssetWorkflow fixed generation boundary (FACTORY_TOUR
       name: 'job.accepted',
       aggregateId: createdJobId,
     }))
-    expect(reserve).toHaveBeenCalled()
+    expect(reserveFromCandidates).toHaveBeenCalled()
     expect(result.replayed).toBe(false)
   })
 

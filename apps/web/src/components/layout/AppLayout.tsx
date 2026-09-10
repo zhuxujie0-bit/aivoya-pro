@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router'
 import {
-  Bell, Bot, Boxes, ChevronsUpDown, CircleHelp, FolderOpen, Inbox, LayoutDashboard,
+  Bell, Bot, Boxes, ChevronsUpDown, FolderOpen, Inbox, LayoutDashboard,
   Menu, PanelLeftClose, PanelLeftOpen, Radar, Receipt, Search, Send, Settings, ShieldCheck,
   Target, TrendingUp, UserPlus,
 } from 'lucide-react'
@@ -23,6 +23,7 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { CommandPalette } from './CommandPalette'
 import { CreditBalanceBox } from './CreditBalanceBox'
+import { HelpDialog } from '@/components/shared/HelpDialog'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { LanguageToggle } from '@/i18n/LanguageToggle'
 import type { TranslationKey } from '@/i18n/types'
@@ -101,9 +102,7 @@ function isItemActive(pathname: string, to: string): boolean {
 interface SidebarProps {
   collapsed: boolean
   session: WorkspaceSession
-  /** 草稿状态的活动数（已按 actor 隔离）；0 时隐藏卡片。
-   * 它数的是活动，不是待审内容项——Agent 中心那个「待人工审核」数的是内容项，
-   * 两者不同源，所以这里不能沿用同一个词，否则会出现侧栏 11 点进去是 0。 */
+  /** 真实 pending-approval Message 数；0 时隐藏卡片。 */
   pendingReviewCount: number
   inboxUnreadCount: number | null
   onLogout: () => void
@@ -231,7 +230,7 @@ function Sidebar({ collapsed, session, pendingReviewCount, inboxUnreadCount, onL
               <TooltipTrigger asChild>
                 <button
                   type="button"
-                  onClick={() => go('/campaigns')}
+                  onClick={() => go('/agents')}
                   className="relative mb-2 flex h-9 w-full cursor-pointer items-center justify-center rounded-md text-amber-500 hover:bg-white/[0.05]"
                 >
                   <ShieldCheck size={16} />
@@ -239,20 +238,18 @@ function Sidebar({ collapsed, session, pendingReviewCount, inboxUnreadCount, onL
                 </button>
               </TooltipTrigger>
               <TooltipContent side="right" className="bg-pine-950 text-caption text-white">
-                {t('core.campaignsPendingReview', { count: pendingReviewCount })}
+                {t('cx-campaigns.pendingContentReview', { count: pendingReviewCount })}
               </TooltipContent>
             </Tooltip>
           ) : (
             <button
               type="button"
-              onClick={() => go('/campaigns')}
+              onClick={() => go('/agents')}
               className="mb-2 flex w-full cursor-pointer items-center gap-2.5 rounded-lg bg-pine-900 p-3 text-left transition-colors duration-fast hover:bg-pine-800"
             >
               <ShieldCheck size={16} className="shrink-0 text-amber-500" />
               <span className="min-w-0 flex-1 text-caption leading-4 text-[#9DB3A6]">
-                <span className="font-semibold text-amber-400">{pendingReviewCount}</span>
-                {' '}
-                {t('core.campaignsPendingReviewSuffix')}
+                {t('cx-campaigns.pendingContentReview', { count: pendingReviewCount })}
               </span>
             </button>
           ))}
@@ -431,7 +428,7 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
           type="button"
           onClick={() => navigate('/agents')}
           className="relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-md text-sand-600 transition-colors duration-fast hover:bg-sand-100"
-          aria-label={notifications.pendingReviewCount > 0 ? t('core.campaignsPendingReview', { count: notifications.pendingReviewCount }) : t('core.agentReviewQueue')}
+          aria-label={notifications.pendingReviewCount > 0 ? t('cx-campaigns.pendingContentReview', { count: notifications.pendingReviewCount }) : t('core.agentReviewQueue')}
         >
           <ShieldCheck size={17} />
           {notifications.pendingReviewCount > 0 && (
@@ -522,14 +519,7 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
         </DropdownMenu>
 
         <LanguageToggle compact />
-
-        <button
-          type="button"
-          className="hidden h-9 w-9 cursor-pointer items-center justify-center rounded-md text-sand-600 transition-colors duration-fast hover:bg-sand-100 md:flex"
-          aria-label={t('core.help')}
-        >
-          <CircleHelp size={17} />
-        </button>
+        <HelpDialog />
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

@@ -45,6 +45,8 @@ describe("email service", () => {
     }))).toEqual([
       { id: "alibaba-mail", authMode: "app-password", status: "supported", smtp: { host: "smtp.qiye.aliyun.com", port: 465, security: "ssl" }, imap: { host: "imap.qiye.aliyun.com", port: 993 } },
       { id: "tencent-exmail", authMode: "app-password", status: "supported", smtp: { host: "smtp.exmail.qq.com", port: 465, security: "ssl" }, imap: { host: "imap.exmail.qq.com", port: 993 } },
+      // @qq.com 个人邮箱走 smtp.qq.com，和企业邮的 exmail 主机不是一回事。
+      { id: "tencent-qq-mail", authMode: "app-password", status: "supported", smtp: { host: "smtp.qq.com", port: 465, security: "ssl" }, imap: { host: "imap.qq.com", port: 993 } },
       { id: "netease-mail", authMode: "app-password", status: "supported", smtp: { host: "smtp.qiye.163.com", port: 465, security: "ssl" }, imap: { host: "imap.qiye.163.com", port: 993 } },
       { id: "gmail", authMode: "app-password", status: "supported", smtp: { host: "smtp.gmail.com", port: 465, security: "ssl" }, imap: { host: "imap.gmail.com", port: 993 } },
       { id: "outlook", authMode: "app-password", status: "unsupported", smtp: { host: "smtp.office365.com", port: 587, security: "starttls" }, imap: { host: "outlook.office365.com", port: 993 } },

@@ -6,6 +6,8 @@ import { createContentAssetInputSource } from './input-source.js'
 const state = vi.hoisted(() => ({
   view: {} as Record<string, unknown>,
   findMany: vi.fn(async () => []),
+  generationRecord: vi.fn(async () => null as unknown),
+  knowledgeVersions: vi.fn(async () => [] as unknown[]),
 }))
 
 vi.mock('@aivoya/database', async (importOriginal) => {
@@ -17,6 +19,8 @@ vi.mock('@aivoya/database', async (importOriginal) => {
     },
     withTenantTransaction: async (_context: unknown, callback: (tx: unknown) => unknown) => callback({
       fileUpload: { findMany: state.findMany },
+      generationRecord: { findUnique: state.generationRecord },
+      knowledgeVersion: { findMany: state.knowledgeVersions },
     }),
   }
 })
@@ -29,6 +33,8 @@ const assetSha256 = 'a'.repeat(64)
 describe('content asset runtime input source', () => {
   beforeEach(() => {
     state.findMany.mockClear()
+    state.generationRecord.mockReset().mockResolvedValue(null)
+    state.knowledgeVersions.mockReset().mockResolvedValue([])
     state.view = {
       workflowVersion: 'content-asset-workflow/1',
       inputFingerprint: 'b'.repeat(64),
@@ -91,5 +97,55 @@ describe('content asset runtime input source', () => {
         upload: expect.objectContaining({ id: artifactId, sha256: assetSha256, detectedMimeType: 'image/png' }),
       }),
     ])
+  })
+
+  it('loads frozen Knowledge for TEXT_GROUNDED without reading an input image or invoking vision', async () => {
+    const versionId = '44444444-4444-4444-8444-444444444444'
+    const evidenceId = '55555555-5555-4555-8555-555555555555'
+    state.view = {
+      workflowVersion: 'content-asset-workflow/1',
+      inputFingerprint: 'b'.repeat(64),
+      artifacts: [],
+    }
+    state.generationRecord.mockResolvedValue({
+      requestSnapshot: {
+        inputMode: 'TEXT_GROUNDED',
+        request: { productId: tenantId, generationType: 'PRODUCT_MANUAL', inputMode: 'TEXT_GROUNDED' },
+        knowledgeVersionIds: [versionId],
+        evidenceIds: [evidenceId],
+      },
+      inputs: [{ knowledgeVersionId: versionId, ordinal: 0 }],
+    })
+    state.knowledgeVersions.mockResolvedValue([{
+      id: versionId,
+      entryId: '66666666-6666-4666-8666-666666666666',
+      versionNumber: 1,
+      title: '产品型号',
+      body: '产品型号为 BX-240。',
+      confidence: 99,
+      origin: 'AI_EXTRACTED',
+      evidence: [{ id: evidenceId }],
+      entry: { productId: tenantId, dimension: 'FACTS' },
+    }])
+    const get = vi.fn(async () => new Uint8Array())
+    const source = createContentAssetInputSource({
+      reliability: {
+        outboxBatchSize: 10, outboxLeaseMs: 30_000, outboxMaxAttempts: 3,
+        outboxMaxAgeHours: 24, outboxMaxDelayMs: 60_000,
+      },
+    } as NodeConfig, { put: vi.fn(), get })
+
+    const result = await source.load({
+      tenantId, jobId, workflowRunId: jobId, generation: 0, attemptNumber: 1,
+    })
+
+    expect(result.inputMode).toBe('TEXT_GROUNDED')
+    expect(result.uploads).toEqual([])
+    expect(result.textGrounding?.evidenceBundle.sources[0]).toMatchObject({
+      knowledgeVersionId: versionId, evidenceIds: [evidenceId],
+    })
+    expect(result.imageGeneration.prompt).toContain('产品型号为 BX-240')
+    expect(result.imageGeneration.promptProfileVersion).toBe('text-grounded-image/1')
+    expect(get).not.toHaveBeenCalled()
   })
 })

@@ -147,10 +147,10 @@ export function createPhaseOneSteps() {
   ])
 }
 
-export function assertNode24(nodeVersion) {
+export function assertNode26(nodeVersion) {
   const match = /^v(\d+)(?:\.|$)/u.exec(nodeVersion)
-  if (!match || Number(match[1]) !== 24) {
-    throw new Error(`Node 24 required; received ${nodeVersion}`)
+  if (!match || Number(match[1]) !== 26) {
+    throw new Error(`Node 26 required; received ${nodeVersion}`)
   }
 }
 
@@ -360,7 +360,7 @@ export async function verifyPhaseOne({
   stdout = process.stdout,
   now = Date.now,
 } = {}) {
-  assertNode24(nodeVersion)
+  assertNode26(nodeVersion)
 
   for (const [index, stepDefinition] of steps.entries()) {
     stdout.write(
@@ -381,7 +381,7 @@ export async function verifyPhaseOne({
 
 function formatCliFailure(error) {
   if (error instanceof PhaseOneStepError) return error.message
-  if (error instanceof Error && error.message.startsWith('Node 24 required;')) {
+  if (error instanceof Error && error.message.startsWith('Node 26 required;')) {
     return `preflight: ${error.message}`
   }
   return 'verification failed'
