@@ -27,6 +27,7 @@ import {
 } from '@/lib/products/client'
 import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAssetWorkflowDialog'
 import { CanonicalKnowledgePanel } from '@/components/pages/products/CanonicalKnowledgePanel'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
 import { ProductGeneratedImage, type GeneratedImageState } from '@/components/pages/products/ProductGeneratedImage'
 import { MaterialReadOutcome } from '@/components/pages/products/MaterialReadOutcome'
@@ -357,7 +358,7 @@ function CanonicalProductDetail({
     avatar: ProductProfileImageState
     cover: ProductProfileImageState
   }>()
-  const addMaterialPicker = useRef<() => void>(() => {})
+  const [addMaterialOpen, setAddMaterialOpen] = useState(false)
   const growthRun = useGrowthRunRef(product.id)
   const refreshSequence = useRef(0)
   const parsedCount = files.filter((file) => file.status === 'PARSED' || hasSucceededParseJob(file, parseJobs)).length
@@ -382,15 +383,30 @@ function CanonicalProductDetail({
         if (active) setScoreLoading(false)
       })
 
-    void getProductProfileImages(product.id)
-      .then((images) => {
-        if (active) setProfileImages({ avatar: images.avatar, cover: images.cover })
-      })
-      .catch(() => {
-        // 视觉素材是可选增强；读取失败时交给 ProductGeneratedImage 的中性占位。
-      })
+    /*
+      视觉素材只在进页面时读一次。生成要跑几十秒到几分钟，期间状态一直停在
+      「正在生成」，除非用户自己刷新——真机上等了半小时才看见结果，就是因为这个。
+      有素材还在生成时接着轮询，两张都落定（ready / failed）就停。
+    */
+    let imagePoll: ReturnType<typeof setTimeout> | undefined
+    const readImages = () => {
+      void getProductProfileImages(product.id)
+        .then((images) => {
+          if (!active) return
+          setProfileImages({ avatar: images.avatar, cover: images.cover })
+          const pending = images.avatar?.status === 'pending' || images.cover?.status === 'pending'
+          if (pending) imagePoll = setTimeout(readImages, PROFILE_IMAGE_POLL_MS)
+        })
+        .catch(() => {
+          // 视觉素材是可选增强；读取失败时交给 ProductGeneratedImage 的中性占位。
+        })
+    }
+    readImages()
 
-    return () => { active = false }
+    return () => {
+      active = false
+      if (imagePoll) clearTimeout(imagePoll)
+    }
   }, [product.id])
 
   const refreshKnowledge = useCallback(async () => {
@@ -734,7 +750,11 @@ function CanonicalProductDetail({
       <section className="mt-4 rounded-lg border border-sand-200 bg-white p-5 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-h3 text-sand-900">{t(files.length === 1 ? 'products.productMaterialOne' : 'products.productMaterialsMany')}</h2>
-          <Button variant="outline" size="sm" onClick={() => addMaterialPicker.current()}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setAddMaterialOpen(true)}
+          >
             {t('products.addMaterials')}
           </Button>
         </div>
@@ -796,16 +816,27 @@ function CanonicalProductDetail({
         </ul>
         {parsedCount === 0 && <p className="mt-3 text-caption text-amber-700">{t('products.materialsNotParsed')}</p>}
       </section>
-      <div className="mt-4">
-        <UploadPanel
-          compact
-          openPickerRef={addMaterialPicker}
-          targetProductId={product.id}
-          targetProductName={displayName}
-          existingFiles={files}
-          onCanonicalProductChanged={() => void refreshFiles()}
-        />
-      </div>
+      {/*
+        「添加资料」原来是页面底部的一整块面板，而按钮在资料区标题行——按了之后要往下
+        找二十屏才看得到发生了什么，所以那颗按钮改成直接唤起系统文件框，结果是点了
+        以后页面上一点反馈都没有。现在改成浮层：按钮开浮层，浮层里既能拖进来也能点开
+        文件夹，队列和确认都在同一个视野里。顺带把那条"按钮静默失效"的路径整个去掉了
+        ——现在开的是 React 状态，不是对一个隐藏 input 的 click()。
+      */}
+      <Dialog open={addMaterialOpen} onOpenChange={setAddMaterialOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>{t('products.addMaterials')}</DialogTitle>
+            <DialogDescription>{t('products.compactUploadDescription')}</DialogDescription>
+          </DialogHeader>
+          <UploadPanel
+            bare
+            targetProductId={product.id}
+            targetProductName={displayName}
+            onCanonicalProductChanged={() => void refreshFiles()}
+          />
+        </DialogContent>
+      </Dialog>
       {/*
         「资料读取结果」曾在这里铺开解析出来的每一条原文片段。那是加工过程，不是结果：
         同样的内容会在下面的「已解析知识」里再出现一遍，读者要在两处之间自己对照。
@@ -948,6 +979,9 @@ function fileReadOutcome(
     && entry.result !== null)
   return job ? productEvidenceFromJob(job, file.originalName).outcome : undefined
 }
+
+/** 生成一张图要几十秒到几分钟，五秒一问既不迟钝也不吵。 */
+const PROFILE_IMAGE_POLL_MS = 5_000
 
 function isParseActive(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): boolean {
   const job = parseJobs.find(({ productFileId }) => productFileId === file.id)

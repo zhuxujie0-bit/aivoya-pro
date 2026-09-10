@@ -68,6 +68,9 @@ const WORKER_ENV_NAMES = [
   'LLM_MODEL',
   'PRODUCT_VISION_API_KEY',
   'PRODUCT_VISION_MODEL',
+  'OPENAI_IMAGE_PROXY_URL',
+  'HTTPS_PROXY',
+  'HTTP_PROXY',
 ]
 const STRINGBOOL_TRUTHY_VALUES = new Set(['true', '1', 'yes', 'on', 'y', 'enabled'])
 const DEFAULT_TARGET_PORTS = new Map([
@@ -217,6 +220,27 @@ export function buildWorkerRuntimeDiagnosis({ serviceActive, env = process.env }
     llmModelIsLuna: isConfigured(env.LLM_MODEL) && /luna/iu.test(env.LLM_MODEL),
     productVisionKeyConfigured: isConfigured(env.PRODUCT_VISION_API_KEY),
     productVisionModelConfigured: isConfigured(env.PRODUCT_VISION_MODEL),
+    /*
+      出网代理此前完全不在诊断里，于是"云端是直连还是走代理"这个事实没有任何手段能回答。
+      它决定的东西不小：Node 内建 fetch 不读代理环境变量，需要代理的部署里
+      任何没挂 dispatcher 的调用都会直接 fetch failed，而失败常被吞掉。
+      只报是否配置和主机名，不报凭据——代理 URL 里可能带用户名密码。
+    */
+    outboundProxyConfigured: isConfigured(env.OPENAI_IMAGE_PROXY_URL)
+      || isConfigured(env.HTTPS_PROXY)
+      || isConfigured(env.HTTP_PROXY),
+    outboundProxyHost: proxyHost(env.OPENAI_IMAGE_PROXY_URL || env.HTTPS_PROXY || env.HTTP_PROXY),
+  }
+}
+
+/** 代理 URL 可能带凭据（http://user:pass@host:port），只取主机和端口。 */
+function proxyHost(value) {
+  if (!isConfigured(value)) return null
+  try {
+    const url = new URL(value.trim())
+    return url.port ? `${url.hostname}:${url.port}` : url.hostname
+  } catch {
+    return 'unparseable'
   }
 }
 
@@ -238,6 +262,8 @@ export function buildSharedProviderConfigDiagnosis({ env = process.env, loadEnvF
     llmKeyConfigured: diagnosis.llmKeyConfigured,
     llmModelIsLuna: diagnosis.llmModelIsLuna,
     productVisionKeyConfigured: diagnosis.productVisionKeyConfigured,
+    outboundProxyConfigured: diagnosis.outboundProxyConfigured,
+    outboundProxyHost: diagnosis.outboundProxyHost,
     productVisionModelConfigured: diagnosis.productVisionModelConfigured,
     digitalHumanConfigured: diagnosis.llmBaseUrlConfigured
       && diagnosis.llmKeyConfigured

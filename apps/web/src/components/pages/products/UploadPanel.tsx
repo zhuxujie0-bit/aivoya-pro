@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useLayoutEffect } from 'react'
-import type { ChangeEvent, DragEvent, MutableRefObject, RefObject } from 'react'
+import type { ChangeEvent, DragEvent, MutableRefObject, ReactNode, RefObject } from 'react'
 import { motion } from 'framer-motion'
 import { useLenisPreventWhenScrollable } from '@/hooks/useLenisPreventWhenScrollable'
 import { AlertCircle, Check, CheckCircle2, Clipboard, CloudUpload, FileSearch, FileText, Gem, Loader2, Play, X } from 'lucide-react'
@@ -22,6 +22,7 @@ import {
   parseProductFile,
   ProductsApiError,
   ProductUploadError,
+  listProductFiles,
   requestProductProfileImages,
   startGrowthRun,
   type GrowthRunProductInput,
@@ -33,6 +34,7 @@ import {
 } from '@/lib/products/client'
 import { setGrowthRunRef } from '@/lib/products/growth-run-store'
 import { MaterialReadOutcome } from './MaterialReadOutcome'
+import { ProductCombobox } from './ProductCombobox'
 import { productEvidenceFromJob, type ProductEvidenceViewModel } from './product-evidence'
 
 const ACCEPTED_EXTENSIONS = ['doc', 'docx', 'xls', 'xlsx', 'pdf', 'png', 'jpg', 'jpeg', 'webp', 'zip'] as const
@@ -111,7 +113,12 @@ interface QueueItem {
 }
 
 interface UploadPanelProps {
-  openPickerRef?: MutableRefObject<() => void>
+  /**
+   * 让外部按钮唤起文件选择框。返回 false 表示没能打开（面板还没挂上，或正在上传中），
+   * 调用方必须把原因说出来——真机上点了「添加资料」什么都不发生，就是因为这里
+   * 静默失败：一个没赋值的 ref、或一个 disabled 的 input，都会让 click() 无声无息。
+   */
+  openPickerRef?: MutableRefObject<() => boolean>
   onCanonicalProductChanged?: () => void
   clientOptions?: ProductsClientOptions
   products?: readonly ProductView[]
@@ -119,17 +126,17 @@ interface UploadPanelProps {
   targetProductId?: string
   /** 确认条上显示的目标产品名；没传就退化成中性文案。 */
   targetProductName?: string
-  /**
-   * 该产品已有的资料。用来挡住字节完全相同的重复上传——重复解析一份一模一样的
-   * 文件既要付费，又会在知识里造出两条同样的条目，而界面此前一声不吭。
-   */
-  existingFiles?: readonly { originalName: string; sha256: string }[]
   compact?: boolean
+  /**
+   * 去掉自带的白卡外框与抬头，交给容器（浮层）提供。
+   * 产品详情页的「添加资料」是弹出式的，卡中卡会多一层边框和一个重复的标题。
+   */
+  bare?: boolean
 }
 
 export function UploadPanel({
   openPickerRef, onCanonicalProductChanged, clientOptions, products = [],
-  targetProductId, targetProductName, existingFiles = [], compact = false,
+  targetProductId, targetProductName, compact = false, bare = false,
 }: UploadPanelProps = {}) {
   const { t } = useLanguage()
   const tRef = useRef(t)
@@ -149,7 +156,14 @@ export function UploadPanel({
 
   useEffect(() => {
     mounted.current = true
-    if (openPickerRef) openPickerRef.current = () => inputRef.current?.click()
+    if (openPickerRef) {
+      openPickerRef.current = () => {
+        const input = inputRef.current
+        if (!input || input.disabled) return false
+        input.click()
+        return true
+      }
+    }
     return () => { mounted.current = false }
   }, [openPickerRef])
 
@@ -392,11 +406,42 @@ export function UploadPanel({
     if (assignmentMode === 'new' && !pendingProductName.trim()) return
     const files = pendingFiles
     setPendingFiles(null)
-    void processFiles(files, {
-      mode: assignmentMode,
-      productId: assignmentMode === 'append' ? appendProductId : undefined,
-      productName: assignmentMode === 'new' ? pendingProductName.trim() : undefined,
-    })
+    /*
+      查重放在确认之后，不放在选文件那一刻。
+      归属是在确认条里才选的：选文件时还不知道要传给哪个产品，也就无从判断"重复"。
+      产品资料库那个入口因此一直没有去重——它拿不到任何可比对的文件清单。
+      现在两个入口走同一条路：确认完拿到目标产品，再去比对它现有的资料。
+      新建产品没有可比对的对象，直接放行。
+    */
+    void (async () => {
+      const productId = assignmentMode === 'append' ? appendProductId : undefined
+      const accepted = productId ? await withoutDuplicates(files, productId) : files
+      if (accepted.length === 0) return
+      await processFiles(accepted, {
+        mode: assignmentMode,
+        productId,
+        productName: assignmentMode === 'new' ? pendingProductName.trim() : undefined,
+      })
+    })()
+  }
+
+  /** 挑掉与目标产品已有资料字节完全相同的文件，并说明跳过了哪些。 */
+  const withoutDuplicates = async (files: readonly File[], productId: string): Promise<readonly File[]> => {
+    let existing: readonly { sha256: string }[] = []
+    try {
+      const page = await listProductFiles(productId, clientOptions)
+      existing = page.items
+    } catch {
+      // 读不到现有资料时放行：宁可漏挡一次，也不能因为一次读取失败挡住正常上传。
+      return files
+    }
+    const { accepted, duplicates } = await partitionDuplicates(files, existing)
+    if (duplicates.length > 0) {
+      toast.warning(tRef.current('products.duplicateFileSkipped'), {
+        description: tRef.current('products.duplicateFileSkippedDetail', { files: duplicates.join('、') }),
+      })
+    }
+    return accepted
   }
 
   const openConfirmation = (accepted: readonly File[]) => {
@@ -425,20 +470,7 @@ export function UploadPanel({
       else candidates.push(file)
     }
     if (rejected > 0) toast.warning(tRef.current('products.someFilesNotUploaded'), { description: tRef.current('products.acceptedFileTypes') })
-    // 没有已有资料可比时不进异步分支：确认条应当在同一拍出现，别为查重平白拖一帧。
-    if (existingFiles.length === 0) {
-      openConfirmation(candidates)
-      return
-    }
-    void partitionDuplicates(candidates, existingFiles).then(({ accepted, duplicates }) => {
-      if (!mounted.current) return
-      if (duplicates.length > 0) {
-        toast.warning(tRef.current('products.duplicateFileSkipped'), {
-          description: tRef.current('products.duplicateFileSkippedDetail', { files: duplicates.join('、') }),
-        })
-      }
-      openConfirmation(accepted)
-    })
+    openConfirmation(candidates)
   }
 
   const onPick = (event: ChangeEvent<HTMLInputElement>) => {
@@ -455,12 +487,20 @@ export function UploadPanel({
 
   const filteredProducts = products.filter((product) => product.name.toLocaleLowerCase().includes(appendSearch.trim().toLocaleLowerCase()))
 
+  const Shell = bare
+    ? ({ children }: { children: ReactNode }) => <div className="space-y-0">{children}</div>
+    : ({ children }: { children: ReactNode }) => (
+      <SectionCard
+        title={compact ? t('products.addMaterials') : t('products.uploadAndParse')}
+        description={compact ? t('products.compactUploadDescription') : t('products.uploadDescription')}
+        contentClassName="p-5"
+      >
+        {children}
+      </SectionCard>
+    )
+
   return (
-    <SectionCard
-      title={compact ? t('products.addMaterials') : t('products.uploadAndParse')}
-      description={compact ? t('products.compactUploadDescription') : t('products.uploadDescription')}
-      contentClassName="p-5"
-    >
+    <Shell>
       {!compact && (
         <motion.div
           role="button" tabIndex={busy ? -1 : 0} aria-label={t('products.uploadProductMaterialsAria')} aria-disabled={busy}
@@ -519,7 +559,7 @@ export function UploadPanel({
         )}
       </div>
 
-    </SectionCard>
+    </Shell>
   )
 }
 
@@ -545,7 +585,6 @@ function AssignmentConfirmation({
   /** 有值表示归属已定（产品详情页入口），只确认不给选。 */
   lockedTo?: string
 }) {
-  const errorScrollRef = useLenisPreventWhenScrollable<HTMLDivElement>()
   const { t } = useLanguage()
   const single = files.length === 1
 
@@ -623,33 +662,18 @@ function AssignmentConfirmation({
       )}
       {mode === 'append' && (
         <div className="mt-4">
-          <label className="block text-caption font-medium text-sand-700">
-            {t('products.searchExistingProducts')}
-            <input
-              aria-label={t('products.searchExistingProducts')}
-              value={search}
-              onChange={(event) => onSearchChange(event.target.value)}
-              placeholder={t('products.searchByProductName')}
-              className="mt-1 h-9 w-full rounded-md border border-sand-300 bg-white px-3 text-body-sm font-normal outline-none focus:border-pine-600 focus:ring-2 focus:ring-pine-200"
-            />
-          </label>
-          <div ref={errorScrollRef} className="mt-2 max-h-32 space-y-1 overflow-y-auto">
-            {products.length === 0 && <p className="px-2 py-1 text-caption text-sand-500">{t('products.noMatchingProducts')}</p>}
-            {products.map((product) => (
-              <button
-                type="button"
-                key={product.id}
-                onClick={() => onProductSelect(product.id)}
-                className={cn(
-                  'flex w-full items-center justify-between rounded-md border px-3 py-2 text-left text-body-sm transition-colors',
-                  selectedProductId === product.id ? 'border-pine-500 bg-white text-pine-800' : 'border-transparent bg-white/70 text-sand-700 hover:border-pine-200',
-                )}
-              >
-                <span className="truncate">{product.name}</span>
-                {selectedProductId === product.id && <Check size={14} />}
-              </button>
-            ))}
-          </div>
+          <p className="mb-1 text-caption font-medium text-sand-700">{t('products.searchExistingProducts')}</p>
+          {/*
+            原来是搜索框 + 一张常驻列表：不点也占版面，产品一多就成了一小段滚动条。
+            改成 combobox——点开看全部、边打边缩小，和各家选择器的通行手感一致。
+          */}
+          <ProductCombobox
+            options={products}
+            selectedId={selectedProductId}
+            onSelect={onProductSelect}
+            query={search}
+            onQueryChange={onSearchChange}
+          />
         </div>
       )}
       <div className="mt-4 flex items-center justify-between gap-3">
@@ -1034,7 +1058,7 @@ async function retryTransientCommand<T>(operation: () => Promise<T>): Promise<T>
  */
 async function partitionDuplicates(
   files: readonly File[],
-  existing: readonly { originalName: string; sha256: string }[],
+  existing: readonly { sha256: string }[],
 ): Promise<{ accepted: File[]; duplicates: string[] }> {
   if (files.length === 0 || existing.length === 0) return { accepted: [...files], duplicates: [] }
   const digest = globalThis.crypto?.subtle?.digest

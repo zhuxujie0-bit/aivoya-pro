@@ -10,6 +10,7 @@ import {
   OPENAI_IMAGE_MAX_REFERENCE_IMAGES,
   type ImageGenerator,
 } from '@aivoya/media-engine'
+import { openAiOutboundFetch } from '../content-assets/runtime/providers.js'
 import {
   MediaProviderError,
   type GeneratedMediaObject,
@@ -80,7 +81,12 @@ export class CodexFrameMediaProvider implements MediaProvider {
         ...(sandbox ? { sandbox } : {}),
       })
     } else {
-      this.generator = createOpenAiImageGenerator({ timeoutMs: options.timeoutMs ?? 90_000 })
+      // 出网代理：与内容资产那条路共用同一个已解析环境的 fetch。
+      // 没配代理时它就是全局 fetch，行为不变。
+      this.generator = createOpenAiImageGenerator({
+        timeoutMs: options.timeoutMs ?? 90_000,
+        fetchImpl: openAiOutboundFetch,
+      })
     }
   }
 

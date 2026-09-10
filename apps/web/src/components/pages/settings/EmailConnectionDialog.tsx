@@ -100,7 +100,17 @@ function EmailConnectionForm({ initialDraft, connection, onOpenChange, onSaved, 
   const save = async () => {
     if (!provider || unsupported) return
     setSaving(true)
-    const result = await saveChannelAccount(draft)
+    /*
+      收信同步此前只在「换服务商」那一刻按预设的 imap 字段算一次。自定义 SMTP 的预设里
+      imap 是空的，所以哪怕用户自己把 IMAP 主机和端口填好了，这个开关仍然是关的——
+      邮件发得出去、回信永远进不来，界面上没有任何地方说明为什么。
+      改成按用户实际填的内容判定：填了 IMAP 就同步回信，留空就不同步，和那句
+      「IMAP 可留空以关闭收信同步」的说明一致。
+    */
+    const result = await saveChannelAccount({
+      ...draft,
+      replySyncEnabled: Boolean(draft.imapHost?.trim() && draft.imapPort),
+    })
     setSaving(false)
     if (result.ok && result.connection) {
       onSaved(result.connection)

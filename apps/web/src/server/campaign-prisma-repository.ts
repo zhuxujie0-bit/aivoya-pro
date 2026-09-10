@@ -707,6 +707,33 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         conversations.map((row) => [row.id, row.customerCompany] as const),
       )
       const conversationSubject = new Map(conversations.map((row) => [row.id, row.subject] as const))
+      /*
+        Message.toHandle 是建活动那一刻冻结的收件地址，之后线索改了邮箱它不会跟着变。
+        批准那一步和发送那一步读的都是当前 Contact.email（见 getReviewMessage 与
+        listDueSendJobs），只有这张审核列表还在显示旧值——于是人看到的收件人和
+        实际会发到的地址是两个。这里改成同一套解析：优先当前联系人邮箱，
+        联系人没有邮箱时才回落到 toHandle。
+      */
+      const leadIds = [...new Set(conversations.flatMap((row) => row.leadId ? [row.leadId] : []))]
+      const leads = leadIds.length > 0
+        ? await client.lead.findMany({
+          where: { tenantId, id: { in: leadIds } },
+          select: { id: true, contactId: true },
+        })
+        : []
+      const contactIds = [...new Set(leads.flatMap((lead) => lead.contactId ? [lead.contactId] : []))]
+      const contacts = contactIds.length > 0
+        ? await client.contact.findMany({
+          where: { tenantId, id: { in: contactIds } },
+          select: { id: true, email: true },
+        })
+        : []
+      const emailByContactId = new Map(contacts.map((row) => [row.id, row.email ?? ""] as const))
+      const emailByConversationId = new Map(conversations.map((row) => {
+        const lead = row.leadId ? leads.find((entry) => entry.id === row.leadId) : undefined
+        const email = lead?.contactId ? emailByContactId.get(lead.contactId) ?? "" : ""
+        return [row.id, email] as const
+      }))
       const campaign = await client.campaign.findFirst({
         where: { tenantId, id: campaignId },
         select: { name: true },
@@ -733,7 +760,7 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
         campaignId,
         campaignName: campaign?.name ?? "",
         leadCompany: conversationCompany.get(message.conversationId) ?? "",
-        recipient: message.toHandle,
+        recipient: emailByConversationId.get(message.conversationId) || message.toHandle,
         channel: message.channel,
         status: message.status,
         subject: conversationSubject.get(message.conversationId) ?? "",

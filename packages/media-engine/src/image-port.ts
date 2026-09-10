@@ -83,6 +83,14 @@ export interface OpenAiImageGeneratorOptions {
     OPENAI_BASE_URL?: string
     OPENAI_IMAGE_MODEL?: string
   }>
+  /**
+   * 出网用的 fetch。默认是全局 fetch —— 而 Node 内建的 fetch 不读 HTTP(S)_PROXY，
+   * 在需要代理的部署里会直接 `TypeError: fetch failed`。仓库里另一条生图路径
+   * （worker 的内容资产）早就自己挂了 undici ProxyAgent，这里补上同一个注入口，
+   * 由调用方把已经解析好环境的那个 fetch 传进来。
+   * 这个包因此不需要依赖 undici，零配置时行为与过去完全一致。
+   */
+  readonly fetchImpl?: typeof fetch
 }
 
 /** Product-reference limit shared with the factory-tour frame provider. */
@@ -100,6 +108,7 @@ export function createOpenAiImageGenerator(
 ): ImageGenerator {
   const timeoutMs = options.timeoutMs ?? 90_000
   const env = options.env ?? process.env
+  const fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init))
 
   return {
     async generate(request) {
@@ -151,7 +160,7 @@ export function createOpenAiImageGenerator(
       }
 
       try {
-        const response = await fetch(endpoint, {
+        const response = await fetchImpl(endpoint, {
           method: 'POST',
           headers,
           body,
@@ -171,7 +180,7 @@ export function createOpenAiImageGenerator(
         if (item?.b64_json) {
           bytes = Uint8Array.from(Buffer.from(item.b64_json, 'base64'))
         } else if (item?.url) {
-          const imageResponse = await fetch(item.url, { signal })
+          const imageResponse = await fetchImpl(item.url, { signal })
           if (imageResponse.ok) bytes = new Uint8Array(await imageResponse.arrayBuffer())
         }
         if (!bytes || bytes.byteLength === 0) {
