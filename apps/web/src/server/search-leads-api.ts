@@ -23,6 +23,8 @@ import { createEverifyProvider, VerificationProviderError } from "./everify-prov
 import { createPverifyProvider } from "./pverify-provider"
 import { createImportYetiVerificationProvider } from "./importyeti-verification-provider"
 import { reserveCredit, QuotaExceededError } from "./quota-gate"
+import { handleLeadBuyerReport, type BuyerReportDependencies, type BuyerReportTradeDetail } from './lead-buyer-report'
+import type { BuyerReportSourceStatus, LeadBuyerReport } from '../lib/search-leads/buyer-report'
 
 export type {
   CompanyTradeDetail as ImportYetiCompanyTradeDetail,
@@ -286,6 +288,7 @@ export interface SearchLeadResult {
   matchReasons: string[]
   /** Present for full-detail results; omitted for fast discovery-only results. */
   intelligence?: LeadIntelligence
+  buyerReport?: LeadBuyerReport
   verification: {
     phone: VerificationStatus
     email: VerificationStatus
@@ -570,6 +573,7 @@ export interface SearchLeadsRepository {
   getSource(id: string): Promise<SearchSource | null>
   upsertCompany(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt">): Promise<{ company: CompanyRecord; duplicate: boolean }>
   getCompanyByDomain(domain: string): Promise<CompanyRecord | null>
+  updateCompanyProfile(id: string, patch: Partial<CompanyRecord>): Promise<CompanyRecord | null>
   findLeadByImportIdentity(input: { domain?: string; email?: string }): Promise<(LeadRecord & { company: CompanyRecord; contact?: ContactRecord; evidence: LeadEvidence[] }) | null>
   updateCompanyTradeSnapshot(importYetiSlug: string, tradeStats: CompanyTradeStats, capturedAt: string): Promise<number>
   getCompanyTradeDetail(importYetiSlug: string): Promise<CompanyTradeDetail | null>
@@ -678,6 +682,13 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
     async getCompanyByDomain(domain) {
       const normalizedDomain = normalizeDomain(domain)
       return Array.from(companies.values()).find((company) => normalizeDomain(company.domain ?? "") === normalizedDomain) ?? null
+    },
+    async updateCompanyProfile(id, patch) {
+      const company = companies.get(id)
+      if (!company) return null
+      const updated = { ...company, ...withoutEmpty(patch), id, name: company.name, normalizedName: company.normalizedName, sourceIds: uniqueStrings([...company.sourceIds, ...(patch.sourceIds ?? [])]) }
+      companies.set(id, updated)
+      return updated
     },
     async findLeadByImportIdentity(input) {
       const email = input.email?.toLowerCase()
@@ -1246,6 +1257,9 @@ export async function handleSearchLeadsApiRequest(
   if (leadContactsRefreshMatch) {
     return requireMethod(request, "POST") ?? handleRefreshLeadContacts(decodeURIComponent(leadContactsRefreshMatch[1]), request, context)
   }
+
+  const buyerReportMatch = path.match(/^\/api\/v1\/leads\/([^/]+)\/buyer-report$/)
+  if (buyerReportMatch) return handleLeadBuyerReport(request, decodeURIComponent(buyerReportMatch[1]), context, buyerReportDependencies(context))
 
   const leadClaimMatch = path.match(/^\/api\/v1\/leads\/([^/]+)\/claim$/)
   if (leadClaimMatch) {
@@ -1964,6 +1978,144 @@ async function handleReleaseLead(leadId: string, request: Request, context: Sear
 
 const contactRefreshInFlight = new Map<string, Promise<void>>()
 
+function buyerReportDependencies(context: SearchLeadsServerContext): BuyerReportDependencies {
+  // Bound every external request, including polling and contact fallbacks.
+  const fetch = context.fetch
+  if (fetch) context = { ...context, fetch: (input, init) => fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) }) }
+  const connected = providerConnected
+  return {
+    async company(lead) {
+      const states: BuyerReportSourceStatus[] = []
+      states.push(await retrieveBuyerCompany(lead, context).catch(() => 'failed' as const))
+      const current = await context.repository.getLead(lead.id, context.actor.userId)
+      if (current) states.push(await retrieveBuyerOrganization(current, context).catch(() => 'failed' as const))
+      return states.includes('failed') ? 'failed' : states.includes('ready') ? 'ready' : states.includes('cached') ? 'cached' : states.includes('no_match') ? 'no_match' : 'not_configured'
+    },
+    async contacts(lead) {
+      const provider = context.env.LEAD_ENRICHMENT_PROVIDER || (context.env.APOLLO_API_KEY ? 'apollo' : 'peopledatalabs')
+      if (!(connected(provider, 'apollo', context.env.APOLLO_API_KEY) || connected(provider, 'peopledatalabs', context.env.PEOPLEDATALABS_API_KEY))) return 'not_configured'
+      const response = await handleRefreshLeadContacts(lead.id, new Request('https://internal.test/contacts/refresh', { method: 'POST' }), { ...context, env: { ...context.env, LEAD_ENRICHMENT_PROVIDER: provider } })
+      const body = await response.json() as { ok: boolean; skipped?: boolean; contacts?: ContactRecord[] }
+      return !body.ok ? 'failed' : !body.contacts?.length ? 'no_match' : body.skipped ? 'cached' : 'ready'
+    },
+    async trade(lead) {
+      if (!connected(context.env.TRADE_DATA_PROVIDER, 'importyeti', context.env.IMPORTYETI_API_KEY)) return 'not_configured'
+      const resolved = lead.company.importYetiSlug ? { slug: lead.company.importYetiSlug } : await resolveCompanyTradeSlug({ name: lead.company.name, website: lead.company.website || lead.company.domain || '', country: lead.company.country || '' }, context)
+      if ('error' in resolved) return 'failed'
+      if (!resolved.slug) return 'no_match'
+      const result = await loadOrFetchTradeDetail(resolved.slug, context, false)
+      if ('error' in result) return result.error.category === 'record_not_found' ? 'no_match' : 'failed'
+      const snapshot = result.snapshot ?? (result.legacyDetail ? legacyTradeDetailSnapshot(result.legacyDetail, context.actor.tenantId) : null)
+      if (!snapshot) return 'no_match'
+      const detail = buyerTradeDetail(snapshot, context.now())
+      if (!tradeIdentityMatches(lead.company, detail)) return 'no_match'
+      await context.repository.updateCompanyProfile(lead.companyId, { importYetiSlug: resolved.slug, ...(detail.totalShipments !== undefined ? { tradeStats: { ...lead.company.tradeStats, shipments: detail.totalShipments }, tradeCapturedAt: snapshot.fetchedAt } : {}) })
+      await context.repository.appendSource({ id: detail.sourceId, providerId: 'importyeti', operation: 'company_profile', mode: 'live', status: 'completed', capturedAt: snapshot.fetchedAt, license: 'Cached customs company profile.' })
+      return result.cacheState === 'durable_hit' ? 'cached' : 'ready'
+    },
+    async cachedTrade(lead) {
+      if (!lead.company.importYetiSlug) return null
+      let snapshot = await context.importYetiProfileRepository.getBySlug(lead.company.importYetiSlug)
+      if (!snapshot) {
+        const legacy = await context.repository.getCompanyTradeDetail(lead.company.importYetiSlug)
+        if (legacy) snapshot = legacyTradeDetailSnapshot(legacy, context.actor.tenantId)
+      }
+      if (!snapshot) return null
+      const detail = buyerTradeDetail(snapshot, context.now())
+      return tradeIdentityMatches(lead.company, detail) ? detail : null
+    },
+  }
+}
+
+function providerConnected(configured: string | undefined, expected: string, key: string | undefined): boolean {
+  return Boolean(key?.trim()) && (!configured || configured === expected)
+}
+
+function buyerTradeDetail(snapshot: ImportYetiCompanyProfileSnapshot, now: string): BuyerReportTradeDetail {
+  return { ...normalizeCompleteImportYetiProfile({ slug: snapshot.slug, profileData: snapshot.profileData, now }), capturedAt: snapshot.fetchedAt, sourceId: `trade-profile:${stableHash(`${snapshot.slug}:${snapshot.fetchedAt}`)}` }
+}
+
+function tradeIdentityMatches(company: CompanyRecord, detail: BuyerReportTradeDetail): boolean {
+  const identity = detail.profile.identity
+  const domain = normalizeDomain(detail.profile.contacts?.website)
+  const expectedDomain = normalizeDomain(company.domain || company.website)
+  if (domain && expectedDomain && domain !== expectedDomain) return false
+  if (countryConflicts(company.country, identity?.countryCode || identity?.country)) return false
+  return !identity?.title || fuzzyCompanyNameScore(company.name, identity.title) !== undefined
+}
+
+function countryConflicts(expected: string | undefined, actual: string | undefined): boolean {
+  if (!expected || !actual) return false
+  const normalize = (value: string) => {
+    const aliases: Record<string, string> = { usa: 'US', 'united states of america': 'US', 美国: 'US', uk: 'GB', 英国: 'GB', china: 'CN', 中国: 'CN', germany: 'DE', 德国: 'DE', vietnam: 'VN', 越南: 'VN' }
+    const raw = value.trim().toLowerCase()
+    const code = aliases[raw] || (/^[a-z]{2}$/.test(raw) ? raw.toUpperCase() : '')
+    return normalizeName(code ? new Intl.DisplayNames(['en'], { type: 'region' }).of(code) || raw : raw)
+  }
+  return normalize(expected) !== normalize(actual)
+}
+
+function companyIdentityMatches(expected: CompanyRecord, actual: { name?: string; domain?: string; website?: string; country?: string }): boolean {
+  const expectedDomain = normalizeDomain(expected.domain || expected.website)
+  const actualDomain = normalizeDomain(actual.domain || actual.website)
+  if (expectedDomain && actualDomain && expectedDomain !== actualDomain) return false
+  if (countryConflicts(expected.country, actual.country)) return false
+  if (actual.name && fuzzyCompanyNameScore(expected.name, actual.name) === undefined) return false
+  return Boolean((expectedDomain && actualDomain && expectedDomain === actualDomain) || (actual.name && fuzzyCompanyNameScore(expected.name, actual.name) !== undefined))
+}
+
+async function retrieveBuyerCompany(lead: NonNullable<Awaited<ReturnType<SearchLeadsRepository['getLead']>>>, context: SearchLeadsServerContext): Promise<BuyerReportSourceStatus> {
+  if (!providerConnected(context.env.LEAD_SEARCH_PROVIDER, 'outscraper', context.env.OUTSCRAPER_API_KEY)) return 'not_configured'
+  const previous = await Promise.all(lead.company.sourceIds.map(id => context.repository.getSource(id)))
+  if (lead.company.website && previous.some(source => source?.operation === 'business_verification' && source.status === 'completed' && isFreshTimestamp(source.capturedAt, context.now(), CONTACT_ENRICHMENT_FRESHNESS_WINDOW_MS))) return 'cached'
+  const reservation = await reserveCredit({ tenantId: context.actor.tenantId, actorId: context.actor.userId, entitlementKey: 'lead.verify', amount: 1 })
+  let settled = false
+  try {
+    const result = await createOutscraperProvider({ ...context, env: { ...context.env, LEAD_SEARCH_PROVIDER: 'outscraper' } }).verifyCompany(lead.company, { query: lead.company.name, country: lead.company.country, limit: 1 }, `buyer-report-company:${lead.id}:${randomUUID()}`)
+    if (result.source) await context.repository.appendSource(result.source)
+    if (result.usage) await context.repository.appendUsage(result.usage)
+    if (result.usage?.newCallCount) await reservation.commit()
+    else await reservation.release()
+    settled = true
+    if (!result.company || !result.source || result.source.status !== 'completed') return 'no_match'
+    if (!companyIdentityMatches(lead.company, result.company)) return 'no_match'
+    await context.repository.updateCompanyProfile(lead.companyId, { ...result.company, sourceIds: [result.source.id] })
+    return 'ready'
+  } catch (error) { if (!settled) await reservation.release(); throw error }
+}
+
+async function retrieveBuyerOrganization(lead: NonNullable<Awaited<ReturnType<SearchLeadsRepository['getLead']>>>, context: SearchLeadsServerContext): Promise<BuyerReportSourceStatus> {
+  if (!providerConnected(context.env.LEAD_ENRICHMENT_PROVIDER, 'apollo', context.env.APOLLO_API_KEY)) return 'not_configured'
+  const previous = await Promise.all(lead.company.sourceIds.map(id => context.repository.getSource(id)))
+  if (previous.some(source => source?.providerId === 'apollo' && source.operation === 'company_enrichment' && source.mode === 'live' && source.status === 'completed' && isFreshTimestamp(source.capturedAt, context.now(), CONTACT_ENRICHMENT_FRESHNESS_WINDOW_MS))) return 'cached'
+  const domain = normalizeDomain(lead.company.domain || lead.company.website)
+  if (!domain) return 'no_match'
+  if (!context.fetch) return 'failed'
+  const reservation = await reserveCredit({ tenantId: context.actor.tenantId, actorId: context.actor.userId, entitlementKey: 'lead.verify', amount: 1 })
+  let settled = false
+  try {
+    const url = new URL('https://api.apollo.io/api/v1/organizations/enrich')
+    url.searchParams.set('domain', domain)
+    url.searchParams.set('name', lead.company.name)
+    const response = await context.fetch(url, { headers: { Accept: 'application/json', 'x-api-key': context.env.APOLLO_API_KEY! } })
+    const payload = recordValue(await safeJson(response))
+    const org = recordValue(payload.organization)
+    const requestId = readRequestId(response) || randomUUID()
+    await context.repository.appendUsage(usageEntry({ providerId: 'apollo', operation: 'company_enrichment', status: response.ok ? 'completed' : 'failed', totalCallCount: 1, newCallCount: 1, cachedCallCount: 0, credits: response.ok && Object.keys(org).length ? 1 : 0, requestId, searchJobId: `buyer-report-company:${lead.id}`, now: context.now() }))
+    if (response.ok && Object.keys(org).length) await reservation.commit()
+    else await reservation.release()
+    settled = true
+    if (!response.ok) return response.status === 404 ? 'no_match' : 'failed'
+    if (!companyIdentityMatches(lead.company, { name: firstString(org, ['name']), domain: firstString(org, ['primary_domain', 'domain', 'website_url']), country: firstString(org, ['country']) })) return 'no_match'
+    const profile = normalizeApolloOrganizationProfile({ organization: org })
+    if (!profile) return 'no_match'
+    const source: SearchSource = { id: `source-company:${randomUUID()}`, providerId: 'apollo', operation: 'company_enrichment', mode: 'live', status: 'completed', capturedAt: context.now(), requestId, license: 'Apollo organization enrichment; normalized company fields.' }
+    await context.repository.appendSource(source)
+    await context.repository.updateCompanyProfile(lead.companyId, { ...profile, sourceIds: [source.id] })
+    return 'ready'
+  } catch (error) { if (!settled) await reservation.release(); throw error }
+}
+
 async function handleRefreshLeadContacts(leadId: string, request: Request, context: SearchLeadsServerContext): Promise<Response> {
   const force = recordValue(await readJsonBody(request)).force === true
   const provider = normalizeProviderName(context.env.LEAD_ENRICHMENT_PROVIDER, "manual")
@@ -2036,6 +2188,12 @@ async function performLeadContactRefresh(leadId: string, context: SearchLeadsSer
       detailLevel: "full",
     }, refreshMarker)
     for (const source of enrichment.sources) await context.repository.appendSource(source)
+    if (enrichment.companyProfile) {
+      await context.repository.updateCompanyProfile(lead.companyId, {
+        ...enrichment.companyProfile,
+        sourceIds: uniqueStrings([...lead.company.sourceIds, ...enrichment.sources.filter(source => source.status === 'completed').map(source => source.id)]),
+      })
+    }
     for (const item of enrichment.contacts) {
       await context.repository.upsertContact({
         ...item.contact,
@@ -3249,6 +3407,7 @@ function selectCompanyTradeResolverCandidate(
   const expectedDomain = normalizeDomain(input.website)
   const scored = candidates.flatMap((candidate) => {
     const candidateDomain = normalizeDomain(candidate.website)
+    if (expectedDomain && candidateDomain && expectedDomain !== candidateDomain) return []
     const domainMatch = Boolean(expectedDomain && candidateDomain && expectedDomain === candidateDomain)
     const nameScore = fuzzyCompanyNameScore(input.name, candidate.title)
     // A shared corporate domain cannot override a clearly incompatible entity name.
@@ -3331,6 +3490,7 @@ function levenshteinDistance(left: string, right: string): number {
 async function loadOrFetchTradeDetail(
   slug: string,
   context: SearchLeadsServerContext,
+  projectCompany = true,
 ): Promise<TradeDetailLoadResult> {
   const clean = cleanString(slug).toLowerCase()
   if (!clean) return { error: providerError("importyeti", "validation_failed", "Company slug is required.", false) }
@@ -3339,7 +3499,7 @@ async function loadOrFetchTradeDetail(
   const legacy = await context.repository.getCompanyTradeDetail(clean)
   if (legacy) return { legacyDetail: legacy, cacheState: "durable_hit" }
 
-  const key = `${context.actor.tenantId}:${clean}`
+  const key = `${context.actor.tenantId}:${clean}:${projectCompany}`
   const existing = detailFlights.get(key)
   if (existing) return existing
 
@@ -3348,7 +3508,7 @@ async function loadOrFetchTradeDetail(
     if (rechecked) return { snapshot: rechecked, cacheState: "durable_hit" as const }
     const legacyRecheck = await context.repository.getCompanyTradeDetail(clean)
     if (legacyRecheck) return { legacyDetail: legacyRecheck, cacheState: "durable_hit" as const }
-    return fetchSanitizePersistAndNormalize(clean, context)
+    return fetchSanitizePersistAndNormalize(clean, context, undefined, projectCompany)
   })().finally(() => detailFlights.delete(key))
   detailFlights.set(key, flight)
   return flight
@@ -3358,6 +3518,7 @@ async function fetchSanitizePersistAndNormalize(
   slug: string,
   context: SearchLeadsServerContext,
   lastRefreshIdempotencyKey?: string,
+  projectCompany = true,
 ): Promise<TradeDetailLoadResult> {
   const clean = cleanString(slug).toLowerCase()
   if (!clean) return { error: providerError("importyeti", "validation_failed", "Company slug is required.", false) }
@@ -3390,7 +3551,7 @@ async function fetchSanitizePersistAndNormalize(
     fetchedAt: observedAt,
   })
   const summary = normalizeCompleteImportYetiProfile({ slug: clean, profileData, now: observedAt }).profile.shipmentSummary
-  await context.repository.updateCompanyTradeSnapshot(clean, {
+  if (projectCompany) await context.repository.updateCompanyTradeSnapshot(clean, {
     ...(summary.totalShipments !== undefined ? { shipments: summary.totalShipments } : {}),
     ...(summary.monthlyTeuRecent !== undefined ? { teu: Math.round(summary.monthlyTeuRecent) } : {}),
   }, observedAt)
@@ -3509,7 +3670,20 @@ function createLeadEnrichmentProvider(context: SearchLeadsServerContext) {
         || (configuredProvider === "apollo" && (!apolloContact || !apolloContact.email))
 
       if (shouldUsePeopleDataLabs) {
-        const pdl = await peopleDataLabsProvider.enrich(company, jobId)
+        const pdl = await peopleDataLabsProvider.enrich(company, jobId).catch((error: unknown): Awaited<ReturnType<typeof peopleDataLabsProvider.enrich>> => {
+          // An optional email lookup must not discard a contact already retrieved.
+          if (!apolloContact) throw error
+          const requestId = error instanceof SearchLeadProviderError ? error.requestId : undefined
+          const id = requestId || randomUUID()
+          sources.push({
+            id: `source-pdl-failure:${id}`, providerId: 'peopledatalabs', operation: 'person_search',
+            mode: 'live', status: 'failed', capturedAt: context.now(), requestId: id,
+            license: 'Contact lookup failed; previously retrieved contact data retained.',
+            error: providerError('peopledatalabs', error instanceof SearchLeadProviderError ? error.category : 'provider_unavailable', 'Secondary contact lookup failed.', true),
+          })
+          usage.push(usageEntry({ providerId: 'peopledatalabs', operation: 'person_search', status: 'failed', totalCallCount: 1, newCallCount: 1, credits: 0, requestId: id, searchJobId: jobId, now: context.now() }))
+          return { contacts: [] }
+        })
         if (pdl.source) sources.push(pdl.source)
         if (pdl.usage) usage.push(pdl.usage)
         if (pdl.contacts.length > 0) {
@@ -3579,16 +3753,22 @@ function createPeopleDataLabsProvider(context: SearchLeadsServerContext) {
       })
       const payload = await safeJson(response)
       const requestId = readRequestId(response) ?? `pdl-${stableHash(`${jobId}:${company.id}`)}`
-      if (!response.ok) {
+      if (!response.ok && response.status !== 404) {
         throw new SearchLeadProviderError(providerError("peopledatalabs", categoryForStatus(response.status), `People Data Labs person search returned HTTP ${response.status}.`, retryableStatus(response.status), response.status, requestId))
       }
 
-      const persons = arrayValue(recordValue(payload).data).map(recordValue)
-      const contacts = persons
+      // PDL uses 404 for a successful search with no matching records.
+      const persons = response.status === 404 ? [] : arrayValue(recordValue(payload).data).map(recordValue)
+      const matchedPersons = persons.filter(person => companyIdentityMatches(company, {
+        name: firstString(person, ['job_company_name']),
+        website: firstString(person, ['job_company_website']),
+        country: firstString(person, ['job_company_location_country']),
+      }))
+      const contacts = matchedPersons
         .map((person) => normalizePeopleDataLabsContact(person, company))
         .filter((contact): contact is EnrichmentContact => Boolean(contact))
         .slice(0, maxContacts)
-      const pdlCompanyWebsite = persons.map((person) => firstString(person, ["job_company_website"])).find(Boolean)
+      const pdlCompanyWebsite = matchedPersons.map((person) => firstString(person, ["job_company_website"])).find(Boolean)
       const companyProfile: CompanyEnrichmentProfile | undefined = pdlCompanyWebsite
         ? { domain: normalizeDomain(pdlCompanyWebsite), website: normalizeUrl(pdlCompanyWebsite) }
         : undefined
@@ -3630,8 +3810,9 @@ function buildPeopleDataLabsContactQuery(company: CompanyRecord) {
         { match_phrase: { job_company_name: company.name } },
         {
           bool: {
+            // A should-only nested bool already requires one match; PDL rejects
+            // Elasticsearch's explicit minimum_should_match option.
             should: PDL_BUYER_TITLE_TERMS.map((term) => ({ match_phrase: { job_title: term } })),
-            minimum_should_match: 1,
           },
         },
       ],
@@ -3700,6 +3881,7 @@ function createApolloProvider(context: SearchLeadsServerContext) {
       if (!response.ok) throw new SearchLeadProviderError(providerError("apollo", categoryForStatus(response.status), `Apollo people search returned HTTP ${response.status}.`, retryableStatus(response.status), response.status, requestId))
       const selectedPerson = selectApolloPerson(payload, company)
       let contact = normalizeApolloContact(payload, company)
+      let companyProfile = normalizeApolloOrganizationProfile(selectedPerson)
       let totalCallCount = 1
       let requestIds = requestId
 
@@ -3714,6 +3896,10 @@ function createApolloProvider(context: SearchLeadsServerContext) {
         })
         if (enriched) {
           contact = mergeApolloContact(contact, enriched.contact)
+          if (enriched.companyProfile) companyProfile = {
+            ...companyProfile,
+            ...Object.fromEntries(Object.entries(enriched.companyProfile).filter(([, value]) => value !== undefined && value !== '')),
+          }
           totalCallCount += 1
           requestIds = `${requestIds},${enriched.requestId}`
         }
@@ -3731,7 +3917,7 @@ function createApolloProvider(context: SearchLeadsServerContext) {
       return {
         source,
         contact,
-        companyProfile: normalizeApolloOrganizationProfile(selectedPerson),
+        companyProfile,
         usage: usageEntry({
           providerId: "apollo",
           operation: "contact_enrichment",
@@ -3967,8 +4153,7 @@ function selectApolloPerson(payload: unknown, company: CompanyRecord): Record<st
   const people = arrayValue(recordValue(payload).people)
   return people.map(recordValue).find((person) => {
     const org = recordValue(person.organization)
-    const domain = normalizeDomain(firstString(org, ["primary_domain", "domain", "website_url"]))
-    return !company.domain || !domain || domain === company.domain
+    return companyIdentityMatches(company, { name: firstString(org, ['name']), domain: firstString(org, ['primary_domain', 'domain', 'website_url']), country: firstString(org, ['country']) })
   })
 }
 
@@ -3989,6 +4174,7 @@ async function enrichApolloPerson(input: {
   context: SearchLeadsServerContext
 }): Promise<{
   contact: Omit<ContactRecord, "id" | "createdAt" | "updatedAt" | "sourceIds" | "companyId">
+  companyProfile?: CompanyEnrichmentProfile
   requestId: string
 } | undefined> {
   if (!input.context.fetch) return undefined
@@ -4012,9 +4198,14 @@ async function enrichApolloPerson(input: {
   const payload = await safeJson(response)
   const requestId = readRequestId(response) ?? firstString(recordValue(payload), ["id"]) ?? `apollo-match-${stableHash(`${input.jobId}:${input.company.id}:${input.contact.fullName}`)}`
   if (!response.ok) return undefined
+  const person = recordValue(recordValue(payload).person)
+  const org = recordValue(person.organization)
+  const hasOrganization = Object.keys(org).length > 0
+  const samePerson = Boolean(personId && firstString(person, ['id']) === personId)
+  if (hasOrganization ? !selectApolloPerson({ people: [person] }, input.company) : !samePerson) return { contact: input.contact, requestId }
   const enriched = normalizeApolloMatchedContact(payload)
   if (!enriched) return { contact: input.contact, requestId }
-  return { contact: enriched, requestId }
+  return { contact: enriched, companyProfile: normalizeApolloOrganizationProfile(person), requestId }
 }
 
 function normalizeApolloMatchedContact(payload: unknown): Omit<ContactRecord, "id" | "createdAt" | "updatedAt" | "sourceIds" | "companyId"> | undefined {

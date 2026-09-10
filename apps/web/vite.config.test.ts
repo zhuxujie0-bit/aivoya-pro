@@ -78,6 +78,15 @@ describe("production Web Runtime startup", () => {
     expect(options.importYetiProfileRepositoryFactory?.forTenant("tenant-b")).not.toBe(profileFactory.forTenant("tenant-a"))
   })
 
+  it("forwards connected contact-provider keys and explicit enrichment options only to the server runtime", () => {
+    const env = { PEOPLEDATALABS_API_KEY: 'test-key', PEOPLEDATALABS_MAX_CONTACTS_PER_COMPANY: '2', PEOPLEDATALABS_MAX_COMPANIES_PER_SEARCH: '4', OUTSCRAPER_CONTACTS_ENRICHMENT: 'true' }
+    const options = createSearchLeadsRuntimeOptions(env, 'test', {
+      createInMemoryFactory: () => createInMemorySearchLeadsRepositoryFactory(),
+      createInMemoryProfileFactory: () => createInMemoryImportYetiCompanyProfileRepositoryFactory(),
+    })
+    expect(options.env).toMatchObject(env)
+  })
+
   it("accepts the production hostname when serving the preview runtime", () => {
     const buildConfig = createViteConfig as unknown as (environment: {
       command: "serve"
