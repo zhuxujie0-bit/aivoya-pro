@@ -34,6 +34,23 @@ describe("search-history", () => {
     expect(after.map((e) => e.query)).toEqual(["巴西汽车零件", "德国座椅系统"])
   })
 
+  it("keeps the saved job id needed to restore results without rerunning the search", () => {
+    const storage = fakeStorage()
+    const after = recordSearch({
+      query: "德国座椅系统",
+      count: 12,
+      jobId: "search-job-123",
+      at: "2026-09-01T00:00:00.000Z",
+    }, storage)
+
+    expect(after[0]).toEqual({
+      query: "德国座椅系统",
+      count: 12,
+      jobId: "search-job-123",
+      at: "2026-09-01T00:00:00.000Z",
+    })
+  })
+
   it("dedupes the same query case-insensitively and moves it to the top", () => {
     const storage = fakeStorage()
     recordSearch({ query: "German seats", count: 3, at: "2026-09-01T00:00:00.000Z" }, storage)

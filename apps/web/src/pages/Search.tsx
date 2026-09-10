@@ -138,9 +138,7 @@ export default function Search() {
   }), [])
   const task3Primary = task3Search.status === 'done' && task3Search.results.length > 0
 
-  useEffect(() => {
-    const jobId = searchParams.get('job')?.trim()
-    if (!jobId || restoredJobRef.current === jobId) return
+  const restoreSearchJob = (jobId: string, fallbackQuery?: string) => {
     restoredJobRef.current = jobId
     const runId = task3RunRef.current + 1
     task3RunRef.current = runId
@@ -155,7 +153,8 @@ export default function Search() {
         ? result.job as { id?: string; query?: { query?: string; country?: string } }
         : {}
       const restoredQuery = job.query?.query?.trim()
-      if (restoredQuery) setQuery(restoredQuery)
+      const displayQuery = restoredQuery || fallbackQuery || query
+      if (displayQuery) setQuery(displayQuery)
       setTask3Search({
         status: 'done',
         results: rows,
@@ -166,7 +165,7 @@ export default function Search() {
         messageKey: 'search.resultsRestored',
         messageVars: { count: rows.length },
       })
-      setStrategy(task3DisplayResultsToSearchStrategy({ query: restoredQuery || query, results: rows }))
+      setStrategy(task3DisplayResultsToSearchStrategy({ query: displayQuery, results: rows }))
       setStrategyOrigin('task3')
       setCampaignDraftBuyerIds(new Set())
       setPhase(rows.length > 0 ? 'done' : 'strategy')
@@ -174,11 +173,22 @@ export default function Search() {
       if (task3RunRef.current !== runId) return
       const failure = task3FailureMessage(error, 'search.restoreSearchFailed')
       setTask3Search({ status: 'error', results: [], savedIds: new Set(), jobId, ...failure })
+      if (fallbackQuery) {
+        setQuery(fallbackQuery)
+        setStrategy(buildStrategy(fallbackQuery))
+        setStrategyOrigin('local')
+      }
       setPhase('strategy')
       toast.error(tRef.current('search.unableToRestoreSearch'), {
         description: failure.message || tRef.current(failure.messageKey ?? 'search.restoreSearchFailed'),
       })
     })
+  }
+
+  useEffect(() => {
+    const jobId = searchParams.get('job')?.trim()
+    if (!jobId || restoredJobRef.current === jobId) return
+    restoreSearchJob(jobId)
   // Only a URL job change starts restoration; query is intentionally recovered from the server.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, task3ApiConfig])
@@ -304,17 +314,26 @@ export default function Search() {
     }, 120)
   }
 
-  // Re-run a past search: drop it back into the input and rebuild the strategy locally.
-  // Stops at the strategy screen (free) so the user still opts into the paid real search.
-  const applyHistory = (pastQuery: string) => {
-    const clean = pastQuery.trim()
+  // Restore saved results read-only. Legacy entries have no job id, so they stop at the free
+  // strategy screen and require a separate, explicit click before any new search can run.
+  const applyHistory = (entry: SearchHistoryEntry) => {
+    const clean = entry.query.trim()
     if (!clean || isGenerating) return
     setQuery(clean)
+    if (entry.jobId) {
+      setSearchParams({ job: entry.jobId }, { replace: true })
+      restoreSearchJob(entry.jobId, clean)
+      return
+    }
+    task3RunRef.current += 1
+    setTask3Search({ status: 'idle', results: [], savedIds: new Set() })
     setStrategy(buildStrategy(clean))
     setStrategyOrigin('local')
     setCampaignDraftBuyerIds(new Set())
-    setPhase('searching')
-    void runTask3RealDataSearch({ makePrimary: true, query: clean })
+    setPhase('strategy')
+    toast.info(tRef.current('search.unableToRestoreSearch'), {
+      description: tRef.current('search.resultsUnavailable'),
+    })
   }
 
   const clearHistory = () => {
@@ -396,7 +415,7 @@ export default function Search() {
         messageKey: job.cacheState === 'search_cache_hit' ? 'search.cachedResultsReady' : 'search.dataSearchAndDedupComplete',
         messageVars: { count: rows.length },
       }))
-      setSearchHistory(recordSearch({ query: cleanQuery, count: rows.length }))
+      setSearchHistory(recordSearch({ query: cleanQuery, count: rows.length, jobId: job.id }))
       if (options.makePrimary && rows.length > 0) {
         setStrategy(task3DisplayResultsToSearchStrategy({ query: cleanQuery, results: rows }))
         setStrategyOrigin('task3')
@@ -501,7 +520,7 @@ export default function Search() {
                       <DropdownMenuItem
                         key={entry.query}
                         className="flex cursor-pointer flex-col items-start gap-0.5"
-                        onClick={() => applyHistory(entry.query)}
+                        onClick={() => applyHistory(entry)}
                       >
                         <span className="w-full truncate font-medium text-sand-800">{entry.query}</span>
                         <span className="text-xs text-sand-500">
