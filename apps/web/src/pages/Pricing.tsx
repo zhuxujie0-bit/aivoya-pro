@@ -17,10 +17,18 @@ import { PageHeader } from '@/components/shared'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { CreditPurchaseDialog } from '@/components/pages/settings/CreditPurchaseDialog'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { pricingCreditLabel, pricingPackLabel, pricingPlanName, pricingPlanSupport } from '@/lib/pricing/presentation'
-import { createBillingIntent } from '@/lib/billing/intents-client'
+import { switchToFreePlan } from '@/lib/billing/plan-client'
 
 type PricingLanguage = ReturnType<typeof useLanguage>
 
@@ -33,8 +41,15 @@ function qty(n: number, { t, number }: PricingLanguage): string {
   return n === UNLIMITED ? t('pricing.unlimited') : number(n)
 }
 
+interface PlanCtaOptions {
+  /** True when the current user may change the org's plan (member.manage). */
+  canManage: boolean
+  /** Open the org-wide "downgrade to Free" confirmation. */
+  onFreeDowngrade: () => void
+}
+
 /** CTA button per plan — routes to the self-serve checkout for paid plan changes. */
-function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { t }: PricingLanguage, navigate: (to: string) => void) {
+function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { t }: PricingLanguage, navigate: (to: string) => void, opts: PlanCtaOptions) {
   const planName = pricingPlanName(plan.key, t, plan.name)
   const base = 'mt-auto w-full pt-5'
   if (currentPlan && currentPlan === plan.name) {
@@ -54,17 +69,17 @@ function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { 
     if (!isDowngrade) {
       return <div className={base}><Button className="w-full" variant="outline" onClick={() => toast.success(t('pricing.freeAvailable'), { description: t('pricing.signInToStart') })}>{t('pricing.startFree')}</Button></div>
     }
-    // Downgrading to Free cancels the paid plan — nothing to pay, so file a request for the
-    // 客户经理 to process rather than sending the customer through checkout.
-    const requestFreeDowngrade = async () => {
-      try {
-        await createBillingIntent({ kind: 'upgrade', targetPlanKey: planKey, quantity: 1 })
-        toast.success(t('pricing.downgradeSubmitted'), { description: t('pricing.upgradeFollowup') })
-      } catch {
-        toast.error(t('pricing.submissionFailed'))
-      }
+    // Downgrading to Free is a ¥0, org-wide change (plans are tenant-scoped). Admins apply it
+    // instantly via a confirmation; non-admins can't change the org plan.
+    if (!opts.canManage) {
+      return (
+        <div className={base}>
+          <Button className="w-full" variant="outline" disabled>{t('pricing.downgradeTo', { plan: planName })}</Button>
+          <p className="mt-1.5 text-center text-caption text-sand-500">{t('pricing.downgradeAdminOnly')}</p>
+        </div>
+      )
     }
-    return <div className={base}><Button className="w-full" variant="outline" onClick={() => { void requestFreeDowngrade() }}>{t('pricing.downgradeTo', { plan: planName })}</Button></div>
+    return <div className={base}><Button className="w-full" variant="outline" onClick={opts.onFreeDowngrade}>{t('pricing.downgradeTo', { plan: planName })}</Button></div>
   }
   return (
     <div className={base}>
@@ -85,15 +100,47 @@ export default function Pricing() {
   const { t, number } = language
   const navigate = useNavigate()
   const [currentPlan, setCurrentPlan] = useState<string | null>(null)
+  const [canManage, setCanManage] = useState(false)
+  const [confirmFree, setConfirmFree] = useState(false)
+  const [switching, setSwitching] = useState(false)
   const [buyPack, setBuyPack] = useState<PackDef | null>(null)
+
+  const loadMe = async () => {
+    const me = await fetch('/api/v1/me', { credentials: 'include', headers: { Accept: 'application/json' } })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+    setCurrentPlan(me?.subscription?.planName ?? null)
+    setCanManage(Array.isArray(me?.permissions) && me.permissions.includes('member.manage'))
+  }
+
   useEffect(() => {
     let cancelled = false
     void fetch('/api/v1/me', { credentials: 'include', headers: { Accept: 'application/json' } })
       .then((r) => (r.ok ? r.json() : null))
-      .then((me) => { if (!cancelled) setCurrentPlan(me?.subscription?.planName ?? null) })
+      .then((me) => {
+        if (cancelled) return
+        setCurrentPlan(me?.subscription?.planName ?? null)
+        setCanManage(Array.isArray(me?.permissions) && me.permissions.includes('member.manage'))
+      })
       .catch(() => undefined)
     return () => { cancelled = true }
   }, [])
+
+  // Org-wide downgrade to Free: apply instantly, then refresh so every plan card + badge updates.
+  const applyFreeDowngrade = async () => {
+    setSwitching(true)
+    try {
+      await switchToFreePlan()
+      await loadMe()
+      setConfirmFree(false)
+      toast.success(t('pricing.downgradeApplied'), { description: t('pricing.downgradeAppliedDesc') })
+    } catch {
+      toast.error(t('pricing.submissionFailed'))
+    } finally {
+      setSwitching(false)
+    }
+  }
+
   const rowKeys = CREDIT_DISPLAY_ORDER
 
   return (
@@ -137,7 +184,7 @@ export default function Pricing() {
                   <div className="flex justify-between"><dt className="text-sand-600">{t('pricing.seats')}</dt><dd className="font-mono text-sand-800">{qty(plan.seats, language)}</dd></div>
                   <div className="flex justify-between"><dt className="text-sand-600">{t('pricing.support')}</dt><dd className="text-sand-800">{pricingPlanSupport(plan.key, t, plan.support)}</dd></div>
                 </dl>
-                {planCta(key, plan, currentPlan, language, navigate)}
+                {planCta(key, plan, currentPlan, language, navigate, { canManage, onFreeDowngrade: () => setConfirmFree(true) })}
               </div>
             )
           })}
@@ -188,6 +235,20 @@ export default function Pricing() {
       </section>
 
       {buyPack && <CreditPurchaseDialog pack={buyPack} onClose={() => setBuyPack(null)} />}
+
+      <Dialog open={confirmFree} onOpenChange={(o) => { if (!o && !switching) setConfirmFree(false) }}>
+        <DialogContent className="sm:max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle>{t('pricing.downgradeConfirmTitle')}</DialogTitle>
+            <DialogDescription>{t('pricing.downgradeConfirmBody')}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={switching} onClick={() => setConfirmFree(false)}>{t('pricing.downgradeCancel')}</Button>
+            <Button variant="destructive" disabled={switching} onClick={() => { void applyFreeDowngrade() }}>{t('pricing.downgradeConfirmCta')}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Toaster />
     </div>
   )

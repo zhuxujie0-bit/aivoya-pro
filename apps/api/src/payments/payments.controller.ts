@@ -8,6 +8,7 @@ import type { SessionPrincipal } from '../auth/session-principal.js'
 import { PaymentsService } from './payments.service.js'
 
 const uuidSchema = z.string().uuid()
+const switchPlanRequestSchema = z.object({ planKey: z.string().min(1) })
 
 /** Customer-facing self-serve checkout (session-authenticated). */
 @Controller()
@@ -20,6 +21,14 @@ export class PaymentsController {
     const parsed = createCheckoutRequestSchema.safeParse(body)
     if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
     return this.service.createCheckout(principal, parsed.data)
+  }
+
+  // Self-serve plan switch — only the Free plan (a ¥0 org-wide downgrade); admin-gated in the service.
+  @Post('me/plan')
+  switchPlan(@CurrentPrincipal() principal: SessionPrincipal, @Body() body: unknown) {
+    const parsed = switchPlanRequestSchema.safeParse(body)
+    if (!parsed.success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+    return this.service.switchToFreePlan(principal, parsed.data.planKey)
   }
 
   @Get('me/checkout/:id')
