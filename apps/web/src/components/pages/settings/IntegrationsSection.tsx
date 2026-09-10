@@ -76,14 +76,14 @@ export function IntegrationsSection() {
   const [whatsAppAccounts, setWhatsAppAccounts] = useState<PublicWhatsAppAccount[] | null>(null)
   // Roster drawer: which channel is being managed, the member roster for owner-name lookup, and
   // the account currently being reconnected.
-  const [manageChannel, setManageChannel] = useState<'whatsapp' | null>(null)
+  const [manageChannel, setManageChannel] = useState<'whatsapp' | 'smtp' | null>(null)
   const [members, setMembers] = useState<MemberView[] | null>(null)
   const [reconnectingId, setReconnectingId] = useState<string | null>(null)
 
   const refreshWhatsApp = () => { void listWhatsAppAccounts().then((r) => { if (r.ok) setWhatsAppAccounts(r.accounts) }) }
 
   // Admins need the member roster to show owner names; fetch lazily when the drawer first opens.
-  const openManage = (channel: 'whatsapp') => {
+  const openManage = (channel: 'whatsapp' | 'smtp') => {
     setManageChannel(channel)
     if (isAdmin && members === null) {
       void listMembers().then((r) => { if (r.ok) setMembers(r.data) })
@@ -130,6 +130,26 @@ export function IntegrationsSection() {
     onReconnect: () => reconnectWhatsApp(account.id),
     reconnecting: reconnectingId === account.id,
   }))
+
+  // Email accounts → roster rows. The list endpoint is owner-scoped server-side; reconnect for a
+  // failed mailbox reuses the email connection dialog (re-enter the app password).
+  const emailRows: ChannelConnectionRow[] = (smtpConnections ?? []).map((account) => ({
+    id: account.id,
+    ownerUserId: account.ownerUserId,
+    label: account.email,
+    statusLabel: mailboxStatusLabel(account.status, t),
+    usage: t('settings.integrations.todayUsage', { sent: account.sentToday, limit: account.dailyLimit }),
+    needsReconnect: account.status === 'error',
+    isSelf: account.ownerUserId === currentUserId,
+    onReconnect: () => { setManageChannel(null); setEmailDialogOpen(true) },
+  }))
+
+  // Drawer config for whichever channel is being managed.
+  const rosterConfig = manageChannel === 'whatsapp'
+    ? { title: t('settings.integration.whatsapp.name'), rows: whatsAppRows, loading: whatsAppAccounts === null, connectLabel: t('settings.channelRoster.connectWhatsapp'), onConnect: () => { setManageChannel(null); setWhatsAppDialogOpen(true) } }
+    : manageChannel === 'smtp'
+      ? { title: t('settings.integration.smtp.name'), rows: emailRows, loading: smtpConnections === null, connectLabel: t('settings.channelRoster.connectEmail'), onConnect: () => { setManageChannel(null); setEmailDialogOpen(true) } }
+      : null
 
   const testConnection = (item: Integration) => {
     if (item.id === 'smtp') {
@@ -285,10 +305,10 @@ export function IntegrationsSection() {
                       {hasLiveStatus && <ArrowRight size={12} />}
                     </Button>
                   )}
-                  {item.id === 'whatsapp' && (
+                  {(item.id === 'whatsapp' || item.id === 'smtp') && (
                     <button
                       type="button"
-                      onClick={() => openManage('whatsapp')}
+                      onClick={() => openManage(item.id as 'whatsapp' | 'smtp')}
                       className="cursor-pointer rounded-md px-2 py-1 text-caption font-medium text-pine-700 transition-colors duration-fast hover:bg-pine-50"
                     >
                       {t('settings.channelRoster.manage')}
@@ -328,15 +348,15 @@ export function IntegrationsSection() {
       />
 
       <ChannelManagementDrawer
-        open={manageChannel === 'whatsapp'}
-        onOpenChange={(open) => setManageChannel(open ? 'whatsapp' : null)}
-        title={t('settings.integration.whatsapp.name')}
+        open={manageChannel !== null}
+        onOpenChange={(open) => { if (!open) setManageChannel(null) }}
+        title={rosterConfig?.title ?? ''}
         isAdmin={Boolean(isAdmin)}
-        rows={whatsAppRows}
+        rows={rosterConfig?.rows ?? []}
         members={members}
-        loading={whatsAppAccounts === null}
-        connectLabel={t('settings.channelRoster.connectWhatsapp')}
-        onConnect={() => { setManageChannel(null); setWhatsAppDialogOpen(true) }}
+        loading={rosterConfig?.loading}
+        connectLabel={rosterConfig?.connectLabel ?? ''}
+        onConnect={() => rosterConfig?.onConnect()}
       />
     </SettingsSection>
   )

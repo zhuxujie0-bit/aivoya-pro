@@ -513,6 +513,7 @@ export function createInMemoryLinkedInRepository(): LinkedInRepository & {
       account = {
         id: account?.id ?? nextId("linkedin-account"),
         tenantId,
+        ownerUserId: account?.ownerUserId ?? null,
         provider: LINKEDIN_PROVIDER_ID,
         email: input.email,
         displayName: input.email,
