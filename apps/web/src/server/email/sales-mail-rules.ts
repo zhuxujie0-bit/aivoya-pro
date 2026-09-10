@@ -71,9 +71,32 @@ function matchedOutOfOfficeEvidence(metadata: InboundClassificationMetadata): Sa
   return undefined
 }
 
+/**
+ * 公共邮箱服务商的域名。
+ *
+ * internalDomains 是从本租户已连接的发件账号里推出来的：自有域名下的来信当作同事，
+ * 不进销售收件箱——对企业邮箱这是对的。但用个人邮箱起步时（国内最常见的开局），
+ * 发件账号是 `xxx@qq.com`，于是「同域」等于「全体 QQ 用户」，
+ * 每一封来自 QQ 邮箱的真实客户回信都会被判成内部同事而丢掉。
+ * 真机上那封 `1916401511@qq.com` 的询价回信就是这么消失的。
+ *
+ * 公共服务商的域名不构成组织归属，因此永远不作为内部域。
+ */
+const PUBLIC_MAILBOX_DOMAINS: ReadonlySet<string> = new Set([
+  "qq.com", "foxmail.com", "163.com", "126.com", "yeah.net", "sina.com", "sina.cn",
+  "sohu.com", "aliyun.com", "gmail.com", "googlemail.com", "outlook.com", "hotmail.com",
+  "live.com", "msn.com", "yahoo.com", "yahoo.com.cn", "icloud.com", "me.com", "mac.com",
+  "protonmail.com", "proton.me", "gmx.com", "mail.com", "zoho.com", "yandex.com", "naver.com",
+])
+
+export function isPublicMailboxDomain(domain: string): boolean {
+  return PUBLIC_MAILBOX_DOMAINS.has(domain.trim().toLowerCase())
+}
+
 function isInternalSender(senderAddress: string, internalDomains: readonly string[] | undefined): boolean {
   const domain = senderAddress.split("@")[1]?.toLowerCase()
-  return Boolean(domain && internalDomains?.some((candidate) => candidate.trim().toLowerCase() === domain))
+  if (!domain || isPublicMailboxDomain(domain)) return false
+  return Boolean(internalDomains?.some((candidate) => candidate.trim().toLowerCase() === domain))
 }
 
 function isNewsletter(metadata: InboundClassificationMetadata): boolean {
