@@ -1,0 +1,59 @@
+name: Ops — add ChannelAccount.ownerUserId to the web DB
+
+# One-off maintenance job. Recent apps/web migrations were applied to the canonical DB
+# (deploy uses $DATABASE_DIRECT_URL for db:deploy:web) while the app reads the web DB
+# ($WEB_DATABASE_URL) — so ChannelAccount.ownerUserId is missing at runtime. This adds it
+# to the web DB directly (idempotent, additive) so the email roster shows owner attribution.
+on:
+  workflow_dispatch: {}
+
+jobs:
+  add-column:
+    runs-on: ubuntu-latest
+    steps:
+      - name: SSH to VPS and add the column to the web database
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          : "${VPS_HOST:?VPS_HOST secret is required}"
+          : "${VPS_USER:?VPS_USER secret is required}"
+          : "${VPS_SSH_KEY:?VPS_SSH_KEY secret is required}"
+          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid VPS_HOST" >&2; exit 1; }
+          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
+
+          TMP="$(mktemp -d)"; KEY="$TMP/key"; KH="$TMP/known_hosts"
+          trap 'rm -rf "$TMP"' EXIT
+          printf '%s\n' "$VPS_SSH_KEY" >"$KEY"; chmod 600 "$KEY"
+          ssh-keyscan -H "$VPS_HOST" >"$KH" 2>/dev/null; chmod 600 "$KH"
+          SSH=(-q -i "$KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KH")
+
+          ssh "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          source /opt/aivoya/shared/.env
+          mask() { sed -E 's#(://[^:]+:)[^@]+@#\1***@#'; }
+
+          echo "== DB env topology (masked) =="
+          for v in DATABASE_URL DATABASE_DIRECT_URL WEB_DATABASE_URL WEB_DATABASE_DIRECT_URL; do
+            val="${!v:-}"
+            if [[ -n "$val" ]]; then echo "$v = $(printf '%s' "$val" | mask)"; else echo "$v = (unset)"; fi
+          done
+
+          # The web app reads WEB_DATABASE_URL (falls back to DATABASE_URL if the web DB isn't split).
+          WEB_RUNTIME="${WEB_DATABASE_URL:-${DATABASE_URL:?no runtime url}}"
+          # Prefer a DDL-capable connection to the web DB: its migrator (direct) URL, else the runtime URL.
+          WEB_DDL="${WEB_DATABASE_DIRECT_URL:-$WEB_RUNTIME}"
+
+          echo "== BEFORE: ownerUserId present on the web runtime DB? =="
+          psql "$WEB_RUNTIME" -tAc "SELECT count(*) FROM information_schema.columns WHERE table_name='ChannelAccount' AND column_name='ownerUserId';"
+
+          echo "== applying additive, idempotent DDL to the web DB =="
+          psql "$WEB_DDL" -v ON_ERROR_STOP=1 -c 'ALTER TABLE "ChannelAccount" ADD COLUMN IF NOT EXISTS "ownerUserId" TEXT;'
+          psql "$WEB_DDL" -v ON_ERROR_STOP=1 -c 'CREATE INDEX IF NOT EXISTS "ChannelAccount_tenantId_ownerUserId_idx" ON "ChannelAccount" ("tenantId","ownerUserId");'
+
+          echo "== AFTER: ownerUserId present on the web runtime DB? (expect 1) =="
+          psql "$WEB_RUNTIME" -tAc "SELECT count(*) FROM information_schema.columns WHERE table_name='ChannelAccount' AND column_name='ownerUserId';"
+          echo "== done =="
+          REMOTE
