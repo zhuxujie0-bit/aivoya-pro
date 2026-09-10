@@ -11,6 +11,8 @@ export interface SearchHistoryEntry {
   query: string
   /** How many results that search returned. */
   count: number
+  /** Durable server job whose saved results can be restored without rerunning providers. */
+  jobId?: string
   /** ISO timestamp of when the search ran. */
   at: string
 }
@@ -35,6 +37,7 @@ function isSearchHistoryEntry(value: unknown): value is SearchHistoryEntry {
   const record = value as Record<string, unknown>
   return typeof record.query === "string"
     && typeof record.count === "number"
+    && (record.jobId === undefined || typeof record.jobId === "string")
     && typeof record.at === "string"
 }
 
@@ -57,7 +60,7 @@ export function getSearchHistory(storage: WebStorageLike | null = getBrowserStor
  * to the top) and the list is capped at MAX_ENTRIES.
  */
 export function recordSearch(
-  input: { query: string; count: number; at?: string },
+  input: { query: string; count: number; jobId?: string; at?: string },
   storage: WebStorageLike | null = getBrowserStorage(),
 ): SearchHistoryEntry[] {
   const query = input.query.trim()
@@ -65,6 +68,7 @@ export function recordSearch(
   const entry: SearchHistoryEntry = {
     query,
     count: input.count,
+    ...(input.jobId ? { jobId: input.jobId } : {}),
     at: input.at ?? new Date().toISOString(),
   }
   const existing = getSearchHistory(storage).filter(

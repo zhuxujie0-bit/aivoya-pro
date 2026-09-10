@@ -196,7 +196,52 @@ describe('built-in search strategy presentation', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Chinese' }))
     fireEvent.click(screen.getByRole('button', { name: 'English' }))
     expect(strategyCopy()).toEqual({ industry: US_QUERY, keywords: US_KEYWORDS })
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('restores a saved history job with a read-only request instead of starting a new search', async () => {
+    localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify([{
+      query: US_QUERY,
+      count: 0,
+      jobId: 'saved-search-job',
+      at: '2026-09-09T00:00:00Z',
+    }]))
+    fetcher.mockResolvedValue(new Response(JSON.stringify({
+      ok: true,
+      job: { id: 'saved-search-job', query: { query: US_QUERY } },
+      results: [],
+    }), { status: 200 }))
+    renderSearch()
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Search history (1)' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: new RegExp(US_QUERY) }))
+
+    await screen.findByRole('heading', { name: /Search strategy/ })
     expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(fetcher.mock.calls[0][0]).toBe('/api/v1/search-jobs/saved-search-job/results')
+    expect(fetcher.mock.calls[0][1]?.method).toBe('GET')
+  })
+
+  it('requires an explicit new search when saved history results are unavailable', async () => {
+    localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify([{
+      query: US_QUERY,
+      count: 4,
+      jobId: 'missing-search-job',
+      at: '2026-09-09T00:00:00Z',
+    }]))
+    fetcher.mockResolvedValue(new Response(JSON.stringify({
+      ok: false,
+      error: { message: 'Search results are no longer available' },
+    }), { status: 404 }))
+    renderSearch()
+
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Search history (1)' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: new RegExp(US_QUERY) }))
+
+    await screen.findByRole('heading', { name: /Search strategy/ })
+    expect(screen.getByRole('button', { name: 'Start search' })).toBeTruthy()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(fetcher.mock.calls[0][1]?.method).toBe('GET')
   })
 
   it('keeps a restored server query raw even when it matches a preset', async () => {
