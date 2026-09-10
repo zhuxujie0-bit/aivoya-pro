@@ -3670,7 +3670,20 @@ function createLeadEnrichmentProvider(context: SearchLeadsServerContext) {
         || (configuredProvider === "apollo" && (!apolloContact || !apolloContact.email))
 
       if (shouldUsePeopleDataLabs) {
-        const pdl = await peopleDataLabsProvider.enrich(company, jobId)
+        const pdl = await peopleDataLabsProvider.enrich(company, jobId).catch((error: unknown): Awaited<ReturnType<typeof peopleDataLabsProvider.enrich>> => {
+          // An optional email lookup must not discard a contact already retrieved.
+          if (!apolloContact) throw error
+          const requestId = error instanceof SearchLeadProviderError ? error.requestId : undefined
+          const id = requestId || randomUUID()
+          sources.push({
+            id: `source-pdl-failure:${id}`, providerId: 'peopledatalabs', operation: 'person_search',
+            mode: 'live', status: 'failed', capturedAt: context.now(), requestId: id,
+            license: 'Contact lookup failed; previously retrieved contact data retained.',
+            error: providerError('peopledatalabs', error instanceof SearchLeadProviderError ? error.category : 'provider_unavailable', 'Secondary contact lookup failed.', true),
+          })
+          usage.push(usageEntry({ providerId: 'peopledatalabs', operation: 'person_search', status: 'failed', totalCallCount: 1, newCallCount: 1, credits: 0, requestId: id, searchJobId: jobId, now: context.now() }))
+          return { contacts: [] }
+        })
         if (pdl.source) sources.push(pdl.source)
         if (pdl.usage) usage.push(pdl.usage)
         if (pdl.contacts.length > 0) {
@@ -3740,11 +3753,12 @@ function createPeopleDataLabsProvider(context: SearchLeadsServerContext) {
       })
       const payload = await safeJson(response)
       const requestId = readRequestId(response) ?? `pdl-${stableHash(`${jobId}:${company.id}`)}`
-      if (!response.ok) {
+      if (!response.ok && response.status !== 404) {
         throw new SearchLeadProviderError(providerError("peopledatalabs", categoryForStatus(response.status), `People Data Labs person search returned HTTP ${response.status}.`, retryableStatus(response.status), response.status, requestId))
       }
 
-      const persons = arrayValue(recordValue(payload).data).map(recordValue)
+      // PDL uses 404 for a successful search with no matching records.
+      const persons = response.status === 404 ? [] : arrayValue(recordValue(payload).data).map(recordValue)
       const contacts = persons
         .map((person) => normalizePeopleDataLabsContact(person, company))
         .filter((contact): contact is EnrichmentContact => Boolean(contact))
@@ -3791,8 +3805,9 @@ function buildPeopleDataLabsContactQuery(company: CompanyRecord) {
         { match_phrase: { job_company_name: company.name } },
         {
           bool: {
+            // A should-only nested bool already requires one match; PDL rejects
+            // Elasticsearch's explicit minimum_should_match option.
             should: PDL_BUYER_TITLE_TERMS.map((term) => ({ match_phrase: { job_title: term } })),
-            minimum_should_match: 1,
           },
         },
       ],
@@ -3861,6 +3876,7 @@ function createApolloProvider(context: SearchLeadsServerContext) {
       if (!response.ok) throw new SearchLeadProviderError(providerError("apollo", categoryForStatus(response.status), `Apollo people search returned HTTP ${response.status}.`, retryableStatus(response.status), response.status, requestId))
       const selectedPerson = selectApolloPerson(payload, company)
       let contact = normalizeApolloContact(payload, company)
+      let companyProfile = normalizeApolloOrganizationProfile(selectedPerson)
       let totalCallCount = 1
       let requestIds = requestId
 
@@ -3875,6 +3891,10 @@ function createApolloProvider(context: SearchLeadsServerContext) {
         })
         if (enriched) {
           contact = mergeApolloContact(contact, enriched.contact)
+          if (enriched.companyProfile) companyProfile = {
+            ...companyProfile,
+            ...Object.fromEntries(Object.entries(enriched.companyProfile).filter(([, value]) => value !== undefined && value !== '')),
+          }
           totalCallCount += 1
           requestIds = `${requestIds},${enriched.requestId}`
         }
@@ -3892,7 +3912,7 @@ function createApolloProvider(context: SearchLeadsServerContext) {
       return {
         source,
         contact,
-        companyProfile: normalizeApolloOrganizationProfile(selectedPerson),
+        companyProfile,
         usage: usageEntry({
           providerId: "apollo",
           operation: "contact_enrichment",
@@ -4149,6 +4169,7 @@ async function enrichApolloPerson(input: {
   context: SearchLeadsServerContext
 }): Promise<{
   contact: Omit<ContactRecord, "id" | "createdAt" | "updatedAt" | "sourceIds" | "companyId">
+  companyProfile?: CompanyEnrichmentProfile
   requestId: string
 } | undefined> {
   if (!input.context.fetch) return undefined
@@ -4179,7 +4200,7 @@ async function enrichApolloPerson(input: {
   if (hasOrganization ? !selectApolloPerson({ people: [person] }, input.company) : !samePerson) return { contact: input.contact, requestId }
   const enriched = normalizeApolloMatchedContact(payload)
   if (!enriched) return { contact: input.contact, requestId }
-  return { contact: enriched, requestId }
+  return { contact: enriched, companyProfile: normalizeApolloOrganizationProfile(person), requestId }
 }
 
 function normalizeApolloMatchedContact(payload: unknown): Omit<ContactRecord, "id" | "createdAt" | "updatedAt" | "sourceIds" | "companyId"> | undefined {

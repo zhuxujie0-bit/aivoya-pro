@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { buyerAnalysisInstructions, buyerEvidenceContext, parseBuyerAnalysis } from './lead-buyer-analysis'
+import { buyerAnalysisInstructions, buyerAnalysisResponseFormat, buyerEvidenceContext, parseBuyerAnalysis } from './lead-buyer-analysis'
 import { reserveCredit } from './quota-gate'
 import type { BuyerReportAnalysis, BuyerReportCapability, BuyerReportFact, BuyerReportFactLabel, BuyerReportProgress, BuyerReportSourceStatus, LeadBuyerReport } from '../lib/search-leads/buyer-report'
 import type { CompanyTradeDetail } from './importyeti-company-profile'
@@ -127,6 +127,7 @@ async function collectFacts(lead: Lead, trade: BuyerReportTradeDetail | null, co
     add('company.location', 'location', [company.city, company.state, company.country].filter(Boolean).join(', '), companySources)
     for (const key of ['industry', 'description', 'employees', 'revenue', 'foundedYear'] as const) add(`company.${key}`, key, company[key], companySources)
     if (!company.industry) add('company.industry', 'industry', company.category, companySources)
+    else if (company.category !== company.industry) add('company.category', 'industry', company.category, companySources)
     add('company.phone', 'phone', company.phone, companySources)
     add('company.address', 'location', company.address, companySources)
     add('company.rating', 'rating', company.rating, companySources)
@@ -174,7 +175,7 @@ function fingerprintOf(facts: BuyerReportFact[], context: SearchLeadsServerConte
     analysis: env.LEAD_INTELLIGENCE_PROVIDER, analysisConnected: Boolean(env.OPENAI_API_KEY?.trim()),
     model: env.OPENAI_MODEL, base: env.OPENAI_BASE_URL,
   }
-  return createHash('sha256').update(JSON.stringify({ contract: 'buyer-intelligence-prose-v2', facts, configuration })).digest('hex')
+  return createHash('sha256').update(JSON.stringify({ contract: 'buyer-intelligence-prose-v2-structured', facts, configuration })).digest('hex')
 }
 
 async function interpretFacts(facts: BuyerReportFact[], context: SearchLeadsServerContext, leadId: string, providerData: unknown): Promise<{ value: BuyerReportAnalysis | null; status: BuyerReportSourceStatus }> {
@@ -189,7 +190,7 @@ async function interpretFacts(facts: BuyerReportFact[], context: SearchLeadsServ
     const result = await context.fetch(`${base}/v1/responses`, {
       method: 'POST', signal: AbortSignal.timeout(45_000),
       headers: { Authorization: `Bearer ${context.env.OPENAI_API_KEY.trim()}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: context.env.OPENAI_MODEL?.trim() || 'gpt-4.1-mini', store: false, max_output_tokens: 6500, text: { format: { type: 'json_object' } }, input: [
+      body: JSON.stringify({ model: context.env.OPENAI_MODEL?.trim() || 'gpt-4.1-mini', store: false, max_output_tokens: 6500, text: { format: buyerAnalysisResponseFormat(facts) }, input: [
         { role: 'system', content: buyerAnalysisInstructions },
         { role: 'user', content: JSON.stringify({ facts, providerData: buyerEvidenceContext(providerData) }) },
       ] }),

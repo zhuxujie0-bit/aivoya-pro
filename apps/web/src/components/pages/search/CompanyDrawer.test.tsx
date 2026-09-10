@@ -422,6 +422,15 @@ function LocaleControl() {
   return <button data-testid="locale-en" onClick={() => setLocale('en')}>English</button>
 }
 
+it('translates drawer country and stage labels while preserving the company name', () => {
+  render(<MemoryRouter><LanguageProvider><LocaleControl /><CompanyDrawer customer={{ ...customer, company: '客户原名' }} open onOpenChange={() => undefined} profiles={{ [customer.id]: profile }} /></LanguageProvider></MemoryRouter>)
+  expect(screen.getByText('US · 美国')).toBeTruthy()
+  fireEvent.click(screen.getByTestId('locale-en'))
+  expect(screen.getByText('US · United States')).toBeTruthy()
+  expect(screen.getByText('Stage: New')).toBeTruthy()
+  expect(screen.getByRole('heading', { name: /客户原名/ })).toBeTruthy()
+})
+
 it('uses the completion locale for contact acquisition while preserving returned contact text', async () => {
   vi.clearAllMocks()
   const pending = Promise.withResolvers<{ contacts: Array<{ id: string; fullName: string; title: string; email: string; verificationStatus: 'verified' }>; totalContacts: number }>()

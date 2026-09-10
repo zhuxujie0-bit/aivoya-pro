@@ -15,7 +15,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sh
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { localErrorMessage } from '@/i18n/local-error'
-import type { TranslationKey } from '@/i18n/types'
+import { originalText, type TranslationKey } from '@/i18n/types'
 import { RESULT_PROFILES, type ContactInfo, type ResultProfile } from './data'
 import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
 import type { CompanyTradeDetailDto, CompanyTradeDetailEnvelopeDto, CompanySocialLinksDto } from '@/lib/search-leads/client'
@@ -61,6 +61,14 @@ const TREND_META = new Map<string, { labelKey: TranslationKey; Icon: LucideIcon;
 const LOCAL_SEARCH_ERROR_TAG = 'aivoya.search.localized-error'
 
 type Translate = ReturnType<typeof useLanguage>['t']
+
+const DRAWER_STAGE_KEYS: Record<Customer['stage'], TranslationKey> = {
+  [originalText('新发现')]: 'leads.stageNew',
+  [originalText('已验证')]: 'leads.stageVerified',
+  [originalText('已触达')]: 'leads.stageContacted',
+  [originalText('已回复')]: 'leads.stageReplied',
+  [originalText('询盘中')]: 'leads.stageInquiry',
+}
 
 function formatShipmentDate(iso: string | undefined, t: Translate): string {
   if (!iso) return t('search.pendingConfirmation')
@@ -599,13 +607,15 @@ export function CompanyDrawer({
               <SheetTitle className="flex items-center gap-2 text-h2 text-sand-900">
                 {customer.company}
                 <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption font-normal text-sand-600">
-                  {customer.countryIso} · {presentation?.countryLabel ?? customer.country}
+                  {customer.countryIso} · {presentation?.countryLabel ?? (locale === 'en' && /^[A-Z]{2}$/.test(customer.countryIso)
+                    ? new Intl.DisplayNames(['en'], { type: 'region' }).of(customer.countryIso) || customer.country
+                    : customer.country)}
                 </span>
               </SheetTitle>
               <div className="flex items-center gap-2">
                 <VerificationBadge verification={reportMode ? [verificationFor('phone'), verificationFor('email'), verificationFor('reverseEvidence')] : customer.verification} />
                 <span className="text-caption text-sand-400">·</span>
-                <span className="text-caption text-sand-500">{t('search.stageValue', { stage: customer.stage })}</span>
+                <span className="text-caption text-sand-500">{t('search.stageValue', { stage: DRAWER_STAGE_KEYS[customer.stage] ? t(DRAWER_STAGE_KEYS[customer.stage]) : customer.stage })}</span>
               </div>
             </SheetHeader>
 

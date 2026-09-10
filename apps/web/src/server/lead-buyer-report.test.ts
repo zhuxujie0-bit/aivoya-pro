@@ -101,6 +101,29 @@ describe('connected-provider buyer reports', () => {
     expect((await f.repository.getLead(f.lead.id))?.company.employees).toBe(120)
   })
 
+  it('requires structured bilingual statements and citations from the live Responses API', async () => {
+    const f = await fixture()
+    const original = f.fetch.getMockImplementation()!
+    f.fetch.mockImplementation(async (url, init) => {
+      const response = await original(url, init)
+      if (!String(url).endsWith('/v1/responses')) return response
+      const output = (await response.json()).output_text
+      return json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: output }] }] })
+    })
+    const body = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
+    const call = f.fetch.mock.calls.find(([url]) => String(url).endsWith('/v1/responses'))!
+    const format = JSON.parse(String(call[1]?.body)).text.format
+    expect(format).toMatchObject({ type: 'json_schema', name: 'buyer_intelligence', strict: true })
+    expect(format.schema.additionalProperties).toBe(false)
+    expect(format.schema.required).toEqual(expect.arrayContaining(['summary', 'suggestedApproach', 'timeline', 'recommendations', 'outreachDrafts']))
+    expect(format.schema.properties.summary.required).toEqual(expect.arrayContaining(['zh', 'en', 'evidenceIds']))
+    expect(format.schema.properties.summary.properties.evidenceIds.minItems).toBe(1)
+    expect(format.schema.properties.summary.properties.evidenceIds.items).toEqual({ $ref: '#/$defs/factId' })
+    expect(format.schema.$defs.factId.enum).toEqual(f.suppliedFacts().map(fact => fact.id))
+    expect(format.schema.properties.timeline.maxItems).toBe(0)
+    expect(body.report.analysis?.summary.en).toBe('Example Tools is an industrial tool distributor with 120 employees.')
+  })
+
   it.each([{ badCitation: true }, { aiFailure: true }, { fabricatedClaim: true }])('keeps retrieved facts but never substitutes a fabricated AI report on %j', async (options) => {
     const f = await fixture(options)
     const response = await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)
@@ -112,11 +135,83 @@ describe('connected-provider buyer reports', () => {
     expect(body.report.sources).toEqual(expect.arrayContaining([expect.objectContaining({ capability: 'analysis', status: 'failed' })]))
   })
 
+  it.each([
+    { zh: '年营收 76 亿美元。', en: 'Annual revenue is $7.6B.', valid: true },
+    { zh: '年营收 7,600,000,000 美元。', en: 'Annual revenue is $7.6 billion.', valid: true },
+    { zh: '年营收 7.6 亿美元。', en: 'Annual revenue is $7.6B.', valid: false },
+    { zh: '年营收 76 亿美元。', en: 'Annual revenue is $7.6M.', valid: false },
+  ])('checks the actual numeric amount across bilingual units: $zh / $en', async ({ zh, en, valid }) => {
+    const f = await fixture()
+    await f.repository.updateCompanyProfile(f.lead.companyId, { revenue: '$7.6B' })
+    const original = f.fetch.getMockImplementation()!
+    f.fetch.mockImplementation(async (url, init) => {
+      const response = await original(url, init)
+      if (!String(url).endsWith('/v1/responses')) return response
+      const output = JSON.parse((await response.json()).output_text)
+      output.summary = { zh, en, evidenceIds: ['company.revenue'] }
+      return json({ output_text: JSON.stringify(output) })
+    })
+    const body = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
+    expect(Boolean(body.report.analysis)).toBe(valid)
+  })
+
   it('rejects a person whose current employer differs even when the search matches a past employer', async () => {
     const f = await fixture({ wrongEmployer: true })
     const body = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
     expect(body.result.contacts).toEqual([])
     expect(f.fetch.mock.calls.some(([url]) => String(url).includes('people/match'))).toBe(false)
+  })
+
+  it.each([400, 503])('preserves retrieved contacts when the secondary contact provider returns HTTP %s', async status => {
+    const f = await fixture()
+    f.context.env.PEOPLEDATALABS_API_KEY = 'test-secondary-key'
+    const original = f.fetch.getMockImplementation()!
+    f.fetch.mockImplementation(async (url, init) => {
+      if (String(url).includes('peopledatalabs')) return json({ error: { message: 'Provider request failed' } }, status)
+      const response = await original(url, init)
+      if (!String(url).includes('people/match')) return response
+      const payload = await response.json()
+      payload.person.email = null
+      return json(payload)
+    })
+    const body = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
+    expect(body.result.contacts).toEqual([expect.objectContaining({ fullName: 'Morgan Chen', title: 'Owner' })])
+    expect(body.report.facts).toContainEqual(expect.objectContaining({ id: 'contacts.0.fullName', value: 'Morgan Chen' }))
+    expect(await f.repository.listUsage()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ providerId: 'apollo', status: 'completed' }),
+      expect.objectContaining({ providerId: 'peopledatalabs', status: 'failed' }),
+    ]))
+  })
+
+  it('treats a contact search with no matching records as an empty result', async () => {
+    const f = await fixture()
+    f.context.env.LEAD_ENRICHMENT_PROVIDER = 'peopledatalabs'
+    f.context.env.PEOPLEDATALABS_API_KEY = 'test-secondary-key'
+    const original = f.fetch.getMockImplementation()!
+    f.fetch.mockImplementation(async (url, init) => String(url).includes('peopledatalabs')
+      ? json({ status: 404, data: [], total: 0 }, 404) : original(url, init))
+    const body = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
+    expect(body.report.sources).toContainEqual({ capability: 'contacts', status: 'no_match' })
+  })
+
+  it.each([false, true])('retains organization fields from a matched contact only for the current company (conflict: %s)', async conflict => {
+    const f = await fixture()
+    const original = f.fetch.getMockImplementation()!
+    f.fetch.mockImplementation(async (url, init) => {
+      const response = await original(url, init)
+      if (!String(url).includes('people/match')) return response
+      const payload = await response.json()
+      payload.person.organization = { name: conflict ? 'Other Business' : 'Example Tools', primary_domain: conflict ? 'other.test' : 'example-tools.test', estimated_num_employees: 42, founded_year: 1998, industry: 'Industrial distribution' }
+      return json(payload)
+    })
+    const body = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
+    expect(body.result.company.employees).toBe(conflict ? 120 : 42)
+    if (!conflict) {
+      expect(body.result.company.foundedYear).toBe(1998)
+      expect(body.report.facts).toContainEqual(expect.objectContaining({ id: 'company.industry', value: 'Industrial distribution' }))
+      expect(body.report.facts).toContainEqual(expect.objectContaining({ id: 'company.category', value: 'Tool distributor' }))
+      expect((await f.repository.getLead(f.lead.id))?.company.description).toBe('Industrial tool distributor.')
+    }
   })
 
   it('keeps saved analysis visible after the configured model changes without buying another report', async () => {

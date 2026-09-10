@@ -3080,6 +3080,10 @@ it("resolves a discovered company to a canonical customs profile before loading 
       headers: expect.objectContaining({ "X-Api-Key": "pdl_secret", "Content-Type": "application/json" }),
     })
     expect(JSON.parse(String(pdlCall?.[1]?.body))).toMatchObject({ size: 3, dataset: "email", titlecase: true })
+    // PDL rejects minimum_should_match. A nested should-only bool requires a title match by default.
+    const titleQuery = JSON.parse(String(pdlCall?.[1]?.body)).query.bool.must[1].bool
+    expect(Object.keys(titleQuery)).toEqual(["should"])
+    expect(titleQuery.should).toContainEqual({ match_phrase: { job_title: "procurement" } })
     expect(JSON.stringify(body)).not.toContain("pdl_secret")
 
     const usageResponse = await handleSearchLeadsApiRequest(apiRequest("/api/v1/provider-usage"), context)
