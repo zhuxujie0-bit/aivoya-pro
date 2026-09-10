@@ -122,7 +122,7 @@ test('validation completes before the exact commit is uploaded and deployed', ()
   const required = [
     'npm --prefix website run build',
     'tar --create --gzip',
-    'scp',
+    'scp "${SSH_OPTIONS[@]}" "$ARCHIVE"',
     'deploy-prebuilt.sh',
   ]
 
@@ -250,6 +250,41 @@ test('remote deployment uses a clean fixed-path environment and cannot activate 
   assert.match(deployment.run, /env -i PATH=\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS=/u)
   assert.equal((deployment.run.match(/AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS=/gu) ?? []).length, 1)
   assert.doesNotMatch(deployment.run, /AIVOYA_DEPLOY_TEST_MODE/u)
+})
+
+test('deployment provisions the exact checked Node runtime before the strict remote preflight', () => {
+  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
+  const run = deployment.run
+  const version = run.indexOf('NODE_VERSION=')
+  const checksum = run.indexOf('SHASUMS256.txt')
+  const install = run.indexOf('REMOTE_NODE_INSTALL')
+  const deployCall = run.indexOf('deploy-prebuilt.sh')
+  assert.ok(version >= 0, 'runtime version must come from .nvmrc')
+  assert.ok(checksum > version, 'official checksum must be fetched after selecting the version')
+  assert.ok(install > checksum, 'runtime must be installed only after checksum verification')
+  assert.ok(deployCall > install, 'runtime must be ready before strict deployment preflight')
+  assert.match(run, /tr -d '[^']+' <\.nvmrc/u)
+  assert.match(run, /nodejs\.org\/dist\/v\$\{NODE_VERSION\}\/SHASUMS256\.txt/u)
+  assert.match(run, /sha256sum --check node-runtime\.sha256/u)
+  assert.match(run, /uname -m/u)
+  assert.match(run, /x86_64\) NODE_ARCH=x64/u)
+  assert.match(run, /aarch64\|arm64\) NODE_ARCH=arm64/u)
+  assert.match(run, /\/opt\/aivoya\/runtime/u)
+  assert.match(run, /ln -sfn[^\n]+\/usr\/local\/bin/u)
+  assert.match(run, /env -i PATH=\/usr\/local\/sbin:\/usr\/local\/bin:[^\n]+node --version/u)
+  assert.doesNotMatch(run, /curl[^\n]+\|\s*(?:sudo\s+)?(?:bash|sh)/u)
+})
+
+test('runtime provisioning does not restart the old service before the release is validated', () => {
+  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
+  const runtimeStart = deployment.run.indexOf('NODE_VERSION=')
+  const runtimeBlock = deployment.run.slice(
+    runtimeStart,
+    deployment.run.indexOf('if [[ "$SOURCE_DEPLOY"', runtimeStart),
+  )
+  assert.doesNotMatch(runtimeBlock, /systemctl|pkill|killall/u)
+  assert.match(runtimeBlock, /STAGE=/u)
+  assert.match(runtimeBlock, /mv "\$STAGE" "\$FINAL"/u)
 })
 
 test('the desktop client never reaches the production server', () => {
