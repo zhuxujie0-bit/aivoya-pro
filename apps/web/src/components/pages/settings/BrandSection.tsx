@@ -1,5 +1,5 @@
 import { useEffect, useState, useLayoutEffect, useRef } from 'react'
-import { Loader2, Upload } from 'lucide-react'
+import { Loader2, Upload, X } from 'lucide-react'
 import type { BrandProfileResponse } from '@aivoya/contracts'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -17,6 +17,7 @@ interface BrandForm {
   business: string
   address: string
   signature: string
+  logoUrl: string
 }
 
 interface CompanyField { key: keyof BrandForm; labelKey: TranslationKey; mono?: boolean }
@@ -32,6 +33,11 @@ const COMPANY_FIELDS: readonly CompanyField[] = [
 const NAME_PLACEHOLDER = originalText('{姓名}')
 const ROLE_PLACEHOLDER = originalText('{职位}')
 
+/** Logo is embedded into the brand profile as a data URL — cap the source image so the row stays small. */
+const LOGO_MAX_BYTES = 512 * 1024
+const LOGO_ACCEPT = 'image/png,image/jpeg,image/webp,image/svg+xml'
+const LOGO_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml'])
+
 const EMPTY_FORM: BrandForm = {
   companyName: '',
   nameEn: '',
@@ -39,6 +45,7 @@ const EMPTY_FORM: BrandForm = {
   business: '',
   address: '',
   signature: '',
+  logoUrl: '',
 }
 
 /** 接口以 400 拒绝了这份内容——与「服务不可用」是两回事。 */
@@ -56,6 +63,31 @@ export function BrandSection() {
   const [loadError, setLoadError] = useState(false)
   const [savingInfo, setSavingInfo] = useState(false)
   const [savingSign, setSavingSign] = useState(false)
+  const logoFileRef = useRef<HTMLInputElement>(null)
+
+  /** Read a picked image into a data URL and stash it on the form; saved with the rest via 保存. */
+  const handleLogoFile = async (file: File | null) => {
+    if (!file) return
+    if (!LOGO_TYPES.has(file.type)) {
+      toast.error(tRef.current('settings.brand.logoBadType'))
+      return
+    }
+    if (file.size > LOGO_MAX_BYTES) {
+      toast.error(tRef.current('settings.brand.logoTooLarge'))
+      return
+    }
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onerror = () => reject(new Error('read_failed'))
+        reader.onload = () => resolve(String(reader.result))
+        reader.readAsDataURL(file)
+      })
+      setForm((prev) => ({ ...prev, logoUrl: dataUrl }))
+    } catch {
+      toast.error(tRef.current('settings.brand.logoReadFailed'))
+    }
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -83,6 +115,7 @@ export function BrandSection() {
           business: profile.business,
           address: profile.address,
           signature: profile.signature,
+          logoUrl: profile.logoUrl,
         })
         setProfileVersion(profile.version)
       })
@@ -119,6 +152,7 @@ export function BrandSection() {
         business: saved.business,
         address: saved.address,
         signature: saved.signature,
+        logoUrl: saved.logoUrl,
       })
       toast.success(tRef.current('settings.brand.saved'), {
         description: kind === 'sign' ? tRef.current('settings.brand.savedSignatureDescription') : tRef.current('settings.brand.savedCompanyDescription'),
@@ -177,24 +211,55 @@ export function BrandSection() {
         </div>
         {loadError && <p className="mt-3 text-caption text-amber-700">{t('settings.brand.loadUnavailable')}</p>}
 
-        {/* 品牌资产行 */}
-        <div className="mt-4 flex min-w-0 flex-wrap items-center gap-3 rounded-md border border-sand-200 bg-sand-50 p-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-md bg-pine-950">
-            <img src="./logo.svg" alt="Aivoya" className="h-7 w-7" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-body-sm font-medium text-sand-900">{t('settings.brand.logo')}</p>
-            <p className="text-caption text-sand-500">{t('settings.brand.logoDescription')}</p>
+        {/* 品牌 Logo：上传文件（内嵌保存）或粘贴链接，随「保存」一并写入品牌资料 */}
+        <div className="mt-4 rounded-md border border-sand-200 bg-sand-50 p-3">
+          <div className="flex items-center gap-3">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-md bg-pine-950">
+              {form.logoUrl.trim()
+                ? <img src={form.logoUrl} alt={t('settings.brand.logo')} className="h-full w-full object-contain" />
+                : <img src="./logo.svg" alt="" className="h-7 w-7" />}
+            </span>
+            <div className="flex-1">
+              <p className="text-body-sm font-medium text-sand-900">{t('settings.brand.logo')}</p>
+              <p className="text-caption text-sand-500">{t('settings.brand.logoDescription')}</p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <input
+                ref={logoFileRef}
+                type="file"
+                accept={LOGO_ACCEPT}
+                className="hidden"
+                onChange={(e) => { void handleLogoFile(e.target.files?.[0] ?? null); e.target.value = '' }}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-sand-300"
+                onClick={() => logoFileRef.current?.click()}
+              >
+                <Upload size={14} />
+                {t('settings.brand.logoUpload')}
+              </Button>
+              {form.logoUrl.trim() && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="text-sand-500 hover:text-sand-700"
+                  onClick={() => setForm((prev) => ({ ...prev, logoUrl: '' }))}
+                >
+                  <X size={14} />
+                  {t('settings.brand.logoRemove')}
+                </Button>
+              )}
+            </div>
           </div>
-          <Button
-            className="ml-auto"
-            variant="ghost"
-            size="sm"
-            onClick={() => toast.info(t('settings.brand.uploadUnavailable'), { description: t('settings.brand.uploadUnavailableDescription') })}
-          >
-            <Upload size={14} />
-            {t('settings.brand.uploadReplace')}
-          </Button>
+          {/* 粘贴链接备选；已上传的内嵌图片体积很大，输入框只用于外链，故不回显 data URL */}
+          <Input
+            value={form.logoUrl.startsWith('data:') ? '' : form.logoUrl}
+            onChange={(e) => setForm((prev) => ({ ...prev, logoUrl: e.target.value }))}
+            placeholder={t('settings.brand.logoOrPaste')}
+            className="mt-2 border-sand-300 font-mono text-caption"
+          />
         </div>
       </SettingsSection>
 

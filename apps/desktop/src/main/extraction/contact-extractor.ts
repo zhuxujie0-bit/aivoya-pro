@@ -8,6 +8,8 @@ export interface PublicPage {
   readonly visibleText: string
   readonly links: readonly { href: string; text: string }[]
   readonly jsonLd: readonly unknown[]
+  /** 站点自称的名字（og:site_name / application-name）。 */
+  readonly siteName?: string | undefined
   // Cloudflare 邮箱保护（data-cfemail）解码出的邮箱，页面可见文本里没有
   readonly cfEmails?: readonly string[]
   readonly collectedAt: string
@@ -32,6 +34,8 @@ const socialKinds = [
   [/(?:^|\.)tiktok\.com$/u, 'tiktok'],
   [/(?:^|\.)pinterest\.[a-z]{2,}(?:\.[a-z]{2,})?$/u, 'pinterest'],
   [/(?:^|\.)xing\.com$/u, 'xing'],
+  // threads.net 暂缺：LeadContactKind 是封闭枚举，加一个平台要改 packages/contracts
+  // 并重发 api/worker。留到契约开放那一步一起加。
 ] as const
 
 export function extractContacts(page: PublicPage, region?: CountryCode): ContactExtraction {

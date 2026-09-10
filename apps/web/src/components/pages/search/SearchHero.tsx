@@ -1,106 +1,131 @@
-import { forwardRef } from 'react'
+import { forwardRef, useId, useImperativeHandle, useLayoutEffect, useRef } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowRight, Sparkles } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import type { TranslationKey } from '@/i18n/types'
-import { QUERY_TEMPLATES } from './data'
-
-const QUERY_PRESETS = [
-  { value: QUERY_TEMPLATES[0], labelKey: 'search.queryMexico' },
-  { value: QUERY_TEMPLATES[1], labelKey: 'search.queryUnitedStates' },
-  { value: QUERY_TEMPLATES[2], labelKey: 'search.queryUnitedArabEmirates' },
-  { value: QUERY_TEMPLATES[3], labelKey: 'search.queryVietnam' },
-] as const
+import { SearchExamples } from './SearchExamples'
+import './SearchHero.css'
 
 interface SearchHeroProps {
   value: string
   onChange: (v: string, presetKey?: TranslationKey) => void
   onGenerate: () => void
-  /** 生成策略后收起为紧凑条（300ms layout 动画） */
+  /** 生成策略后收起为紧凑卡片（300ms layout 动画） */
   compact: boolean
   disabled?: boolean
 }
 
 /** AI 搜索输入 Hero 卡（search.md Section 1） */
-export const SearchHero = forwardRef<HTMLInputElement, SearchHeroProps>(function SearchHero(
+export const SearchHero = forwardRef<HTMLTextAreaElement, SearchHeroProps>(function SearchHero(
   { value, onChange, onGenerate, compact, disabled = false },
   inputRef,
 ) {
   const { t } = useLanguage()
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const inputId = useId()
+  const hintId = useId()
+
+  useImperativeHandle(inputRef, () => textareaRef.current!, [])
+
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current
+    if (!textarea) return
+
+    const resize = () => {
+      textarea.style.height = '0px'
+      textarea.style.height = `${textarea.scrollHeight}px`
+    }
+    resize()
+
+    // Reflow long prompts when the viewport changes, without observing our own height updates.
+    if (typeof ResizeObserver === 'undefined') return
+    let width = textarea.getBoundingClientRect().width
+    let resizeFrame = 0
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width === width) return
+      width = entry.contentRect.width
+      cancelAnimationFrame(resizeFrame)
+      resizeFrame = requestAnimationFrame(resize)
+    })
+    observer.observe(textarea)
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(resizeFrame)
+    }
+  }, [value, compact])
 
   return (
     <motion.section
       layout
       transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-      className="rounded-lg border border-sand-200 bg-white shadow-card"
+      className={cn(
+        'min-w-0',
+        !compact && 'search-hero-panel rounded-xl border border-[#D6DDD2] bg-[#F3F5EE] px-4 shadow-[0_2px_8px_rgba(20,53,43,0.025)] sm:px-6 xl:px-8',
+      )}
     >
-      <motion.div layout="position" className={cn('mx-auto w-full max-w-[760px]', compact ? 'px-4 py-3 sm:px-5' : 'px-4 py-6 sm:px-8 sm:py-8')}>
-        {!compact && (
-          <motion.p
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            className="mb-4 text-center text-micro-upper text-sand-500"
-          >
+      {!compact && (
+        <motion.div layout="position">
+          <p className="search-hero-eyebrow text-center text-xs font-semibold uppercase tracking-[0.12em] text-[#6B7466]">
             AI Lead Discovery
-          </motion.p>
-        )}
+          </p>
+        </motion.div>
+      )}
 
-        {/* 大输入框 + 生成按钮 */}
+      <motion.div layout="position" className={cn('min-w-0', !compact && 'mx-auto max-w-[936px]')}>
+        <label htmlFor={inputId} className="sr-only">
+          {t('search.searchBrief')}
+        </label>
+
+        {/* 多行输入与操作栏 */}
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-          className={cn(
-            'grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2 rounded-lg border border-sand-300 bg-white p-2 transition-shadow focus-within:border-pine-600 focus-within:ring-2 focus-within:ring-pine-600/20 sm:flex sm:py-0 sm:pl-3',
-            compact ? 'sm:h-11' : 'sm:h-16',
-          )}
+          className="overflow-hidden rounded-xl border border-[#8CA398] bg-[#F9FAF5] shadow-[0_2px_5px_rgba(20,53,43,0.06)] transition-shadow focus-within:border-pine-600 focus-within:ring-2 focus-within:ring-pine-600/20"
         >
-          <Sparkles size={compact ? 15 : 18} className="shrink-0 text-amber-500" />
-          <input
-            ref={inputRef}
-            type="text"
-            value={value}
-            onChange={(e) => onChange(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && !disabled && onGenerate()}
-            placeholder={t('search.heroPlaceholder')}
-            className={cn(
-              'min-h-8 min-w-0 flex-1 bg-transparent text-sand-800 placeholder:text-sand-400 focus:outline-none',
-              compact ? 'text-sm' : 'text-[15px]',
-            )}
-          />
-          <button
-            type="button"
-            onClick={onGenerate}
-            disabled={disabled || value.trim().length === 0}
-            className={cn(
-              'group col-span-2 inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-pine-700 bg-pine-800 text-sm font-semibold text-white shadow-sm transition-colors duration-fast hover:border-pine-600 hover:bg-pine-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine-600 focus-visible:ring-offset-2 active:bg-pine-900 disabled:cursor-not-allowed disabled:border-sand-300 disabled:bg-sand-200 disabled:text-sand-600 disabled:shadow-none sm:w-auto',
-              compact ? 'h-9 px-3 sm:h-8' : 'h-11 px-5',
-            )}
-          >
-            {t('search.generateStrategy')}
-            <ArrowRight size={16} className="shrink-0 transition-transform duration-fast motion-safe:group-hover:translate-x-0.5" />
-          </button>
+          <div className={cn('flex items-start gap-3', compact ? 'p-3 sm:px-4' : 'p-4 sm:gap-4 sm:px-5')}>
+            <Sparkles size={22} aria-hidden="true" className="mt-1 shrink-0 text-amber-500" />
+            <textarea
+              id={inputId}
+              ref={textareaRef}
+              rows={1}
+              value={value}
+              onChange={(e) => onChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
+                e.preventDefault()
+                if (!disabled && value.trim().length > 0 && !e.repeat) onGenerate()
+              }}
+              aria-describedby={hintId}
+              placeholder={t('search.heroPlaceholder')}
+              className={cn(
+                'block max-h-56 w-full min-w-0 resize-none overflow-y-auto border-0 bg-transparent p-0 text-sand-800 placeholder:text-sand-400 focus:outline-none',
+                compact ? 'min-h-[48px] text-sm leading-6' : 'min-h-[56px] text-base leading-6',
+              )}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#D5DDCF] bg-[#E8EDE3] px-3 py-2.5 sm:px-4">
+            <p id={hintId} className="hidden min-w-[160px] flex-1 text-xs leading-5 text-[#596457] sm:block">
+              {t('search.promptKeyboardHint')}
+            </p>
+            <button
+              type="button"
+              onClick={onGenerate}
+              disabled={disabled || value.trim().length === 0}
+              className={cn(
+                'group inline-flex min-h-11 w-full shrink-0 cursor-pointer items-center justify-center gap-2.5 rounded-lg border border-pine-700 bg-pine-800 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors duration-fast hover:border-pine-600 hover:bg-pine-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pine-600 focus-visible:ring-offset-2 active:bg-pine-900 disabled:cursor-not-allowed disabled:border-sand-300 disabled:bg-sand-200 disabled:text-sand-600 disabled:shadow-none sm:ml-auto sm:w-auto',
+                compact ? 'px-3 sm:px-4' : 'px-3 sm:px-5',
+              )}
+            >
+              {t('search.generateStrategy')}
+              <ArrowRight size={16} aria-hidden="true" className="shrink-0 transition-transform duration-fast motion-safe:group-hover:translate-x-0.5" />
+            </button>
+          </div>
         </motion.div>
 
-        {/* 快捷模板 chips */}
-        {!compact && (
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-            {QUERY_PRESETS.map((template, i) => (
-              <motion.button
-                key={template.labelKey}
-                type="button"
-                initial={{ scale: 0.8, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                transition={{ duration: 0.25, ease: [0.34, 1.56, 0.64, 1], delay: 0.15 + 0.05 * i }}
-                onClick={() => onChange(template.value, template.labelKey)}
-                className="cursor-pointer rounded-full border border-sand-200 bg-sand-50 px-3 py-1.5 text-caption text-sand-600 transition-colors duration-fast hover:border-pine-300 hover:bg-pine-50 hover:text-pine-700"
-              >
-                {t(template.labelKey)}
-              </motion.button>
-            ))}
-          </div>
-        )}
+        {/* 快捷搜索示例 */}
+        {!compact && <SearchExamples onSelect={onChange} disabled={disabled} />}
       </motion.div>
     </motion.section>
   )

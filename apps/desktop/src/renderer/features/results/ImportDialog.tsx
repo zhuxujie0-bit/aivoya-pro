@@ -2,7 +2,11 @@ import { CheckCircle2, ExternalLink, LoaderCircle, RotateCcw, UploadCloud, X } f
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import type { LeadImportCommitResponse, LeadImportPreviewResponse } from '@aivoya/contracts'
 import type { AivoyaDesktopBridge, DesktopAuthState } from '../../../shared/ipc.js'
+import { chunkPayloads } from './import-chunking.js'
 import type { ReviewCandidate } from './results-filter.js'
+import { useT } from '../../i18n/use-locale.js'
+import type { Translate } from '../../i18n/i18n.js'
+import type { MessageKey } from '../../i18n/messages.zh.js'
 
 export function ImportDialog({
   bridge,
@@ -13,6 +17,7 @@ export function ImportDialog({
   readonly candidates: readonly ReviewCandidate[]
   readonly onClose: () => void
 }) {
+  const t = useT()
   const [clientBatchId, setClientBatchId] = useState(() => crypto.randomUUID())
   const [preview, setPreview] = useState<LeadImportPreviewResponse>()
   const [commit, setCommit] = useState<LeadImportCommitResponse>()
@@ -31,28 +36,39 @@ export function ImportDialog({
     setBusy(true); setError(undefined)
     try {
       const payloads = retryIds ? selectedPayloads.filter(({ candidateId }) => retryIds.has(candidateId)) : selectedPayloads
-      if (payloads.length === 0) throw new Error('没有可重试的失败项。')
+      if (payloads.length === 0) throw new Error(t('imp.noRetry'))
       const chunks = chunkPayloads(payloads)
       const nextBatches: { batchId: string; candidateIds: readonly string[] }[] = []
       const items: LeadImportPreviewResponse['items'] = []
       const summary = { create: 0, enrich: 0, unchanged: 0, conflict: 0, invalid: 0, forbidden: 0 }
       let template: LeadImportPreviewResponse | undefined
-      for (const chunk of chunks) {
-        const result = await bridge.leads.preview({
-          clientBatchId: crypto.randomUUID(),
-          candidates: chunk,
-        })
-        template ??= result
-        items.push(...result.items)
-        for (const key of Object.keys(summary) as readonly (keyof typeof summary)[]) summary[key] += result.summary[key]
-        nextBatches.push({ batchId: result.batchId, candidateIds: chunk.map(({ candidateId }) => candidateId) })
+      // 单批失败不能拖垮整次导入：服务端偶发 502 时，之前是整个预览直接报错，
+      // 一条线索都进不去。改成逐批隔离，失败的批次单独汇报，其余照常。
+      const failures: string[] = []
+      for (const [index, chunk] of chunks.entries()) {
+        try {
+          const result = await bridge.leads.preview({
+            clientBatchId: crypto.randomUUID(),
+            candidates: chunk,
+          })
+          template ??= result
+          items.push(...result.items)
+          for (const key of Object.keys(summary) as readonly (keyof typeof summary)[]) summary[key] += result.summary[key]
+          nextBatches.push({ batchId: result.batchId, candidateIds: chunk.map(({ candidateId }) => candidateId) })
+        } catch (cause) {
+          const reason = cause instanceof Error ? cause.message.slice(0, 80) : t('imp.unknownError')
+          failures.push(t('imp.batchFailed', { n: index + 1, count: chunk.length, reason }))
+        }
       }
-      if (!template) throw new Error('没有可导入的企业。')
+      if (!template) throw new Error(failures.length > 0 ? t('imp.allFailed', { first: failures[0] ?? '' }) : t('imp.nothingToImport'))
+      if (failures.length > 0) {
+        setError(t('imp.someFailed', { total: chunks.length, failed: failures.length, first: failures[0] ?? '' }))
+      }
       setBatches(nextBatches)
       setPreview({ ...template, batchId: requestedBatchId, summary, items })
       setCommit(undefined); setIncomingFields(new Set())
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '导入预览失败，请重试。')
+      setError(cause instanceof Error ? cause.message : t('imp.previewFailed'))
     } finally { setBusy(false) }
   }
 
@@ -76,7 +92,7 @@ export function ImportDialog({
         setError(result.message)
       }
     } catch {
-      setError('暂时无法连接 Aivoya，请稍后再试。')
+      setError(t('login.unavailable'))
     } finally { setBusy(false) }
   }
   const [tenantRequired, setTenantRequired] = useState(false)
@@ -105,10 +121,10 @@ export function ImportDialog({
         items.push(...result.items)
         for (const key of Object.keys(summary) as readonly (keyof typeof summary)[]) summary[key] += result.summary[key]
       }
-      if (!template) throw new Error('没有可确认的导入批次。')
+      if (!template) throw new Error(t('imp.noBatch'))
       setCommit({ ...template, summary, items })
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '确认导入失败，请重试。')
+      setError(cause instanceof Error ? cause.message : t('imp.commitFailed'))
     } finally { setBusy(false) }
   }
 
@@ -122,57 +138,57 @@ export function ImportDialog({
 
   return <div className="dialog-backdrop" role="presentation">
     <section className="import-dialog" role="dialog" aria-modal="true" aria-labelledby="import-title">
-      <header><div><span>AIVOYA IMPORT</span><h2 id="import-title">审核后导入客户库</h2></div><button aria-label="关闭导入" onClick={onClose}><X /></button></header>
+      <header><div><span>AIVOYA IMPORT</span><h2 id="import-title">{t('imp.title')}</h2></div><button aria-label={t('imp.close')} onClick={onClose}><X /></button></header>
       {authState && !authState.signedIn && <form className="import-login" onSubmit={(event) => void login(event)}>
-        <h3>连接 Aivoya 账号</h3>
-        <p>导入需要写入你的 Aivoya 客户库，请用 Web 端账号登录一次（本设备保持登录）。</p>
-        <label>邮箱<input name="email" type="email" autoComplete="username" required /></label>
-        <label>密码<input name="password" type="password" autoComplete="current-password" minLength={12} required /></label>
-        {tenantRequired && <label>企业空间<input name="tenantSlug" autoComplete="organization" required placeholder="例如：aivoya" /></label>}
-        <button className="primary" disabled={busy}>{busy ? <LoaderCircle className="spin" /> : null}登录并继续导入</button>
+        <h3>{t('imp.connect')}</h3>
+        <p>{t('imp.connectDesc')}</p>
+        <label>{t('login.email')}<input name="email" type="email" autoComplete="username" required /></label>
+        <label>{t('login.password')}<input name="password" type="password" autoComplete="current-password" minLength={12} required /></label>
+        {tenantRequired && <label>{t('login.tenant')}<input name="tenantSlug" autoComplete="organization" required placeholder={t('imp.tenantPlaceholder')} /></label>}
+        <button className="primary" disabled={busy}>{busy ? <LoaderCircle className="spin" /> : null}{t('imp.signInContinue')}</button>
       </form>}
       {authState?.signedIn && !preview && !commit && <div className="import-intro">
-        <UploadCloud /><h3>已选择 {candidates.length} 家企业</h3>
-        <p>先与 Aivoya 客户库比对，不会立即写入。预览会标出新建、补全、冲突和无效数据。</p>
-        <small>当前账号：{authState.principal.user.email}</small>
+        <UploadCloud /><h3>{t('imp.selected', { n: candidates.length })}</h3>
+        <p>{t('imp.previewDesc')}</p>
+        <small>{t('imp.currentAccount', { email: authState.principal.user.email })}</small>
         <button className="primary" disabled={busy || candidates.length === 0} onClick={() => void createPreview()}>
-          {busy ? <LoaderCircle className="spin" /> : <UploadCloud />}生成导入预览
+          {busy ? <LoaderCircle className="spin" /> : <UploadCloud />}{t('imp.buildPreview')}
         </button>
       </div>}
       {preview && !commit && <div className="import-preview">
         <Summary values={[
-          ['新建', preview.summary.create], ['补全', preview.summary.enrich], ['不变', preview.summary.unchanged],
-          ['冲突', preview.summary.conflict], ['无效', preview.summary.invalid], ['无权限', preview.summary.forbidden],
+          [t('disp.create'), preview.summary.create], [t('disp.enrich'), preview.summary.enrich], [t('disp.unchanged'), preview.summary.unchanged],
+          [t('disp.conflict'), preview.summary.conflict], [t('disp.invalid'), preview.summary.invalid], [t('disp.forbidden'), preview.summary.forbidden],
         ]} />
         <div className="preview-list">{preview.items.map((item) => <article key={item.candidateId}>
-          <header><strong>{candidateName(candidates, item.candidateId)}</strong><span className={`disposition ${item.disposition}`}>{dispositionLabel(item.disposition)}</span></header>
+          <header><strong>{candidateName(candidates, item.candidateId)}</strong><span className={`disposition ${item.disposition}`}>{dispositionLabel(item.disposition, t)}</span></header>
           {item.errors.map((value) => <p className="row-error" key={value}>{value}</p>)}
           {item.conflicts.map((conflict) => {
             const key = conflictKey(item.candidateId, conflict.field)
             const useIncoming = incomingFields.has(key)
             return <div className="conflict-row" key={key}>
-              <strong>{fieldLabel(conflict.field)}</strong>
-              <label><input type="radio" checked={!useIncoming} onChange={() => setIncomingFields((values) => without(values, key))} />保留 Aivoya：{conflict.existingValue ?? '空'}</label>
-              <label><input type="radio" checked={useIncoming} onChange={() => setIncomingFields((values) => new Set(values).add(key))} />使用本次值：{conflict.incomingValue ?? '空'}</label>
+              <strong>{fieldLabel(conflict.field, t)}</strong>
+              <label><input type="radio" checked={!useIncoming} onChange={() => setIncomingFields((values) => without(values, key))} />{t('imp.keepAivoya', { value: conflict.existingValue ?? t('imp.emptyValue') })}</label>
+              <label><input type="radio" checked={useIncoming} onChange={() => setIncomingFields((values) => new Set(values).add(key))} />{t('imp.useIncoming', { value: conflict.incomingValue ?? t('imp.emptyValue') })}</label>
             </div>
           })}
         </article>)}</div>
-        <footer><button onClick={() => setPreview(undefined)}>返回选择</button><button className="primary" disabled={busy} onClick={() => void commitImport()}>
-          {busy ? <LoaderCircle className="spin" /> : <CheckCircle2 />}确认并导入
+        <footer><button onClick={() => setPreview(undefined)}>{t('imp.backToSelect')}</button><button className="primary" disabled={busy} onClick={() => void commitImport()}>
+          {busy ? <LoaderCircle className="spin" /> : <CheckCircle2 />}{t('imp.confirmImport')}
         </button></footer>
       </div>}
       {commit && <div className="import-complete">
-        <CheckCircle2 className="success-icon" /><h3>导入处理完成</h3>
+        <CheckCircle2 className="success-icon" /><h3>{t('imp.done')}</h3>
         <Summary values={[
-          ['已新建', commit.summary.created], ['已补全', commit.summary.enriched], ['未变化', commit.summary.unchanged],
-          ['仍冲突', commit.summary.conflicted], ['失败', commit.summary.failed],
+          [t('imp.created'), commit.summary.created], [t('imp.enriched'), commit.summary.enriched], [t('imp.unchangedDone'), commit.summary.unchanged],
+          [t('imp.conflicted'), commit.summary.conflicted], [t('imp.failed'), commit.summary.failed],
         ]} />
         <div className="commit-list">{commit.items.map((item) => <article key={item.candidateId}>
-          <div><strong>{candidateName(candidates, item.candidateId)}</strong><span>{dispositionLabel(item.disposition)}</span></div>
-          {item.leadId && item.errors.length === 0 && <button onClick={() => void bridge.app.openLead({ leadId: item.leadId! })}>在 Aivoya Web 打开<ExternalLink /></button>}
+          <div><strong>{candidateName(candidates, item.candidateId)}</strong><span>{dispositionLabel(item.disposition, t)}</span></div>
+          {item.leadId && item.errors.length === 0 && <button onClick={() => void bridge.app.openLead({ leadId: item.leadId! })}>{t('imp.openInWeb')}<ExternalLink /></button>}
           {item.errors.map((value) => <p className="row-error" key={value}>{value}</p>)}
         </article>)}</div>
-        <footer>{commit.summary.failed > 0 && <button onClick={retryFailed}><RotateCcw />仅重试失败项</button>}<button className="primary" onClick={onClose}>完成</button></footer>
+        <footer>{commit.summary.failed > 0 && <button onClick={retryFailed}><RotateCcw />{t('imp.retryFailed')}</button>}<button className="primary" onClick={onClose}>{t('imp.finish')}</button></footer>
       </div>}
       {error && <p className="import-error" role="alert">{error}</p>}
     </section>
@@ -187,15 +203,15 @@ function candidateName(candidates: readonly ReviewCandidate[], id: string): stri
   return candidates.find(({ candidate }) => candidate.candidateId === id)?.candidate.displayName ?? id
 }
 
-const IMPORT_CHUNK_SIZE = 25
-function chunkPayloads<T>(payloads: readonly T[]): T[][] {
-  const chunks: T[][] = []
-  for (let index = 0; index < payloads.length; index += IMPORT_CHUNK_SIZE) chunks.push(payloads.slice(index, index + IMPORT_CHUNK_SIZE))
-  return chunks
-}
 
 type ConflictField = LeadImportPreviewResponse['items'][number]['conflicts'][number]['field']
 function conflictKey(candidateId: string, field: ConflictField): string { return `${candidateId}:${field}` }
 function without(values: ReadonlySet<string>, key: string): Set<string> { const next = new Set(values); next.delete(key); return next }
-function fieldLabel(value: string): string { return ({ displayName: '企业名称', legalName: '法定名称', companyRoles: '企业角色', description: '描述', primaryDomain: '主域名', websiteUrl: '官网', country: '国家', region: '地区', city: '城市', address: '地址', latitude: '纬度', longitude: '经度', email: '邮箱', phone: '电话' } as Record<string, string>)[value] ?? value }
-function dispositionLabel(value: string): string { return ({ create: '新建', enrich: '补全', unchanged: '不变', conflict: '冲突', invalid: '无效', forbidden: '无权限' } as Record<string, string>)[value] ?? value }
+const FIELD_KEYS = ['displayName', 'legalName', 'companyRoles', 'description', 'primaryDomain', 'websiteUrl', 'country', 'region', 'city', 'address', 'latitude', 'longitude', 'email', 'phone'] as const
+function fieldLabel(value: string, t: Translate): string {
+  return (FIELD_KEYS as readonly string[]).includes(value) ? t(`field.${value}` as MessageKey) : value
+}
+const DISPOSITION_KEYS = ['create', 'enrich', 'unchanged', 'conflict', 'invalid', 'forbidden'] as const
+function dispositionLabel(value: string, t: Translate): string {
+  return (DISPOSITION_KEYS as readonly string[]).includes(value) ? t(`disp.${value}` as MessageKey) : value
+}

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { LoaderCircle, MapPin, Search, X } from 'lucide-react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { useT } from '../../i18n/use-locale.js'
 
 export interface MapSelection {
   readonly latitude: number
@@ -24,6 +25,7 @@ export function MapPicker({
   readonly onConfirm: (selection: MapSelection) => void
   readonly onClose: () => void
 }) {
+  const t = useT()
   const containerRef = useRef<HTMLDivElement>(null)
   const markerRef = useRef<L.LayerGroup | null>(null)
   const mapRef = useRef<L.Map | null>(null)
@@ -62,7 +64,7 @@ export function MapPicker({
     map.on('click', (event: L.LeafletMouseEvent) => {
       const { lat, lng } = event.latlng
       paint(lat, lng)
-      setSelection({ latitude: lat, longitude: lng, label: '选取中…' })
+      setSelection({ latitude: lat, longitude: lng, label: t('mp.picking') })
       void reverseGeocode(lat, lng).then((label) => {
         setSelection((current) => current ? { ...current, label } : current)
       })
@@ -112,49 +114,49 @@ export function MapPicker({
     const map = mapRef.current
     if (!map) return
     const { lat, lng } = map.getCenter()
-    setSelection({ latitude: lat, longitude: lng, label: '选取中…' })
+    setSelection({ latitude: lat, longitude: lng, label: t('mp.picking') })
     void reverseGeocode(lat, lng).then((label) => {
       setSelection((current) => current ? { ...current, label } : current)
     })
   }
 
-  return <div className="map-picker-overlay" role="dialog" aria-label="在地图上选择范围">
+  return <div className="map-picker-overlay" role="dialog" aria-label={t('mp.title')}>
     <div className="map-picker">
       <header>
-        <strong>在地图上选择范围</strong>
-        <button type="button" aria-label="关闭地图" onClick={onClose}><X size={16} /></button>
+        <strong>{t('mp.title')}</strong>
+        <button type="button" aria-label={t('mp.close')} onClick={onClose}><X size={16} /></button>
       </header>
       <div className="map-picker-search">
         <Search size={14} />
         <input
-          aria-label="搜索城市"
-          placeholder="搜索城市，例如 Stuttgart / 深圳"
+          aria-label={t('mp.searchCity')}
+          placeholder={t('mp.searchPlaceholder')}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           onKeyDown={(event) => { if (event.key === 'Enter') void search() }}
         />
         <button type="button" onClick={() => void search()} disabled={searching}>
-          {searching ? <LoaderCircle size={14} className="spin" /> : '搜索'}
+          {searching ? <LoaderCircle size={14} className="spin" /> : t('mp.search')}
         </button>
-        <button type="button" onClick={useMapCenter}>取地图中心点</button>
+        <button type="button" onClick={useMapCenter}>{t('mp.useCenter')}</button>
       </div>
       <div ref={containerRef} className="map-picker-canvas" />
       {onRadiusChange && <div className="map-picker-radius">
-        <span>半径 {radiusKm} 公里</span>
+        <span>{t('mp.radius', { km: radiusKm })}</span>
         <input
           type="range" min={5} max={200} step={5} value={radiusKm}
-          aria-label="半径范围"
+          aria-label={t('mp.radiusLabel')}
           onChange={(event) => onRadiusChange(Number(event.target.value))}
         />
       </div>}
       <footer>
         <span className="map-picker-selection">
           <MapPin size={14} /> {selection
-            ? `${selection.label} · 纬度 ${selection.latitude.toFixed(5)} 经度 ${selection.longitude.toFixed(5)}`
-            : '点击地图选点，或拖动地图后点“取地图中心点”'}
+            ? t('mp.picked', { label: selection.label, lat: selection.latitude.toFixed(5), lng: selection.longitude.toFixed(5) })
+            : t('mp.hint')}
         </span>
         <button type="button" className="generate-plan" disabled={!selection} onClick={() => selection && onConfirm(selection)}>
-          确认选择
+          {t('mp.confirm')}
         </button>
       </footer>
     </div>

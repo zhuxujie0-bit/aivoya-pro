@@ -14,6 +14,7 @@ export interface EmailClientConfig {
 
 export interface PublicChannelAccount {
   id: string
+  ownerUserId: string | null
   providerId: string
   email: string
   displayName: string

@@ -1,4 +1,5 @@
 import type { LeadCandidatePayload } from '@aivoya/contracts'
+import type { ChatModel } from '../ai-models.js'
 import { looksLikeGarbageName } from './company-name.js'
 
 export interface AiCleanResult {
@@ -8,12 +9,15 @@ export interface AiCleanResult {
   readonly primaryPhone?: string | undefined
 }
 
-// 用 DeepSeek 对采集到的原始数据做语义清洗：
+// 用选中的模型对采集到的原始数据做语义清洗：
 // 规范公司名（去掉导航残留如 "Startseite"）、生成一句业务简介、挑出最像官方联系方式的邮箱/电话。
+// siteText 是富化时抓到的官网首页正文（截断）：喂给模型后简介才能说清「做什么、卖给谁」，
+// 而不是只凭公司名和几个邮箱瞎猜——实测没有正文时简介要么空、要么泛泛而谈。
 // 任何失败都返回 null，调用方静默跳过——AI 清洗是增强项，不能影响主流程。
 export async function aiCleanCandidate(
   candidate: LeadCandidatePayload,
-  apiKey: string,
+  model: ChatModel,
+  siteText?: string,
 ): Promise<AiCleanResult | null> {
   try {
     const input = {
@@ -24,23 +28,26 @@ export async function aiCleanCandidate(
       emails: candidate.contacts.filter(({ kind }) => kind === 'email').map(({ value }) => value).slice(0, 10),
       phones: candidate.contacts.filter(({ kind }) => kind === 'phone').map(({ value }) => value).slice(0, 10),
       evidence: candidate.evidence.slice(-8).map(({ field, value }) => `${field}: ${value}`),
+      // 官网首页正文，截断到 3000 字：一句话简介的主要依据。
+      homepage: siteText ? siteText.replace(/\s+/gu, ' ').trim().slice(0, 3000) : undefined,
     }
-    const response = await fetch('https://api.deepseek.com/chat/completions', {
+    const response = await fetch(`${model.baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${model.apiKey}` },
       signal: AbortSignal.timeout(30_000),
       body: JSON.stringify({
-        model: 'deepseek-chat',
+        model: model.model,
         response_format: { type: 'json_object' },
-        temperature: 0.1,
+        temperature: model.temperature ?? 0.1,
         messages: [
           { role: 'system', content: [
-            '你是 B2B 获客数据清洗助手。根据输入的采集数据，输出 JSON：',
+            '你是 B2B 获客数据清洗助手。根据输入的采集数据（尤其是 homepage 官网正文），输出 JSON：',
             '{"companyName": "规范的公司名（去掉导航词/标签栏残留，保留法律实体后缀如 GmbH）",',
-            ' "summary": "一句话中文业务简介（20-40字，说明这家企业做什么）",',
+            ' "summary": "中文业务简介（40-60字）：先说主营产品/服务，再说卖给谁或典型应用场景。优先依据 homepage 正文，正文缺失时凭其它字段谨慎概括",',
             ' "primaryEmail": "最像官方商务联系方式的邮箱，没有则空字符串",',
             ' "primaryPhone": "最像官方联系方式的电话，没有则空字符串"}',
-            '不确定的字段留空字符串，不要编造。',
+            '简介要具体、可核对，不要写「专业提供优质服务」这类套话；homepage 里没有的信息不要编造。',
+            '不确定的字段留空字符串。',
           ].join('\n') },
           { role: 'user', content: JSON.stringify(input) },
         ],

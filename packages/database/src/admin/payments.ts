@@ -102,6 +102,8 @@ export async function attachProviderRef(
   const client = new Client({ connectionString: databaseUrl })
   try {
     await client.connect()
+    // Wrap in a transaction so set_config(..., true) (transaction-local) stays in scope for the UPDATE.
+    await client.query('BEGIN')
     await client.query(
       "SELECT set_config('app.tenant_id', $1, true), set_config('app.actor_id', $2, true), set_config('app.request_id', $3, true)",
       [input.tenantId, input.actorId, requestId],
@@ -110,6 +112,7 @@ export async function attachProviderRef(
       `UPDATE public.payments SET provider_ref = $2, qr_content = $3 WHERE id = $1::uuid`,
       [input.paymentId, input.providerRef, input.qrContent],
     )
+    await client.query('COMMIT')
   } catch (error) {
     if (error instanceof PaymentError) throw error
     console.error('attachProviderRef underlying error:', error)
@@ -130,6 +133,8 @@ export async function getPaymentStatus(
   const client = new Client({ connectionString: databaseUrl })
   try {
     await client.connect()
+    // Transaction so set_config(..., true) stays in scope for the SELECT (else RLS hides the row).
+    await client.query('BEGIN')
     await client.query(
       "SELECT set_config('app.tenant_id', $1, true), set_config('app.actor_id', $2, true), set_config('app.request_id', $3, true)",
       [input.tenantId, input.actorId, requestId],
@@ -138,6 +143,7 @@ export async function getPaymentStatus(
       `SELECT status FROM public.payments WHERE id = $1::uuid`,
       [input.paymentId],
     )
+    await client.query('COMMIT')
     return rows.rows[0] ?? null
   } catch (error) {
     if (error instanceof PaymentError) throw error

@@ -1223,6 +1223,7 @@ export default function Leads() {
 
       {/* 客户 360 Drawer — reuses the search CompanyDrawer for a consistent rich layout */}
       <CompanyDrawer
+        enableBuyerReport
         customer={drawerCustomer}
         presentations={drawerPresentations}
         dossierPresentations={drawerDossierPresentations}

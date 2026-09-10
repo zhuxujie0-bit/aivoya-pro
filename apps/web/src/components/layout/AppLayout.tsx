@@ -375,7 +375,7 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
   return (
     <header
       className="sticky top-0 z-20 flex h-16 shrink-0 items-center gap-3 border-b border-sand-200 px-4 backdrop-blur md:gap-4 md:px-6"
-      style={{ backgroundColor: 'rgba(250,248,243,0.85)' }}
+      style={{ backgroundColor: location.pathname === '/search' ? 'rgba(245,246,240,0.95)' : 'rgba(250,248,243,0.85)' }}
     >
       {isMobile && (
         <button
@@ -611,7 +611,7 @@ export default function AppLayout() {
   if (!canAccessPath(session, location.pathname)) return <Navigate to="/" replace />
 
   return (
-    <div className="min-h-[100dvh] bg-sand-50">
+    <div className={cn('min-h-[100dvh]', location.pathname === '/search' ? 'bg-[#ECEFE9]' : 'bg-sand-50')}>
       {/* 桌面侧边栏（232px / 折叠 68px） */}
       <aside
         className={cn(

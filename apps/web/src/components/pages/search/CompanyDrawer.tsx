@@ -1,5 +1,5 @@
 import { task3DossierEvidencePresentation, task3ProfilePresentation } from './task3-profile-presentation'
-import { useEffect, useRef, useState, type ReactNode, useLayoutEffect } from 'react'
+import { useEffect, useRef, useState, type ReactNode, useLayoutEffect, useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
@@ -16,13 +16,16 @@ import { cn } from '@/lib/utils'
 import { evaluateCampaignEmailEligibility } from '@/lib/campaign-eligibility'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { localErrorMessage } from '@/i18n/local-error'
-import type { TranslationKey } from '@/i18n/types'
+import { originalText, type TranslationKey } from '@/i18n/types'
 import { RESULT_PROFILES, type ContactInfo, type ResultProfile } from './data'
 import type { BuyerDossierViewModel } from './buyer-workflow-adapter'
 import type { CompanyTradeDetailDto, CompanyTradeDetailEnvelopeDto, CompanySocialLinksDto } from '@/lib/search-leads/client'
 import type { PersistedContactDto } from '@/lib/search-leads/client'
 import { extractLinkedInUrl, linkedinSearchUrl, normalizeExternalUrl } from './company-drawer-links'
 import { ImportYetiCompanyProfile } from './ImportYetiCompanyProfile'
+import { LeadBuyerReportPanel } from './LeadBuyerReport'
+import { useLeadBuyerReport } from './use-lead-buyer-report'
+import { task3DisplayResultsToProfiles, task3SearchResultToDisplayResult } from './task3-real-data-workflow'
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -59,6 +62,14 @@ const TREND_META = new Map<string, { labelKey: TranslationKey; Icon: LucideIcon;
 const LOCAL_SEARCH_ERROR_TAG = 'aivoya.search.localized-error'
 
 type Translate = ReturnType<typeof useLanguage>['t']
+
+const DRAWER_STAGE_KEYS: Record<Customer['stage'], TranslationKey> = {
+  [originalText('新发现')]: 'leads.stageNew',
+  [originalText('已验证')]: 'leads.stageVerified',
+  [originalText('已触达')]: 'leads.stageContacted',
+  [originalText('已回复')]: 'leads.stageReplied',
+  [originalText('询盘中')]: 'leads.stageInquiry',
+}
 
 function formatShipmentDate(iso: string | undefined, t: Translate): string {
   if (!iso) return t('search.pendingConfirmation')
@@ -107,6 +118,7 @@ const sectionVariants = {
 }
 
 interface CompanyDrawerProps {
+  enableBuyerReport?: boolean
   customer: Customer | null
   presentations?: ReadonlyMap<string, SearchResultPresentation>
   dossierPresentations?: ReadonlyMap<string, BuyerDossierPresentation>
@@ -146,6 +158,7 @@ export interface BuyerDossierPresentation {
 
 /** 公司详情 Drawer（search.md Section 5：画像 / 联系人 / 信号时间线 / AI 建议） */
 export function CompanyDrawer({
+  enableBuyerReport = false,
   customer,
   presentations,
   dossierPresentations,
@@ -164,7 +177,7 @@ export function CompanyDrawer({
   onUpdateContactEmail,
   footer,
 }: CompanyDrawerProps) {
-  const { t } = useLanguage()
+  const { t, locale } = useLanguage()
   const tRef = useRef(t)
   useLayoutEffect(() => { tRef.current = t }, [t])
   const navigate = useNavigate()
@@ -195,7 +208,17 @@ export function CompanyDrawer({
   const [totalContacts, setTotalContacts] = useState(0)
   const [refreshingContacts, setRefreshingContacts] = useState(false)
   const [contactsReadState, setContactsReadState] = useState<'idle' | 'loading' | 'error'>('idle')
-  const profile = customer ? profiles[customer.id] : null
+  const initialProfile = customer ? profiles[customer.id] : null
+  const reportMode = enableBuyerReport && Boolean(initialProfile?.leadId)
+  const buyerReport = useLeadBuyerReport(open && reportMode ? initialProfile?.leadId : undefined)
+  const savedResult = buyerReport.data?.result
+  const verificationFor = (channel: 'phone' | 'email' | 'reverseEvidence'): 'pass' | 'fail' | 'pending' => savedResult?.verification?.[channel] === 'verified' ? 'pass' : savedResult?.verification?.[channel] === 'undeliverable' ? 'fail' : 'pending'
+  const savedProfile = useMemo(() => {
+    if (!savedResult || !customer) return null
+    const row = task3SearchResultToDisplayResult({ ...savedResult, id: customer.id })
+    return task3DisplayResultsToProfiles([row])[customer.id]
+  }, [savedResult, customer])
+  const profile = savedProfile ?? initialProfile
   const profilePresentation = task3ProfilePresentation(profile, t)
   const dossier = customer ? dossiers?.[customer.id] : undefined
   const dossierEvidencePresentation = task3DossierEvidencePresentation(dossier, t)
@@ -219,13 +242,18 @@ export function CompanyDrawer({
   const linkedinContactUrl = linkedinContact ? extractLinkedInUrl(linkedinContact.value) : null
   const tradeSlug = profile?.importYetiSlug
   const tradeSnapshot = profile?.tradeSnapshot
-  const visibleContacts = (refreshedContacts ?? profile?.contacts ?? []).slice(0, 3)
+  // main 新增：买家情报报告里的联系人优先于抓取来的联系人。
+  const reportContacts: ContactInfo[] | undefined = savedResult?.contacts?.map(contact => ({ name: contact.fullName, title: contact.title || '', channel: contact.email ? 'email' : 'linkedin', value: contact.email || contact.linkedinUrl || '', phone: contact.phone, verified: contact.verificationStatus === 'verified' }))
+  const reportLinkedInUrls = savedResult?.contacts.map(contact => normalizeExternalUrl(extractLinkedInUrl(contact.linkedinUrl || '') || '')) ?? []
+  const visibleContacts = (reportContacts ?? refreshedContacts ?? profile?.contacts ?? []).slice(0, 3)
+  // 我方保留：能不能进多渠道触达取决于有没有一个真能送达的邮箱（CX303）。
+  // 这里读的是合并后的 visibleContacts，所以报告里带来的联系人同样会被检查。
   const primaryEmail = visibleContacts.find((contact) => contact.channel === 'email')
   const emailEligibility = evaluateCampaignEmailEligibility({
     email: primaryEmail?.value,
     verified: primaryEmail?.verified,
   })
-  const hiddenContactCount = Math.max(0, (refreshedContacts ? totalContacts : profile?.contacts.length ?? 0) - visibleContacts.length)
+  const hiddenContactCount = Math.max(0, (reportContacts?.length ?? (refreshedContacts ? totalContacts : profile?.contacts.length ?? 0)) - visibleContacts.length)
   const resolvedTradeSlug = tradeDetail?.detail?.slug || tradeSlug
   const tradeTrendMeta = tradeDetail?.trend ? TREND_META.get(tradeDetail.trend) : undefined
   const resolverCompanyName = customer?.company
@@ -297,6 +325,7 @@ export function CompanyDrawer({
         verified: contact.verificationStatus === 'verified',
       })))
       setTotalContacts(result.totalContacts)
+      if (reportMode) await buyerReport.reload()
       if (result.skipped) toast.info(tRef.current('search.recentContactsNoQuota'))
       else if (result.contacts.length > 0) toast.success(tRef.current('search.contactsUpdated'))
       else toast.info(tRef.current('search.noUsableContacts'))
@@ -332,7 +361,7 @@ export function CompanyDrawer({
         const retryNotDue = retryAt !== undefined && Date.parse(retryAt) > Date.now()
         // Only spend an Outscraper credit when neither the DB nor the profile already has links,
         // and the persisted retry window has elapsed. The server repeats this gate authoritatively.
-        if (!onEnrichSocials || hasSocialLink(stored) || hasSocialLink(profile?.socials) || retryNotDue) return
+        if (reportMode || !onEnrichSocials || hasSocialLink(stored) || hasSocialLink(profile?.socials) || retryNotDue) return
         setSocialRefreshing(true)
         onEnrichSocials({ domain: socialDomain, name: customer?.company })
           .then((socials) => {
@@ -346,7 +375,7 @@ export function CompanyDrawer({
       })
       .catch(() => undefined)
     return () => { cancelled = true }
-  }, [open, socialDomain, customer?.id, customer?.company, profile?.socials, onEnrichSocials])
+  }, [open, socialDomain, customer?.id, customer?.company, profile?.socials, onEnrichSocials, reportMode])
 
   const retrySocials = async () => {
     if (!onEnrichSocials || !socialDomain || socialRefreshing) return
@@ -369,6 +398,12 @@ export function CompanyDrawer({
 
   // Lazy: resolve and load deep customs detail only when a buyer card is opened.
   useEffect(() => {
+    if (reportMode) {
+      const detail = buyerReport.data?.tradeDetail
+      setTradeDetail(detail ? { detail } : null)
+      setTradeDetailState(detail ? 'done' : 'idle')
+      return
+    }
     const request = tradeSlug && loadTradeDetail
       ? () => loadTradeDetail(tradeSlug)
       : resolverCompanyName && resolveTradeSlug && loadTradeDetail
@@ -423,7 +458,7 @@ export function CompanyDrawer({
         if (!cancelled) setTradeDetailState(tradeSnapshot ? 'done' : 'error')
       })
     return () => { cancelled = true }
-  }, [open, tradeSlug, loadTradeDetail, resolveTradeSlug, resolverCompanyName, resolverCountry, profile?.website])
+  }, [open, tradeSlug, loadTradeDetail, resolveTradeSlug, resolverCompanyName, resolverCountry, profile?.website, reportMode, buyerReport.data?.tradeDetail, tradeSnapshot])
 
   const handleRefreshTradeDetail = async () => {
     if (!resolvedTradeSlug || refreshIdempotencyKeyRef.current) return
@@ -439,6 +474,7 @@ export function CompanyDrawer({
           : null
       setTradeDetail(detail ? toTradeDetailEnvelope(detail) : null)
       setTradeDetailState(detail ? 'done' : 'error')
+      if (reportMode) await buyerReport.reload()
       if (detail) toast.success(tRef.current('search.customsDataRefreshed'))
       else toast.error(tRef.current('search.customsDataRefreshFailed'))
     } catch {
@@ -589,13 +625,15 @@ export function CompanyDrawer({
               <SheetTitle className="flex items-center gap-2 text-h2 text-sand-900">
                 {customer.company}
                 <span className="rounded-full bg-sand-100 px-2 py-0.5 text-caption font-normal text-sand-600">
-                  {customer.countryIso} · {presentation?.countryLabel ?? customer.country}
+                  {customer.countryIso} · {presentation?.countryLabel ?? (locale === 'en' && /^[A-Z]{2}$/.test(customer.countryIso)
+                    ? new Intl.DisplayNames(['en'], { type: 'region' }).of(customer.countryIso) || customer.country
+                    : customer.country)}
                 </span>
               </SheetTitle>
               <div className="flex items-center gap-2">
-                <VerificationBadge verification={customer.verification} />
+                <VerificationBadge verification={reportMode ? [verificationFor('phone'), verificationFor('email'), verificationFor('reverseEvidence')] : customer.verification} />
                 <span className="text-caption text-sand-400">·</span>
-                <span className="text-caption text-sand-500">{t('search.stageValue', { stage: customer.stage })}</span>
+                <span className="text-caption text-sand-500">{t('search.stageValue', { stage: DRAWER_STAGE_KEYS[customer.stage] ? t(DRAWER_STAGE_KEYS[customer.stage]) : customer.stage })}</span>
               </div>
             </SheetHeader>
 
@@ -739,6 +777,12 @@ export function CompanyDrawer({
                           )
                         })()}
                       </div>
+                      {reportMode && (ct.phone || (ct.channel === 'email' && reportLinkedInUrls[index])) && <div className="mt-2 flex flex-wrap items-center gap-2 text-caption">
+                        {ct.phone && <span className="font-mono text-sand-700">{ct.phone}</span>}
+                        {ct.channel === 'email' && reportLinkedInUrls[index] && <a href={reportLinkedInUrls[index]!} target="_blank" rel="noreferrer" aria-label={t('search.openLinkedInProfileAria', { name: ct.name })} className="inline-flex items-center gap-1 text-[#2B6C9C] hover:underline">
+                          <Linkedin size={12} /> {t('search.openProfile')} <ExternalLink size={10} />
+                        </a>}
+                      </div>}
                       {ct.channel === 'email' && !ct.verified && (
                         <button
                           type="button"
@@ -892,9 +936,11 @@ export function CompanyDrawer({
                     </Button>
                   )}
                 </div>
-                <p className="mt-2.5 text-body text-sand-700">{profilePresentation?.intro ?? profile.intro}</p>
+                <p className="mt-2.5 text-body text-sand-700">{reportMode
+                  ? buyerReport.data?.report?.analysis?.summary[locale] || savedResult?.company.description || t(buyerReport.generating ? 'buyer-report.profilePreparing' : 'buyer-report.profilePending')
+                  : profilePresentation?.intro ?? profile.intro}</p>
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
-                  {profile.tags.map((tag, index) => (
+                  {(!reportMode ? profile.tags : []).map((tag, index) => (
                     <span key={tag} className="rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-600">{profilePresentation?.tags[index] ?? tag}</span>
                   ))}
                 </div>
@@ -1041,7 +1087,8 @@ export function CompanyDrawer({
             )}
 
             {/* 3. 买家情报包 */}
-            {dossier && (
+            {reportMode && <div className="mt-4"><LeadBuyerReportPanel state={buyerReport} /></div>}
+            {dossier && !reportMode && (
               <motion.div custom={3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
                 <SectionCard
                   title={t('search.buyerIntelligencePackage')}
@@ -1271,7 +1318,7 @@ export function CompanyDrawer({
             )}
 
             {/* 4. 信号时间线 */}
-            <motion.div custom={4} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+            {!reportMode && <motion.div custom={4} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
               <SectionCard title={t('search.signalTimeline')} description={t('search.lieyingSignalTracking')} contentClassName="p-4">
                 <ul>
                   {profile.signals.map((s, i) => (
@@ -1301,10 +1348,10 @@ export function CompanyDrawer({
                   ))}
                 </ul>
               </SectionCard>
-            </motion.div>
+            </motion.div>}
 
             {/* 5. AI 建议 */}
-            <motion.div custom={dossier ? 4 : 3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+            {!reportMode && <motion.div custom={dossier ? 4 : 3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
               <SectionCard title={t('search.aiRecommendations')} description={t('search.zhiyinValueMatchGenerated')} contentClassName="p-4">
                 <div className="flex items-start gap-2.5">
                   <Lightbulb size={16} className="mt-0.5 shrink-0 text-amber-500" />
@@ -1324,7 +1371,7 @@ export function CompanyDrawer({
                   </div>
                 </div>
               </SectionCard>
-            </motion.div>
+            </motion.div>}
 
             {/* 底部操作 */}
             {footer ? (

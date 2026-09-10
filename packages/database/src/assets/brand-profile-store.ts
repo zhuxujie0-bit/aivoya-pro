@@ -18,6 +18,7 @@ export interface ReviseBrandProfileInput {
   readonly version: number
   readonly name?: string
   readonly voice: string
+  readonly logoUrl?: string | null
   readonly forbiddenClaims: Prisma.InputJsonValue
   readonly requiredDisclaimers: Prisma.InputJsonValue
   readonly companyFacts: Prisma.InputJsonValue
@@ -65,6 +66,7 @@ export class BrandProfileStore {
           versions: { create: {
             versionNumber: 1,
             voice: input.voice.trim(),
+            logoUrl: input.logoUrl?.trim() || null,
             forbiddenClaims: input.forbiddenClaims,
             requiredDisclaimers: input.requiredDisclaimers,
             companyFacts: input.companyFacts,
@@ -87,6 +89,7 @@ export class BrandProfileStore {
       profileId: existing.id,
       versionNumber: nextVersionNumber,
       voice: input.voice.trim(),
+      logoUrl: input.logoUrl?.trim() || null,
       forbiddenClaims: input.forbiddenClaims,
       requiredDisclaimers: input.requiredDisclaimers,
       companyFacts: input.companyFacts,

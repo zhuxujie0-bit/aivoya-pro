@@ -65,6 +65,8 @@ interface StrategyCardProps {
 }
 
 export interface SearchStrategyPresentation {
+  industry?: string
+  keywordsEn?: readonly string[]
   role?: string
   scale?: string
   region?: string
@@ -78,7 +80,7 @@ export function StrategyCard({ strategy, presentation, usageEstimate, onStart, o
     ? PROVIDER_LABEL_KEYS.get(usageEstimate.estimate.providerId)
     : undefined
   const profileRows = [
-    { icon: Building2, label: t('search.industry'), value: strategy.industry },
+    { icon: Building2, label: t('search.industry'), value: presentation?.industry ?? strategy.industry },
     { icon: User, label: t('search.role'), value: presentation?.role ?? strategy.role },
     { icon: Euro, label: t('search.scale'), value: presentation?.scale ?? strategy.scale },
     { icon: MapPin, label: t('search.region'), value: presentation?.region ?? strategy.region },
@@ -120,8 +122,8 @@ export function StrategyCard({ strategy, presentation, usageEstimate, onStart, o
               {profileRows.map((r) => (
                 <li key={r.label} className="flex items-center gap-2 text-caption">
                   <r.icon size={13} className="shrink-0 text-sand-400" />
-                  <span className="w-8 shrink-0 text-sand-500">{r.label}</span>
-                  <span className="min-w-0 truncate font-medium text-sand-800">{r.value}</span>
+                  <span className="w-20 shrink-0 text-sand-500">{r.label}</span>
+                  <span className="min-w-0 truncate font-medium text-sand-800" title={r.value}>{r.value}</span>
                 </li>
               ))}
             </ul>
@@ -172,7 +174,7 @@ export function StrategyCard({ strategy, presentation, usageEstimate, onStart, o
                   {k}
                 </motion.span>
               ))}
-              {strategy.keywordsEn.map((k, i) => (
+              {(presentation?.keywordsEn ?? strategy.keywordsEn).map((k, i) => (
                 <motion.span
                   key={k}
                   initial={{ opacity: 0, y: 4 }}

@@ -17,10 +17,19 @@ import { PageHeader } from '@/components/shared'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { CreditPurchaseDialog } from '@/components/pages/settings/CreditPurchaseDialog'
 import { createBillingIntent, isBillingIntentSubmissionError } from '@/lib/billing/intents-client'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { pricingCreditLabel, pricingPackLabel, pricingPlanName, pricingPlanSupport } from '@/lib/pricing/presentation'
+import { switchToFreePlan } from '@/lib/billing/plan-client'
 
 type PricingLanguage = ReturnType<typeof useLanguage>
 
@@ -33,8 +42,15 @@ function qty(n: number, { t, number }: PricingLanguage): string {
   return n === UNLIMITED ? t('pricing.unlimited') : number(n)
 }
 
+interface PlanCtaOptions {
+  /** True when the current user may change the org's plan (member.manage). */
+  canManage: boolean
+  /** Open the org-wide "downgrade to Free" confirmation. */
+  onFreeDowngrade: () => void
+}
+
 /** CTA button per plan — routes to the self-serve checkout for paid plan changes. */
-function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { t }: PricingLanguage, navigate: (to: string) => void) {
+function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { t }: PricingLanguage, navigate: (to: string) => void, opts: PlanCtaOptions) {
   const planName = pricingPlanName(plan.key, t, plan.name)
   const base = 'mt-auto w-full pt-5'
   if (currentPlan && currentPlan === plan.name) {
@@ -48,11 +64,23 @@ function planCta(planKey: PlanKey, plan: PlanDef, currentPlan: string | null, { 
 
   // 企业版不做「客户经理已通知」这种一弹了之：它和其它套餐走同一个按钮，真的落一条
   // 询价记录，运营侧才看得到。文案在下面按 plan.custom 区分。
-  // "Start free" only when free isn't a downgrade from a paid plan you already hold.
-  if (plan.annualRmb === 0 && !isDowngrade) {
+  if (plan.annualRmb === 0) {
     // 免费版给的是真入口，不是一句「免费版已可用」的提示——按钮说了「开始」就得真的
-    // 把人送进应用。降级判断保留 main 的口径。
-    return <div className={base}><Button className="w-full" variant="outline" asChild><Link to="/">{t('pricing.startFree')}</Link></Button></div>
+    // 把人送进应用。
+    if (!isDowngrade) {
+      return <div className={base}><Button className="w-full" variant="outline" asChild><Link to="/">{t('pricing.startFree')}</Link></Button></div>
+    }
+    // 降到免费版是 ¥0 的组织级变更（套餐挂在租户上）：管理员确认后即时生效，
+    // 非管理员改不了组织套餐——这段是 main 新加的，照收。
+    if (!opts.canManage) {
+      return (
+        <div className={base}>
+          <Button className="w-full" variant="outline" disabled>{t('pricing.downgradeTo', { plan: planName })}</Button>
+          <p className="mt-1.5 text-center text-caption text-sand-500">{t('pricing.downgradeAdminOnly')}</p>
+        </div>
+      )
+    }
+    return <div className={base}><Button className="w-full" variant="outline" onClick={opts.onFreeDowngrade}>{t('pricing.downgradeTo', { plan: planName })}</Button></div>
   }
   // 企业版没有标价，自助结账走不通；它落一条真实询价记录，运营侧接得住。
   // 其余套餐走 main 新接的支付宝/微信自助结账。
@@ -87,15 +115,47 @@ export default function Pricing() {
   const { t, number } = language
   const navigate = useNavigate()
   const [currentPlan, setCurrentPlan] = useState<string | null>(null)
+  const [canManage, setCanManage] = useState(false)
+  const [confirmFree, setConfirmFree] = useState(false)
+  const [switching, setSwitching] = useState(false)
   const [buyPack, setBuyPack] = useState<PackDef | null>(null)
+
+  const loadMe = async () => {
+    const me = await fetch('/api/v1/me', { credentials: 'include', headers: { Accept: 'application/json' } })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null)
+    setCurrentPlan(me?.subscription?.planName ?? null)
+    setCanManage(Array.isArray(me?.permissions) && me.permissions.includes('member.manage'))
+  }
+
   useEffect(() => {
     let cancelled = false
     void fetch('/api/v1/me', { credentials: 'include', headers: { Accept: 'application/json' } })
       .then((r) => (r.ok ? r.json() : null))
-      .then((me) => { if (!cancelled) setCurrentPlan(me?.subscription?.planName ?? null) })
+      .then((me) => {
+        if (cancelled) return
+        setCurrentPlan(me?.subscription?.planName ?? null)
+        setCanManage(Array.isArray(me?.permissions) && me.permissions.includes('member.manage'))
+      })
       .catch(() => undefined)
     return () => { cancelled = true }
   }, [])
+
+  // Org-wide downgrade to Free: apply instantly, then refresh so every plan card + badge updates.
+  const applyFreeDowngrade = async () => {
+    setSwitching(true)
+    try {
+      await switchToFreePlan()
+      await loadMe()
+      setConfirmFree(false)
+      toast.success(t('pricing.downgradeApplied'), { description: t('pricing.downgradeAppliedDesc') })
+    } catch {
+      toast.error(t('pricing.submissionFailed'))
+    } finally {
+      setSwitching(false)
+    }
+  }
+
   const rowKeys = CREDIT_DISPLAY_ORDER
 
   return (
@@ -139,7 +199,7 @@ export default function Pricing() {
                   <div className="flex justify-between"><dt className="text-sand-600">{t('pricing.seats')}</dt><dd className="font-mono text-sand-800">{qty(plan.seats, language)}</dd></div>
                   <div className="flex justify-between"><dt className="text-sand-600">{t('pricing.support')}</dt><dd className="text-sand-800">{pricingPlanSupport(plan.key, t, plan.support)}</dd></div>
                 </dl>
-                {planCta(key, plan, currentPlan, language, navigate)}
+                {planCta(key, plan, currentPlan, language, navigate, { canManage, onFreeDowngrade: () => setConfirmFree(true) })}
               </div>
             )
           })}
@@ -190,6 +250,20 @@ export default function Pricing() {
       </section>
 
       {buyPack && <CreditPurchaseDialog pack={buyPack} onClose={() => setBuyPack(null)} />}
+
+      <Dialog open={confirmFree} onOpenChange={(o) => { if (!o && !switching) setConfirmFree(false) }}>
+        <DialogContent className="sm:max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle>{t('pricing.downgradeConfirmTitle')}</DialogTitle>
+            <DialogDescription>{t('pricing.downgradeConfirmBody')}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={switching} onClick={() => setConfirmFree(false)}>{t('pricing.downgradeCancel')}</Button>
+            <Button variant="destructive" disabled={switching} onClick={() => { void applyFreeDowngrade() }}>{t('pricing.downgradeConfirmCta')}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Toaster />
     </div>
   )

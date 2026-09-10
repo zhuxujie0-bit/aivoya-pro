@@ -25,6 +25,18 @@ const allowedFields = new Set<keyof DesktopTelemetryFields>([
 ])
 const privateFragments = /prompt|keyword|query|url|company|email|phone|address|password|token|excerpt|html|name/iu
 
+/**
+ * 把一个码收拾成遥测能接受的样子。
+ *
+ * 记录时值不合规会**抛异常**（见下方 TELEMETRY_VALUE_INVALID）。错误码有一部分来自
+ * 服务端（ApiError.code），带个点或空格就会让 record 在 catch 块里抛出去，
+ * 把真正的失败原因盖掉——遥测绝不该反过来制造故障。
+ */
+export function safeErrorCode(value: string): string {
+  const cleaned = value.replace(/[^A-Za-z0-9_:-]/gu, '_').slice(0, 80)
+  return cleaned || 'UNKNOWN'
+}
+
 export class DesktopTelemetry {
   constructor(private readonly options: {
     readonly enabled: () => boolean

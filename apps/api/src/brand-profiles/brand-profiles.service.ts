@@ -38,6 +38,7 @@ export class BrandProfilesService {
           version: input.version,
           name: input.companyName,
           voice: input.signature,
+          logoUrl: input.logoUrl,
           forbiddenClaims: current?.currentVersion.forbiddenClaims as Prisma.InputJsonValue ?? [],
           requiredDisclaimers: current?.currentVersion.requiredDisclaimers as Prisma.InputJsonValue ?? [],
           companyFacts: {
@@ -77,6 +78,7 @@ function toResponse(profile: Exclude<BrandProfileRow, null>): BrandProfileRespon
     business: stringFact(facts.business),
     address: stringFact(facts.address),
     signature: profile.currentVersion.voice,
+    logoUrl: profile.currentVersion.logoUrl ?? '',
   })
 }
 

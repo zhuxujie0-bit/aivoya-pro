@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'framer-motion'
 import { History, Plus, Radar, Trash2 } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
-import { EmptyState, PageHeader, SectionCard } from '@/components/shared'
+import { PageHeader, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -22,6 +22,7 @@ import {
 import { DEFAULT_QUERY, buildStrategy, buildTask3SearchInput, type SearchStrategy } from '@/components/pages/search/data'
 import { SearchHero } from '@/components/pages/search/SearchHero'
 import { StrategyCard, type SearchStrategyPresentation } from '@/components/pages/search/StrategyCard'
+import { buildLocalStrategy, localPresetPresentation } from '@/components/pages/search/strategy-preset-presentation'
 import { SearchProgress } from '@/components/pages/search/SearchProgress'
 import { ResultMap } from '@/components/pages/search/ResultMap'
 import { ResultList, type SearchResultPresentation } from '@/components/pages/search/ResultList'
@@ -129,7 +130,7 @@ export default function Search() {
   const [task3Search, setTask3Search] = useState<Task3SearchState>({ status: 'idle', results: [], savedIds: new Set() })
   const [task3SavingIds, setTask3SavingIds] = useState<ReadonlySet<string>>(new Set())
   const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>(() => getSearchHistory())
-  const inputRef = useRef<HTMLInputElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
   const task3RunRef = useRef(0)
   const restoredJobRef = useRef<string | null>(null)
   const task3ApiConfig = useMemo(() => ({
@@ -137,9 +138,7 @@ export default function Search() {
   }), [])
   const task3Primary = task3Search.status === 'done' && task3Search.results.length > 0
 
-  useEffect(() => {
-    const jobId = searchParams.get('job')?.trim()
-    if (!jobId || restoredJobRef.current === jobId) return
+  const restoreSearchJob = (jobId: string, fallbackQuery?: string) => {
     restoredJobRef.current = jobId
     const runId = task3RunRef.current + 1
     task3RunRef.current = runId
@@ -154,7 +153,8 @@ export default function Search() {
         ? result.job as { id?: string; query?: { query?: string; country?: string } }
         : {}
       const restoredQuery = job.query?.query?.trim()
-      if (restoredQuery) setQuery(restoredQuery)
+      const displayQuery = restoredQuery || fallbackQuery || query
+      if (displayQuery) setQuery(displayQuery)
       setTask3Search({
         status: 'done',
         results: rows,
@@ -165,7 +165,7 @@ export default function Search() {
         messageKey: 'search.resultsRestored',
         messageVars: { count: rows.length },
       })
-      setStrategy(task3DisplayResultsToSearchStrategy({ query: restoredQuery || query, results: rows }))
+      setStrategy(task3DisplayResultsToSearchStrategy({ query: displayQuery, results: rows }))
       setStrategyOrigin('task3')
       setCampaignDraftBuyerIds(new Set())
       setPhase(rows.length > 0 ? 'done' : 'strategy')
@@ -173,11 +173,22 @@ export default function Search() {
       if (task3RunRef.current !== runId) return
       const failure = task3FailureMessage(error, 'search.restoreSearchFailed')
       setTask3Search({ status: 'error', results: [], savedIds: new Set(), jobId, ...failure })
+      if (fallbackQuery) {
+        setQuery(fallbackQuery)
+        setStrategy(buildStrategy(fallbackQuery))
+        setStrategyOrigin('local')
+      }
       setPhase('strategy')
       toast.error(tRef.current('search.unableToRestoreSearch'), {
         description: failure.message || tRef.current(failure.messageKey ?? 'search.restoreSearchFailed'),
       })
     })
+  }
+
+  useEffect(() => {
+    const jobId = searchParams.get('job')?.trim()
+    if (!jobId || restoredJobRef.current === jobId) return
+    restoreSearchJob(jobId)
   // Only a URL job change starts restoration; query is intentionally recovered from the server.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams, task3ApiConfig])
@@ -295,7 +306,7 @@ export default function Search() {
     task3RunRef.current += 1
     setTask3Search((current) => ({ ...current, status: 'idle', results: [], message: undefined, messageKey: undefined, messageVars: undefined }))
     window.setTimeout(() => {
-      setStrategy(buildStrategy(query))
+      setStrategy(buildLocalStrategy(query, queryInput.presetKey))
       setStrategyOrigin('local')
       setCampaignDraftBuyerIds(new Set())
       setPhase('strategy')
@@ -303,17 +314,26 @@ export default function Search() {
     }, 120)
   }
 
-  // Re-run a past search: drop it back into the input and rebuild the strategy locally.
-  // Stops at the strategy screen (free) so the user still opts into the paid real search.
-  const applyHistory = (pastQuery: string) => {
-    const clean = pastQuery.trim()
+  // Restore saved results read-only. Legacy entries have no job id, so they stop at the free
+  // strategy screen and require a separate, explicit click before any new search can run.
+  const applyHistory = (entry: SearchHistoryEntry) => {
+    const clean = entry.query.trim()
     if (!clean || isGenerating) return
     setQuery(clean)
+    if (entry.jobId) {
+      setSearchParams({ job: entry.jobId }, { replace: true })
+      restoreSearchJob(entry.jobId, clean)
+      return
+    }
+    task3RunRef.current += 1
+    setTask3Search({ status: 'idle', results: [], savedIds: new Set() })
     setStrategy(buildStrategy(clean))
     setStrategyOrigin('local')
     setCampaignDraftBuyerIds(new Set())
-    setPhase('searching')
-    void runTask3RealDataSearch({ makePrimary: true, query: clean })
+    setPhase('strategy')
+    toast.info(tRef.current('search.unableToRestoreSearch'), {
+      description: tRef.current('search.resultsUnavailable'),
+    })
   }
 
   const clearHistory = () => {
@@ -395,7 +415,7 @@ export default function Search() {
         messageKey: job.cacheState === 'search_cache_hit' ? 'search.cachedResultsReady' : 'search.dataSearchAndDedupComplete',
         messageVars: { count: rows.length },
       }))
-      setSearchHistory(recordSearch({ query: cleanQuery, count: rows.length }))
+      setSearchHistory(recordSearch({ query: cleanQuery, count: rows.length, jobId: job.id }))
       if (options.makePrimary && rows.length > 0) {
         setStrategy(task3DisplayResultsToSearchStrategy({ query: cleanQuery, results: rows }))
         setStrategyOrigin('task3')
@@ -469,11 +489,13 @@ export default function Search() {
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+      className={phase === 'idle' ? 'mx-auto max-w-[1072px]' : undefined}
     >
       <Toaster position="top-right" richColors closeButton />
 
       {/* Section 0 — PageHeader */}
       <PageHeader
+        className="mb-5 [&>div:first-child]:flex-[1_1_20rem] [&>div:last-child]:max-w-full [&>div:last-child]:flex-wrap [&_h1]:text-2xl [&_h1]:leading-tight xl:[&_h1]:text-[26px]"
         title={t('search.pageTitle')}
         description={t('search.pageDescription')}
         actions={
@@ -498,7 +520,7 @@ export default function Search() {
                       <DropdownMenuItem
                         key={entry.query}
                         className="flex cursor-pointer flex-col items-start gap-0.5"
-                        onClick={() => applyHistory(entry.query)}
+                        onClick={() => applyHistory(entry)}
                       >
                         <span className="w-full truncate font-medium text-sand-800">{entry.query}</span>
                         <span className="text-xs text-sand-500">
@@ -539,21 +561,21 @@ export default function Search() {
         disabled={phase === 'searching' || isGenerating}
       />
 
-      {/* 空态（未搜索时） */}
       {phase === 'idle' && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          transition={{ delay: 0.15, duration: 0.4 }}
-          className="mt-4"
+          className="mt-4 flex items-start gap-4 rounded-xl border border-[#D6DDD2] bg-[#F5F6F0] p-4 sm:items-center sm:gap-5 sm:px-6"
         >
-          <SectionCard noPadding>
-            <EmptyState
-              icon={Radar}
-              title={t('search.discoverNextCustomer')}
-              description={t('search.discoverNextCustomerDescription')}
-            />
-          </SectionCard>
+          <div className="shrink-0 rounded-full bg-[#E8EDE3] p-2.5 text-[#7C8D75]">
+            <Radar size={32} strokeWidth={1.5} aria-hidden="true" />
+          </div>
+          <div className="min-w-0 sm:border-l sm:border-[#D6DDD2] sm:pl-6">
+            <h2 className="text-sm font-semibold leading-6 text-pine-950">{t('search.discoverNextCustomer')}</h2>
+            <p className="mt-1 max-w-[760px] text-xs leading-5 text-[#596457]">
+              {t('search.discoverNextCustomerDescription')}
+            </p>
+          </div>
         </motion.div>
       )}
 
@@ -629,6 +651,7 @@ export default function Search() {
 
       {/* Section 5 — 公司详情 Drawer */}
       <CompanyDrawer
+        enableBuyerReport
         customer={drawerCustomer}
         presentations={resultPresentations}
         dossierPresentations={dossierPresentations}
@@ -712,6 +735,7 @@ function searchStrategyPresentation(input: {
     }
   }
   return {
+    ...localPresetPresentation(strategy, t),
     scale: strategy.scale === originalText('按用户描述筛选') ? t('search.strategyScaleUserDescription') : undefined,
     region: strategy.region === originalText('目标市场') ? t('search.strategyTargetMarket') : undefined,
     qualifier: strategy.qualifier === originalText('联系人优先 · LinkedIn 可复核')

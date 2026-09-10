@@ -5,6 +5,7 @@ export function useBrowserBounds(
   bridge: AivoyaDesktopBridge,
   reference: RefObject<HTMLElement | null>,
   enabled: boolean,
+  planId?: string,
 ): void {
   useEffect(() => {
     const element = reference.current
@@ -16,6 +17,7 @@ export function useBrowserBounds(
         y: Math.round(bounds.y),
         width: Math.round(bounds.width),
         height: Math.round(bounds.height),
+        ...(planId ? { planId } : {}),
       })
     }
     const observer = new ResizeObserver(report)
@@ -25,7 +27,7 @@ export function useBrowserBounds(
     return () => {
       observer.disconnect()
       window.removeEventListener('resize', report)
-      void bridge.browser.setBounds({ x: 0, y: 0, width: 0, height: 0 })
+      void bridge.browser.setBounds({ x: 0, y: 0, width: 0, height: 0, ...(planId ? { planId } : {}) })
     }
-  }, [bridge, enabled, reference])
+  }, [bridge, enabled, planId, reference])
 }

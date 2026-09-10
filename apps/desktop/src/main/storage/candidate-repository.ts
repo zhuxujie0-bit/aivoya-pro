@@ -25,11 +25,13 @@ export class CandidateRepository {
     const candidate = LeadCandidatePayloadSchema.parse(value)
     return this.database.transaction(() => {
       const timestamp = this.now().toISOString()
+      // 归属从父任务取，不取当前会话：采集途中令牌过期/用户登出（desktop-session 会清掉
+      // 内存主体）时，这一轮的结果仍然算发起采集的那个账号的，不会被劈成两半。
       this.database.raw.prepare(`
-        INSERT INTO candidates(id, task_id, payload_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO candidates(id, task_id, payload_json, created_at, updated_at, owner_user_id)
+        VALUES (?, ?, ?, ?, ?, COALESCE((SELECT owner_user_id FROM tasks WHERE id = ?), ''))
         ON CONFLICT(id) DO UPDATE SET task_id = excluded.task_id, payload_json = excluded.payload_json, updated_at = excluded.updated_at
-      `).run(candidate.candidateId, taskId, JSON.stringify(candidate), timestamp, timestamp)
+      `).run(candidate.candidateId, taskId, JSON.stringify(candidate), timestamp, timestamp, taskId)
       this.replaceRelations(candidate)
       return this.getRequired(candidate.candidateId)
     })
@@ -101,10 +103,43 @@ export class CandidateRepository {
     return rows.map(parseCandidate)
   }
 
-  listAll(): StoredCandidate[] {
-    const rows = this.database.raw.prepare('SELECT * FROM candidates ORDER BY updated_at DESC')
-      .all() as unknown as CandidateRow[]
+  listAll(owner: string): StoredCandidate[] {
+    const rows = this.database.raw.prepare(
+      'SELECT * FROM candidates WHERE owner_user_id = ? ORDER BY updated_at DESC',
+    ).all(owner) as unknown as CandidateRow[]
     return rows.map(parseCandidate)
+  }
+
+  /**
+   * 有发现配图的候选（id + 图片地址）。
+   *
+   * 用 json_extract 直接在 SQL 里取，避免为了回填把几百条候选的完整 payload
+   * 解析并 zod 校验一遍——这是启动期跑的，不该为它付那份开销。
+   */
+  listDiscoveredImages(): Array<{ candidateId: string; imageUrl: string }> {
+    const rows = this.database.raw.prepare(`
+      SELECT id, json_extract(payload_json, '$.sources[0].metadata.imageUrl') AS image_url
+      FROM candidates
+      WHERE image_url IS NOT NULL
+      ORDER BY updated_at DESC
+    `).all() as unknown as Array<{ id: string; image_url: string }>
+    return rows.map((row) => ({ candidateId: row.id, imageUrl: row.image_url }))
+  }
+
+  /**
+   * 被排除的候选 id（去重合并的落败方、相关性判定判为非目标的）。
+   *
+   * 一次 JOIN 取全量：线索池每 5 秒轮询一次、几百条候选，逐条查 user_edits
+   * 就是几百次查询。排除的候选不能进线索池，也不能被导入。
+   */
+  excludedIds(owner: string): ReadonlySet<string> {
+    const rows = this.database.raw.prepare(`
+      SELECT e.candidate_id AS id
+      FROM user_edits e
+      JOIN candidates c ON c.id = e.candidate_id
+      WHERE c.owner_user_id = ? AND e.field = 'excluded' AND e.value_json = 'true'
+    `).all(owner) as unknown as Array<{ id: string }>
+    return new Set(rows.map(({ id }) => id))
   }
 
   saveDuplicateDecision(
@@ -153,8 +188,19 @@ export class CandidateRepository {
     for (const contact of candidate.contacts) {
       contactInsert.run(candidate.candidateId, contact.kind, contact.normalizedValue, JSON.stringify(contact))
     }
+    // source_id 是全局主键，而去重合并会让幸存者吃下落败方的来源——那些 source_id
+    // 是按**落败方**的 candidateId 算出来的，落败行还在时就会撞唯一约束。
+    // 真实后果：整轮采集直接 failed（UNIQUE constraint failed: candidate_sources.source_id），
+    // 已经抓到的几十条一起陪葬。一条重复的来源记录不配让整个任务死掉——
+    // 让它改挂到当前候选名下即可，这也和 candidates 表 ON CONFLICT(id) DO UPDATE 的写法一致。
     const sourceInsert = this.database.raw.prepare(`
-      INSERT INTO candidate_sources(source_id, candidate_id, provider, source_url, payload_json) VALUES (?, ?, ?, ?, ?)
+      INSERT INTO candidate_sources(source_id, candidate_id, provider, source_url, payload_json)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(source_id) DO UPDATE SET
+        candidate_id = excluded.candidate_id,
+        provider = excluded.provider,
+        source_url = excluded.source_url,
+        payload_json = excluded.payload_json
     `)
     for (const source of candidate.sources) {
       sourceInsert.run(source.sourceId, candidate.candidateId, source.provider, source.sourceUrl, JSON.stringify(source))
