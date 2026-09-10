@@ -48,6 +48,25 @@ describe.skipIf(!url)('buyer report PostgreSQL persistence', () => {
     expect((await reopened.getLead(lead.id))?.company.employees).toBe(120)
   })
 
+  it('preserves saved company details when a provider omits fields while accepting a real zero', async () => {
+    const repository = createPrismaSearchLeadsRepositoryFactory(client()).forTenant(tenantId)
+    const { company } = await repository.upsertCompany({
+      name: 'Sparse Profile Tools', normalizedName: 'sparse profile tools', domain: 'sparse-profile.test', phone: '+13125550100',
+      country: 'United States', city: 'Chicago', address: '123 Main St', category: 'Tools',
+      description: 'Saved company description', employees: 42, industry: 'Distribution', sourceIds: ['saved'],
+    })
+    await repository.updateCompanyProfile(company.id, {
+      phone: '', country: '', city: '', address: '', category: '', description: '', industry: undefined,
+      employees: 0, sourceIds: ['sparse-provider'],
+    })
+    const reopened = createPrismaSearchLeadsRepositoryFactory(client()).forTenant(tenantId)
+    expect(await reopened.getCompanyByDomain('sparse-profile.test')).toMatchObject({
+      phone: '+13125550100', country: 'United States', city: 'Chicago', address: '123 Main St', category: 'Tools',
+      description: 'Saved company description', employees: 0, industry: 'Distribution',
+      sourceIds: expect.arrayContaining(['saved', 'sparse-provider']),
+    })
+  })
+
   it('reloads a saved report from PostgreSQL after replacing the runtime and its repository', async () => {
     const repository = createPrismaSearchLeadsRepositoryFactory(client()).forTenant(tenantId)
     const { company } = await repository.upsertCompany({ name: 'Saved Report Tools', normalizedName: 'saved report tools', employees: 42, foundedYear: 2001, sourceIds: [] })

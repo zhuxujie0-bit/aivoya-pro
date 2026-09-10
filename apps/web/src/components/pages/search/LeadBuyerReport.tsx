@@ -46,9 +46,9 @@ export function LeadBuyerReportPanel({ state }: { state: ReturnType<typeof useLe
           {t(`buyer-report.source.${source.capability}`)} · {t(`buyer-report.status.${source.status}`)}
         </span>)}</div>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {(['employees', 'revenue', 'shipments'] as const).map(label => <div key={label} className="rounded-lg border border-sand-200 bg-white p-3">
+          {([{ id: 'company.employees', label: 'employees' }, { id: 'company.revenue', label: 'revenue' }, { id: 'trade.shipments', label: 'shipments' }] as const).map(({ id, label }) => <div key={id} className="rounded-lg border border-sand-200 bg-white p-3">
             <p className="text-caption text-sand-500">{t(`buyer-report.fact.${label}`)}</p>
-            <p className="mt-1 break-words font-display text-[20px] font-bold leading-tight text-sand-900">{report.facts.find(fact => fact.label === label)?.value ?? t('buyer-report.unknown')}</p>
+            <p className="mt-1 break-words font-display text-[20px] font-bold leading-tight text-sand-900">{report.facts.find(fact => fact.id === id)?.value ?? t('buyer-report.unknown')}</p>
           </div>)}
           <div className="rounded-lg border border-sand-200 bg-white p-3"><p className="text-caption text-sand-500">{t('buyer-report.contacts')}</p><p className="mt-1 font-display text-[20px] font-bold leading-tight text-sand-900">{report.facts.filter(fact => fact.label === 'contact').length}</p></div>
         </div>

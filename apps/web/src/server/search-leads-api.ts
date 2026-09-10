@@ -3759,11 +3759,16 @@ function createPeopleDataLabsProvider(context: SearchLeadsServerContext) {
 
       // PDL uses 404 for a successful search with no matching records.
       const persons = response.status === 404 ? [] : arrayValue(recordValue(payload).data).map(recordValue)
-      const contacts = persons
+      const matchedPersons = persons.filter(person => companyIdentityMatches(company, {
+        name: firstString(person, ['job_company_name']),
+        website: firstString(person, ['job_company_website']),
+        country: firstString(person, ['job_company_location_country']),
+      }))
+      const contacts = matchedPersons
         .map((person) => normalizePeopleDataLabsContact(person, company))
         .filter((contact): contact is EnrichmentContact => Boolean(contact))
         .slice(0, maxContacts)
-      const pdlCompanyWebsite = persons.map((person) => firstString(person, ["job_company_website"])).find(Boolean)
+      const pdlCompanyWebsite = matchedPersons.map((person) => firstString(person, ["job_company_website"])).find(Boolean)
       const companyProfile: CompanyEnrichmentProfile | undefined = pdlCompanyWebsite
         ? { domain: normalizeDomain(pdlCompanyWebsite), website: normalizeUrl(pdlCompanyWebsite) }
         : undefined

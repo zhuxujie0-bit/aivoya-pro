@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LanguageProvider, useLanguage } from '@/i18n/LanguageProvider'
 import { LeadBuyerReportPanel } from './LeadBuyerReport'
@@ -16,6 +16,20 @@ const result = { id: 'lead-1', company: { name: '原名 Tools' }, contacts: [] }
 const report = { version: 1, status: 'ready', generatedAt: '2026-09-10T08:00:00Z', fingerprint: 'abc', facts: [{ id: 'company.employees', label: 'employees', value: 120, sourceIds: [] }], sources: [{ capability: 'company', status: 'ready' }], analysis: { summary: { zh: '原名 Tools 有 120 名员工。', en: '原名 Tools has 120 employees.', evidenceIds: ['company.employees'] }, purchaseSignals: [], suggestedApproach: null } }
 
 describe('buyer report drawer', () => {
+  it.each([undefined, 0, 250])('keeps product shipment counts separate from the company total (%s)', async total => {
+    const saved = { ...report, facts: [...report.facts,
+      { id: 'trade.products.0.shipments', label: 'shipments', value: 24, sourceIds: ['customs'], subject: 'Hand tools' },
+      ...(total === undefined ? [] : [{ id: 'trade.shipments', label: 'shipments', value: total, sourceIds: ['customs'] }]),
+    ] }
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ok: true, result, report: saved }))))
+    render(<LanguageProvider><View /></LanguageProvider>)
+    await screen.findByText('原名 Tools 有 120 名员工。')
+    fireEvent.click(screen.getByText('English'))
+    const metric = within(screen.getByText('Historical import shipments').parentElement!)
+    expect(metric.queryByText('24')).toBeNull()
+    expect(metric.getByText(total === undefined ? 'Not available' : String(total))).toBeTruthy()
+  })
+
   it('restores intelligence, dated timeline and recommendations using saved model text in both languages', async () => {
     const saved = { ...report, version: 2, facts: [...report.facts, { id: 'trade.latestShipment', label: 'latestShipment', value: '2026-07-01', sourceIds: ['customs'] }], analysis: { ...report.analysis,
       timeline: [{ dateFactId: 'trade.latestShipment', statement: { zh: '最近一次进口记录。', en: 'Latest recorded import activity.', evidenceIds: ['trade.latestShipment'] } }],

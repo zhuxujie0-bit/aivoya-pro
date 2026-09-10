@@ -194,6 +194,41 @@ describe('connected-provider buyer reports', () => {
     expect(body.report.sources).toContainEqual({ capability: 'contacts', status: 'no_match' })
   })
 
+  it.each([
+    { job_company_website: 'unrelated-tools.test', job_company_location_country: 'United States' },
+    { job_company_website: 'example-tools.test', job_company_location_country: 'Canada' },
+  ])('rejects secondary contacts whose current employer conflicts with the known company: %j', async employer => {
+    const f = await fixture()
+    f.context.env.LEAD_ENRICHMENT_PROVIDER = 'peopledatalabs'
+    f.context.env.PEOPLEDATALABS_API_KEY = 'test-secondary-key'
+    const original = f.fetch.getMockImplementation()!
+    f.fetch.mockImplementation(async (url, init) => String(url).includes('peopledatalabs')
+      ? json({ data: [{ full_name: 'Unrelated Buyer', work_email: 'buyer@unrelated-tools.test', job_company_name: 'Example Tools', job_title: 'Owner', ...employer }] })
+      : original(url, init))
+    const body = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
+    expect(await f.repository.listCompanyContacts(f.lead.companyId)).toEqual([])
+    expect(body.result.company.domain).toBe('example-tools.test')
+    expect(body.report.sources).toContainEqual({ capability: 'contacts', status: 'no_match' })
+    expect(JSON.stringify(body.report.facts)).not.toContain('Unrelated Buyer')
+  })
+
+  it('takes the secondary company website only from an identity-matched contact', async () => {
+    const f = await fixture()
+    f.context.env.LEAD_ENRICHMENT_PROVIDER = 'peopledatalabs'
+    f.context.env.PEOPLEDATALABS_API_KEY = 'test-secondary-key'
+    const original = f.fetch.getMockImplementation()!
+    f.fetch.mockImplementation(async (url, init) => String(url).includes('peopledatalabs')
+      ? json({ data: [
+        { full_name: 'Unrelated Buyer', work_email: 'buyer@unrelated-tools.test', job_company_name: 'Other Business', job_company_website: 'unrelated-tools.test' },
+        { full_name: 'Morgan Chen', work_email: 'morgan@example-tools.test', job_company_name: 'Example Tools', job_company_website: 'example-tools.test', job_company_location_country: 'United States' },
+      ] }) : original(url, init))
+    const body = await (await handleSearchLeadsApiRequest(request(f.lead.id, 'POST'), f.context)).json()
+    expect(body.result.company.domain).toBe('example-tools.test')
+    expect(body.result.contact).toMatchObject({ fullName: 'Morgan Chen', email: 'morgan@example-tools.test' })
+    expect(await f.repository.listCompanyContacts(f.lead.companyId)).toHaveLength(1)
+    expect(JSON.stringify(body.report.facts)).not.toContain('unrelated-tools.test')
+  })
+
   it.each([false, true])('retains organization fields from a matched contact only for the current company (conflict: %s)', async conflict => {
     const f = await fixture()
     const original = f.fetch.getMockImplementation()!

@@ -11,6 +11,7 @@ import {
   ManualCustomerIdentityAmbiguityError,
   rankContacts,
   scoreLeadCandidate,
+  withoutEmpty,
 } from "./search-leads-api"
 import type {
   CompanyRecord,
@@ -151,7 +152,7 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
         const existing = await transaction.company.findFirst({ where: { tenantId, id } })
         if (!existing) return null
         const record = toCompanyRecord(existing)
-        const input = { ...record, ...patch, name: record.name, normalizedName: record.normalizedName }
+        const input = { ...record, ...withoutEmpty(patch), name: record.name, normalizedName: record.normalizedName }
         await transaction.company.updateMany({ where: { tenantId, id }, data: {
           ...mergedCompanyData(existing, input),
           // Explicit enrichment can replace a stale discovery blurb; rediscovery remains fill-only.
