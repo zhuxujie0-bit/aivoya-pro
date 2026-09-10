@@ -77,6 +77,7 @@ function createFixture({
     join(backendRoot, 'releases'),
     join(backendRoot, 'shared'),
     join(backendRoot, 'incoming'),
+    join(backendRoot, 'nginx'),
     join(websiteRoot, 'releases'),
     systemdDir,
     join(systemdDir, 'aivoya-worker.service.d'),
@@ -84,6 +85,7 @@ function createFixture({
     join(source, 'apps', 'web', 'dist'),
     join(source, 'apps', 'worker', 'dist'),
     join(source, 'website', 'dist'),
+    join(source, 'website', 'deploy'),
     join(source, 'scripts', 'systemd', 'aivoya-worker.service.d'),
   ]) mkdirSync(path, { recursive: true })
 
@@ -91,6 +93,7 @@ function createFixture({
   mkdirSync(oldWebsite)
   writeFileSync(join(oldBackend, 'version'), 'old backend')
   writeFileSync(join(oldWebsite, 'index.html'), 'old website')
+  writeFileSync(join(backendRoot, 'nginx', 'aivoya-unibox.conf'), 'location /old { proxy_pass http://127.0.0.1:3344; }\n')
   symlinkSync(oldBackend, backendCurrent)
   symlinkSync(oldWebsite, websiteCurrent)
   writeFileSync(join(systemdDir, 'aivoya-worker.service'), '[Unit]\nDescription=worker\n')
@@ -165,6 +168,7 @@ module.exports = { Client }
     '',
   ].join('\n'))
   writeFileSync(join(source, 'website', 'dist', 'index.html'), '<!doctype html>\n')
+  writeFileSync(join(source, 'website', 'deploy', 'aivoya-unibox.nginx.conf'), 'location /new { proxy_pass http://127.0.0.1:3344; }\n')
   writeFileSync(join(source, 'scripts', 'aivoya-worker-launcher.sh'), '#!/usr/bin/env bash\n')
   writeFileSync(join(source, 'scripts', 'systemd', 'aivoya-worker.service.d', '10-runtime-contract.conf'), [
     '[Service]',
@@ -281,6 +285,7 @@ if [[ "$sql" == *"ALTER DEFAULT PRIVILEGES"* && "$sql" == *"GRANT USAGE, SELECT 
     oldDropIn,
     oldDropInContents,
     oldDropInTarget,
+    nginxSnippet: join(backendRoot, 'nginx', 'aivoya-unibox.conf'),
     run: () => spawnSync('bash', [script, sha, archive], {
       encoding: 'utf8',
       env: isolatedEnvironment(env),
@@ -314,6 +319,30 @@ test('successful deployment installs the versioned worker systemd drop-in', () =
   assert.equal(existsSync(fixture.systemdDropIn), true)
   assert.match(readFileSync(fixture.systemdDropIn, 'utf8'), /EnvironmentFile=\/opt\/aivoya\/shared\/\.env/u)
   assert.match(readFileSync(fixture.systemdDropIn, 'utf8'), /ExecStart=\/opt\/aivoya\/current\/scripts\/aivoya-worker-launcher\.sh/u)
+})
+
+test('successful deployment installs and reloads the managed Nginx snippet', () => {
+  const fixture = createFixture()
+  const result = fixture.run()
+
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(readFileSync(fixture.nginxSnippet, 'utf8'), /location \/new/u)
+  const calls = fixture.calls()
+  const reload = calls.indexOf('systemctl reload nginx.service')
+  const restart = calls.indexOf('systemctl restart aivoya-web-runtime.service')
+  assert.ok(reload >= 0, 'Nginx must be reloaded')
+  assert.ok(restart > reload, 'routing must be live before application services restart')
+})
+
+test('health failure restores the previous managed Nginx snippet', () => {
+  const fixture = createFixture({ healthExit: 1 })
+  const result = fixture.run()
+
+  assert.notEqual(result.status, 0)
+  assert.match(readFileSync(fixture.nginxSnippet, 'utf8'), /location \/old/u)
+  // The injected nginx -t failure happens before the new config is reloaded. Rollback still
+  // restores and reloads the old snippet once.
+  assert.equal((fixture.calls().match(/systemctl reload nginx\.service/gu) ?? []).length, 1)
 })
 
 test('integration worker health bypass skips only worker runtime health and logs a fixed marker', () => {
