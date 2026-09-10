@@ -11,9 +11,16 @@ import { LinkedInConnectionDialog } from './LinkedInConnectionDialog'
 import { listChannelAccounts, type PublicChannelAccount } from '@/lib/email/client'
 import { getLinkedInStatus, type LinkedInStatusDto } from '@/lib/linkedin/client'
 import { WhatsAppConnectionDialog } from './WhatsAppConnectionDialog'
-import { listWhatsAppAccounts, type PublicWhatsAppAccount } from '@/lib/whatsapp/client'
+import { listWhatsAppAccounts, reconnectWhatsAppAccount, type PublicWhatsAppAccount } from '@/lib/whatsapp/client'
+import { ChannelManagementDrawer, type ChannelConnectionRow } from './ChannelManagementDrawer'
+import { listMembers } from '@/lib/team/members-client'
+import type { MemberView } from '@aivoya/contracts/auth/members'
+import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import type { TranslationKey } from '@/i18n/types'
+
+/** WhatsApp statuses that mean the account can't send until the member reconnects. */
+const WHATSAPP_NEEDS_RECONNECT = new Set(['action-required', 'error', 'disconnected', 'stopped'])
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -58,12 +65,38 @@ function whatsAppAccountStatusLabel(status: string, t: (key: TranslationKey) => 
 /** Section 2 — API 集成（8 个集成卡） */
 export function IntegrationsSection() {
   const { t } = useLanguage()
+  const session = useWorkspaceSession()
+  const isAdmin = session?.role === 'admin'
+  const currentUserId = session?.userId ?? null
   const [emailDialogOpen, setEmailDialogOpen] = useState(false)
   const [smtpConnections, setSmtpConnections] = useState<PublicChannelAccount[] | null>(null)
   const [linkedInDialogOpen, setLinkedInDialogOpen] = useState(false)
   const [linkedInStatus, setLinkedInStatus] = useState<LinkedInStatusDto | null>(null)
   const [whatsAppDialogOpen, setWhatsAppDialogOpen] = useState(false)
   const [whatsAppAccounts, setWhatsAppAccounts] = useState<PublicWhatsAppAccount[] | null>(null)
+  // Roster drawer: which channel is being managed, the member roster for owner-name lookup, and
+  // the account currently being reconnected.
+  const [manageChannel, setManageChannel] = useState<'whatsapp' | null>(null)
+  const [members, setMembers] = useState<MemberView[] | null>(null)
+  const [reconnectingId, setReconnectingId] = useState<string | null>(null)
+
+  const refreshWhatsApp = () => { void listWhatsAppAccounts().then((r) => { if (r.ok) setWhatsAppAccounts(r.accounts) }) }
+
+  // Admins need the member roster to show owner names; fetch lazily when the drawer first opens.
+  const openManage = (channel: 'whatsapp') => {
+    setManageChannel(channel)
+    if (isAdmin && members === null) {
+      void listMembers().then((r) => { if (r.ok) setMembers(r.data) })
+    }
+  }
+
+  const reconnectWhatsApp = (id: string) => {
+    setReconnectingId(id)
+    void reconnectWhatsAppAccount(id)
+      .then((r) => { if (r.ok) refreshWhatsApp(); else toast.error(r.error?.message ?? t('settings.integrations.notAvailable')) })
+      .finally(() => setReconnectingId(null))
+  }
+
   useEffect(() => {
     void listChannelAccounts().then((result) => {
       // 全部留下。只取 connections[0] 会让排在后面的账号在界面上消失，
@@ -83,6 +116,20 @@ export function IntegrationsSection() {
 
   const smtpConnected = smtpConnections?.find((c) => c.status === 'connected') ?? null
   const smtpPrimary = smtpConnected ?? smtpConnections?.[0] ?? null
+
+  // WhatsApp accounts → the drawer's normalized rows. The list endpoint is already owner-scoped
+  // server-side (admin → all, member → own), so we render whatever it returned.
+  const whatsAppRows: ChannelConnectionRow[] = (whatsAppAccounts ?? []).map((account) => ({
+    id: account.id,
+    ownerUserId: account.ownerUserId,
+    label: account.displayName || account.phoneNumber || t('settings.integrations.whatsAppAccountFallback'),
+    statusLabel: whatsAppAccountStatusLabel(account.status, t),
+    usage: t('settings.integrations.todayUsage', { sent: account.sentToday, limit: account.dailyLimit }),
+    needsReconnect: WHATSAPP_NEEDS_RECONNECT.has(account.status),
+    isSelf: account.ownerUserId === currentUserId,
+    onReconnect: () => reconnectWhatsApp(account.id),
+    reconnecting: reconnectingId === account.id,
+  }))
 
   const testConnection = (item: Integration) => {
     if (item.id === 'smtp') {
@@ -238,6 +285,15 @@ export function IntegrationsSection() {
                       {hasLiveStatus && <ArrowRight size={12} />}
                     </Button>
                   )}
+                  {item.id === 'whatsapp' && (
+                    <button
+                      type="button"
+                      onClick={() => openManage('whatsapp')}
+                      className="cursor-pointer rounded-md px-2 py-1 text-caption font-medium text-pine-700 transition-colors duration-fast hover:bg-pine-50"
+                    >
+                      {t('settings.channelRoster.manage')}
+                    </button>
+                  )}
                 </div>
               </div>
             </motion.div>
@@ -269,6 +325,18 @@ export function IntegrationsSection() {
         open={whatsAppDialogOpen}
         onOpenChange={setWhatsAppDialogOpen}
         onAccountsChange={setWhatsAppAccounts}
+      />
+
+      <ChannelManagementDrawer
+        open={manageChannel === 'whatsapp'}
+        onOpenChange={(open) => setManageChannel(open ? 'whatsapp' : null)}
+        title={t('settings.integration.whatsapp.name')}
+        isAdmin={Boolean(isAdmin)}
+        rows={whatsAppRows}
+        members={members}
+        loading={whatsAppAccounts === null}
+        connectLabel={t('settings.channelRoster.connectWhatsapp')}
+        onConnect={() => { setManageChannel(null); setWhatsAppDialogOpen(true) }}
       />
     </SettingsSection>
   )
