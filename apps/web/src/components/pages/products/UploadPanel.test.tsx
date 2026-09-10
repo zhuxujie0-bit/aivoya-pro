@@ -349,8 +349,28 @@ describe('UploadPanel canonical material ingestion', () => {
     const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
     chooseFiles(input, [new File(['pdf'], 'manual.pdf', { type: 'application/pdf' })])
 
+    // 读取结论跟着队列行走：那块把原文又铺一遍的证据面板撤了，结论本身留着。
     expect(await screen.findByText('已读取完整', {}, { timeout: 4_000 })).toBeTruthy()
+    expect(screen.getByText('这份资料的内容已经全部读取。')).toBeTruthy()
+    expect(screen.queryByText('本次上传的读取结果')).toBeNull()
     expect(mocks.getProductJob).toHaveBeenCalledTimes(2)
+  })
+
+  it('names what is still missing when a picture-heavy material is only half read', async () => {
+    // 「图片还没读」是别处没有的信息，不能因为撤掉面板就一起丢了。
+    mocks.getProductJob.mockResolvedValue({
+      id: '33333333-3333-4333-8333-333333333333', type: 'product.prepare-evidence.v2', status: 'SUCCEEDED', progress: 100,
+      result: {
+        productId: '11111111-1111-4111-8111-111111111111', productFileId: '22222222-2222-4222-8222-222222222222',
+        businessOutcome: 'NEEDS_VISION', blocks: [],
+      },
+    })
+    render(<UploadPanel />)
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    chooseFiles(input, [new File(['pdf'], '画册.pdf', { type: 'application/pdf' })])
+
+    expect(await screen.findByText('正在读取图片内容', {}, { timeout: 4_000 })).toBeTruthy()
+    expect(screen.getByText('这份资料以图片为主，图片内容仍在读取。')).toBeTruthy()
   })
 
   it('resets accepted parse progress to server zero instead of presenting a fixed percentage', async () => {

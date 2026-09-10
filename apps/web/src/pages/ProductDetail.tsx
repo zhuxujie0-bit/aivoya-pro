@@ -29,6 +29,8 @@ import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAs
 import { CanonicalKnowledgePanel } from '@/components/pages/products/CanonicalKnowledgePanel'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
 import { ProductGeneratedImage, type GeneratedImageState } from '@/components/pages/products/ProductGeneratedImage'
+import { MaterialReadOutcome } from '@/components/pages/products/MaterialReadOutcome'
+import { productEvidenceFromJob, type ProductEvidenceOutcome } from '@/components/pages/products/product-evidence'
 import { ProductRadarChart, type ProductRadarScores } from '@/components/pages/products/ProductRadarChart'
 import { PRODUCT_FILE_KIND_ICON, PRODUCT_FILE_KIND_TINT } from '@/components/pages/products/ProductFilesPreview'
 
@@ -777,6 +779,16 @@ function CanonicalProductDetail({
                       <Trash2 size={13} /> {t('products.removeFromProduct')}
                     </Button>
                   </div>
+                  {/*
+                    读取结论跟着这份资料走。它原来是「资料读取结果」那块面板的抬头，面板撤了
+                    是因为它把抽取出的原文又铺了一遍、和「已解析知识」重复；结论本身不重复——
+                    只有它回答「这份 PDF 是只读了文字，还是图片也读了」。状态属于它描述的那个
+                    对象，所以放回文件行，而不是另开一块。
+                  */}
+                  {(() => {
+                    const outcome = fileReadOutcome(file, parseJobs)
+                    return outcome ? <MaterialReadOutcome outcome={outcome} className="mt-2" /> : null
+                  })()}
                 </div>
               </li>
             )
@@ -920,6 +932,21 @@ function productFileStatusLabel(file: ProductFileView, parseJobs: readonly Produ
   if (file.status === 'READY') return t('products.fileStatusPending')
   if (file.status === 'DELETED') return t('products.statusDeleted')
   return String(file.status)
+}
+
+/**
+ * 这份资料读到了什么。只有解析成功的证据作业才有结论——还在跑、失败、或者根本没跑过的
+ * 一律返回 undefined，由调用方隐藏，绝不拿一个默认值冒充读取结果。
+ */
+function fileReadOutcome(
+  file: ProductFileView,
+  parseJobs: readonly ProductParseJobView[],
+): ProductEvidenceOutcome | undefined {
+  const job = parseJobs.find((entry) => entry.productFileId === file.id
+    && entry.type === 'product.prepare-evidence.v2'
+    && entry.status === 'SUCCEEDED'
+    && entry.result !== null)
+  return job ? productEvidenceFromJob(job, file.originalName).outcome : undefined
 }
 
 function isParseActive(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): boolean {

@@ -32,7 +32,7 @@ import {
   uploadProductMaterial,
 } from '@/lib/products/client'
 import { setGrowthRunRef } from '@/lib/products/growth-run-store'
-import { ProductEvidencePanel } from './ProductEvidencePanel'
+import { MaterialReadOutcome } from './MaterialReadOutcome'
 import { productEvidenceFromJob, type ProductEvidenceViewModel } from './product-evidence'
 
 const ACCEPTED_EXTENSIONS = ['doc', 'docx', 'xls', 'xlsx', 'pdf', 'png', 'jpg', 'jpeg', 'webp', 'zip'] as const
@@ -519,16 +519,6 @@ export function UploadPanel({
         )}
       </div>
 
-      {queue.some((item) => item.evidence) && (
-        <div className="mt-5">
-          <p className="mb-2 text-caption font-medium text-sand-600">{t('products.currentUploadResults')}</p>
-          <div className="flex flex-col gap-3">
-            {queue.map((item) => item.evidence && (
-              <ProductEvidencePanel key={item.id} evidence={item.evidence} />
-            ))}
-          </div>
-        </div>
-      )}
     </SectionCard>
   )
 }
@@ -741,6 +731,12 @@ function QueueRow({ item, onLaunchGrowthRun }: { item: QueueItem; onLaunchGrowth
               <FileSearch size={11} />{t('products.imageReadProgress', { completed: item.imageProgress.completed, total: item.imageProgress.total })}
             </span>
           )}
+          {/*
+            读完之后的结论跟着这一行走。原来它在下面另起一整片证据卡片，把抽取出的每条
+            原文又铺一遍——那些内容在产品详情的「已解析知识」里还会出现一次。
+            结论本身不重复：只有它回答「这份资料图片读了没有」。
+          */}
+          {item.evidence && <MaterialReadOutcome outcome={item.evidence.outcome} describeSuccess />}
         </div>
       )}
       {item.growthRun && <GrowthRunStatus item={item} onLaunch={() => onLaunchGrowthRun(item)} />}
