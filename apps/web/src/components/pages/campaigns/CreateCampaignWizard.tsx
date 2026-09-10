@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { Switch } from '@/components/ui/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { roleLabelsFor, CAMPAIGN_ROLE_KEYS } from '@/lib/audience/buyer-roles'
 import { ChannelIcon } from '@/components/shared'
@@ -111,7 +112,6 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   const [dailyCap, setDailyCap] = useState(30)
   const [minDelayMinutes, setMinDelayMinutes] = useState(3)
   const [tzOptimize, setTzOptimize] = useState(true)
-  const [authScope, setAuthScope] = useState('batch')
   const [submitting, setSubmitting] = useState(false)
   const submitInFlight = useRef(false)
   const [templateName, setTemplateName] = useState('')
@@ -975,6 +975,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                         <p className="mt-0.5 text-caption text-sand-500">{t('campaigns.timezoneOptimizationDescription')}</p>
                       </div>
                       <Switch checked={tzOptimize} onCheckedChange={setTzOptimize} className="cursor-pointer data-[state=checked]:bg-pine-600" />
+                    </div>
                   </div>
                 </div>
               )}

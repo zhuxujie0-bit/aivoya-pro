@@ -19,7 +19,7 @@ export interface CampaignQueueRepository {
   findByKey(tenantId: string, idempotencyKey: string): Promise<CampaignQueueItem | null>
   enqueue(payload: ApprovedCampaignEmail, now: Date): Promise<CampaignQueueItem>
   claim(item: CampaignQueueItem, now: () => Date): Promise<QueueClaim>
-  finish(item: CampaignQueueItem, status: "done" | "held" | "cancelled", now: Date): Promise<void>
+  finish(item: CampaignQueueItem, status: "done" | "held" | "cancelled", now: Date, reason?: "suppressed" | "quota-exceeded"): Promise<void>
   due(now: Date, limit: number): Promise<CampaignQueueItem[]>
   reserveReply(payload: ApprovedCampaignEmail, now: () => Date): Promise<QueueClaim>
   retry(item: CampaignQueueItem, nextAttemptAt: Date, now: Date): Promise<void>
@@ -162,6 +162,7 @@ export function createPrismaCampaignQueueRepository(client: PrismaClient): Campa
         if (!campaign || campaign.status === "done" || suppressed) {
           await tx.jobRun.update({ where: { id: row.id }, data: { status: "cancelled" } })
           if (p.sendJobId) await tx.sendJob.updateMany({ where: { id: p.sendJobId, tenantId: p.tenantId, status: "pending" }, data: { status: "cancelled", lastError: "活动已结束或收件人已停止接收邮件。", retryScheduledAt: null, updatedAt: now } })
+          if (p.reviewMessageId) await tx.message.updateMany({ where: { id: p.reviewMessageId, tenantId: p.tenantId, status: "pending" }, data: { status: "failed" } })
           return { status: "cancelled" }
         }
         if ((row.attempts ?? 0) > 0 && row.runAt > now) return { status: "queued", nextAttemptAt: row.runAt }
@@ -177,13 +178,14 @@ export function createPrismaCampaignQueueRepository(client: PrismaClient): Campa
         return { status: "claimed", item: decode(claimed) }
       })
     },
-    async finish(item, status, now) {
+    async finish(item, status, now, reason) {
       await client.$transaction(async tx => {
         const changed = await tx.jobRun.updateMany({ where: { id: item.id, tenantId: item.payload.tenantId, status: "running" }, data: { status, lockedAt: now } })
         if (!changed.count) return
         if (status === "done" && item.payload.reviewMessageId) await tx.message.updateMany({ where: { id: item.payload.reviewMessageId, tenantId: item.payload.tenantId }, data: { status: "sent", sentAt: now } })
         if (status === "done" && item.payload.sendJobId) await tx.sendJob.updateMany({ where: { id: item.payload.sendJobId, tenantId: item.payload.tenantId, status: "pending" }, data: { status: "sent", lastError: null, retryScheduledAt: null, updatedAt: now } })
-        if (status === "cancelled" && item.payload.sendJobId) await tx.sendJob.updateMany({ where: { id: item.payload.sendJobId, tenantId: item.payload.tenantId, status: "pending" }, data: { status: "failed", lastError: "邮件服务商未接受本次发送。", retryScheduledAt: null, updatedAt: now } })
+        if (status === "cancelled" && item.payload.sendJobId) await tx.sendJob.updateMany({ where: { id: item.payload.sendJobId, tenantId: item.payload.tenantId, status: "pending" }, data: { status: reason === "suppressed" ? "cancelled" : "failed", lastError: reason === "suppressed" ? "收件人已停止接收邮件。" : reason === "quota-exceeded" ? "发送额度不足，重试次数已用完。" : "邮件服务商未接受本次发送。", retryScheduledAt: null, updatedAt: now } })
+        if (status === "cancelled" && item.payload.reviewMessageId) await tx.message.updateMany({ where: { id: item.payload.reviewMessageId, tenantId: item.payload.tenantId, status: "pending" }, data: { status: "failed" } })
       })
     },
     async due(now, limit) { return (await client.jobRun.findMany({ where: { kind: CAMPAIGN_QUEUE_KIND, status: "pending", runAt: { lte: now } }, orderBy: [{ runAt: "asc" }, { id: "asc" }], take: limit })).map(decode) },

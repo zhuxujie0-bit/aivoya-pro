@@ -32,7 +32,7 @@ describe("approved campaign delivery", () => {
   it.each(["disconnected", "edited", "invalid-edited"])("keeps %s scheduled submissions owned by their existing queue without scheduler failures", async change => {
     const f = await fixture()
     await sendCampaignEmail(f.context, f.input("first"))
-    const job = { id: "scheduled-job", campaignId: "campaign-a", leadId: "scheduled-lead", stepId: "step-a", email: "scheduled@example.com", fullName: "Scheduled", company: "Buyer", subject: "Approved", body: "Pinned body", attempts: 0, status: "pending" }
+    const job = { id: "scheduled-job", campaignId: "campaign-a", leadId: "scheduled-lead", stepId: "step-a", email: "scheduled@example.com", fullName: "Scheduled", company: "Buyer", subject: "Approved", body: "Pinned body", channel: "email", attempts: 0, status: "pending" }
     const repository = { hasQueuedEmailSend: async () => Boolean(await f.context.campaignQueue.findByKey("tenant-a", "campaign-step:campaign-a:step-a:scheduled-lead")), dueSendJobs: async () => [], listDueSendJobs: async () => job.status === "pending" ? [job] : [], markSendJobSent: async () => { job.status = "sent" }, markSendJobFailed: async () => { job.attempts++; if (job.attempts >= 5) job.status = "failed" } } as unknown as CampaignRepository
     const send = async () => sendCampaignEmail(f.context, { ...f.input("scheduled"), deliveryKind: "step", idempotencyKey: "campaign-step:campaign-a:step-a:scheduled-lead", sendJobId: job.id, subject: job.subject, body: job.body, recipient: { leadId: job.leadId, email: job.email, fullName: job.fullName, company: job.company } })
     const tick = () => runCampaignFollowups({ tenantId: "tenant-a", repository, now: f.context.now(), send })

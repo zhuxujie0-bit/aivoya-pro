@@ -56,6 +56,14 @@ capacity ledger; pacing deferrals create neither transport calls, credit charges
 nor attempts. Suppressed recipients and ended campaigns cancel pending work;
 paused campaigns or unavailable pinned senders defer it.
 
+Suppression discovered after admission is also definite non-delivery: cancel the
+queue and scheduled SendJob, and mark its review failed without a sent timestamp.
+Quota refusal uses the same bounded backoff; its fifth refusal ends as a known
+failure, not an ambiguous hold. Terminal failures leave SendJob attempts unchanged
+and clear its retry schedule. Replenished credits permit other approved recipients
+after ordinary spacing/capacity checks. Review/API results never report these
+unsent outcomes as sent.
+
 Transport timeouts/resets, provider acceptance followed by local write failure,
 and abandoned running reservations are held. They never automatically expire into
 another send. An ambiguous outcome blocks related work even on the next day.
@@ -69,3 +77,12 @@ This change adds no follow-up steps and does not authorize live activation or
 deployment. Local tests use a disposable PostgreSQL database named
 `aivoya_pacing_test`; the opt-in integration suite requires
 `CAMPAIGN_PACING_TEST_DATABASE_URL` on localhost and rejects other hosts/names.
+
+## Deferred follow-ups from review
+
+- Bound reservation and historical-attempt queries under the pacing locks using
+  equivalent indexed/windowed accounting; retain multiprocess and historical-send
+  regression coverage before changing their capacity semantics.
+- Isolate the queue worker in mocked Vite startup tests so they do not start a
+  real worker against an offline fixture URL. The current warning is disclosed;
+  production dev/preview startup must keep its independent queue drain.

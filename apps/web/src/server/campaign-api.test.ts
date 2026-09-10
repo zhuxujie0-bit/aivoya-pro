@@ -181,7 +181,7 @@ describe("campaign pacing settings", () => {
   it("persists explicit daily limit, interval and timezone on create", async () => {
     let captured: unknown
     const repository = { createCampaign: async (_: string, input: unknown) => { captured = input; return { id: "campaign-a", ...(input as object), status: "draft", createdAt: new Date() } }, computeMetrics: async () => ({ sent: 0, replied: 0, bounced: 0, unsubscribed: 0, opened: 0, audienceCount: 0 }) } as unknown as CampaignRepository
-    const response = await handleCampaignApiRequest(new Request("http://localhost/api/v1/campaigns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Export", dailyLimit: 30, minDelayMinutes: 7, timezone: "Asia/Shanghai" }) }), { actor, repository })
+    const response = await handleCampaignApiRequest(new Request("http://localhost/api/v1/campaigns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Export", dailyLimit: 30, minDelayMinutes: 7, timezone: "Asia/Shanghai", steps: [{ position: 1, dayOffset: 0, subject: "Hello", body: "World" }], leadIds: ["lead-1"] }) }), { actor, repository })
     expect(captured).toMatchObject({ dailyLimit: 30, minDelayMinutes: 7, timezone: "Asia/Shanghai" })
     expect(await response.json()).toMatchObject({ campaign: { dailyLimit: 30, minDelayMinutes: 7, timezone: "Asia/Shanghai" } })
   })

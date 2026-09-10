@@ -668,6 +668,8 @@ async function handleApproveReview(
   })
 
   if (!result.ok) {
+    // The durable queue owns terminal failure/cancellation state; never mark
+    // a definite non-delivery as sent. Unadmitted failures stay retryable.
     return jsonResponse({ ok: true, sent: false, reason: result.reason })
   }
   if (result.status === "queued") return jsonResponse({ ok: true, sent: false, status: "queued", nextAttemptAt: result.nextAttemptAt }, 202)

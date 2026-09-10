@@ -742,7 +742,8 @@ export async function dispatchCampaignQueueItem(context: EmailServerContext, ite
     await context.campaignQueue.retry(claim.item, nextAttemptAt, context.now())
     return { ok: true, status: "queued", nextAttemptAt: nextAttemptAt.toISOString(), sent: 0, skipped: 0, failed: 0, duplicate: false }
   }
-  await context.campaignQueue.finish(item, result.ok && (result.summary.sent > 0 || result.summary.duplicate) ? "done" : !result.ok && result.kind === "failed" ? "cancelled" : "held", context.now())
+  const definiteNonDelivery = !result.ok && ["failed", "invalid", "suppressed", "quota-exceeded"].includes(result.kind)
+  await context.campaignQueue.finish(item, result.ok && (result.summary.sent > 0 || result.summary.duplicate) ? "done" : definiteNonDelivery ? "cancelled" : "held", context.now(), !result.ok && (result.kind === "suppressed" || result.kind === "quota-exceeded") ? result.kind : undefined)
   if (result.ok) {
     return {
       ok: true,
@@ -753,7 +754,7 @@ export async function dispatchCampaignQueueItem(context: EmailServerContext, ite
       duplicate: result.summary.duplicate,
     }
   }
-  return { ok: false, reason: result.message, kind: result.kind === "invalid" ? "invalid" : result.kind === "manual-review" ? "manual-review" : "failed", ...(result.kind === "manual-review" ? { status: "manual-review" as const } : {}), ...("code" in result ? { code: result.code } : {}) }
+  return { ok: false, reason: result.message, kind: result.kind === "invalid" || result.kind === "suppressed" ? "invalid" : result.kind === "manual-review" ? "manual-review" : "failed", ...(result.kind === "manual-review" ? { status: "manual-review" as const } : {}), ...("code" in result ? { code: result.code } : {}) }
 }
 
 async function handleConversationReply(
@@ -862,7 +863,7 @@ type SendExecutionResult =
       ok: true
       summary: { sent: number; skipped: number; failed: number; duplicate: boolean }
     }
-  | { ok: false; kind: "invalid" | "manual-review" | "processing" | "failed"; message: string; code?: EmailErrorCode; safeToRetry?: boolean; definiteNonDelivery?: boolean }
+  | { ok: false; kind: "invalid" | "suppressed" | "manual-review" | "processing" | "failed"; message: string; code?: EmailErrorCode; safeToRetry?: boolean; definiteNonDelivery?: boolean }
   | { ok: false; kind: "quota-exceeded"; message: string; entitlementKey: string }
 
 const EMAIL_PENDING_RECONCILE_AFTER_MS = 5 * 60_000
@@ -977,6 +978,10 @@ async function executeUnpacedSend(input: ExecuteSendInput): Promise<SendExecutio
   let quotaBlocked: { entitlementKey: string } | undefined
   for (const recipient of emailRecipients) {
     if (await input.context.repository.isSuppressed(tenantId, recipient.email)) {
+      if (input.precomposed) {
+        await input.context.repository.saveSendIdempotency(tenantId, input.idempotencyKey, "failed", now)
+        return { ok: false, kind: "suppressed", definiteNonDelivery: true, message: "收件人已停止接收邮件。" }
+      }
       skipped += 1
       continue
     }

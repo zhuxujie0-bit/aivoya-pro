@@ -6,7 +6,11 @@ import { createCampaignRepository } from "./campaign-prisma-repository"
 import { handleCampaignApiRequest } from "./campaign-api"
 import { createEmailServerContext, createInMemoryEmailRepository, dispatchCampaignQueueItem } from "./email-api"
 
-vi.mock("./quota-gate", async importOriginal => ({ ...await importOriginal<typeof import("./quota-gate")>(), reserveCredit: async () => ({ commit: async () => {}, release: async () => {} }) }))
+const quota = vi.hoisted(() => ({ denied: false }))
+vi.mock("./quota-gate", async importOriginal => {
+  const actual = await importOriginal<typeof import("./quota-gate")>()
+  return { ...actual, reserveCredit: async () => { if (quota.denied) throw new actual.QuotaExceededError("lead.outreach"); return { commit: async () => {}, release: async () => {} } } }
+})
 vi.mock("./brand-signature", () => ({ getTenantEmailSignature: async () => null }))
 
 const configured = process.env.CAMPAIGN_PACING_TEST_DATABASE_URL
@@ -24,14 +28,18 @@ describe.skipIf(!configured)("PostgreSQL durable campaign pacing", () => {
     await firstClient.jobRun.deleteMany({ where: { tenantId } })
     await firstClient.sendAttempt.deleteMany({ where: { tenantId } })
     await firstClient.sendJob.deleteMany({ where: { tenantId } })
+    await firstClient.message.deleteMany({ where: { tenantId } })
+    await firstClient.conversation.deleteMany({ where: { tenantId } })
     await firstClient.campaignStep.deleteMany({ where: { tenantId } })
     await firstClient.suppressionEntry.deleteMany({ where: { tenantId } })
     await firstClient.campaign.deleteMany({ where: { tenantId } })
     await firstClient.channelAccount.deleteMany({ where: { tenantId } })
     await Promise.all([firstClient.$disconnect(), secondClient.$disconnect()])
   })
-  it.each(["permanent-rejection", "suppression"])("finalizes %s queue and scheduled job without scheduler retries", async outcome => {
-    const client = firstClient!, now = () => new Date("2026-09-10T01:00:00Z")
+  it.each(["permanent-rejection", "suppression", "late-suppression", "exhausted-quota"])("finalizes %s queue and scheduled job without scheduler retries", async outcome => {
+    let at = new Date("2026-09-10T01:00:00Z")
+    const client = firstClient!, now = () => at
+    quota.denied = outcome === "exhausted-quota"
     const campaign = await client.campaign.create({ data: { tenantId, name: outcome, status: "running" } })
     const account = await emailRepository.upsertChannelAccount(tenantId, { provider: "custom-smtp", email: `${outcome}@example.invalid`, displayName: "Fixture", authMode: "app-password", smtpHost: "smtp.example.invalid", smtpPort: 465, imapHost: "", imapPort: null, security: "ssl", username: "fixture", encryptedSecret: "fixture", dailyLimit: 100, minDelayMinutes: 1, replySyncEnabled: false, lastTestAt: now() })
     await client.channelAccount.create({ data: { id: account.id, tenantId, provider: "custom-smtp", email: account.email, dailyLimit: 100, minDelayMinutes: 1 } })
@@ -39,16 +47,34 @@ describe.skipIf(!configured)("PostgreSQL durable campaign pacing", () => {
     const job = await client.sendJob.create({ data: { tenantId, campaignId: campaign.id, leadId: outcome, stepId: step.id, attempts: 2, scheduledAt: now(), retryScheduledAt: now() } })
     const queue = createPrismaCampaignQueueRepository(client)
     const recipient = { email: `${outcome}-buyer@example.invalid`, fullName: "Buyer", company: "Fixture" }
-    const item = await queue.enqueue({ version: 1, tenantId, campaignId: campaign.id, actorId: "fixture", channelAccountId: account.id, recipient, subject: "Approved", body: "Approved", idempotencyKey: outcome, requestHash: outcome, sendJobId: job.id }, now())
+    const conversation = await client.conversation.create({ data: { tenantId, campaignId: campaign.id, channel: "email", subject: "Approved" } })
+    const review = await client.message.create({ data: { tenantId, conversationId: conversation.id, direction: "outgoing", toHandle: recipient.email, originalText: "Approved", status: "pending" } })
+    const item = await queue.enqueue({ version: 1, tenantId, campaignId: campaign.id, actorId: "fixture", channelAccountId: account.id, recipient, subject: "Approved", body: "Approved", idempotencyKey: outcome, requestHash: outcome, sendJobId: job.id, reviewMessageId: review.id }, now())
     if (outcome === "suppression") await client.suppressionEntry.create({ data: { tenantId, email: recipient.email, reason: "manual" } })
     emailRepository.campaignQueue = queue
+    // PostgreSQL claim sees no suppression; the transport-side check sees the
+    // newly suppressed recipient after admission.
+    emailRepository.isSuppressed = async (_, email) => outcome === "late-suppression" && email === recipient.email
     let calls = 0
-    const context = createEmailServerContext({ repository: emailRepository, now, transportFactory: () => ({ verify: async () => {}, sendMail: async () => { calls++; throw { responseCode: 550 } } }) })
-    expect(await dispatchCampaignQueueItem(context, item)).toMatchObject({ ok: false })
-    expect(await client.jobRun.findUniqueOrThrow({ where: { id: item.id } })).toMatchObject({ status: "cancelled", attempts: outcome === "suppression" ? 0 : 1 })
-    expect(await client.sendJob.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: outcome === "suppression" ? "cancelled" : "failed", attempts: 2, retryScheduledAt: null })
+    const context = createEmailServerContext({ repository: emailRepository, now, transportFactory: () => ({ verify: async () => {}, sendMail: async () => { calls++; if (outcome === "permanent-rejection") throw { responseCode: 550 }; return {} } }) })
+    if (outcome === "exhausted-quota") for (let attempt = 1; attempt < 5; attempt++) {
+      expect(await dispatchCampaignQueueItem(context, item)).toMatchObject({ status: "queued", sent: 0 })
+      at = new Date(at.getTime() + attempt * 5 * 60_000)
+    }
+    const response = await handleCampaignApiRequest(new Request(`http://localhost/api/v1/campaigns/reviews/${review.id}/approve`, { method: "POST" }), { actor: { tenantId, userId: "fixture-admin", role: "admin" }, repository: createCampaignRepository(client), emailSender: () => dispatchCampaignQueueItem(context, item) })
+    expect(await response.json()).toMatchObject({ ok: true, sent: false })
+    expect(await client.jobRun.findUniqueOrThrow({ where: { id: item.id } })).toMatchObject({ status: "cancelled", attempts: outcome === "suppression" ? 0 : outcome === "exhausted-quota" ? 5 : 1 })
+    expect(await client.sendJob.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: outcome.includes("suppression") ? "cancelled" : "failed", attempts: 2, retryScheduledAt: null })
+    expect(await client.message.findUniqueOrThrow({ where: { id: review.id } })).toMatchObject({ status: "failed", sentAt: null })
     await dispatchCampaignQueueItem(context, item)
-    expect(calls).toBe(outcome === "suppression" ? 0 : 1)
+    expect(calls).toBe(outcome === "permanent-rejection" ? 1 : 0)
+    quota.denied = false
+    if (outcome === "late-suppression" || outcome === "exhausted-quota") {
+      at = new Date(at.getTime() + 3 * 60_000)
+      const next = await queue.enqueue({ ...item.payload, recipient: { ...recipient, email: `${outcome}-next@example.invalid` }, idempotencyKey: `${outcome}-next`, requestHash: `${outcome}-next`, sendJobId: undefined, reviewMessageId: undefined }, now())
+      expect(await dispatchCampaignQueueItem(context, next)).toMatchObject({ status: "sent", sent: 1 })
+      expect(calls).toBe(1)
+    }
     const later = await client.sendJob.create({ data: { tenantId, campaignId: campaign.id, leadId: `${outcome}-later`, stepId: step.id, scheduledAt: now() } })
     expect((await createCampaignRepository(client).listDueSendJobs(tenantId, now(), 1)).map(row => row.id)).toContain(later.id)
     await client.sendJob.update({ where: { id: later.id }, data: { status: "cancelled" } })
