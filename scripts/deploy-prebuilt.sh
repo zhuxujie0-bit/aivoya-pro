@@ -19,6 +19,7 @@ if [[ "$TEST_MODE" == 1 ]]; then
   DEPLOY_ROOT="${AIVOYA_DEPLOY_ROOT:?AIVOYA_DEPLOY_ROOT is required in test mode}"
   WEBSITE_ROOT="${AIVOYA_WEBSITE_ROOT:?AIVOYA_WEBSITE_ROOT is required in test mode}"
   SYSTEMD_DIR="${AIVOYA_SYSTEMD_DIR:?AIVOYA_SYSTEMD_DIR is required in test mode}"
+  NGINX_SNIPPET="$DEPLOY_ROOT/nginx/aivoya-unibox.conf"
   PATH="${AIVOYA_DEPLOY_TEST_BIN:?AIVOYA_DEPLOY_TEST_BIN is required in test mode}:$PATH"
   export PATH
   HEALTH_ATTEMPTS="${AIVOYA_HEALTH_ATTEMPTS:-1}"
@@ -31,6 +32,7 @@ else
   DEPLOY_ROOT=/opt/aivoya
   WEBSITE_ROOT=/opt/aivoya-website
   SYSTEMD_DIR=/etc/systemd/system
+  NGINX_SNIPPET=/etc/nginx/snippets/aivoya-unibox.conf
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
   export PATH
   HEALTH_ATTEMPTS=12
@@ -42,6 +44,7 @@ WEBSITE_CURRENT="$WEBSITE_ROOT/current"
 ENV_FILE="$DEPLOY_ROOT/shared/.env"
 WORKER_DROPIN_RELATIVE="aivoya-worker.service.d/10-runtime-contract.conf"
 WORKER_DROPIN="$SYSTEMD_DIR/$WORKER_DROPIN_RELATIVE"
+NGINX_SNIPPET_SOURCE=website/deploy/aivoya-unibox.nginx.conf
 STAGE=preflight
 SWITCHED=0
 OLD_BACKEND=
@@ -105,6 +108,14 @@ rollback() {
   elif [[ -n "$BACKUP_DIR" && -f "$BACKUP_DIR/worker-dropin-absent" ]]; then
     rm -f -- "$WORKER_DROPIN" >/dev/null 2>&1 || rollback_failed=1
   fi
+  if [[ -n "$BACKUP_DIR" && -f "$BACKUP_DIR/nginx-snippet" ]]; then
+    install -d -m 755 "$(dirname "$NGINX_SNIPPET")" >/dev/null 2>&1 || rollback_failed=1
+    install -m 644 "$BACKUP_DIR/nginx-snippet" "$NGINX_SNIPPET" >/dev/null 2>&1 || rollback_failed=1
+  elif [[ -n "$BACKUP_DIR" && -f "$BACKUP_DIR/nginx-snippet-absent" ]]; then
+    rm -f -- "$NGINX_SNIPPET" >/dev/null 2>&1 || rollback_failed=1
+  fi
+  nginx -t >/dev/null 2>&1 || rollback_failed=1
+  systemctl reload nginx.service >/dev/null 2>&1 || rollback_failed=1
   systemctl daemon-reload >/dev/null 2>&1 || rollback_failed=1
   systemctl reset-failed aivoya-worker.service >/dev/null 2>&1 || rollback_failed=1
   systemctl restart "${SERVICES[@]}" >/dev/null 2>&1 || rollback_failed=1
@@ -183,6 +194,8 @@ tar --extract --gzip --no-same-owner --no-same-permissions --file="$ARCHIVE" --d
 [[ -f "$BACKEND_RELEASE/apps/worker/dist/main.js" ]] || fail 'canonical worker build is missing'
 [[ -f "$BACKEND_RELEASE/scripts/aivoya-worker-launcher.sh" ]] || fail 'worker launcher is missing'
 [[ -s "$BACKEND_RELEASE/scripts/systemd/$WORKER_DROPIN_RELATIVE" ]] || fail 'worker systemd drop-in is missing'
+[[ -s "$BACKEND_RELEASE/$NGINX_SNIPPET_SOURCE" ]] || fail 'managed nginx snippet is missing'
+[[ ! -L "$BACKEND_RELEASE/$NGINX_SNIPPET_SOURCE" ]] || fail 'managed nginx snippet must not be a symlink'
 [[ ! -L "$BACKEND_RELEASE/apps/worker/dist/main.js" ]] || fail 'canonical worker build must not be a symlink'
 [[ ! -L "$BACKEND_RELEASE/scripts/aivoya-worker-launcher.sh" ]] || fail 'worker launcher must not be a symlink'
 [[ ! -L "$BACKEND_RELEASE/scripts/systemd/$WORKER_DROPIN_RELATIVE" ]] || fail 'worker systemd drop-in must not be a symlink'
@@ -219,6 +232,12 @@ if [[ -f "$WORKER_DROPIN" && ! -L "$WORKER_DROPIN" ]]; then
 else
   : >"$BACKUP_DIR/worker-dropin-absent"
   chmod 600 "$BACKUP_DIR/worker-dropin-absent"
+fi
+if [[ -f "$NGINX_SNIPPET" && ! -L "$NGINX_SNIPPET" ]]; then
+  install -m 600 "$NGINX_SNIPPET" "$BACKUP_DIR/nginx-snippet"
+else
+  : >"$BACKUP_DIR/nginx-snippet-absent"
+  chmod 600 "$BACKUP_DIR/nginx-snippet-absent"
 fi
 
 set -a
@@ -369,6 +388,13 @@ atomic_link "$BACKEND_RELEASE" "$BACKEND_CURRENT"
 atomic_link "$WEBSITE_RELEASE" "$WEBSITE_CURRENT"
 install -d -m 755 "$(dirname "$WORKER_DROPIN")"
 install -m 644 "$BACKEND_CURRENT/scripts/systemd/$WORKER_DROPIN_RELATIVE" "$WORKER_DROPIN"
+# The live server includes this exact snippet. Merely shipping a changed copy in the release has no
+# effect, which made the CSV routing PR pass its file-level test while production kept the old route.
+# Install, validate and reload it inside the same rollback boundary as the application switch.
+install -d -m 755 "$(dirname "$NGINX_SNIPPET")"
+install -m 644 "$BACKEND_CURRENT/$NGINX_SNIPPET_SOURCE" "$NGINX_SNIPPET"
+nginx -t >/dev/null
+systemctl reload nginx.service
 systemctl daemon-reload
 systemctl reset-failed aivoya-worker.service
 systemctl restart aivoya-web-runtime.service aivoya-api.service
