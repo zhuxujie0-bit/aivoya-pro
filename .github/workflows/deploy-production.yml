@@ -223,12 +223,14 @@ jobs:
           KEY_FILE="$TEMP_DIR/deploy-key"
           KNOWN_HOSTS="$TEMP_DIR/known-hosts"
           ARCHIVE="$TEMP_DIR/${GITHUB_SHA}.tar.gz"
+          NODE_ARCHIVE=""
           if [[ "$SOURCE_DEPLOY" == false ]]; then ARCHIVE="$TEMP_DIR/${GITHUB_SHA}-prebuilt.tar.gz"; fi
           TARGET="${VPS_USER}@${VPS_HOST}"
           REMOTE_DIR="/opt/aivoya/incoming"
           SSH_OPTIONS=(-q -i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS")
           cleanup() {
             rm -f "$KEY_FILE" "$KNOWN_HOSTS" "$ARCHIVE"
+            [[ -z "$NODE_ARCHIVE" ]] || rm -f "$NODE_ARCHIVE"
             rmdir "$TEMP_DIR" 2>/dev/null || true
           }
           trap cleanup EXIT
@@ -237,6 +239,60 @@ jobs:
           chmod 600 "$KEY_FILE"
           ssh-keyscan -H "$VPS_HOST" >"$KNOWN_HOSTS" 2>/dev/null
           chmod 600 "$KNOWN_HOSTS"
+
+          # Runtime provisioning is part of deployment, not an out-of-band server ritual.
+          # The repository moved to Node 26 but the VPS still had the previous major on its
+          # standard PATH, so the strict preflight correctly stopped before extraction and before
+          # either database migration. Install the exact .nvmrc runtime only when needed, verify it
+          # against Node's published SHA-256 list, and switch /usr/local/bin only after the staged
+          # binary reports the requested version. The old service keeps running throughout.
+          NODE_VERSION="$(tr -d '[:space:]' <.nvmrc)"
+          [[ "$NODE_VERSION" =~ ^26\.[0-9]+\.[0-9]+$ ]] || { echo "invalid Node version in .nvmrc" >&2; exit 1; }
+          STANDARD_NODE_VERSION="$(ssh "${SSH_OPTIONS[@]}" "$TARGET"             "env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin node --version 2>/dev/null || true")"
+          if [[ "$STANDARD_NODE_VERSION" != "v$NODE_VERSION" ]]; then
+            VPS_MACHINE="$(ssh "${SSH_OPTIONS[@]}" "$TARGET" "uname -m")"
+            case "$VPS_MACHINE" in
+              x86_64) NODE_ARCH=x64 ;;
+              aarch64|arm64) NODE_ARCH=arm64 ;;
+              *) echo "unsupported VPS architecture: $VPS_MACHINE" >&2; exit 1 ;;
+            esac
+            NODE_DIST="node-v${NODE_VERSION}-linux-${NODE_ARCH}"
+            NODE_ARCHIVE="$TEMP_DIR/${NODE_DIST}.tar.xz"
+            NODE_SHASUMS="$TEMP_DIR/SHASUMS256.txt"
+            curl --fail --silent --show-error --location               "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_DIST}.tar.xz"               --output "$NODE_ARCHIVE"
+            curl --fail --silent --show-error --location               "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt"               --output "$NODE_SHASUMS"
+            grep "  ${NODE_DIST}\.tar\.xz$" "$NODE_SHASUMS" >"$TEMP_DIR/node-runtime.sha256"
+            (cd "$TEMP_DIR" && sha256sum --check node-runtime.sha256)
+            REMOTE_NODE_ARCHIVE="$REMOTE_DIR/${NODE_DIST}.tar.xz"
+            ssh "${SSH_OPTIONS[@]}" "$TARGET" "install -d -m 700 '$REMOTE_DIR'"
+            scp "${SSH_OPTIONS[@]}" "$NODE_ARCHIVE" "$TARGET:$REMOTE_NODE_ARCHIVE"
+            ssh "${SSH_OPTIONS[@]}" "$TARGET"               "env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin                bash -s -- '$NODE_VERSION' '$NODE_DIST' '$REMOTE_NODE_ARCHIVE' '$GITHUB_RUN_ID'" <<'REMOTE_NODE_INSTALL'
+          set -euo pipefail
+          NODE_VERSION="$1"
+          NODE_DIST="$2"
+          ARCHIVE="$3"
+          RUN_ID="$4"
+          ROOT=/opt/aivoya/runtime
+          FINAL="$ROOT/$NODE_DIST"
+          STAGE="$ROOT/.${NODE_DIST}.${RUN_ID}"
+          sudo -n rm -rf "$STAGE"
+          sudo -n install -d -m 755 "$STAGE"
+          sudo -n tar -xJf "$ARCHIVE" -C "$STAGE" --strip-components=1
+          [[ "$("$STAGE/bin/node" --version)" == "v$NODE_VERSION" ]]
+          if [[ -x "$FINAL/bin/node" && "$("$FINAL/bin/node" --version 2>/dev/null)" == "v$NODE_VERSION" ]]; then
+            sudo -n rm -rf "$STAGE"
+          else
+            sudo -n rm -rf "$FINAL"
+            sudo -n mv "$STAGE" "$FINAL"
+          fi
+          for binary in node npm npx corepack; do
+            [[ -e "$FINAL/bin/$binary" ]] || continue
+            sudo -n ln -sfn "$FINAL/bin/$binary" "/usr/local/bin/$binary"
+          done
+          [[ "$(env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin node --version)" == "v$NODE_VERSION" ]]
+          rm -f "$ARCHIVE"
+          REMOTE_NODE_INSTALL
+          fi
 
           ssh "${SSH_OPTIONS[@]}" "$TARGET" "install -d -m 700 '$REMOTE_DIR'"
           if [[ "$SOURCE_DEPLOY" == true ]]; then
