@@ -38,3 +38,20 @@ test('desktop lead import routes bypass the legacy web backend', () => {
   assert.equal(includedLocation.test('/api/v1/leads/page'), true)
   assert.equal(includedLocation.test('/api/v1/leads'), true)
 })
+
+test('CSV uploads reach the web importer without capturing canonical import subroutes', () => {
+  const locationMatch = includedConfig.match(/^location ~ ([^\{]+)\{/m)
+  assert.ok(locationMatch, 'missing included location regex')
+  const includedLocation = new RegExp(locationMatch[1].trim())
+  for (const [path, expected] of [
+    ['/api/v1/leads/imports', true],
+    ['/api/v1/leads/imports/preview', false],
+    ['/api/v1/leads/imports/10000000-0000-4000-8000-000000000030/commit', false],
+    ['/api/v1/leads/imports/unknown', false],
+    ['/api/v1/leads/page', true],
+    ['/api/v1/leads', true],
+  ]) {
+    assert.equal(includedLocation.test(path), expected, path)
+  }
+  assert.match(includedConfig, /proxy_pass http:\/\/127\.0\.0\.1:3344;/)
+})
