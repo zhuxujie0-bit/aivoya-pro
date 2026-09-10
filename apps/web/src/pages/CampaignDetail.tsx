@@ -22,6 +22,7 @@ import type { ChannelKey } from '@/data/mock'
 import { CHANNEL_MAP } from '@/data/mock'
 import { CampaignStatusBadge } from '@/components/pages/campaigns/bits'
 import { RhythmTimeline } from '@/components/pages/campaigns/RhythmTimeline'
+import { CampaignPacingSettings } from '@/components/pages/campaigns/CampaignPacingSettings'
 import type { CampaignCardStatus, RhythmStep } from '@/components/pages/campaigns/data'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import type { TranslationKey } from '@/i18n/types'
@@ -572,6 +573,7 @@ export default function CampaignDetail() {
           ) : null
         }
       >
+        {campaign.channel === 'email' && <CampaignPacingSettings key={campaign.id} campaign={campaign} onSaved={setCampaign} />}
         {steps.length === 0 ? (
           <p className="px-2 py-6 text-center text-caption text-sand-500">{t('campaigns.noRhythm')}</p>
         ) : editingRhythm ? (

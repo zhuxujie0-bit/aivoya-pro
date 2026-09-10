@@ -182,7 +182,9 @@ export default function Campaigns() {
     }, {
       idempotencyKey: `${handoff.id}-${recipient.email}-first-email`,
     })
-    if (result.ok && result.summary?.sent) {
+    if (result.ok && result.summary?.queued) {
+      toast.success(tRef.current('campaigns.emailQueued'), { description: tRef.current('campaigns.emailQueuedDescription') })
+    } else if (result.ok && result.summary?.sent) {
       toast.success(tRef.current('campaigns.firstEmailSent'), {
         description: `${recipient.company} · ${recipient.email}`,
       })

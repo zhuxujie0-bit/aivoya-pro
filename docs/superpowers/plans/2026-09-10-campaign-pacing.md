@@ -70,6 +70,10 @@ First-round approval and send-now submit authorized work, preserving sender/reci
 
 - [ ] **Step 5: Verify and document.**
 
+User-added requirement: expose editable sending interval and daily limit within
+the existing campaign detail/settings UI as well as creation. Persist changes
+through the campaign API and explain that stricter mailbox restrictions win.
+
 Run focused queue, email, campaign, worker, client and UI tests, i18n checks,
 Prisma validation/generation for the Web schema, typecheck, lint, and git diff
 --check. Use a disposable local PostgreSQL target for true race/transaction

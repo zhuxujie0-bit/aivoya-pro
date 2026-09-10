@@ -10,6 +10,7 @@ import { createBuyerIntelligenceRuntime } from "./src/server/buyer-intelligence-
 import { createCampaignRuntime, isCampaignApiPath } from "./src/server/campaign-runtime"
 import { createCampaignRepository } from "./src/server/campaign-prisma-repository"
 import { createCampaignWorkerRuntime, type CampaignWorkerRuntime } from "./src/server/campaign-send-worker"
+import { createCampaignEmailQueueWorker } from "./src/server/campaign-email-queue-worker"
 import { createCrmRuntime, isCrmRuntimePath } from "./src/server/crm/crm-runtime"
 import { createEmailRuntime, isEmailApiPath, type EmailRuntime, type EmailRuntimeEnv } from "./src/server/email-runtime"
 import { createEmailServerContext, sendCampaignEmail, type EmailServerContext } from "./src/server/email-api"
@@ -383,6 +384,7 @@ function buyerIntelligenceApiPlugin(
   // Shared across the request-driven campaign API and the background follow-up
   // worker so both read/write the same SendJob rows through one prisma repo.
   const campaignRepository = createCampaignRepository(webPrismaClient)
+  const campaignQueueWorker = createCampaignEmailQueueWorker(getCampaignEmailContext)
   const campaignRuntime = createCampaignRuntime({
     env,
     prisma: webPrismaClient,
@@ -390,6 +392,8 @@ function buyerIntelligenceApiPlugin(
     repository: campaignRepository,
     emailSender: async (input) => {
       const result = await sendCampaignEmail(getCampaignEmailContext(), {
+        actorId: input.actorId,
+        reviewMessageId: input.reviewMessageId,
         tenantId: input.tenantId,
         campaignId: input.campaignId,
         recipient: {
@@ -403,8 +407,8 @@ function buyerIntelligenceApiPlugin(
         ...(input.origin ? { origin: input.origin } : {}),
       })
       return result.ok
-        ? { ok: true, duplicate: result.duplicate }
-        : { ok: false, reason: result.reason }
+        ? { ok: true, duplicate: result.duplicate, status: result.status, nextAttemptAt: result.nextAttemptAt }
+        : { ok: false, reason: result.reason, status: result.status }
     },
   })
   // Auto-sends due follow-up steps on an interval through the SAME SMTP path the
@@ -436,11 +440,13 @@ function buyerIntelligenceApiPlugin(
         subject: input.subject,
         body: input.body,
         idempotencyKey: `campaign-step:${input.campaignId}:${input.stepId}:${input.leadId}`,
+        sendJobId: input.sendJobId,
+        deliveryKind: "step",
         ...(input.origin ? { origin: input.origin } : {}),
       })
       return result.ok
-        ? { ok: true, duplicate: result.duplicate }
-        : { ok: false, reason: result.reason }
+        ? { ok: true, duplicate: result.duplicate, status: result.status, nextAttemptAt: result.nextAttemptAt }
+        : { ok: false, reason: result.reason, status: result.status }
     },
   })
   const websiteBackfillRuntime = createWebsiteBackfillRuntime({
@@ -645,10 +651,12 @@ function buyerIntelligenceApiPlugin(
       assertEmailCredentialKeyOnStartup()
       const desktopSyncPoll = startDesktopLeadSyncPoll(desktopSyncEnv, (message) => server.config.logger.info(message))
       campaignWorkerRuntime.start()
+      campaignQueueWorker.start()
       server.httpServer?.once("close", () => {
         if (emailRuntimeStarted) void emailRuntime?.stop()
         if (linkedinRuntimeStarted) void linkedinRuntime.stop()
         void campaignWorkerRuntime.stop()
+        void campaignQueueWorker.stop()
         desktopSyncPoll?.stop()
       })
       server.middlewares.use(middleware)
@@ -657,10 +665,12 @@ function buyerIntelligenceApiPlugin(
       assertEmailCredentialKeyOnStartup()
       const desktopSyncPoll = startDesktopLeadSyncPoll(desktopSyncEnv, (message) => server.config.logger.info(message))
       campaignWorkerRuntime.start()
+      campaignQueueWorker.start()
       server.httpServer?.once("close", () => {
         if (emailRuntimeStarted) void emailRuntime?.stop()
         if (linkedinRuntimeStarted) void linkedinRuntime.stop()
         void campaignWorkerRuntime.stop()
+        void campaignQueueWorker.stop()
         desktopSyncPoll?.stop()
       })
       server.middlewares.use(middleware)

@@ -122,7 +122,7 @@ export async function sendCampaignEmailNow(
     rotate?: boolean
   },
   config: EmailClientConfig = {},
-): Promise<EmailApiResponse<{ summary: { sent: number; skipped: number; failed: number; duplicate: boolean; deferred?: number; mailboxesUsed?: number } }>> {
+): Promise<EmailApiResponse<{ status?: "sent" | "queued"; nextAttemptAt?: string; summary: { sent: number; skipped: number; failed: number; duplicate: boolean; queued?: number; deferred?: number; mailboxesUsed?: number } }>> {
   return requestEmailApi(`/api/v1/campaigns/${encodeURIComponent(input.campaignId)}/send-now`, {
     method: "POST",
     headers: {

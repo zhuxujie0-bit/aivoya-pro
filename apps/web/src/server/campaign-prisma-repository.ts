@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { PrismaClient } from "@prisma/client"
 import { evaluateCampaignEmailEligibility } from "../lib/campaign-eligibility"
+import type { CampaignPacingSettings } from "./campaign-email-queue"
 
 export type CampaignStatus = "draft" | "running" | "paused" | "done"
 
@@ -29,6 +30,9 @@ export interface CampaignScope {
 }
 
 export interface CampaignRow {
+  dailyLimit?: number
+  minDelayMinutes?: number
+  timezone?: string
   id: string
   tenantId: string
   name: string
@@ -139,6 +143,9 @@ export interface CampaignStepInput {
 }
 
 export interface CreateCampaignInput {
+  dailyLimit?: number
+  minDelayMinutes?: number
+  timezone?: string
   name: string
   channel?: string
   steps?: CampaignStepInput[]
@@ -269,6 +276,7 @@ export interface ReviewMaterializationOutcome {
 export interface CampaignRepository {
   listCampaigns(tenantId: string, scope?: CampaignScope | null): Promise<CampaignRow[]>
   createCampaign(tenantId: string, input: CreateCampaignInput): Promise<CampaignRow>
+  updateCampaignPacing?(tenantId: string, id: string, settings: CampaignPacingSettings, scope?: CampaignScope | null): Promise<CampaignRow | null>
   /** Lightweight scoped lookup (no steps/audience) for existence + ownership checks. */
   findCampaign(tenantId: string, id: string, scope?: CampaignScope | null): Promise<CampaignRow | null>
   getCampaign(tenantId: string, id: string, scope?: CampaignScope | null): Promise<
@@ -305,6 +313,7 @@ export interface CampaignRepository {
   findConnectedEmailSender(tenantId: string): Promise<{ id: string; email: string } | null>
   approveReview(tenantId: string, messageId: string): Promise<boolean>
   rejectReview(tenantId: string, messageId: string): Promise<boolean>
+  markReviewSent?(tenantId: string, messageId: string): Promise<boolean>
   /**
    * Resolves the recipient + content for scoped review access and readiness.
    */
@@ -459,6 +468,9 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
             name: input.name,
             channel: input.channel && input.channel.trim() ? input.channel.trim() : "email",
             status: "draft",
+            dailyLimit: input.dailyLimit ?? 30,
+            minDelayMinutes: input.minDelayMinutes ?? 3,
+            timezone: input.timezone ?? "Asia/Shanghai",
             createdByUserId: input.createdByUserId ?? null,
           },
         })
@@ -570,6 +582,11 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       return toCampaignRow(updated)
     },
 
+    async updateCampaignPacing(tenantId, id, settings, scope) {
+      const where = { tenantId, id, ...(scope ? { createdByUserId: scope.userId } : {}), status: { not: "done" } }
+      const updated = await client.campaign.updateMany({ where, data: settings })
+      return updated.count ? client.campaign.findFirst({ where }) : null
+    },
     async updateCampaignSteps(tenantId, id, steps, scope) {
       const campaign = await client.campaign.findFirst({
         where: { tenantId, id, ...scopeWhere(scope) },
@@ -837,6 +854,14 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       const result = await client.message.updateMany({
         where: { tenantId, id: messageId, status: "pending-approval" },
         data: { status: "manual-review" },
+      })
+      return result.count > 0
+    },
+
+    async markReviewSent(tenantId, messageId) {
+      const result = await client.message.updateMany({
+        where: { tenantId, id: messageId, status: "approved" },
+        data: { status: "sent" },
       })
       return result.count > 0
     },

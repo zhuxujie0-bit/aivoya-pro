@@ -250,7 +250,13 @@ export default function Agents() {
 
   // 真实项落库：调用后端接口，成功后由 ReviewQueue 从列表移除。
   const resolveRealReview = async (id: string, action: 'approve' | 'reject'): Promise<boolean> => {
-    const res = action === 'approve' ? await approveCampaignReview(id) : await rejectCampaignReview(id)
+    if (action === 'approve') {
+      const res = await approveCampaignReview(id)
+      if (res.ok && res.status === 'queued') toast.info(t('campaigns.emailQueued'), { description: t('campaigns.emailQueuedDescription') })
+      else if (res.ok && res.sent === false) { toast.error(t('campaigns.firstEmailNotSent')); return false }
+      return res.ok === true
+    }
+    const res = await rejectCampaignReview(id)
     return res.ok === true
   }
 

@@ -2,6 +2,14 @@ import { defineMessages } from '../types'
 
 export default defineMessages({
   zh: {
+    'campaigns.minimumSendInterval': '最短发送间隔',
+    'campaigns.intervalMinutes': '{count} 分钟',
+    'campaigns.savePacing': '保存发送设置',
+    'campaigns.pacingSaved': '发送设置已保存',
+    'campaigns.pacingSaveFailed': '发送设置保存失败，请重试。',
+    'campaigns.pacingMailboxNote': '每日额度按 {timezone} 重置。邮箱有更严格的上限或间隔时，以邮箱限制为准；更改仅影响尚未发送的邮件。',
+    'campaigns.emailQueued': '邮件已加入发送队列',
+    'campaigns.emailQueuedDescription': '将按活动与邮箱的发送限制发送，排队邮件尚未计入已发送。',
     'campaigns.title': '多渠道触达',
     'campaigns.headerDescription': '{active} 个进行中活动 · 累计触达 {sent} · 回复率 {rate}',
     'campaigns.templateLibrary': '模板库',
@@ -311,6 +319,14 @@ export default defineMessages({
     'campaigns.template.builtin:inquiry-fast-response.rhythm.1': '交期与样品',
   },
   en: {
+    'campaigns.minimumSendInterval': 'Minimum send interval',
+    'campaigns.intervalMinutes': '{count} minutes',
+    'campaigns.savePacing': 'Save sending settings',
+    'campaigns.pacingSaved': 'Sending settings saved',
+    'campaigns.pacingSaveFailed': 'Could not save sending settings. Please retry.',
+    'campaigns.pacingMailboxNote': 'Daily limits reset in {timezone}. Stricter mailbox limits and intervals still apply. Changes affect emails that have not been sent.',
+    'campaigns.emailQueued': 'Email queued for sending',
+    'campaigns.emailQueuedDescription': 'Delivery follows campaign and mailbox limits. Queued emails are not counted as sent.',
     'campaigns.title': 'Multichannel Outreach',
     'campaigns.headerDescription': 'Active campaigns: {active} · Reached: {sent} · Reply rate: {rate}',
     'campaigns.templateLibrary': 'Template Library',

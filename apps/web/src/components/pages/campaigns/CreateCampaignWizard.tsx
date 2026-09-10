@@ -108,6 +108,10 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   const previewInputVersion = useRef(0)
   const [rhythm, setRhythm] = useState<RhythmStep[]>(DEFAULT_RHYTHM)
   const [rhythmLabelKeys, setRhythmLabelKeys] = useState<(TranslationKey | null)[]>(DEFAULT_RHYTHM_LABEL_KEYS)
+  const [dailyCap, setDailyCap] = useState(30)
+  const [minDelayMinutes, setMinDelayMinutes] = useState(3)
+  const [tzOptimize, setTzOptimize] = useState(true)
+  const [authScope, setAuthScope] = useState('batch')
   const [submitting, setSubmitting] = useState(false)
   const submitInFlight = useRef(false)
   const [templateName, setTemplateName] = useState('')
@@ -510,7 +514,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
       }))
 
       const leadIds = selectedLeads.map((selectedLead) => selectedLead.id)
-      const result = await createCampaign({ name, channel: primaryChannel, steps, leadIds })
+      const result = await createCampaign({ name, channel: primaryChannel, steps, leadIds, dailyLimit: dailyCap, minDelayMinutes, timezone: 'Asia/Shanghai' })
 
       if (!result.ok) {
         toast.error(tRef.current('campaigns.creationFailed'), {
@@ -941,6 +945,36 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                     <p className="mt-1 text-caption text-sand-600">
                       {t('cx-campaigns.executionLimitsDescription')}
                     </p>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <div className="rounded-md border border-sand-200 px-4 py-3">
+                      <label className="text-body-sm font-medium text-sand-900" htmlFor="daily-cap">{t('campaigns.dailySendLimit')}</label>
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <input
+                          id="daily-cap"
+                          type="number"
+                          min={1}
+                          max={10000}
+                          value={dailyCap}
+                          onChange={(e) => setDailyCap(Math.max(1, Math.min(10000, Math.trunc(Number(e.target.value) || 1))))}
+                          className="h-9 w-24 cursor-text rounded-md border border-sand-300 bg-white px-3 font-mono text-body-sm text-sand-800 focus:border-pine-600 focus:outline-none focus:ring-2 focus:ring-pine-600/20"
+                        />
+                        <span className="text-caption text-sand-500">{t('campaigns.emailsPerDay')}</span>
+                      </div>
+                    </div>
+                    <div className="rounded-md border border-sand-200 px-4 py-3">
+                      <label htmlFor="wizard-send-interval" className="text-body-sm font-medium text-sand-900">{t('campaigns.minimumSendInterval')}</label>
+                      <select id="wizard-send-interval" value={minDelayMinutes} onChange={event => setMinDelayMinutes(Number(event.target.value))} className="mt-1.5 block h-9 rounded-md border border-sand-300 bg-white px-3">
+                        {[1, 3, 5, 6, 10, 15, 30, 60].map(value => <option key={value} value={value}>{t('campaigns.intervalMinutes', { count: value })}</option>)}
+                      </select>
+                      <p className="mt-2 text-caption text-sand-500">{t('campaigns.pacingMailboxNote', { timezone: 'Asia/Shanghai' })}</p>
+                    </div>
+                    <div className="flex items-center justify-between rounded-md border border-sand-200 px-4 py-3">
+                      <div>
+                        <p className="text-body-sm font-medium text-sand-900">{t('campaigns.timezoneOptimization')}</p>
+                        <p className="mt-0.5 text-caption text-sand-500">{t('campaigns.timezoneOptimizationDescription')}</p>
+                      </div>
+                      <Switch checked={tzOptimize} onCheckedChange={setTzOptimize} className="cursor-pointer data-[state=checked]:bg-pine-600" />
                   </div>
                 </div>
               )}

@@ -17,6 +17,9 @@ export interface CampaignMetricsSummary {
 }
 
 export interface CampaignDto {
+  dailyLimit?: number
+  minDelayMinutes?: number
+  timezone?: string
   id: string
   name: string
   channel: string
@@ -81,6 +84,9 @@ export interface ReviewItemDto {
 }
 
 export interface CreateCampaignInput {
+  dailyLimit?: number
+  minDelayMinutes?: number
+  timezone?: string
   name: string
   channel?: string
   steps?: Array<{ position: number; dayOffset: number; channel: string; subject: string; body: string }>
@@ -179,6 +185,10 @@ export async function updateCampaignSteps(
   }, config)
 }
 
+export async function updateCampaignPacing(id: string, settings: { dailyLimit: number; minDelayMinutes: number; timezone: string }, config: CampaignsClientConfig = {}): Promise<CampaignsApiResponse<{ campaign: CampaignDto }>> {
+  return requestCampaignsApi(`/api/v1/campaigns/${encodeURIComponent(id)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings) }, config)
+}
+
 export async function updateCampaignStatus(
   id: string,
   status: CampaignStatus,
@@ -218,8 +228,8 @@ export async function materializeCampaign(
 export async function approveCampaignReview(
   messageId: string,
   config: CampaignsClientConfig = {},
-): Promise<CampaignsApiResponse<{ approved: boolean; sent: false }>> {
-  const response = await requestCampaignsApi<{ approved: boolean; sent: false }>(`/api/v1/campaigns/reviews/${encodeURIComponent(messageId)}/approve`, {
+): Promise<CampaignsApiResponse<{ approved?: boolean; sent?: boolean; status?: "sent" | "queued"; nextAttemptAt?: string; reason?: string }>> {
+  const response = await requestCampaignsApi<{ approved?: boolean; sent?: boolean; status?: "sent" | "queued"; nextAttemptAt?: string; reason?: string }>(`/api/v1/campaigns/reviews/${encodeURIComponent(messageId)}/approve`, {
     method: "POST",
   }, config)
   if (response.ok) notifyCampaignReviewsChanged()

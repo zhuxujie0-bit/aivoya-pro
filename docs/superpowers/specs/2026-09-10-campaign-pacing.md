@@ -13,6 +13,9 @@ activation, live emails, a database deployment, or changes to unrelated work.
 
 - Persist campaign daily limit and minimum send interval; defaults 30 and 3
   minutes. Expose them through create/read/update and wire the existing wizard.
+- The user additionally requested a selectable sending-interval control inside
+  the campaign detail/settings UI (not only the creation wizard), with saved
+  daily-limit and interval settings and an explanation of stricter mailbox limits.
 - Durable per-recipient queue survives process restart. An approval may enqueue
   a send; queued must never be reported or counted as sent.
 - First-round approvals, send-now batches, and automatic campaign steps share

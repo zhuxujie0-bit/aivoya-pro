@@ -59,6 +59,14 @@ function fakeRepository(overrides: Partial<CampaignRepository>): CampaignReposit
 const okSender: FollowupSender = async () => ({ ok: true, duplicate: false })
 
 describe("runCampaignFollowups — actually sends due steps", () => {
+  it("does not mark queued work sent or consume a retry", async () => {
+    const sent: string[] = [], failed: string[] = []
+    const repository = fakeRepository({ listDueSendJobs: async () => [dueJob()], markSendJobSent: async (_, id) => { sent.push(id) }, markSendJobFailed: async (_, id) => { failed.push(id) } })
+    const result = await runCampaignFollowups({ tenantId: "default", repository, now,
+      send: async () => ({ ok: true, duplicate: false, status: "queued", nextAttemptAt: "2026-09-07T00:03:00Z" }),
+    })
+    expect(result.sent).toBe(0); expect(result.failed).toBe(0); expect(sent).toEqual([]); expect(failed).toEqual([])
+  })
   it("sends a due job through the transport and marks it sent", async () => {
     const send = vi.fn<FollowupSender>(async () => ({ ok: true, duplicate: false }))
     const sent: string[] = []
