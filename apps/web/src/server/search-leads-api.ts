@@ -1,3 +1,5 @@
+import { isIcpBuyerRole, type IcpBuyerRole } from "../lib/search-leads/icp-vocabulary"
+import { apolloBuyerVocabulary } from "./icp-provider-mapping"
 import { isEmailSyntaxValid } from "../lib/email/email-syntax"
 import { randomUUID } from "node:crypto"
 
@@ -109,6 +111,8 @@ export interface MyLeadRelation {
 }
 
 export interface SearchIcp {
+  /** 我们自己的角色枚举。供应商词汇在 icp-provider-mapping 里翻译，不进这个接口。 */
+  role?: IcpBuyerRole
   industryKeywords?: string[]
   countries?: string[]
   personTitles?: string[]
@@ -2691,7 +2695,12 @@ function createCompanyDiscoveryProvider(context: SearchLeadsServerContext, input
   const leadProvider = normalizeProviderName(context.env.LEAD_SEARCH_PROVIDER, "mock")
   // Apollo People search (free) targets companies that HAVE the ICP's decision-maker role; otherwise
   // Apollo org search returns companies by industry.
-  const hasBuyerIcp = Boolean(input.icp && ((input.icp.personTitles?.length ?? 0) > 0 || (input.icp.seniorities?.length ?? 0) > 0))
+  // 角色枚举与供应商词汇等价：前端现在只发 role，AI 归一化仍可能补出 personTitles。
+  const hasBuyerIcp = Boolean(input.icp && (
+    Boolean(apolloBuyerVocabulary(input.icp.role))
+    || (input.icp.personTitles?.length ?? 0) > 0
+    || (input.icp.seniorities?.length ?? 0) > 0
+  ))
   const apollo = () => hasBuyerIcp ? createApolloPeopleDiscoveryProvider(context) : createApolloCompanyDiscoveryProvider(context)
 
   // Explicit single-provider override.
@@ -3026,13 +3035,21 @@ function createApolloPeopleDiscoveryProvider(context: SearchLeadsServerContext) 
       if (!apiKey) throw new SearchLeadProviderError(providerError("apollo", "missing_config", "Apollo API key is required for people discovery.", false))
       if (!context.fetch) throw new SearchLeadProviderError(providerError("apollo", "provider_unavailable", "No server-side fetch implementation is available.", true))
       const icp = input.icp ?? {}
+      // 内部角色枚举 → Apollo 词汇。AI 归一化补出来的 personTitles 优先（它更贴合具体查询），
+      // 没有时才用角色映射表，两者都没有才落到默认买家职位。
+      const roleVocabulary = apolloBuyerVocabulary(icp.role)
 
       const body: Record<string, unknown> = {
         page: 1,
         per_page: clampInt(input.limit, 1, 100),
-        person_titles: icp.personTitles?.length ? icp.personTitles : APOLLO_DEFAULT_BUYER_TITLES,
+        person_titles: icp.personTitles?.length
+          ? icp.personTitles
+          : roleVocabulary?.personTitles.length
+            ? roleVocabulary.personTitles
+            : APOLLO_DEFAULT_BUYER_TITLES,
       }
-      if (icp.seniorities?.length) body.person_seniorities = icp.seniorities
+      const seniorities = icp.seniorities?.length ? icp.seniorities : roleVocabulary?.seniorities ?? []
+      if (seniorities.length) body.person_seniorities = seniorities
       const locations = icp.countries?.length ? icp.countries : (input.country ? [input.country] : [])
       if (locations.length) body.organization_locations = locations
       if (icp.employeeRanges?.length) body.organization_num_employees_ranges = icp.employeeRanges
@@ -4831,6 +4848,7 @@ function parseSearchIcp(value: unknown): SearchIcp | undefined {
     ? { amount, currency: currency as "EUR" | "USD" | "CNY" }
     : undefined
   const icp: SearchIcp = {
+    ...(isIcpBuyerRole(body.role) ? { role: body.role } : {}),
     industryKeywords: stringArray(body.industryKeywords),
     countries: stringArray(body.countries),
     personTitles: stringArray(body.personTitles),

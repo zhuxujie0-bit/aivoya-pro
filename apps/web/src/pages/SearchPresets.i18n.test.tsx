@@ -176,9 +176,17 @@ describe('built-in search strategy presentation', () => {
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
     expect(fetcher.mock.calls[0][0]).toBe('/api/v1/search-jobs')
     expect(fetcher.mock.calls[0][1]?.method).toBe('POST')
+    /*
+      请求体除了原有四项，还带上从查询里拆出来的结构化检索条件：
+      行业词、国家、以及决策人角色。角色用的是我们自己的词表值（'procurement'），
+      Apollo 的 person_titles / seniorities 由服务端在 icp-provider-mapping 里翻译——
+      浏览器不认识供应商的词。有没有角色决定走 Apollo People 还是 Company 端点，
+      所以它必须进请求体。这条用例守的是「切语言不改变请求」，那一点没变。
+    */
     expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({
       query: US_QUERY, limit: 1000, detailLevel: 'discovery',
-      buyerType: 'Purchasing / Procurement 美国 Tier1 内饰采购总监',
+      buyerType: 'Purchasing / Procurement 美国 Tier1 内饰',
+      icp: { industryKeywords: ['美国 Tier1 内饰'], countries: [], role: 'procurement' },
     })
     await screen.findByRole('heading', { name: /Search strategy/ })
   })

@@ -1,3 +1,4 @@
+import type { IcpBuyerRole } from './icp-vocabulary'
 import { redactProviderNames } from "@/lib/user-facing-provider-labels"
 import type { BuyerReportProgress, LeadBuyerReport } from './buyer-report'
 
@@ -49,6 +50,8 @@ export interface Task3SearchLeadJobInput {
 }
 
 export interface Task3SearchIcp {
+  /** 决策人角色，取值见 ./icp-vocabulary；供应商词汇由服务端翻译。 */
+  role?: IcpBuyerRole
   industryKeywords?: readonly string[]
   countries?: readonly string[]
   personTitles?: readonly string[]

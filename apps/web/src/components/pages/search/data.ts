@@ -1,3 +1,4 @@
+import { icpRoleFromDisplayRole, type IcpBuyerRole } from '@/lib/search-leads/icp-vocabulary'
 import type { CompanyTradeSnapshotDto } from '@/lib/search-leads/client'
 
 /**
@@ -35,6 +36,12 @@ export interface Task3SearchIntentInput {
 }
 
 export interface Task3SearchIcp {
+  /**
+   * 决策人角色，取值是我们自己的词表（见 lib/search-leads/icp-vocabulary）。
+   * 供应商的 person_titles / seniorities / departments 由服务端在
+   * icp-provider-mapping 里翻译，浏览器不认识 Apollo 的词。
+   */
+  role?: IcpBuyerRole
   industryKeywords?: readonly string[]
   countries?: readonly string[]
   personTitles?: readonly string[]
@@ -48,7 +55,13 @@ export interface Task3SearchIcp {
 export function buildStrategy(query: string): SearchStrategy {
   const intent = parseSearchIntent(query)
   return {
-    industry: intent.product,
+    /*
+      界面上这一栏回答的是「我把你输入的话理解成了什么」，受众是人，
+      所以照原样显示、不加工——把「采购总监」从里面抹掉又不在别处补回来，
+      信息是净减少的。给供应商用的那份结构化条件在 buildTask3SearchInput 里，
+      两者受众不同，不该共用同一个加工结果。
+    */
+    industry: intent.displayProduct,
     role: intent.role,
     scale: intent.scale,
     region: intent.region,
@@ -80,9 +93,9 @@ export function buildTask3SearchInput(query: string): Task3SearchIntentInput {
     icp: {
       industryKeywords: [intent.product],
       countries: intent.countries,
-      ...(intent.role === 'Purchasing / Procurement'
-        ? { personTitles: ['Purchasing Manager', 'Procurement Manager', 'Head of Purchasing'], seniorities: ['manager', 'head', 'director'], departments: ['purchasing', 'supply_chain'] }
-        : {}),
+      // 只发角色枚举。Apollo 的 person_titles / seniorities / departments 由服务端翻译，
+      // 免得同一份词表在浏览器、服务端、以及将来的下拉里各存一份、彼此漂移。
+      ...(icpRoleFromDisplayRole(intent.role) ? { role: icpRoleFromDisplayRole(intent.role) } : {}),
       ...(intent.annualPurchaseMin ? { annualPurchaseMin: intent.annualPurchaseMin } : {}),
     },
   }
@@ -98,6 +111,7 @@ export function foregroundSearchResultLimit(): number {
 
 function parseSearchIntent(query: string): {
   product: string
+  displayProduct: string
   role: string
   scale: string
   region: string
@@ -115,16 +129,25 @@ function parseSearchIntent(query: string): {
   const country = countries[0]
   const location = detectLocation(normalized)
   const product = inferProduct(clean, location)
+  const displayProduct = inferDisplayProduct(clean, location)
   const role = inferRole(normalized)
   const scale = inferScale(normalized)
+  /*
+    两个 buyerType，受众不同：
+      · displayBuyerType 用用户原话，进策略卡的关键词——人要看到自己说了什么
+      · buyerType 用拆过的行业词，随请求发给供应商
+    合成一个的话，界面就会跟着供应商口径变（真机上「采购总监」从行业里消失就是这么来的）。
+  */
+  const displayBuyerType = inferBuyerType({ product: displayProduct, role, scale, normalized })
   const buyerType = inferBuyerType({ product, role, scale, normalized })
   return {
     product,
+    displayProduct,
     role,
     scale,
     region: formatIntentRegion({ countries, country, location }),
     countries,
-    keywords: uniqueIntentKeywords([product, buyerType, clean]),
+    keywords: uniqueIntentKeywords([displayProduct, displayBuyerType, clean]),
     qualifier: inferQualifier({ role, scale, normalized }),
     location,
     country,
@@ -167,7 +190,15 @@ function detectLocation(normalized: string): string | undefined {
   return knownLocations.find(([pattern]) => pattern.test(normalized))?.[1]
 }
 
-function inferProduct(query: string, location: string | undefined): string {
+/**
+ * 界面上「行业」那一栏用的推导：只做英文那一层，中文原样保留。
+ *
+ * 这一层的受众是人——他要认出自己刚才说了什么。英文查询里把 "looking for"、
+ * "purchasing managers"、地名剥掉之后剩下的确实就是行业（"laundromats"），
+ * 剥掉是帮忙；中文查询里再把「采购总监」剥掉，就变成了从用户的话里删字，
+ * 而删掉的那部分没有在别处补回来，信息是净减少的。
+ */
+function inferDisplayProduct(query: string, location: string | undefined): string {
   let product = query
     .replace(/\b(need|needs|looking for|find|search for|only|with|who|that|are|is|located|under|over|less than|more than)\b/gi, ' ')
     .replace(/\b(owners?|founders?|presidents?|purchasing managers?|procurement managers?|sourcing managers?|buyers?|contacts?)\b/gi, ' ')
@@ -181,13 +212,36 @@ function inferProduct(query: string, location: string | undefined): string {
   }
   product = product
     .replace(/\b(canada|ontario|united states|usa|us|arkansas|california|texas|florida|mexico|france|germany|poland)\b/gi, ' ')
+    // 中文的「脚手架」也要去掉：动词开头、国名、意图从句、采购规模、连词。
+    // 这些不是用户想找的东西，是他为了说清楚而搭的话。
     .replace(/德国|法国|波兰|德国和法国|德国和波兰/g, ' ')
     .replace(/^(?:帮我)?(?:找|寻找|搜索)\s*/u, ' ')
     .replace(/(?:目标是|希望联系|优先联系).*/u, ' ')
     .replace(/年采购(?:规模|额|金额|量)?\s*[\d,.]+\s*(?:万|亿)?\s*(?:欧元|美元|人民币|元)?(?:以上|以下|起)?/u, ' ')
-    .replace(/采购负责人|采购经理|采购总监|采购主管|采购专员/g, ' ')
     .replace(/(?:和|的)/gu, ' ')
     .replace(/[，,]\s*$/u, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return product || query.trim() || '目标客户'
+}
+
+/**
+ * 发给供应商的检索条件用的推导：在上面那层之上，再把中文的国家、职位、
+ * 采购规模、动词开头一并切掉，剩下的才是能当行业关键词用的东西。
+ *
+ * 和 inferDisplayProduct 分开是有意的：受众不同。这里多切一点是为了让
+ * Apollo 拿到的关键词更干净，界面不该跟着这个口径走。
+ */
+function inferProduct(query: string, location: string | undefined): string {
+  /*
+    比展示口径多切一样：中文职位。
+    职位不是「脚手架」——它是用户明确要找的人，所以界面上要原样留着；
+    但它进不了行业关键词（Apollo 的关键词标签是给公司行业用的），
+    它另有去处：intent.role → icp.role → 服务端翻译成 person_titles。
+    这一条就是展示口径与检索口径唯一的差别。
+  */
+  const product = inferDisplayProduct(query, location)
+    .replace(/采购负责人|采购经理|采购总监|采购主管|采购专员/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
   return product || query.trim() || '目标客户'

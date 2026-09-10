@@ -82,7 +82,9 @@ describe("customer search strategy intent parsing", () => {
       icp: {
         industryKeywords: ["座椅系统制造商"],
         countries: ["Germany", "France"],
-        personTitles: ["Purchasing Manager", "Procurement Manager", "Head of Purchasing"],
+        // 浏览器只发我们自己的角色枚举；Apollo 的 person_titles 由服务端翻译，
+        // 免得同一份供应商词表在浏览器、服务端和界面下拉里各存一份、彼此漂移。
+        role: "procurement",
         annualPurchaseMin: { amount: 5_000_000, currency: "EUR" },
       },
     })
