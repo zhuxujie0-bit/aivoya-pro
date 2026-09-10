@@ -274,6 +274,7 @@ export interface ReviewMaterializationOutcome {
 }
 
 export interface CampaignRepository {
+  hasQueuedEmailSend?(tenantId: string, sendJobId: string): Promise<boolean>
   listCampaigns(tenantId: string, scope?: CampaignScope | null): Promise<CampaignRow[]>
   createCampaign(tenantId: string, input: CreateCampaignInput): Promise<CampaignRow>
   updateCampaignPacing?(tenantId: string, id: string, settings: CampaignPacingSettings, scope?: CampaignScope | null): Promise<CampaignRow | null>
@@ -385,6 +386,9 @@ function isEmailHandle(value: string): boolean {
 }
 
 function toCampaignRow(row: {
+  dailyLimit: number
+  minDelayMinutes: number
+  timezone: string
   id: string
   tenantId: string
   name: string
@@ -401,6 +405,9 @@ function toCampaignRow(row: {
   updatedAt: Date
 }): CampaignRow {
   return {
+    dailyLimit: row.dailyLimit,
+    minDelayMinutes: row.minDelayMinutes,
+    timezone: row.timezone,
     id: row.id,
     tenantId: row.tenantId,
     name: row.name,
@@ -425,6 +432,9 @@ function scopeWhere(scope: CampaignScope | null | undefined): { createdByUserId?
 
 export function createCampaignRepository(client: PrismaClient): CampaignRepository {
   return {
+    async hasQueuedEmailSend(tenantId, sendJobId) {
+      return Boolean(await client.jobRun.findFirst({ where: { tenantId, kind: "campaign-email-v1", payload: { path: ["sendJobId"], equals: sendJobId } }, select: { id: true } }))
+    },
     async listCampaigns(tenantId, scope) {
       const rows = await client.campaign.findMany({
         where: { tenantId, ...scopeWhere(scope) },

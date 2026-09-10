@@ -2,13 +2,19 @@ import { describe, expect, it, vi } from "vitest"
 import { createEmailServerContext, createInMemoryEmailRepository, sendCampaignEmail, type CampaignReviewSendInput } from "./email-api"
 import { createInMemoryCampaignQueueRepository, DEFAULT_CAMPAIGN_PACING } from "./campaign-email-queue"
 import { createCampaignEmailQueueWorker } from "./campaign-email-queue-worker"
+import { runCampaignFollowups } from "./campaign-send-worker"
+import type { CampaignRepository } from "./campaign-prisma-repository"
 
-const credits = vi.hoisted(() => ({ reservations: 0 }))
-vi.mock("./quota-gate", async importOriginal => ({ ...await importOriginal<typeof import("./quota-gate")>(), reserveCredit: async () => { credits.reservations++; return { commit: async () => {}, release: async () => {} } } }))
+const credits = vi.hoisted(() => ({ reservations: 0, denied: false }))
+vi.mock("./quota-gate", async importOriginal => {
+  const actual = await importOriginal<typeof import("./quota-gate")>()
+  return { ...actual, reserveCredit: async () => { if (credits.denied) throw new actual.QuotaExceededError("lead.outreach"); credits.reservations++; return { commit: async () => {}, release: async () => {} } } }
+})
 vi.mock("./brand-signature", () => ({ getTenantEmailSignature: async () => null }))
 
 async function fixture(dailyLimit = 100) {
   credits.reservations = 0
+  credits.denied = false
   const repository = createInMemoryEmailRepository()
   const account = await repository.upsertChannelAccount("tenant-a", { provider: "custom-smtp", email: "sales@example.com", displayName: "Sales", authMode: "app-password", smtpHost: "smtp.example.com", smtpPort: 465, imapHost: "", imapPort: null, security: "ssl", username: "sales@example.com", encryptedSecret: "test", dailyLimit, minDelayMinutes: 1, replySyncEnabled: false, lastTestAt: new Date() })
   const campaign = { ...DEFAULT_CAMPAIGN_PACING, status: "running" }
@@ -23,6 +29,50 @@ async function fixture(dailyLimit = 100) {
 }
 
 describe("approved campaign delivery", () => {
+  it.each(["disconnected", "edited", "invalid-edited"])("keeps %s scheduled submissions owned by their existing queue without scheduler failures", async change => {
+    const f = await fixture()
+    await sendCampaignEmail(f.context, f.input("first"))
+    const job = { id: "scheduled-job", campaignId: "campaign-a", leadId: "scheduled-lead", stepId: "step-a", email: "scheduled@example.com", fullName: "Scheduled", company: "Buyer", subject: "Approved", body: "Pinned body", attempts: 0, status: "pending" }
+    const repository = { hasQueuedEmailSend: async () => Boolean(await f.context.campaignQueue.findByKey("tenant-a", "campaign-step:campaign-a:step-a:scheduled-lead")), dueSendJobs: async () => [], listDueSendJobs: async () => job.status === "pending" ? [job] : [], markSendJobSent: async () => { job.status = "sent" }, markSendJobFailed: async () => { job.attempts++; if (job.attempts >= 5) job.status = "failed" } } as unknown as CampaignRepository
+    const send = async () => sendCampaignEmail(f.context, { ...f.input("scheduled"), deliveryKind: "step", idempotencyKey: "campaign-step:campaign-a:step-a:scheduled-lead", sendJobId: job.id, subject: job.subject, body: job.body, recipient: { leadId: job.leadId, email: job.email, fullName: job.fullName, company: job.company } })
+    const tick = () => runCampaignFollowups({ tenantId: "tenant-a", repository, now: f.context.now(), send })
+    expect((await tick()).sent).toBe(0)
+    if (change === "disconnected") await f.repository.markChannelAccountError("tenant-a", f.input("scheduled").channelAccountId!, "EMAIL_AUTHENTICATION_FAILED")
+    else if (change === "invalid-edited") { job.body = ""; job.subject = ""; job.email = "" }
+    else job.body = "Edited after authorization"
+    for (let i = 0; i < 6; i++) {
+      expect(await tick()).toMatchObject({ sent: 0, failed: 0 })
+      expect(job).toMatchObject({ status: "pending", attempts: 0 })
+    }
+    await f.repository.updateChannelAccountTested("tenant-a", f.input("scheduled").channelAccountId!, f.context.now())
+    f.set("2026-09-10T01:03:00Z")
+    expect((await tick()).sent).toBe(1)
+    expect(job).toMatchObject({ status: "sent", attempts: 0 })
+    expect(f.delivered.at(-1)).toMatchObject({ to: "scheduled@example.com", text: "Pinned body" })
+  })
+  it("keeps ambiguous reply timeouts held while known reply failures can recover", async () => {
+    const f = await fixture()
+    const context = createEmailServerContext({ repository: f.repository, now: f.context.now, transportFactory: f.context.transportFactory,
+      conversationRepository: { findConversation: async () => ({ id: "reply-conversation", channel: "email", channelAccountId: f.input("one").channelAccountId!, externalThreadId: "thread", customerHandle: "reply@example.com", customerName: "Buyer", customerCompany: "Buyer", subject: "Reply", canReply: true }) },
+    })
+    f.fail({ code: "ETIMEDOUT" })
+    await context.conversationService!.reply({ tenantId: "tenant-a", userId: "actor-a", role: "admin" }, "reply-conversation", { subject: "Reply", body: "Reply body", idempotencyKey: "ambiguous-reply", recipients: [] })
+    f.fail(); f.set("2026-09-12T01:00:00Z")
+    expect(await sendCampaignEmail(f.context, f.input("one"))).toMatchObject({ status: "queued", sent: 0 })
+    expect(f.calls()).toBe(1)
+  })
+  it.each(["rejected", "quota"])("allows mailbox recovery after a definitely unsent %s reply", async failure => {
+    const f = await fixture()
+    const accountId = f.input("one").channelAccountId!
+    const context = createEmailServerContext({ repository: f.repository, now: f.context.now, transportFactory: f.context.transportFactory,
+      conversationRepository: { findConversation: async () => ({ id: "reply-conversation", channel: "email", channelAccountId: accountId, externalThreadId: "thread", customerHandle: "reply@example.com", customerName: "Buyer", customerCompany: "Buyer", subject: "Reply", canReply: true }) },
+    })
+    if (failure === "quota") credits.denied = true; else f.fail({ responseCode: 550 })
+    const reply = await context.conversationService!.reply({ tenantId: "tenant-a", userId: "actor-a", role: "admin" }, "reply-conversation", { subject: "Reply", body: "Reply body", idempotencyKey: `reply-${failure}`, recipients: [] })
+    expect(reply.status).not.toBe("sent")
+    credits.denied = false; f.fail(); f.set("2026-09-10T01:03:00Z")
+    expect(await sendCampaignEmail(f.context, f.input("one"))).toMatchObject({ status: "sent", sent: 1 })
+  })
   it("deduplicates a first-round approval and send-now even with different request keys", async () => {
     const f = await fixture()
     expect(await sendCampaignEmail(f.context, { ...f.input("one"), idempotencyKey: "review-request" })).toMatchObject({ status: "sent", sent: 1 })

@@ -16,6 +16,7 @@ export interface CampaignQueueItem {
 }
 export type QueueClaim = { status: "claimed"; item: CampaignQueueItem } | { status: "sent" } | { status: "held" } | { status: "cancelled" } | { status: "queued"; nextAttemptAt: Date }
 export interface CampaignQueueRepository {
+  findByKey(tenantId: string, idempotencyKey: string): Promise<CampaignQueueItem | null>
   enqueue(payload: ApprovedCampaignEmail, now: Date): Promise<CampaignQueueItem>
   claim(item: CampaignQueueItem, now: () => Date): Promise<QueueClaim>
   finish(item: CampaignQueueItem, status: "done" | "held" | "cancelled", now: Date): Promise<void>
@@ -69,6 +70,7 @@ export function createInMemoryCampaignQueueRepository(input: {
   let serial: Promise<unknown> = Promise.resolve()
   function exclusive<T>(fn: () => Promise<T>): Promise<T> { const result = serial.then(fn); serial = result.catch(() => undefined); return result }
   return {
+    findByKey: async (tenantId, key) => rows.find(row => row.payload.tenantId === tenantId && row.payload.idempotencyKey === key && row.status !== "rejected") ?? null,
     retry: (item, nextAttemptAt, now) => exclusive(async () => {
       const row = rows.find(row => row.id === item.id && row.payload.tenantId === item.payload.tenantId)!
       if (row.status !== "running") return
@@ -113,6 +115,10 @@ export function createPrismaCampaignQueueRepository(client: PrismaClient): Campa
     return { ...row, payload }
   }
   return {
+    async findByKey(tenantId, idempotencyKey) {
+      const row = await client.jobRun.findUnique({ where: { tenantId_kind_idempotencyKey: { tenantId, kind: CAMPAIGN_QUEUE_KIND, idempotencyKey } } })
+      return row ? decode(row) : null
+    },
     async retry(item, nextAttemptAt, now) {
       await client.$transaction(async tx => {
         const changed = await tx.jobRun.updateMany({ where: { id: item.id, tenantId: item.payload.tenantId, status: "running" }, data: { status: "pending", lockedAt: null, runAt: nextAttemptAt } })

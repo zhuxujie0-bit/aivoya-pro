@@ -41,6 +41,7 @@ function fakeRepository(overrides: Partial<CampaignRepository>): CampaignReposit
     {
       materializeCampaignJobs: async (): Promise<MaterializeResult> => ({ scheduled: 0, alreadyDone: 0 }),
       dueSendJobs: async () => [],
+      hasQueuedEmailSend: async () => false,
       listDueSendJobs: async () => [],
       markSendJobSent: async () => undefined,
       markSendJobFailed: async () => undefined,
@@ -59,6 +60,14 @@ function fakeRepository(overrides: Partial<CampaignRepository>): CampaignReposit
 const okSender: FollowupSender = async () => ({ ok: true, duplicate: false })
 
 describe("runCampaignFollowups — actually sends due steps", () => {
+  it("rechecks queue ownership after a submission error before charging a scheduler retry", async () => {
+    let owned = false
+    const failures: string[] = []
+    const repository = fakeRepository({ hasQueuedEmailSend: async () => owned, listDueSendJobs: async () => [dueJob()], markSendJobFailed: async (_, id) => { failures.push(id) } })
+    const result = await runCampaignFollowups({ tenantId: "default", repository, now, send: async () => { owned = true; throw new Error("response failed after durable admission") } })
+    expect(result.failed).toBe(0)
+    expect(failures).toEqual([])
+  })
   it("does not mark queued work sent or consume a retry", async () => {
     const sent: string[] = [], failed: string[] = []
     const repository = fakeRepository({ listDueSendJobs: async () => [dueJob()], markSendJobSent: async (_, id) => { sent.push(id) }, markSendJobFailed: async (_, id) => { failed.push(id) } })

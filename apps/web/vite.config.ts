@@ -407,8 +407,8 @@ function buyerIntelligenceApiPlugin(
         ...(input.origin ? { origin: input.origin } : {}),
       })
       return result.ok
-        ? { ok: true, duplicate: result.duplicate, status: result.status, nextAttemptAt: result.nextAttemptAt }
-        : { ok: false, reason: result.reason, status: result.status }
+        ? { ok: true, duplicate: result.duplicate, status: result.status, nextAttemptAt: result.nextAttemptAt, queueOwned: result.queueOwned }
+        : { ok: false, reason: result.reason, status: result.status, queueOwned: result.queueOwned }
     },
   })
   // Auto-sends due follow-up steps on an interval through the SAME SMTP path the
@@ -445,8 +445,8 @@ function buyerIntelligenceApiPlugin(
         ...(input.origin ? { origin: input.origin } : {}),
       })
       return result.ok
-        ? { ok: true, duplicate: result.duplicate, status: result.status, nextAttemptAt: result.nextAttemptAt }
-        : { ok: false, reason: result.reason, status: result.status }
+        ? { ok: true, duplicate: result.duplicate, status: result.status, nextAttemptAt: result.nextAttemptAt, queueOwned: result.queueOwned }
+        : { ok: false, reason: result.reason, status: result.status, queueOwned: result.queueOwned }
     },
   })
   const websiteBackfillRuntime = createWebsiteBackfillRuntime({

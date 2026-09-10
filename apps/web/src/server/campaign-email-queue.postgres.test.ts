@@ -2,6 +2,8 @@ import { afterAll, describe, expect, it } from "vitest"
 import { randomUUID } from "node:crypto"
 import { createPrismaClient } from "./db"
 import { createPrismaCampaignQueueRepository, type ApprovedCampaignEmail } from "./campaign-email-queue"
+import { createCampaignRepository } from "./campaign-prisma-repository"
+import { handleCampaignApiRequest } from "./campaign-api"
 
 const configured = process.env.CAMPAIGN_PACING_TEST_DATABASE_URL
 if (configured) {
@@ -20,6 +22,22 @@ describe.skipIf(!configured)("PostgreSQL durable campaign pacing", () => {
     await firstClient.campaign.deleteMany({ where: { tenantId } })
     await firstClient.channelAccount.deleteMany({ where: { tenantId } })
     await Promise.all([firstClient.$disconnect(), secondClient.$disconnect()])
+  })
+  it("round-trips custom settings through real create, list, detail and partial PATCH", async () => {
+    const repository = createCampaignRepository(firstClient!)
+    const context = { actor: { tenantId, userId: "fixture-admin", role: "admin" as const }, repository }
+    const create = await handleCampaignApiRequest(new Request("http://localhost/api/v1/campaigns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Saved settings", dailyLimit: 17, minDelayMinutes: 11, timezone: "Europe/Berlin" }) }), context)
+    const created = await create.json()
+    expect(created.campaign).toMatchObject({ dailyLimit: 17, minDelayMinutes: 11, timezone: "Europe/Berlin" })
+    const id = created.campaign.id
+    const listed = await repository.listCampaigns(tenantId)
+    expect(listed.find(row => row.id === id)).toMatchObject({ dailyLimit: 17, minDelayMinutes: 11, timezone: "Europe/Berlin" })
+    const detail = await handleCampaignApiRequest(new Request(`http://localhost/api/v1/campaigns/${id}`), context)
+    expect(await detail.json()).toMatchObject({ campaign: { dailyLimit: 17, minDelayMinutes: 11, timezone: "Europe/Berlin" } })
+    const patch = await handleCampaignApiRequest(new Request(`http://localhost/api/v1/campaigns/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dailyLimit: 19 }) }), context)
+    expect(await patch.json()).toMatchObject({ campaign: { dailyLimit: 19, minDelayMinutes: 11, timezone: "Europe/Berlin", status: "draft" } })
+    const reloaded = await handleCampaignApiRequest(new Request(`http://localhost/api/v1/campaigns/${id}`), context)
+    expect(await reloaded.json()).toMatchObject({ campaign: { dailyLimit: 19, minDelayMinutes: 11, timezone: "Europe/Berlin" } })
   })
   it("includes campaign sends made before the pacing queue was introduced", async () => {
     const client = firstClient!
