@@ -49,21 +49,48 @@ export class MeService {
     )
     if (!current) throw new UnauthorizedException({ code: 'AUTH_REQUIRED' })
 
-    const buckets = new Map(
-      current.subscription?.quotaBuckets.map((bucket) => [bucket.entitlementKey, bucket]) ?? [],
-    )
+    // Quota buckets exist per billing period. The gate charges the current-month bucket
+    // (periodKey='YYYY-MM', UTC) first, then the non-expiring 'wallet' top-up bucket — so a
+    // credit's real balance is the SUM of exactly those two. Aggregate them per entitlement.
+    //
+    // The previous code built `new Map(entitlementKey -> bucket)` over ALL periods; with the
+    // buckets ordered updatedAt-desc, the Map kept the *last* (oldest-updated) row per key — a
+    // prior-month or freshly-reset bucket with used=0 — so `used` always read 0 the moment a
+    // tenant had more than one period bucket. That made the billing meters never move.
+    const currentPeriod = now.toISOString().slice(0, 7)
+    const allBuckets = current.subscription?.quotaBuckets ?? []
+    const totals = new Map<string, { limit: bigint; used: bigint; reserved: bigint }>()
+    for (const bucket of allBuckets) {
+      if (bucket.periodKey !== currentPeriod && bucket.periodKey !== 'wallet') continue
+      const sum = totals.get(bucket.entitlementKey) ?? { limit: 0n, used: 0n, reserved: 0n }
+      totals.set(bucket.entitlementKey, {
+        limit: sum.limit + bucket.limitValue,
+        used: sum.used + bucket.usedValue,
+        reserved: sum.reserved + bucket.reservedValue,
+      })
+    }
+    // Fallback: if a key has no current-month/wallet bucket yet (e.g. the brief window at month
+    // rollover before the monthly-reset job provisions the new period), surface its newest bucket
+    // so the limit still renders instead of blanking. allBuckets is updatedAt-desc, so the first
+    // hit per key is the newest.
+    const newestByKey = new Map<string, (typeof allBuckets)[number]>()
+    for (const bucket of allBuckets) {
+      if (!newestByKey.has(bucket.entitlementKey)) newestByKey.set(bucket.entitlementKey, bucket)
+    }
     const entitlements = current.subscription?.plan.planEntitlements.map((entitlement) => {
       if (entitlement.entitlement.kind === 'FEATURE') {
         return { key: entitlement.entitlementKey, kind: 'FEATURE' as const, enabled: entitlement.enabled, limit: null, used: null, reserved: null }
       }
-      const bucket = buckets.get(entitlement.entitlementKey)
+      const fallback = newestByKey.get(entitlement.entitlementKey)
+      const total = totals.get(entitlement.entitlementKey)
+        ?? (fallback ? { limit: fallback.limitValue, used: fallback.usedValue, reserved: fallback.reservedValue } : null)
       return {
         key: entitlement.entitlementKey,
         kind: 'QUOTA' as const,
         enabled: entitlement.enabled,
-        limit: bucket?.limitValue.toString() ?? null,
-        used: bucket?.usedValue.toString() ?? null,
-        reserved: bucket?.reservedValue.toString() ?? null,
+        limit: total?.limit.toString() ?? null,
+        used: total?.used.toString() ?? null,
+        reserved: total?.reserved.toString() ?? null,
       }
     }) ?? []
 

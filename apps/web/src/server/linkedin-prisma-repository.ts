@@ -335,6 +335,7 @@ function toContactRecord(row: ContactRow): ContactRecord {
 function toChannelAccountRecord(row: {
   id: string
   tenantId: string
+  ownerUserId: string | null
   provider: string
   email: string
   displayName: string

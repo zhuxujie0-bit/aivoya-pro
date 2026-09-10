@@ -376,6 +376,9 @@ model LeadStageHistory {
 model ChannelAccount {
   id               String    @id @default(cuid())
   tenantId         String    @default("default")
+  // The member who connected this account. Nullable: rows created before per-person ownership
+  // (shown as “未分配” in the admin roster). Used to scope non-admins to their own accounts.
+  ownerUserId      String?
   provider         String // gmail | outlook | alibaba-mail | tencent-exmail | netease-mail | custom-smtp
   email            String
   displayName      String    @default("")
@@ -405,6 +408,7 @@ model ChannelAccount {
   @@unique([tenantId, email])
   @@unique([tenantId, id])
   @@index([tenantId, status])
+  @@index([tenantId, ownerUserId])
 }
 
 model Template {

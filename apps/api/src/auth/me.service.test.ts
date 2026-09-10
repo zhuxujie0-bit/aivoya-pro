@@ -98,6 +98,42 @@ describe('MeService subscription projection', () => {
     }))
   })
 
+  it('sums the current-month and wallet buckets and ignores stale prior-period buckets', async () => {
+    // Regression: /me used to collapse all period buckets by key and surface the oldest
+    // zero-usage one, so billing meters always read used=0 once a tenant had >1 period bucket.
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-09-15T00:00:00.000Z'))
+    try {
+      database.tenantSubscription.findFirst.mockResolvedValue({
+        endsAt: null,
+        plan: {
+          key: 'team',
+          name: '团队版',
+          planEntitlements: [
+            { entitlementKey: 'lead.search', enabled: true, entitlement: { kind: 'QUOTA' } },
+          ],
+        },
+        quotaBuckets: [
+          // stale prior month — must be ignored (this is the bucket the old Map surfaced)
+          { entitlementKey: 'lead.search', periodKey: '2026-08', limitValue: 600n, usedValue: 0n, reservedValue: 0n },
+          // current month — the real usage the gate charged
+          { entitlementKey: 'lead.search', periodKey: '2026-09', limitValue: 600n, usedValue: 137n, reservedValue: 5n },
+          // non-expiring wallet top-up — added to the month allowance
+          { entitlementKey: 'lead.search', periodKey: 'wallet', limitValue: 100n, usedValue: 20n, reservedValue: 0n },
+        ],
+      })
+
+      const response = await currentUser()
+
+      expect(response.entitlements).toEqual([
+        { key: 'lead.search', kind: 'QUOTA', enabled: true, limit: '700', used: '157', reserved: '5' },
+      ])
+      expect(MeResponseSchema.parse(response)).toEqual(response)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps the subscription null and entitlements empty when no current subscription exists', async () => {
     const response = await currentUser()
     expect(response.subscription).toBeNull()

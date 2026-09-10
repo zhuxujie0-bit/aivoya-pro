@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common'
+import { BadRequestException, ForbiddenException, Inject, Injectable } from '@nestjs/common'
 import {
   attachProviderRef,
   createPayment,
@@ -111,6 +111,27 @@ export class PaymentsService {
       })
     }
     return { status: 'paid' }
+  }
+
+  /**
+   * Self-serve plan switch. Only the FREE plan is allowed here — it is ¥0, so a downgrade needs no
+   * payment; paid plans must go through checkout and enterprise through a 客户经理. Applies
+   * org-wide because assignPlanToTenant (via fulfillPurchase) rebuilds the tenant's SHARED quota
+   * buckets — every member of the org gets the Free plan and limits at once. Existing usage is
+   * preserved; only the limits drop. Admin-gated: only members with `member.manage` may change the
+   * organization's plan.
+   */
+  async switchToFreePlan(principal: SessionPrincipal, planKey: string): Promise<{ planKey: PlanKey }> {
+    if (!principal.permissions.includes('member.manage')) throw new ForbiddenException({ code: 'FORBIDDEN' })
+    if (planKey !== 'free') throw new BadRequestException({ code: 'PLAN_NOT_SELF_SERVE' })
+    await fulfillPurchase(this.adminUrl, {
+      tenantId: principal.tenantId,
+      kind: 'plan',
+      planKey: 'free',
+      quantity: 1,
+      reason: `self-serve-free-downgrade:${principal.userId}`,
+    })
+    return { planKey: 'free' }
   }
 
   /** Public webhook path: verify signature, mark paid by provider ref, then provision. */

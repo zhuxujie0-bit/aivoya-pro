@@ -393,12 +393,9 @@ export function createEmailRuntime(options: EmailRuntimeOptions = {}): EmailRunt
             : Promise.resolve(null),
         })
       }
-      // Admin-only: channel-account management backs the API 集成 section of 系统设置.
-      if (pathname === "/api/v1/channel-accounts" || pathname.startsWith("/api/v1/channel-accounts/")) {
-        if (outboundActor!.role !== "admin") {
-          return guardError(403, "forbidden", "仅管理员可管理邮箱连接。")
-        }
-      }
+      // Channel-account management is now per-person: every member may connect and manage their
+      // OWN mailbox. The handler scopes reads by owner (admins see the whole tenant roster, members
+      // see only their own), so no blanket admin gate is applied here.
       // Campaign send-now: requires the campaign.manage grant, and non-admins may
       // only send campaigns they created (404 keeps existence unleaked).
       const sendNowMatch = pathname.match(/^\/api\/v1\/campaigns\/([^/]+)\/send-now$/)

@@ -36,6 +36,7 @@ export interface NormalizedEmailConnectionInput {
 export interface ChannelAccountRecord {
   id: string
   tenantId: string
+  ownerUserId: string | null
   provider: string
   email: string
   displayName: string
@@ -324,6 +325,7 @@ export function resolveEmailCredentialKey(
 export function publicChannelAccount(record: ChannelAccountRecord) {
   return {
     id: record.id,
+    ownerUserId: record.ownerUserId,
     providerId: record.provider,
     email: record.email,
     displayName: record.displayName,

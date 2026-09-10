@@ -16,9 +16,9 @@ const LINKEDIN_PROVIDER_ID = "linkedin"
 
 export function createPrismaEmailRepository(client: PrismaClient = prisma): EmailRepository {
   return {
-    async listChannelAccounts(tenantId) {
+    async listChannelAccounts(tenantId, ownerUserId) {
       const rows = await client.channelAccount.findMany({
-        where: { tenantId, provider: { not: "linkedin" } },
+        where: { tenantId, provider: { not: "linkedin" }, ...(ownerUserId != null ? { ownerUserId } : {}) },
         orderBy: [{ status: "asc" }, { updatedAt: "desc" }],
       })
       return rows.map(toChannelAccountRecord)
@@ -40,6 +40,7 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
         where: { tenantId_email: { tenantId, email: input.email } },
         create: {
           tenantId,
+          ownerUserId: input.ownerUserId ?? null,
           provider: input.provider,
           email: input.email,
           displayName: input.displayName,
@@ -60,6 +61,8 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
           lastTestAt: input.lastTestAt,
         },
         update: {
+          // Keep the original owner unless this save carries one (stamp legacy null-owner rows).
+          ...(input.ownerUserId ? { ownerUserId: input.ownerUserId } : {}),
           provider: input.provider,
           displayName: input.displayName,
           status: input.status ?? "connected",
@@ -440,6 +443,7 @@ async function upsertSendJob(client: PrismaClient, input: RecordSendAttemptInput
 function toChannelAccountRecord(row: {
   id: string
   tenantId: string
+  ownerUserId: string | null
   provider: string
   email: string
   displayName: string

@@ -81,7 +81,8 @@ export type EmailSendMailAttachment =
 export type EmailTransportFactory = (connection: ChannelAccountRecord, keyMaterial?: string) => EmailTransporter
 
 export interface EmailRepository {
-  listChannelAccounts(tenantId: string): Promise<ChannelAccountRecord[]>
+  /** ownerUserId scopes to a single member's accounts (non-admins); undefined returns all (admins). */
+  listChannelAccounts(tenantId: string, ownerUserId?: string | null): Promise<ChannelAccountRecord[]>
   findChannelAccount(tenantId: string, email: string): Promise<ChannelAccountRecord | null>
   upsertChannelAccount(tenantId: string, input: UpsertChannelAccountInput): Promise<ChannelAccountRecord>
   getConnectedChannelAccount(tenantId: string, requestedId: string | undefined): Promise<ChannelAccountRecord | null>
@@ -123,6 +124,8 @@ export interface EmailSendIdempotencyRecord {
 }
 
 export interface UpsertChannelAccountInput {
+  /** The member connecting the account; stamped on create so admins can attribute it. */
+  ownerUserId?: string | null
   provider: string
   email: string
   displayName: string
@@ -312,7 +315,9 @@ export async function handleEmailApiRequest(
   }
 
   if (pathname === "/api/v1/channel-accounts" && request.method === "GET") {
-    const accounts = await context.repository.listChannelAccounts(tenantId)
+    // Admins see the whole tenant's roster; members see only the accounts they own.
+    const ownerScope = actor.role === "admin" ? undefined : actor.userId
+    const accounts = await context.repository.listChannelAccounts(tenantId, ownerScope)
     return json({ ok: true, connections: accounts.map(publicChannelAccount) })
   }
 
@@ -321,7 +326,7 @@ export async function handleEmailApiRequest(
   }
 
   if (pathname === "/api/v1/channel-accounts" && request.method === "POST") {
-    return handleSaveConnection(request, context, tenantId)
+    return handleSaveConnection(request, context, tenantId, actor.userId)
   }
 
   const sendMatch = pathname.match(/^\/api\/v1\/campaigns\/([^/]+)\/send-now$/)
@@ -344,8 +349,11 @@ export function createInMemoryEmailRepository(): EmailRepository {
   const attempts: RecordSendAttemptInput[] = []
 
   return {
-    async listChannelAccounts(tenantId) {
-      return [...accounts.values()].filter((account) => account.tenantId === tenantId && account.provider !== "linkedin")
+    async listChannelAccounts(tenantId, ownerUserId) {
+      return [...accounts.values()].filter((account) =>
+        account.tenantId === tenantId
+        && account.provider !== "linkedin"
+        && (ownerUserId == null || account.ownerUserId === ownerUserId))
     },
     async findChannelAccount(tenantId, email) {
       return [...accounts.values()].find((account) => account.tenantId === tenantId && account.email === email && account.provider !== "linkedin") ?? null
@@ -356,6 +364,7 @@ export function createInMemoryEmailRepository(): EmailRepository {
       const record: ChannelAccountRecord = {
         id: existing?.id ?? `account-${accounts.size + 1}`,
         tenantId,
+        ownerUserId: input.ownerUserId ?? existing?.ownerUserId ?? null,
         provider: input.provider,
         email: input.email,
         displayName: input.displayName,
@@ -516,7 +525,7 @@ async function handleTestConnection(request: Request, context: EmailServerContex
   }
 }
 
-async function handleSaveConnection(request: Request, context: EmailServerContext, tenantId: string): Promise<Response> {
+async function handleSaveConnection(request: Request, context: EmailServerContext, tenantId: string, ownerUserId: string): Promise<Response> {
   const parsed = await parseJsonBody(request)
   if (!parsed.ok) return parsed.response
   let input: ReturnType<typeof normalizeEmailConnectionInput> | undefined
@@ -527,6 +536,7 @@ async function handleSaveConnection(request: Request, context: EmailServerContex
     const draft = draftAccount(input, encryptedSecret, context.now(), tenantId)
     await context.transportFactory(draft, context.env.EMAIL_CREDENTIAL_KEY).verify()
     const connection = await context.repository.upsertChannelAccount(tenantId, {
+      ownerUserId,
       provider: input.providerId,
       email: input.email,
       displayName: input.email,
@@ -552,6 +562,7 @@ async function handleSaveConnection(request: Request, context: EmailServerContex
         await context.repository.markChannelAccountError(tenantId, existing.id, errorCode).catch(() => undefined)
       } else {
         await context.repository.upsertChannelAccount(tenantId, {
+          ownerUserId,
           provider: input.providerId,
           email: input.email,
           displayName: input.email,
@@ -1164,6 +1175,7 @@ function draftAccount(input: ReturnType<typeof normalizeEmailConnectionInput>, e
   return {
     id: "draft",
     tenantId,
+    ownerUserId: null,
     provider: input.providerId,
     email: input.email,
     displayName: input.email,
