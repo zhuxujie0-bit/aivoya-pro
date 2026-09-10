@@ -1129,17 +1129,18 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
     },
 
     async listDueSendJobs(tenantId, now, limit) {
-      const jobs = await client.sendJob.findMany({
-        where: {
-          tenantId,
-          status: "pending",
-          scheduledAt: { lte: now },
-          OR: [{ retryScheduledAt: null }, { retryScheduledAt: { lte: now } }],
-        },
-        orderBy: { scheduledAt: "asc" },
-        take: Math.max(1, limit),
-        select: { id: true, campaignId: true, leadId: true, stepId: true, attempts: true },
-      })
+      // Durable admission transfers ownership to the queue worker. Exclude it
+      // before LIMIT so deferred/held work cannot starve later submissions.
+      const jobs = await client.$queryRaw<Array<{ id: string; campaignId: string; leadId: string; stepId: string; attempts: number }>>`
+        SELECT j.id, j."campaignId", j."leadId", j."stepId", j.attempts FROM "SendJob" j
+        WHERE j."tenantId" = ${tenantId} AND j.status = 'pending' AND j."scheduledAt" <= ${now}
+          AND (j."retryScheduledAt" IS NULL OR j."retryScheduledAt" <= ${now})
+          AND NOT EXISTS (
+            SELECT 1 FROM "JobRun" q WHERE q."tenantId" = j."tenantId"
+              AND q.kind = 'campaign-email-v1' AND q.payload->>'sendJobId' = j.id
+          )
+        ORDER BY j."scheduledAt" ASC, j.id ASC LIMIT ${Math.max(1, limit)}
+      `
       if (jobs.length === 0) return []
 
       // Step content is shared across leads, so cache each step lookup per tick.

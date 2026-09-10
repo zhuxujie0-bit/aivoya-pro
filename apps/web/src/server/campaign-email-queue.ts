@@ -159,7 +159,11 @@ export function createPrismaCampaignQueueRepository(client: PrismaClient): Campa
         const account = await tx.channelAccount.findFirst({ where: { id: p.channelAccountId, tenantId: p.tenantId, provider: { not: "linkedin" } } })
         const suppressed = await tx.suppressionEntry.findFirst({ where: { tenantId: p.tenantId, email: p.recipient.email.toLowerCase() } })
         const now = clock()
-        if (!campaign || campaign.status === "done" || suppressed) { await tx.jobRun.update({ where: { id: row.id }, data: { status: "cancelled" } }); return { status: "cancelled" } }
+        if (!campaign || campaign.status === "done" || suppressed) {
+          await tx.jobRun.update({ where: { id: row.id }, data: { status: "cancelled" } })
+          if (p.sendJobId) await tx.sendJob.updateMany({ where: { id: p.sendJobId, tenantId: p.tenantId, status: "pending" }, data: { status: "cancelled", lastError: "活动已结束或收件人已停止接收邮件。", retryScheduledAt: null, updatedAt: now } })
+          return { status: "cancelled" }
+        }
         if ((row.attempts ?? 0) > 0 && row.runAt > now) return { status: "queued", nextAttemptAt: row.runAt }
         let blocked: QueueClaim | null = null
         if (!account || !["connected", "warming"].includes(account.status) || campaign.status === "paused") blocked = { status: "queued", nextAttemptAt: new Date(now.getTime() + 60_000) }
@@ -175,9 +179,11 @@ export function createPrismaCampaignQueueRepository(client: PrismaClient): Campa
     },
     async finish(item, status, now) {
       await client.$transaction(async tx => {
-        await tx.jobRun.updateMany({ where: { id: item.id, tenantId: item.payload.tenantId, status: "running" }, data: { status, lockedAt: now } })
+        const changed = await tx.jobRun.updateMany({ where: { id: item.id, tenantId: item.payload.tenantId, status: "running" }, data: { status, lockedAt: now } })
+        if (!changed.count) return
         if (status === "done" && item.payload.reviewMessageId) await tx.message.updateMany({ where: { id: item.payload.reviewMessageId, tenantId: item.payload.tenantId }, data: { status: "sent", sentAt: now } })
         if (status === "done" && item.payload.sendJobId) await tx.sendJob.updateMany({ where: { id: item.payload.sendJobId, tenantId: item.payload.tenantId, status: "pending" }, data: { status: "sent", lastError: null, retryScheduledAt: null, updatedAt: now } })
+        if (status === "cancelled" && item.payload.sendJobId) await tx.sendJob.updateMany({ where: { id: item.payload.sendJobId, tenantId: item.payload.tenantId, status: "pending" }, data: { status: "failed", lastError: "邮件服务商未接受本次发送。", retryScheduledAt: null, updatedAt: now } })
       })
     },
     async due(now, limit) { return (await client.jobRun.findMany({ where: { kind: CAMPAIGN_QUEUE_KIND, status: "pending", runAt: { lte: now } }, orderBy: [{ runAt: "asc" }, { id: "asc" }], take: limit })).map(decode) },

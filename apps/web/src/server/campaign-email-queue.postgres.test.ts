@@ -1,9 +1,13 @@
-import { afterAll, describe, expect, it } from "vitest"
+import { afterAll, describe, expect, it, vi } from "vitest"
 import { randomUUID } from "node:crypto"
 import { createPrismaClient } from "./db"
 import { createPrismaCampaignQueueRepository, type ApprovedCampaignEmail } from "./campaign-email-queue"
 import { createCampaignRepository } from "./campaign-prisma-repository"
 import { handleCampaignApiRequest } from "./campaign-api"
+import { createEmailServerContext, createInMemoryEmailRepository, dispatchCampaignQueueItem } from "./email-api"
+
+vi.mock("./quota-gate", async importOriginal => ({ ...await importOriginal<typeof import("./quota-gate")>(), reserveCredit: async () => ({ commit: async () => {}, release: async () => {} }) }))
+vi.mock("./brand-signature", () => ({ getTenantEmailSignature: async () => null }))
 
 const configured = process.env.CAMPAIGN_PACING_TEST_DATABASE_URL
 if (configured) {
@@ -14,14 +18,52 @@ describe.skipIf(!configured)("PostgreSQL durable campaign pacing", () => {
   const tenantId = `pacing-test-${randomUUID()}`
   const firstClient = configured ? createPrismaClient(configured) : null
   const secondClient = configured ? createPrismaClient(configured) : null
+  const emailRepository = createInMemoryEmailRepository()
   afterAll(async () => {
     if (!firstClient || !secondClient) return
     await firstClient.jobRun.deleteMany({ where: { tenantId } })
     await firstClient.sendAttempt.deleteMany({ where: { tenantId } })
     await firstClient.sendJob.deleteMany({ where: { tenantId } })
+    await firstClient.campaignStep.deleteMany({ where: { tenantId } })
+    await firstClient.suppressionEntry.deleteMany({ where: { tenantId } })
     await firstClient.campaign.deleteMany({ where: { tenantId } })
     await firstClient.channelAccount.deleteMany({ where: { tenantId } })
     await Promise.all([firstClient.$disconnect(), secondClient.$disconnect()])
+  })
+  it.each(["permanent-rejection", "suppression"])("finalizes %s queue and scheduled job without scheduler retries", async outcome => {
+    const client = firstClient!, now = () => new Date("2026-09-10T01:00:00Z")
+    const campaign = await client.campaign.create({ data: { tenantId, name: outcome, status: "running" } })
+    const account = await emailRepository.upsertChannelAccount(tenantId, { provider: "custom-smtp", email: `${outcome}@example.invalid`, displayName: "Fixture", authMode: "app-password", smtpHost: "smtp.example.invalid", smtpPort: 465, imapHost: "", imapPort: null, security: "ssl", username: "fixture", encryptedSecret: "fixture", dailyLimit: 100, minDelayMinutes: 1, replySyncEnabled: false, lastTestAt: now() })
+    await client.channelAccount.create({ data: { id: account.id, tenantId, provider: "custom-smtp", email: account.email, dailyLimit: 100, minDelayMinutes: 1 } })
+    const step = await client.campaignStep.create({ data: { tenantId, campaignId: campaign.id, position: 1, subject: "Approved", body: "Approved" } })
+    const job = await client.sendJob.create({ data: { tenantId, campaignId: campaign.id, leadId: outcome, stepId: step.id, attempts: 2, scheduledAt: now(), retryScheduledAt: now() } })
+    const queue = createPrismaCampaignQueueRepository(client)
+    const recipient = { email: `${outcome}-buyer@example.invalid`, fullName: "Buyer", company: "Fixture" }
+    const item = await queue.enqueue({ version: 1, tenantId, campaignId: campaign.id, actorId: "fixture", channelAccountId: account.id, recipient, subject: "Approved", body: "Approved", idempotencyKey: outcome, requestHash: outcome, sendJobId: job.id }, now())
+    if (outcome === "suppression") await client.suppressionEntry.create({ data: { tenantId, email: recipient.email, reason: "manual" } })
+    emailRepository.campaignQueue = queue
+    let calls = 0
+    const context = createEmailServerContext({ repository: emailRepository, now, transportFactory: () => ({ verify: async () => {}, sendMail: async () => { calls++; throw { responseCode: 550 } } }) })
+    expect(await dispatchCampaignQueueItem(context, item)).toMatchObject({ ok: false })
+    expect(await client.jobRun.findUniqueOrThrow({ where: { id: item.id } })).toMatchObject({ status: "cancelled", attempts: outcome === "suppression" ? 0 : 1 })
+    expect(await client.sendJob.findUniqueOrThrow({ where: { id: job.id } })).toMatchObject({ status: outcome === "suppression" ? "cancelled" : "failed", attempts: 2, retryScheduledAt: null })
+    await dispatchCampaignQueueItem(context, item)
+    expect(calls).toBe(outcome === "suppression" ? 0 : 1)
+    const later = await client.sendJob.create({ data: { tenantId, campaignId: campaign.id, leadId: `${outcome}-later`, stepId: step.id, scheduledAt: now() } })
+    expect((await createCampaignRepository(client).listDueSendJobs(tenantId, now(), 1)).map(row => row.id)).toContain(later.id)
+    await client.sendJob.update({ where: { id: later.id }, data: { status: "cancelled" } })
+  })
+  it("does not let queue-owned pending or held jobs occupy the bounded scheduler batch", async () => {
+    const client = firstClient!, now = new Date("2026-09-10T01:00:00Z")
+    const campaign = await client.campaign.create({ data: { tenantId, name: "Bounded scheduler", status: "running" } })
+    const step = await client.campaignStep.create({ data: { tenantId, campaignId: campaign.id, position: 1, body: "Approved" } })
+    for (const status of ["pending", "held"]) {
+      const job = await client.sendJob.create({ data: { tenantId, campaignId: campaign.id, leadId: status, stepId: step.id, scheduledAt: new Date(now.getTime() - 60_000) } })
+      await client.jobRun.create({ data: { tenantId, kind: "campaign-email-v1", status, runAt: now, payload: { version: 1, tenantId, campaignId: campaign.id, actorId: "fixture", channelAccountId: "batch-fixture", recipient: { email: "fixture@example.invalid", fullName: "Fixture", company: "Fixture" }, subject: "Approved", body: "Approved", idempotencyKey: job.id, requestHash: job.id, sendJobId: job.id } } })
+    }
+    const later = await client.sendJob.create({ data: { tenantId, campaignId: campaign.id, leadId: "later", stepId: step.id, scheduledAt: now } })
+    expect((await createCampaignRepository(client).listDueSendJobs(tenantId, now, 1)).map(row => row.id)).toEqual([later.id])
+    await client.sendJob.updateMany({ where: { tenantId, campaignId: campaign.id }, data: { status: "cancelled" } })
   })
   it("round-trips custom settings through real create, list, detail and partial PATCH", async () => {
     const repository = createCampaignRepository(firstClient!)
