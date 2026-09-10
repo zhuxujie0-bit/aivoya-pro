@@ -143,6 +143,25 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
       return row ? toCompanyRecord(row) : null
     },
 
+    async updateCompanyProfile(id, patch) {
+      return client.$transaction(async transaction => {
+        // Contact and trade lookups can complete together. Merge against the locked row,
+        // not a snapshot taken before the other provider saved its fields.
+        await transaction.$queryRaw`SELECT "id" FROM "Company" WHERE "tenantId" = ${tenantId} AND "id" = ${id} FOR UPDATE`
+        const existing = await transaction.company.findFirst({ where: { tenantId, id } })
+        if (!existing) return null
+        const record = toCompanyRecord(existing)
+        const input = { ...record, ...patch, name: record.name, normalizedName: record.normalizedName }
+        await transaction.company.updateMany({ where: { tenantId, id }, data: {
+          ...mergedCompanyData(existing, input),
+          // Explicit enrichment can replace a stale discovery blurb; rediscovery remains fill-only.
+          ...(patch.description?.trim() ? { description: patch.description } : {}),
+          sourceIds: json(uniqueStrings([...record.sourceIds, ...(patch.sourceIds ?? [])])),
+        } })
+        return toCompanyRecord(await transaction.company.findFirstOrThrow({ where: { tenantId, id } }))
+      })
+    },
+
     async findLeadByImportIdentity(input) {
       let row: LeadRow | null = null
       if (input.email) {
@@ -1159,6 +1178,10 @@ function companyData(input: Omit<CompanyRecord, "id" | "createdAt" | "updatedAt"
     socialEnrichmentCheckedAt: input.socialEnrichmentCheckedAt ? new Date(input.socialEnrichmentCheckedAt) : null,
     socialEnrichmentRetryAt: input.socialEnrichmentRetryAt ? new Date(input.socialEnrichmentRetryAt) : null,
     description: input.description ?? null,
+    employees: input.employees ?? null,
+    revenue: input.revenue ?? null,
+    industry: input.industry ?? null,
+    foundedYear: input.foundedYear ?? null,
     sourceIds: json(input.sourceIds),
   }
 }
@@ -1211,6 +1234,10 @@ function mergedCompanyData(
     // Fill-only: never clobber an existing description (e.g. website/Prospeo-enriched) with a
     // re-discovery that happens to carry a shorter one; only set it when the row has none.
     description: existing.description ?? next.description,
+    employees: next.employees ?? existing.employees,
+    revenue: next.revenue ?? existing.revenue,
+    industry: next.industry ?? existing.industry,
+    foundedYear: next.foundedYear ?? existing.foundedYear,
     socialLinks: input.socialLinks
       ? json({ ...socialLinksFromRow(existing.socialLinks), ...input.socialLinks })
       : existing.socialLinks != null ? json(existing.socialLinks) : Prisma.JsonNull,
@@ -1363,6 +1390,10 @@ function toCompanyRecord(row: Awaited<ReturnType<PrismaClient["company"]["findFi
     socialEnrichmentCheckedAt: row.socialEnrichmentCheckedAt?.toISOString(),
     socialEnrichmentRetryAt: row.socialEnrichmentRetryAt?.toISOString(),
     description: row.description ?? undefined,
+    employees: row.employees ?? undefined,
+    revenue: row.revenue ?? undefined,
+    industry: row.industry ?? undefined,
+    foundedYear: row.foundedYear ?? undefined,
     sourceIds: stringArray(row.sourceIds),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),

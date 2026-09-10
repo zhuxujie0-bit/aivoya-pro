@@ -135,7 +135,7 @@ describe("lead square relationships", () => {
       actor: { tenantId: "tenant-a", userId: "sales-a", role: "sales" },
       repository,
       env: { LEAD_ENRICHMENT_PROVIDER: "apollo", APOLLO_API_KEY: "configured" },
-      fetch: vi.fn(async () => new Response(JSON.stringify(apolloResponse()), { status: 200, headers: { "Content-Type": "application/json" } })),
+      fetch: vi.fn(async () => new Response(JSON.stringify(apolloResponse("Square Buyer GmbH")), { status: 200, headers: { "Content-Type": "application/json" } })),
       now: () => now,
     })
 
@@ -157,7 +157,7 @@ describe("lead square relationships", () => {
     let now = "2026-09-15T00:00:00.000Z"
     const repository = createInMemorySearchLeadsRepository()
     const { lead } = await seedUnrelatedLead(repository)
-    const fetchSpy = vi.fn(async () => new Response(JSON.stringify(apolloResponse()), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify(apolloResponse("Square Buyer GmbH")), { status: 200, headers: { "Content-Type": "application/json" } }))
     const context = createSearchLeadsServerContext({
       actor: { tenantId: "tenant-contact-fresh", userId: "sales-contact-fresh", role: "sales" },
       repository,
@@ -181,7 +181,7 @@ describe("lead square relationships", () => {
     let now = "2026-09-15T00:00:00.000Z"
     const repository = createInMemorySearchLeadsRepository()
     const { lead } = await seedUnrelatedLead(repository)
-    const fetchSpy = vi.fn(async () => new Response(JSON.stringify(apolloResponse()), { status: 200, headers: { "Content-Type": "application/json" } }))
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify(apolloResponse("Square Buyer GmbH")), { status: 200, headers: { "Content-Type": "application/json" } }))
     const context = createSearchLeadsServerContext({
       actor: { tenantId: "tenant-contact-force", userId: "sales-contact-force", role: "sales" },
       repository,
@@ -210,7 +210,7 @@ describe("lead square relationships", () => {
     const fetchSpy = vi.fn(async () => {
       resolveProvider?.()
       await new Promise((resolve) => setTimeout(resolve, 0))
-      return new Response(JSON.stringify(apolloResponse()), { status: 200, headers: { "Content-Type": "application/json" } })
+      return new Response(JSON.stringify(apolloResponse("Square Buyer GmbH")), { status: 200, headers: { "Content-Type": "application/json" } })
     })
     const context = createSearchLeadsServerContext({
       actor: { tenantId: "tenant-contact-race", userId: "sales-contact-race", role: "sales" },
@@ -265,7 +265,7 @@ function outscraperResponse() {
   }
 }
 
-function apolloResponse() {
+function apolloResponse(companyName = "Little Rock HVAC Supply") {
   return {
     people: [{
       id: "apollo-person-1",
@@ -281,7 +281,7 @@ function apolloResponse() {
       country: "United States",
       organization: {
         id: "apollo-org-1",
-        name: "Little Rock HVAC Supply",
+        name: companyName,
         primary_domain: "littlerockhvacsupply.example",
         website_url: "https://littlerockhvacsupply.example",
         linkedin_url: "https://www.linkedin.com/company/little-rock-hvac-supply",
@@ -291,7 +291,7 @@ function apolloResponse() {
         estimated_num_employees: 120,
         annual_revenue_printed: "25M",
         founded_year: 1998,
-        short_description: "Little Rock HVAC Supply is a wholesale distributor of HVAC equipment and air conditioning components serving contractors across the central United States.",
+        short_description: `${companyName} is a wholesale distributor of HVAC equipment and air conditioning components serving contractors across the central United States.`,
       },
     }],
   }
@@ -804,7 +804,7 @@ describe("Task 3 search and leads API", () => {
         })
       }
       if (url.includes("mixed_people")) {
-        return new Response(JSON.stringify(apolloResponse()), {
+        return new Response(JSON.stringify(apolloResponse("Great Lakes HVAC Supply")), {
           status: 200,
           headers: { "Content-Type": "application/json", "x-request-id": "apollo-request-1" },
         })
@@ -1196,7 +1196,7 @@ describe("Task 3 search and leads API", () => {
         })
       }
       if (url.includes("mixed_people")) {
-        return new Response(JSON.stringify(apolloResponse()), {
+        return new Response(JSON.stringify(apolloResponse("Great Lakes HVAC Supply")), {
           status: 200,
           headers: { "Content-Type": "application/json", "x-request-id": "apollo-org-backfill-1" },
         })
@@ -2407,7 +2407,7 @@ it("resolves a discovered company to a canonical customs profile before loading 
         })
       }
       if (url.includes("mixed_people")) {
-        return new Response(JSON.stringify(apolloResponse()), {
+        return new Response(JSON.stringify(apolloResponse("Great Lakes HVAC Supply")), {
           status: 200,
           headers: { "Content-Type": "application/json", "x-request-id": "apollo-request-llm" },
         })
