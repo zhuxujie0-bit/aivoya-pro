@@ -149,9 +149,38 @@ test('validation completes before the exact commit is uploaded and deployed', ()
     DIAGNOSE_JOB_ID: '${{ inputs.diagnose_job_id }}',
     AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS: '${{ inputs.bypass_integration_worker_health }}',
     AIVOYA_INTEGRATION_SOURCE_DEPLOY: '${{ inputs.use_integration_source_deploy }}',
+    EMAIL_VERIFY_MCP_URL: '${{ secrets.EMAIL_VERIFY_MCP_URL }}',
+    EMAIL_VERIFY_MCP_TOKEN: '${{ secrets.EMAIL_VERIFY_MCP_TOKEN }}',
+    PHONE_VERIFY_MCP_URL: '${{ secrets.PHONE_VERIFY_MCP_URL }}',
+    PHONE_VERIFY_MCP_TOKEN: '${{ secrets.PHONE_VERIFY_MCP_TOKEN }}',
   })
   assert.doesNotMatch(deployment.run, /git archive/u)
   assert.doesNotMatch(commands, /set -x/u)
+})
+
+test('provider credentials are sourced only from secrets and atomically installed before release work', () => {
+  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
+  const run = deployment.run
+  for (const key of [
+    'EMAIL_VERIFY_MCP_URL', 'EMAIL_VERIFY_MCP_TOKEN',
+    'PHONE_VERIFY_MCP_URL', 'PHONE_VERIFY_MCP_TOKEN',
+  ]) {
+    assert.equal(deployment.env[key], `\${{ secrets.${key} }}`)
+    assert.doesNotMatch(run, new RegExp(`\$\{\{\s*secrets\.${key}`))
+    assert.match(run, new RegExp(`${key}[^\n]+secret is required`))
+  }
+  const stage = run.indexOf('PROVIDER_ENV_FILE=')
+  const install = run.indexOf('update-provider-env.sh')
+  const runtime = run.indexOf('NODE_VERSION=')
+  const deployCall = run.indexOf('deploy-prebuilt.sh')
+  assert.ok(stage >= 0)
+  assert.ok(install > stage)
+  assert.ok(runtime > install)
+  assert.ok(deployCall > runtime)
+  assert.match(run, /umask 077/u)
+  assert.match(run, /chmod 600 '\$REMOTE_PROVIDER_ENV'/u)
+  assert.match(run, /sudo -n env -i PATH=[\s\S]+?bash '\$REMOTE_PROVIDER_SCRIPT'/u)
+  assert.doesNotMatch(run, /echo[^\n]+(?:EMAIL_VERIFY|PHONE_VERIFY)/u)
 })
 
 test('quota provisioning has an explicit event, ref, and input guard before SSH material', () => {
