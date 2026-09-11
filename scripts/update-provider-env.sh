@@ -79,8 +79,14 @@ printf '%s=%s\n' PHONE_VERIFY_MCP_URL "$PHONE_URL" >>"$TEMP"
 printf '%s=%s\n' PHONE_VERIFY_MCP_TOKEN "$PHONE_TOKEN" >>"$TEMP"
 
 if [[ "$TEST_MODE" == 1 ]]; then
-  # macOS ships BSD chmod/chown without --reference; production uses GNU coreutils.
-  chmod "$(stat -f '%Lp' "$TARGET")" "$TEMP"
+  # Test runners cover both GNU/Linux and macOS (BSD stat). Production uses GNU coreutils.
+  if TARGET_MODE="$(stat -c '%a' "$TARGET" 2>/dev/null)"; then
+    :
+  else
+    TARGET_MODE="$(stat -f '%Lp' "$TARGET")"
+  fi
+  [[ "$TARGET_MODE" =~ ^[0-7]{3,4}$ ]] || { printf '%s\n' 'could not preserve env file mode' >&2; exit 1; }
+  chmod "$TARGET_MODE" "$TEMP"
 else
   chown --reference="$TARGET" "$TEMP"
   chmod --reference="$TARGET" "$TEMP"
