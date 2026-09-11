@@ -117,7 +117,7 @@ export class McpStreamableHttpClient {
           id: this.nextId++,
           method: "initialize",
           params: {
-            protocolVersion: "2025-03-26",
+            protocolVersion: "2025-06-18",
             capabilities: {},
             clientInfo: { name: this.options.clientName ?? "aivoya-leads-verification", version: this.options.clientVersion ?? "1.0" },
           },
