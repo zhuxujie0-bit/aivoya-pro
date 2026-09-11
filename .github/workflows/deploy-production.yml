@@ -150,12 +150,20 @@ jobs:
           DIAGNOSE_JOB_ID: ${{ inputs.diagnose_job_id }}
           AIVOYA_INTEGRATION_WORKER_HEALTH_BYPASS: ${{ inputs.bypass_integration_worker_health }}
           AIVOYA_INTEGRATION_SOURCE_DEPLOY: ${{ inputs.use_integration_source_deploy }}
+          EMAIL_VERIFY_MCP_URL: ${{ secrets.EMAIL_VERIFY_MCP_URL }}
+          EMAIL_VERIFY_MCP_TOKEN: ${{ secrets.EMAIL_VERIFY_MCP_TOKEN }}
+          PHONE_VERIFY_MCP_URL: ${{ secrets.PHONE_VERIFY_MCP_URL }}
+          PHONE_VERIFY_MCP_TOKEN: ${{ secrets.PHONE_VERIFY_MCP_TOKEN }}
         run: |
           set -euo pipefail
 
           : "${VPS_HOST:?VPS_HOST secret is required}"
           : "${VPS_USER:?VPS_USER secret is required}"
           : "${VPS_SSH_KEY:?VPS_SSH_KEY secret is required}"
+          : "${EMAIL_VERIFY_MCP_URL:?EMAIL_VERIFY_MCP_URL secret is required}"
+          : "${EMAIL_VERIFY_MCP_TOKEN:?EMAIL_VERIFY_MCP_TOKEN secret is required}"
+          : "${PHONE_VERIFY_MCP_URL:?PHONE_VERIFY_MCP_URL secret is required}"
+          : "${PHONE_VERIFY_MCP_TOKEN:?PHONE_VERIFY_MCP_TOKEN secret is required}"
           [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid VPS_HOST" >&2; exit 1; }
           [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "invalid GITHUB_SHA" >&2; exit 1; }
@@ -223,13 +231,14 @@ jobs:
           KEY_FILE="$TEMP_DIR/deploy-key"
           KNOWN_HOSTS="$TEMP_DIR/known-hosts"
           ARCHIVE="$TEMP_DIR/${GITHUB_SHA}.tar.gz"
+          PROVIDER_ENV_FILE="$TEMP_DIR/provider.env"
           NODE_ARCHIVE=""
           if [[ "$SOURCE_DEPLOY" == false ]]; then ARCHIVE="$TEMP_DIR/${GITHUB_SHA}-prebuilt.tar.gz"; fi
           TARGET="${VPS_USER}@${VPS_HOST}"
           REMOTE_DIR="/opt/aivoya/incoming"
           SSH_OPTIONS=(-q -i "$KEY_FILE" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS")
           cleanup() {
-            rm -f "$KEY_FILE" "$KNOWN_HOSTS" "$ARCHIVE"
+            rm -f "$KEY_FILE" "$KNOWN_HOSTS" "$ARCHIVE" "$PROVIDER_ENV_FILE"
             [[ -z "$NODE_ARCHIVE" ]] || rm -f "$NODE_ARCHIVE"
             rmdir "$TEMP_DIR" 2>/dev/null || true
           }
@@ -239,6 +248,28 @@ jobs:
           chmod 600 "$KEY_FILE"
           ssh-keyscan -H "$VPS_HOST" >"$KNOWN_HOSTS" 2>/dev/null
           chmod 600 "$KNOWN_HOSTS"
+
+          # Provider credentials live in GitHub Secrets, not Git. Stage them in a mode-600 file,
+          # stream no values to logs or argv, and let the root-owned helper replace only its four
+          # allowlisted dotenv keys atomically. The helper deletes the remote staging file on every
+          # outcome. A missing/partial secret fails the deployment before application work begins.
+          umask 077
+          printf '%s=%s\n' \
+            EMAIL_VERIFY_MCP_URL "$EMAIL_VERIFY_MCP_URL" \
+            EMAIL_VERIFY_MCP_TOKEN "$EMAIL_VERIFY_MCP_TOKEN" \
+            PHONE_VERIFY_MCP_URL "$PHONE_VERIFY_MCP_URL" \
+            PHONE_VERIFY_MCP_TOKEN "$PHONE_VERIFY_MCP_TOKEN" \
+            >"$PROVIDER_ENV_FILE"
+          REMOTE_PROVIDER_ENV="$REMOTE_DIR/${GITHUB_SHA}-provider.env"
+          REMOTE_PROVIDER_SCRIPT="$REMOTE_DIR/update-provider-env.sh"
+          ssh "${SSH_OPTIONS[@]}" "$TARGET" "install -d -m 700 '$REMOTE_DIR'"
+          scp "${SSH_OPTIONS[@]}" "$PROVIDER_ENV_FILE" "$TARGET:$REMOTE_PROVIDER_ENV"
+          scp "${SSH_OPTIONS[@]}" scripts/update-provider-env.sh "$TARGET:$REMOTE_PROVIDER_SCRIPT"
+          ssh "${SSH_OPTIONS[@]}" "$TARGET" \
+            "chmod 600 '$REMOTE_PROVIDER_ENV' && chmod 700 '$REMOTE_PROVIDER_SCRIPT' && \
+             sudo -n env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+             bash '$REMOTE_PROVIDER_SCRIPT' '$REMOTE_PROVIDER_ENV' /opt/aivoya/shared/.env && \
+             rm -f '$REMOTE_PROVIDER_SCRIPT'"
 
           # Runtime provisioning is part of deployment, not an out-of-band server ritual.
           # The repository moved to Node 26 but the VPS still had the previous major on its
