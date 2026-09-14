@@ -6,7 +6,7 @@ import {
 import { AnimatePresence, motion } from 'framer-motion'
 import { toast } from 'sonner'
 import {
-  EmptyState, FilterBar, PageHeader, SectionCard, useCountUp, type FilterChip,
+  EmptyState, FilterBar, PageHeader, SectionCard, type FilterChip,
 } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
@@ -147,20 +147,6 @@ const DRAWER_SOURCE_LABEL_KEYS = new Map<string, TranslationKey>([
   ['mock', 'search.providerDemoData'],
   ['manual', 'search.providerManualMode'],
 ])
-
-/** 迷你统计（leads.md §1：caption + mono 数值，count-up 600ms） */
-function MiniStat({ label, value, suffix = '', decimals = 0 }: { label: string; value: number; suffix?: string; decimals?: number }) {
-  const { ref, value: v } = useCountUp<HTMLSpanElement>(value, { duration: 600, decimals })
-  return (
-    <div className="flex items-baseline gap-2">
-      <span className="text-caption text-sand-500">{label}</span>
-      <span ref={ref} className="font-mono text-body-sm font-semibold text-sand-900">
-        {decimals ? v.toFixed(decimals) : fmtNum(Math.round(v))}
-        {suffix}
-      </span>
-    </div>
-  )
-}
 
 function toggleInSet<T>(set: ReadonlySet<T>, v: T): Set<T> {
   const next = new Set(set)
@@ -843,12 +829,6 @@ export default function Leads() {
             ))}
           </div>
         )}
-        <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-2">
-          <MiniStat label={t('leads.allThreePassed')} value={summary.fullyVerifiedRate} suffix="%" decimals={1} />
-          <MiniStat label={t('leads.currentPassRate')} value={summary.verificationPassRate} suffix="%" decimals={1} />
-          <MiniStat label={t('leads.averageCredibility')} value={summary.averageCredibility} />
-          <MiniStat label={t('leads.highPriorityAtLeast80')} value={summary.highPriorityCount} suffix={t(summary.highPriorityCount === 1 ? 'leads.oneLeadUnit' : 'leads.leadUnit')} />
-        </div>
       </motion.div>
 
       {/* Section 2 — 验证体系说明条（可折叠） */}
