@@ -54,6 +54,27 @@ describe("ImportCsvDialog", () => {
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("导入失败", { description: "CSV 格式无效" }))
     expect(onOpenChange).not.toHaveBeenCalledWith(false)
   })
+
+  it("parses an uploaded .xlsx workbook into CSV and imports it", async () => {
+    const XLSX = await import("xlsx")
+    const sheet = XLSX.utils.aoa_to_sheet([["company", "email"], ["Acme, Inc.", "buyer@acme.example"]])
+    const workbook = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(workbook, sheet, "Sheet1")
+    const bytes = XLSX.write(workbook, { type: "array", bookType: "xlsx" }) as Uint8Array
+    vi.mocked(importTask3LeadsCsv).mockResolvedValueOnce({ ok: true, imported: 1, skipped: 0, errors: [] })
+    const onImported = vi.fn()
+    render(<ImportCsvDialog open onOpenChange={() => undefined} onImported={onImported} />)
+
+    fireEvent.change(screen.getByLabelText("选择 CSV 文件"), {
+      target: { files: [new File([bytes], "leads.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" })] },
+    })
+
+    await waitFor(() => expect(importTask3LeadsCsv).toHaveBeenCalledTimes(1))
+    const [csvArg] = vi.mocked(importTask3LeadsCsv).mock.calls[0]
+    expect(csvArg).toContain("company,email")
+    expect(csvArg).toContain("buyer@acme.example")
+    expect(onImported).toHaveBeenCalledWith({ imported: 1, skipped: 0, errors: [] })
+  })
 })
 
 function LocaleControl() {
