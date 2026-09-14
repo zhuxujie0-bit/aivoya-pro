@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
-  FileText, Image, Languages, MoreHorizontal, Paperclip, SendHorizontal, Star, UserPlus, X,
+  FileText, Image, Languages, Loader2, MoreHorizontal, Paperclip, SendHorizontal, Star, UserPlus, X,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { CHANNEL_MAP } from '@/data/mock'
@@ -305,6 +305,7 @@ interface MessageThreadProps {
   onAddAttachments: (files: File[], kind: AttachmentKind) => void
   onRemoveAttachment: (index: number) => void
   onSend: () => void
+  sending: boolean
 }
 
 export function MessageThread(props: MessageThreadProps) {
@@ -315,7 +316,7 @@ export function MessageThread(props: MessageThreadProps) {
     starred, onToggleStar, onAssign, onMarkUnread, onArchive, onView360,
     suggestionVisible, suggestionExpanded, onToggleSuggestionExpanded, tone, onToneChange, nonce, regenerating,
     onRegenerate, onAdopt, onEditDraft, onDismissSuggestion, onGenerateSuggestion,
-    input, onInputChange, attachments, onAddAttachments, onRemoveAttachment, onSend,
+    input, onInputChange, attachments, onAddAttachments, onRemoveAttachment, onSend, sending,
   } = props
   const customer = customerOf(conv)
   const presentation = getInboxPresentation(conv)
@@ -546,7 +547,7 @@ export function MessageThread(props: MessageThreadProps) {
               onKeyDown={(e) => {
                 if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                   e.preventDefault()
-                  onSend()
+                  if (!sending) onSend()
                 }
               }}
               rows={2}
@@ -556,11 +557,12 @@ export function MessageThread(props: MessageThreadProps) {
             <button
               type="button"
               onClick={onSend}
-              disabled={!canReply || (!input.trim() && attachments.length === 0)}
-              aria-label={t('inbox.send')}
+              disabled={sending || !canReply || (!input.trim() && attachments.length === 0)}
+              aria-label={t(sending ? 'inbox.sending' : 'inbox.send')}
+              aria-busy={sending}
               className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md bg-pine-800 text-white transition-colors duration-fast hover:bg-pine-700 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <SendHorizontal size={15} />
+              {sending ? <Loader2 size={15} className="animate-spin" /> : <SendHorizontal size={15} />}
             </button>
           </div>
         </div>
