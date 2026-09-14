@@ -45,28 +45,52 @@ export function ImportCsvDialog({ open, onOpenChange, onImported }: ImportCsvDia
   const [dragOver, setDragOver] = useState(false)
   const [importing, setImporting] = useState(false)
 
-  const handleFile = (file: File) => {
-    const reader = new FileReader()
-    reader.onload = async () => {
-      setImporting(true)
-      try {
-        const result = await importTask3LeadsCsv(String(reader.result ?? ''), {
-          apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
-        })
-        if (!result.ok) {
-          toast.error(tRef.current('leads.importFailed'), { description: result.error?.message || tRef.current('leads.checkCsvFormat') })
-          return
-        }
-        const summary = { imported: result.imported, skipped: result.skipped, errors: result.errors }
-        onImported(summary)
-        onOpenChange(false)
-        toast.success(tRef.current('leads.importSummary', { imported: summary.imported, skipped: summary.skipped }))
-      } catch (error) {
-        toast.error(tRef.current('leads.importFailed'), { description: error instanceof Error ? error.message : tRef.current('leads.checkBackendConnection') })
-      } finally {
-        setImporting(false)
+  const submitCsv = async (csvText: string) => {
+    setImporting(true)
+    try {
+      const result = await importTask3LeadsCsv(csvText, {
+        apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
+      })
+      if (!result.ok) {
+        toast.error(tRef.current('leads.importFailed'), { description: result.error?.message || tRef.current('leads.checkCsvFormat') })
+        return
       }
+      const summary = { imported: result.imported, skipped: result.skipped, errors: result.errors }
+      onImported(summary)
+      onOpenChange(false)
+      toast.success(tRef.current('leads.importSummary', { imported: summary.imported, skipped: summary.skipped }))
+    } catch (error) {
+      toast.error(tRef.current('leads.importFailed'), { description: error instanceof Error ? error.message : tRef.current('leads.checkBackendConnection') })
+    } finally {
+      setImporting(false)
     }
+  }
+
+  // CSV 直接按文本解析；Excel(.xls/.xlsx) 是二进制，用 SheetJS 把首个工作表转成 CSV
+  // 再走同一条导入链路。SheetJS 按需动态加载，不进入主包。
+  const handleFile = (file: File) => {
+    const isExcel = /\.(xlsx|xls)$/i.test(file.name)
+      || file.type === 'application/vnd.ms-excel'
+      || file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    if (isExcel) {
+      setImporting(true)
+      void file.arrayBuffer()
+        .then(async (buffer) => {
+          const XLSX = await import('xlsx')
+          const workbook = XLSX.read(buffer, { type: 'array' })
+          const sheet = workbook.Sheets[workbook.SheetNames[0]]
+          if (!sheet) throw new Error(tRef.current('leads.excelNoReadableSheet'))
+          return XLSX.utils.sheet_to_csv(sheet)
+        })
+        .then((csvText) => submitCsv(csvText))
+        .catch((error) => {
+          toast.error(tRef.current('leads.importFailed'), { description: error instanceof Error ? error.message : tRef.current('leads.checkCsvFormat') })
+          setImporting(false)
+        })
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => { void submitCsv(String(reader.result ?? '')) }
     reader.onerror = () => toast.error(tRef.current('leads.fileReadFailed'))
     reader.readAsText(file)
   }
@@ -103,7 +127,7 @@ export function ImportCsvDialog({ open, onOpenChange, onImported }: ImportCsvDia
           <input
             ref={fileRef}
             type="file"
-            accept=".csv,text/csv"
+            accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             aria-label={t('leads.chooseCsvFile')}
             className="hidden"
             onChange={(e) => {
