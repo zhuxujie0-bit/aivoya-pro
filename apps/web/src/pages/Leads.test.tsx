@@ -75,7 +75,6 @@ describe("Leads", () => {
   it.each([
     { button: "认领", title: "Claim failed", description: "Claim failed" },
     { button: "批量验证", title: "Three-level verification failed", description: "The three-level verification service is temporarily unavailable" },
-    { button: "同步真实数据", title: "Live data sync failed", description: "Live lead data sync failed" },
   ])("uses the active locale for a delayed $button response without an error message", async ({ button, title, description }) => {
     let resolve!: (response: Response) => void
     const pending = new Promise<Response>((done) => { resolve = done })
@@ -142,7 +141,6 @@ describe("Leads", () => {
     expect(screen.getByRole("tab", { name: /线索广场/ })).toBeTruthy()
     expect(screen.getByRole("tab", { name: /我的线索/ })).toBeTruthy()
     expect(screen.getByPlaceholderText("搜索公司 / 联系人")).toBeTruthy()
-    expect(screen.getByRole("button", { name: "同步真实数据" })).toBeTruthy()
 
     fireEvent.click(addCustomer)
 

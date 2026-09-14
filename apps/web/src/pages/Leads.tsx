@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import {
-  ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Handshake, Loader2, MailCheck, Megaphone, Phone, RefreshCw, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus, UserRoundPlus,
+  ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Handshake, Loader2, MailCheck, Megaphone, Phone, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus, UserRoundPlus,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { toast } from 'sonner'
@@ -207,7 +207,6 @@ export default function Leads() {
   const [importOpen, setImportOpen] = useState(false)
   const [manualCustomerOpen, setManualCustomerOpen] = useState(false)
   const [explainerOpen, setExplainerOpen] = useState(true)
-  const [syncingTask3Leads, setSyncingTask3Leads] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<LeadsPageSize>(20)
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -611,26 +610,24 @@ export default function Leads() {
     }
   }
 
-  const syncTask3Leads = async () => {
-    if (syncingTask3Leads) return
-    setSyncingTask3Leads(true)
+  // Auto-sync live (task3) leads into the pool on a ~12-minute cadence (in the 10–15 min range),
+  // silently — the manual "Sync live data" button was removed. A stable interval that always
+  // calls the latest closure via a ref, so changing filters never resets the timer.
+  const autoSyncLeads = useCallback(async () => {
     try {
-      const response = await listTask3Leads({
-        apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
-      })
-      if (!response.ok) throw new Error(response.error?.message || tRef.current('leads.realDataSyncFailed'))
-      toast.success(tRef.current(response.leads.length === 1 ? 'leads.syncedOneRealLead' : 'leads.syncedRealLeads', { count: response.leads.length }), {
-        description: response.leads.length > 0 ? tRef.current('leads.syncedLeadsNextStep') : tRef.current('leads.noTask3Leads'),
-      })
-      refreshLeadPage()
-    } catch (error) {
-      toast.error(tRef.current('leads.syncRealDataFailed'), {
-        description: error instanceof Error ? error.message : tRef.current('leads.confirmBackendStarted'),
-      })
-    } finally {
-      setSyncingTask3Leads(false)
+      const response = await listTask3Leads(leadApiConfig)
+      if (response.ok) refreshLeadPage()
+    } catch {
+      // Background sync: stay silent on failure — the next tick retries.
     }
-  }
+  }, [leadApiConfig, refreshLeadPage])
+  const autoSyncRef = useRef(autoSyncLeads)
+  useLayoutEffect(() => { autoSyncRef.current = autoSyncLeads }, [autoSyncLeads])
+  useEffect(() => {
+    const AUTO_SYNC_MS = 12 * 60 * 1000
+    const id = window.setInterval(() => { void autoSyncRef.current() }, AUTO_SYNC_MS)
+    return () => window.clearInterval(id)
+  }, [])
 
   const selectedLeads = leads.filter((lead) => selected.has(lead.id))
   const buyerIntelligenceLeads: Lead[] = []
@@ -702,10 +699,6 @@ export default function Leads() {
             <Button variant="outline" onClick={() => setImportOpen(true)}>
               <Upload size={14} />
               {t('leads.importCsv')}
-            </Button>
-            <Button variant="outline" onClick={() => void syncTask3Leads()} disabled={syncingTask3Leads}>
-              <RefreshCw size={14} className={syncingTask3Leads ? 'animate-spin' : undefined} />
-              {t('leads.syncRealData')}
             </Button>
             <Button
               variant="outline"
