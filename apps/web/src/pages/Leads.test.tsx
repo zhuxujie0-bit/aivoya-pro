@@ -75,7 +75,6 @@ describe("Leads", () => {
   it.each([
     { button: "认领", title: "Claim failed", description: "Claim failed" },
     { button: "批量验证", title: "Three-level verification failed", description: "The three-level verification service is temporarily unavailable" },
-    { button: "同步真实数据", title: "Live data sync failed", description: "Live lead data sync failed" },
   ])("uses the active locale for a delayed $button response without an error message", async ({ button, title, description }) => {
     let resolve!: (response: Response) => void
     const pending = new Promise<Response>((done) => { resolve = done })
@@ -142,7 +141,6 @@ describe("Leads", () => {
     expect(screen.getByRole("tab", { name: /线索广场/ })).toBeTruthy()
     expect(screen.getByRole("tab", { name: /我的线索/ })).toBeTruthy()
     expect(screen.getByPlaceholderText("搜索公司 / 联系人")).toBeTruthy()
-    expect(screen.getByRole("button", { name: "同步真实数据" })).toBeTruthy()
 
     fireEvent.click(addCustomer)
 
@@ -392,22 +390,6 @@ describe("Leads", () => {
     expect(fetch.mock.calls.some(([path]) => String(path).includes("page=2"))).toBe(true)
   })
 
-  it("offers arbitrary countries from persisted leads and filters by them", async () => {
-    const faroeLead = persistedManualLead({
-        id: "persisted-faroe-1",
-        company: { name: "Faroe Marine Systems", country: "Faroe Islands" },
-      })
-    const fetch = vi.fn(async () => json(pageResponse([faroeLead], { countries: ["Faroe Islands"] })))
-    vi.stubGlobal("fetch", fetch)
-
-    render(<MemoryRouter><Leads /></MemoryRouter>)
-    await screen.findByText("Faroe Marine Systems")
-
-    fireEvent.click(screen.getByRole("button", { name: "国家" }))
-    const liveCountry = await screen.findByRole("button", { name: "Faroe Islands" })
-    fireEvent.click(liveCountry)
-    await waitFor(() => expect(fetch.mock.calls.some(([path]) => String(path).includes("country=Faroe+Islands"))).toBe(true))
-  })
 })
 
 function persistedManualLead(overrides: Record<string, unknown> = {}) {

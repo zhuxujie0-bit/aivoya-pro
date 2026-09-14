@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import {
-  ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Handshake, Loader2, MailCheck, Megaphone, Phone, RefreshCw, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus, UserRoundPlus,
+  ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Handshake, Loader2, MailCheck, Megaphone, Phone, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus, UserRoundPlus,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { toast } from 'sonner'
@@ -33,7 +33,6 @@ import {
   claimTask3Lead,
   contactsFromTask3Lead,
   getTask3LeadDetail,
-  listTask3Leads,
   normalizeTask3ApiBaseUrl,
   refreshTask3LeadContacts,
   updateTask3LeadContactEmail,
@@ -43,7 +42,7 @@ import {
   type CompanyTradeDetailDto,
   type LeadPoolSummaryDto,
 } from '@/lib/search-leads/client'
-import { getLocalLeadPageErrorKey, listTask3LeadPage, type LeadPageFacets } from '@/components/pages/leads/lead-page-client'
+import { getLocalLeadPageErrorKey, listTask3LeadPage } from '@/components/pages/leads/lead-page-client'
 import type { AudienceLead } from '@/components/pages/campaigns/useAudienceLeads'
 import { assignLeadOwner, listWorkspaceMembers } from '@/lib/crm/client'
 import { listCustomerGroups, type CustomerGroupSummary } from '@/lib/crm/groups-client'
@@ -180,7 +179,6 @@ export default function Leads() {
   const [leads, setLeads] = useState<Lead[]>(() => [])
   const [summary, setSummary] = useState<LeadPoolSummaryDto>(EMPTY_SUMMARY)
   const [pageMeta, setPageMeta] = useState<LeadPageMeta>(() => normalizeLeadPageMeta(undefined, 20))
-  const [facets, setFacets] = useState<LeadPageFacets>({ countries: [] })
   // 首屏真实线索还在拉取时不要先渲染「空状态」——否则会闪一下「还没有符合条件的线索」再出数据。
   const [leadsLoading, setLeadsLoading] = useState(true)
   const [tab, setTab] = useState<TabKey>('square')
@@ -207,7 +205,6 @@ export default function Leads() {
   const [importOpen, setImportOpen] = useState(false)
   const [manualCustomerOpen, setManualCustomerOpen] = useState(false)
   const [explainerOpen, setExplainerOpen] = useState(true)
-  const [syncingTask3Leads, setSyncingTask3Leads] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<LeadsPageSize>(20)
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -217,17 +214,6 @@ export default function Leads() {
   /** 待分配的目标线索：行内入口传单条,批量条传已选集合;null = 弹窗关闭。 */
   const [assignTarget, setAssignTarget] = useState<Lead[] | null>(null)
   const [assigning, setAssigning] = useState(false)
-  const countryOptions = useMemo(() => {
-    const options: string[] = []
-    const seen = new Set<string>()
-    for (const country of facets.countries) {
-      if (country && !seen.has(country)) {
-        options.push(country)
-        seen.add(country)
-      }
-    }
-    return options
-  }, [facets.countries])
   const tabs: readonly { key: TabKey; label: string; count?: number; danger?: boolean }[] = [
     { key: 'square', label: t('leads.leadSquare'), count: summary.leadCount },
     { key: 'mine', label: t('leads.myLeads') },
@@ -342,7 +328,6 @@ export default function Leads() {
         })
         setLeads(response.leads.map(task3LeadToLead))
         setSummary(response.summary ?? EMPTY_SUMMARY)
-        setFacets(response.facets ?? { countries: [] })
         setPageMeta(normalizeLeadPageMeta(response.page, pageSize))
       })
       .catch((error) => {
@@ -611,27 +596,6 @@ export default function Leads() {
     }
   }
 
-  const syncTask3Leads = async () => {
-    if (syncingTask3Leads) return
-    setSyncingTask3Leads(true)
-    try {
-      const response = await listTask3Leads({
-        apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
-      })
-      if (!response.ok) throw new Error(response.error?.message || tRef.current('leads.realDataSyncFailed'))
-      toast.success(tRef.current(response.leads.length === 1 ? 'leads.syncedOneRealLead' : 'leads.syncedRealLeads', { count: response.leads.length }), {
-        description: response.leads.length > 0 ? tRef.current('leads.syncedLeadsNextStep') : tRef.current('leads.noTask3Leads'),
-      })
-      refreshLeadPage()
-    } catch (error) {
-      toast.error(tRef.current('leads.syncRealDataFailed'), {
-        description: error instanceof Error ? error.message : tRef.current('leads.confirmBackendStarted'),
-      })
-    } finally {
-      setSyncingTask3Leads(false)
-    }
-  }
-
   const selectedLeads = leads.filter((lead) => selected.has(lead.id))
   const buyerIntelligenceLeads: Lead[] = []
   const voyaLeads: Lead[] = []
@@ -702,10 +666,6 @@ export default function Leads() {
             <Button variant="outline" onClick={() => setImportOpen(true)}>
               <Upload size={14} />
               {t('leads.importCsv')}
-            </Button>
-            <Button variant="outline" onClick={() => void syncTask3Leads()} disabled={syncingTask3Leads}>
-              <RefreshCw size={14} className={syncingTask3Leads ? 'animate-spin' : undefined} />
-              {t('leads.syncRealData')}
             </Button>
             <Button
               variant="outline"
@@ -967,23 +927,6 @@ export default function Leads() {
                     </div>
                   </TooltipProvider>
                   <Select
-                    value={scoreBand}
-                    onValueChange={(v) => {
-                      setScoreBand(v as ScoreBand)
-                      setPage(1)
-                    }}
-                  >
-                    <SelectTrigger className="h-9 border-sand-300 bg-white text-body-sm text-sand-700">
-                      <SelectValue placeholder={t('leads.scoreRange')} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">{t('leads.scoreRangeAll')}</SelectItem>
-                      <SelectItem value="high">{t('leads.priorityAtLeast80')}</SelectItem>
-                      <SelectItem value="mid">{t('leads.priority60To79')}</SelectItem>
-                      <SelectItem value="low">{t('leads.priorityBelow60')}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select
                     value={groupFilter ?? 'all'}
                     onOpenChange={(open) => { if (open) ensureGroupsLoaded() }}
                     onValueChange={(v) => {
@@ -1003,15 +946,6 @@ export default function Leads() {
                       ))}
                     </SelectContent>
                   </Select>
-                  <MultiSelect
-                    label={t('leads.country')}
-                    options={countryOptions}
-                    selected={countries}
-                    onToggle={(v) => {
-                      setCountries((s) => toggleInSet(s, v))
-                      setPage(1)
-                    }}
-                  />
                   <MultiSelect
                     label={t('leads.stage')}
                     options={ALL_STAGES}
