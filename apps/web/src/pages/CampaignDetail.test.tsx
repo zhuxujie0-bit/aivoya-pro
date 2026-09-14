@@ -52,16 +52,16 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
 describe('CampaignDetail send (no approval step)', () => {
-  it('shows the email preview ready to send and sends with a single click, no approval', async () => {
+  it('sends with a single click, no approval step and no email preview', async () => {
     render(<MemoryRouter initialEntries={['/campaigns/campaign-1']}><Routes><Route path="/campaigns/:id" element={<CampaignDetail />} /></Routes></MemoryRouter>)
-    await waitFor(() => expect(screen.getByText('ada@example.com · Email')).toBeTruthy())
     // 客户开发 V1 去掉了审批：内容就绪即可直接发送，无需先批准。
-    const send = screen.getByRole('button', { name: '发送邮件' }) as HTMLButtonElement
+    const send = await screen.findByRole('button', { name: '发送邮件' }) as HTMLButtonElement
     expect(send.disabled).toBe(false)
+    // 邮件主题/正文出现在发送节奏里（邮件内容预览卡片已移除）。
     expect(screen.getAllByText('供应稳定性').length).toBeGreaterThan(0)
     expect(screen.getAllByText('正文内容').length).toBeGreaterThan(0)
-    // 预览显示为「待发送」，且没有任何「批准」按钮。
-    expect(screen.getByText('待发送')).toBeTruthy()
+    // 预览卡片和「批准」按钮都不存在。
+    expect(screen.queryByText('邮件内容预览')).toBeNull()
     expect(screen.queryByRole('button', { name: '批准内容' })).toBeNull()
 
     fireEvent.click(send)

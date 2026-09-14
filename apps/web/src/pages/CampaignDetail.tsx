@@ -38,7 +38,6 @@ import {
   type CampaignTrendPointDto,
   type CampaignStatus,
   type CampaignStepDto,
-  type ReviewItemDto,
   type CampaignStartBlockerDto,
 } from '@/lib/campaigns/client'
 
@@ -117,7 +116,6 @@ export default function CampaignDetail() {
   const [metrics, setMetrics] = useState<CampaignMetricsDto | null>(null)
   const [trend, setTrend] = useState<CampaignTrendPointDto[]>([])
   const [execution, setExecution] = useState<CampaignExecutionDto | null>(null)
-  const [reviews, setReviews] = useState<ReviewItemDto[]>([])
   const [startBlockers, setStartBlockers] = useState<CampaignStartBlockerDto[]>([])
   const [startPending, setStartPending] = useState(false)
   const [materializePending, setMaterializePending] = useState(false)
@@ -149,7 +147,6 @@ export default function CampaignDetail() {
         setMetrics(res.metrics ?? null)
         setTrend(res.trend ?? [])
         setExecution(res.execution ?? null)
-        setReviews(res.reviews ?? [])
         setSenderEmail(res.sender?.email ?? '')
       })
       .finally(() => {
@@ -187,7 +184,6 @@ export default function CampaignDetail() {
       return
     }
     setCampaign(res.campaign)
-    setReviews((current) => current.map((item) => item.status === 'approved' ? { ...item, status: 'scheduled' } : item))
     setStartBlockers([])
     toast.success(t('cx-campaigns.campaignStarted'), { description: t('cx-campaigns.jobsScheduled', { count: res.scheduled }) })
   }
@@ -213,7 +209,6 @@ export default function CampaignDetail() {
     setMetrics(refreshed.metrics ?? null)
     setTrend(refreshed.trend ?? [])
     setExecution(refreshed.execution ?? null)
-    setReviews(refreshed.reviews ?? [])
     setSenderEmail(refreshed.sender?.email ?? '')
     toast.success(t('cx-campaigns.materializationRecovered'))
   }
@@ -404,29 +399,6 @@ export default function CampaignDetail() {
           {startBlockers.map((blocker) => <p key={blocker.code} className="mt-1 text-caption">{blocker.message}</p>)}
         </div>
       ) : null}
-
-      <SectionCard title={t('cx-campaigns.reviewSectionTitle', { count: reviews.length })} description={t('cx-campaigns.reviewSectionDescription')}>
-        <p className="mb-3 text-caption text-sand-600">{t('cx-campaigns.senderLabel', { sender: senderEmail || t('cx-campaigns.senderMissing') })}</p>
-        {reviews.length === 0 ? <p className="text-caption text-sand-500">{t('cx-campaigns.noReviewContent')}</p> : (
-          <div className="space-y-3">
-            {reviews.map((item) => (
-              <div key={item.messageId} className="rounded-lg border border-sand-200 bg-white p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="text-body-sm font-semibold text-sand-900">{item.leadCompany || item.recipient || t('cx-campaigns.unknownRecipient')}</p>
-                    <p className="mt-1 font-mono text-caption text-sand-600">{item.recipient || t('cx-campaigns.missingRecipientEmail')} · {CHANNEL_MAP[toChannelKey(item.channel)].label}</p>
-                  </div>
-                  <span className="rounded-full bg-sand-100 px-2 py-1 text-caption text-sand-700">
-                    {item.status === 'pending-approval' || item.status === 'approved' ? t('cx-campaigns.statusReadyToSend') : item.status === 'pending' || item.status === 'scheduled' ? t('cx-campaigns.statusScheduled') : item.status === 'sent' ? t('cx-campaigns.statusSent') : item.status === 'failed' ? t('cx-campaigns.statusFailed') : item.status}
-                  </span>
-                </div>
-                <p className="mt-3 text-body-sm font-medium text-sand-900">{item.subject || t('cx-campaigns.noSubject')}</p>
-                <p className="mt-1 whitespace-pre-wrap text-body-sm leading-6 text-sand-700">{item.body}</p>
-              </div>
-            ))}
-          </div>
-        )}
-      </SectionCard>
 
       {/* B1 — 效果指标行 */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-4">
