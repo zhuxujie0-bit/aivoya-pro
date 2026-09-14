@@ -11,6 +11,7 @@ import { createCampaignRuntime, isCampaignApiPath } from "./src/server/campaign-
 import { createCampaignRepository } from "./src/server/campaign-prisma-repository"
 import { createCampaignWorkerRuntime, type CampaignWorkerRuntime } from "./src/server/campaign-send-worker"
 import { createCrmRuntime, isCrmRuntimePath } from "./src/server/crm/crm-runtime"
+import { createCustomerGroupsRuntime, isCustomerGroupsRuntimePath } from "./src/server/customer-groups/customer-groups-runtime"
 import { createEmailRuntime, isEmailApiPath, type EmailRuntime, type EmailRuntimeEnv } from "./src/server/email-runtime"
 import { createEmailServerContext, sendCampaignEmail, type EmailServerContext } from "./src/server/email-api"
 import { resolveEmailCredentialKey } from "./src/server/email-service"
@@ -352,6 +353,7 @@ function buyerIntelligenceApiPlugin(
     quota: createCanonicalGrowthRunQuota({ databaseUrl: env.CANONICAL_DATABASE_URL }),
   })
   const crmRuntime = createCrmRuntime({ actorResolver })
+  const customerGroupsRuntime = createCustomerGroupsRuntime({ prisma: webPrismaClient, actorResolver })
   // Give the campaign approve flow the SAME SMTP send path the email runtime uses
   // (shared prisma email repository + nodemailer transport + idempotency/logging).
   // No SMTP is re-implemented here — sendCampaignEmail wraps email-api's executeSend.
@@ -562,6 +564,8 @@ function buyerIntelligenceApiPlugin(
           ? settingsRuntime
         : isComposerAssetsApiPath(pathname)
           ? composerAssetsRuntime
+        : isCustomerGroupsRuntimePath(pathname)
+          ? customerGroupsRuntime
         : isCrmRuntimePath(pathname)
           ? crmRuntime
         : isEmailApiPath(pathname)

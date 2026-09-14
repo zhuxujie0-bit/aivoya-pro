@@ -55,6 +55,45 @@ describe("leads pagination", () => {
     )
   })
 
+  it("round-trips the customer group filter", () => {
+    const query = buildLeadPageQuery({
+      page: 1,
+      pageSize: 20,
+      search: "",
+      tab: "pool",
+      view: "mine",
+      group: "  group_42  ",
+      countries: new Set(),
+      stages: new Set(),
+      sources: new Set(),
+      verifReq: new Set(),
+      scoreBand: "all",
+      sort: "priority",
+      dir: "desc",
+    })
+    expect(query.group).toBe("group_42")
+    expect(serializeLeadPageQuery(query)).toContain("group=group_42")
+
+    // A blank group must not leak an empty param onto the request.
+    const noGroup = buildLeadPageQuery({
+      page: 1,
+      pageSize: 20,
+      search: "",
+      tab: "pool",
+      view: "mine",
+      group: "   ",
+      countries: new Set(),
+      stages: new Set(),
+      sources: new Set(),
+      verifReq: new Set(),
+      scoreBand: "all",
+      sort: "priority",
+      dir: "desc",
+    })
+    expect(noGroup.group).toBeUndefined()
+    expect(serializeLeadPageQuery(noGroup)).not.toContain("group=")
+  })
+
   it("normalizes server metadata without rendering a bogus empty page", () => {
     expect(normalizeLeadPageMeta({ page: 99, pageSize: 20, total: 41, totalPages: 3, startItem: 41, endItem: 41 }, 20)).toEqual({
       page: 3,

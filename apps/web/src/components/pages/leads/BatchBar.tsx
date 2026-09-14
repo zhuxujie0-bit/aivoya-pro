@@ -1,4 +1,4 @@
-import { FolderPlus, ShieldCheck, UserRoundMinus, UserRoundPlus, X } from 'lucide-react'
+import { FolderPlus, ShieldCheck, Users, UserRoundMinus, UserRoundPlus, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Button } from '@/components/ui/button'
 import { useLanguage } from '@/i18n/LanguageProvider'
@@ -8,6 +8,7 @@ interface BatchBarProps {
   verifying: boolean
   onVerify: () => void
   onAddToCampaign: () => void
+  onAddToGroup: () => void
   onAssign: () => void
   onExport: () => void
   /** 只解除当前用户与线索的关系，线索仍留在线索广场。故意不叫 onDelete。 */
@@ -18,7 +19,7 @@ interface BatchBarProps {
 }
 
 /** 多选行后底部浮起批量条（leads.md §交互补充） */
-export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAssign, onExport, onRemove, onClear, showAssign = true }: BatchBarProps) {
+export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAddToGroup, onAssign, onExport, onRemove, onClear, showAssign = true }: BatchBarProps) {
   const { t } = useLanguage()
   return (
     <AnimatePresence>
@@ -45,6 +46,10 @@ export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAssign
           <Button size="sm" variant="outline" onClick={onAddToCampaign} disabled={verifying}>
             <FolderPlus size={14} />
             {t('leads.addToCampaign')}
+          </Button>
+          <Button size="sm" variant="outline" onClick={onAddToGroup} disabled={verifying}>
+            <Users size={14} />
+            {t('groups.addToGroup')}
           </Button>
           {showAssign && (
             <Button size="sm" variant="outline" onClick={onAssign} disabled={verifying}>
