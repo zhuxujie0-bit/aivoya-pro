@@ -1,16 +1,12 @@
 import { localErrorMessage } from '@/i18n/local-error'
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
-import { useNavigate } from 'react-router'
-import { Inbox as InboxIcon, Sparkles, UserPlus } from 'lucide-react'
+import { Inbox as InboxIcon, Sparkles } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { toast } from 'sonner'
 import { ChannelIcon, EmptyState } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
 import { Switch } from '@/components/ui/switch'
-import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { CHANNEL_MAP, type ChannelKey } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
@@ -41,12 +37,6 @@ import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText } from '@/i18n/types'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
-const leaveCrmMutationUnwired = () => undefined
-const ASSIGNEES = [
-  originalText('李婷 · 欧洲区'),
-  originalText('王磊 · 美洲区'),
-  originalText('陈曦 · 亚太区'),
-] as const
 
 type SugState = 'visible' | 'collapsed' | 'sent'
 type TranslationState = 'original' | 'loading' | 'translated' | 'error'
@@ -76,7 +66,6 @@ export default function Inbox() {
   const { t } = useLanguage()
   const tRef = useRef(t)
   useLayoutEffect(() => { tRef.current = t }, [t])
-  const navigate = useNavigate()
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [conversationCounts, setConversationCounts] = useState<LiveConversationCountsDto | null>(null)
   const [conversationCountsError, setConversationCountsError] = useState(false)
@@ -501,26 +490,6 @@ export default function Inbox() {
             <Switch checked={unreadOnly} onCheckedChange={setUnreadOnly} aria-label={t('inbox.unreadOnly')} />
             {t('inbox.unreadOnly')}
           </label>
-          {/* 批量分配 */}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm">
-                <UserPlus size={14} />
-                {t('inbox.bulkAssign')}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-48 rounded-lg">
-              {ASSIGNEES.map((m) => (
-                <DropdownMenuItem
-                  key={m}
-                  className="cursor-pointer"
-                  onSelect={leaveCrmMutationUnwired}
-                >
-                  {t('inbox.assignTo', { member: m })}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
           {/* AI 辅助模式 */}
           <Button
             size="sm"
@@ -594,7 +563,6 @@ export default function Inbox() {
               onToggleStar={() => void persistConversationState(selectedConv.conversationId, {
                 starred: !selectedConv.starred,
               })}
-              onAssign={leaveCrmMutationUnwired}
               onMarkUnread={() => {
                 void persistConversationState(selectedConv.conversationId, { read: false }).then((saved) => {
                   if (saved) toast.info(tRef.current('inbox.markedUnread'))
@@ -614,7 +582,6 @@ export default function Inbox() {
                   })
                 })
               }}
-              onView360={() => selectedConv.leadId && navigate(`/leads?leadId=${encodeURIComponent(selectedConv.leadId)}`)}
               suggestionVisible={sugState === 'visible' && selectedConv.draft.paragraphs.length > 0}
               suggestionExpanded={suggestionExpanded}
               onToggleSuggestionExpanded={() => setSuggestionExpandedByConversation((states) => ({
@@ -666,12 +633,7 @@ export default function Inbox() {
             transition={{ duration: 0.4, delay: 0.2, ease: EASE }}
             className="flex min-h-0 shrink-0"
           >
-            <CustomerPanel
-              conv={selectedConv}
-              onView360={() => selectedConv.leadId && navigate(`/leads?leadId=${encodeURIComponent(selectedConv.leadId)}`)}
-              onCreateQuote={leaveCrmMutationUnwired}
-              onTransfer={leaveCrmMutationUnwired}
-            />
+            <CustomerPanel conv={selectedConv} />
           </motion.div>
         )}
       </div>

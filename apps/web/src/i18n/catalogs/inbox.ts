@@ -51,8 +51,8 @@ export default defineMessages({
     "inbox.aiPreparedSuggestions": "AI 已为 {count} 条会话准备好建议回复",
 
     "inbox.searchConversations": "搜索会话（/ 快速聚焦）",
-    "inbox.intentFilter": "意图筛选",
-    "inbox.allIntents": "全部意图",
+    "inbox.intentFilter": "客户级别",
+    "inbox.allIntents": "全部级别",
     "inbox.noMatchingConversations": "没有符合条件的会话",
     "inbox.unknownCompany": "未知公司",
     "inbox.oneConversationOneUnread": "已显示 {visible} 个会话 · 未读 {unread} 条",
@@ -80,7 +80,7 @@ export default defineMessages({
     "inbox.generateAiSuggestedReply": "生成 AI 建议回复",
 
     "inbox.threeDimensionScores": "三维评分",
-    "inbox.intentAndStage": "意向与阶段",
+    "inbox.intentAndStage": "客户级别与阶段",
     "inbox.estimatedConversionTendency": "预计成交倾向",
     "inbox.predictedConversionProbability": "预测成交概率",
     "inbox.insufficientEvidence": "证据不足",
@@ -263,8 +263,8 @@ export default defineMessages({
     "inbox.aiPreparedSuggestions": "AI has prepared suggested replies for {count} conversations",
 
     "inbox.searchConversations": "Search conversations (/ to focus)",
-    "inbox.intentFilter": "Filter by intent",
-    "inbox.allIntents": "All intents",
+    "inbox.intentFilter": "Customer level",
+    "inbox.allIntents": "All levels",
     "inbox.noMatchingConversations": "No conversations match these filters",
     "inbox.unknownCompany": "Unknown company",
     "inbox.oneConversationOneUnread": "Showing {visible} conversation · {unread} unread",
@@ -292,7 +292,7 @@ export default defineMessages({
     "inbox.generateAiSuggestedReply": "Generate AI suggested reply",
 
     "inbox.threeDimensionScores": "Three-dimensional scores",
-    "inbox.intentAndStage": "Intent and stage",
+    "inbox.intentAndStage": "Customer level & stage",
     "inbox.estimatedConversionTendency": "Estimated conversion likelihood",
     "inbox.predictedConversionProbability": "Predicted conversion probability",
     "inbox.insufficientEvidence": "Insufficient evidence",

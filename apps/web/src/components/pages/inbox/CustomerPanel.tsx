@@ -1,7 +1,6 @@
-import { CircleUserRound, FileSignature, Lightbulb, UserRoundPlus } from 'lucide-react'
 import { motion } from 'framer-motion'
 import type { ReactNode } from 'react'
-import { ScoreTrio, VerificationBadge } from '@/components/shared'
+import { VerificationBadge } from '@/components/shared'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText, type TranslationKey } from '@/i18n/types'
@@ -46,13 +45,10 @@ function Section({ title, children, index }: { title: string; children: ReactNod
 
 interface CustomerPanelProps {
   conv: Conversation
-  onView360: () => void
-  onCreateQuote: () => void
-  onTransfer: () => void
 }
 
 /** 右栏：客户画像（inbox.md §3，宽 300px） */
-export function CustomerPanel({ conv, onView360, onCreateQuote, onTransfer }: CustomerPanelProps) {
+export function CustomerPanel({ conv }: CustomerPanelProps) {
   const { t } = useLanguage()
   const customer = customerOf(conv)
   const presentation = getInboxPresentation(conv)
@@ -92,15 +88,8 @@ export function CustomerPanel({ conv, onView360, onCreateQuote, onTransfer }: Cu
           <VerificationBadge verification={customer.verification} />
         </motion.div>
 
-        {/* 2. 三维评分 */}
-        <Section title={t('inbox.threeDimensionScores')} index={1}>
-          <div className="rounded-lg border border-sand-200 bg-sand-50 py-3">
-            <ScoreTrio scores={customer.scores} variant="gauge" />
-          </div>
-        </Section>
-
-        {/* 3. 意向与阶段 */}
-        <Section title={t('inbox.intentAndStage')} index={2}>
+        {/* 2. 客户级别与阶段 */}
+        <Section title={t('inbox.intentAndStage')} index={1}>
           <div className="flex flex-col gap-2.5">
             <div className="flex items-center gap-1.5">
               <span className={cn('inline-flex h-6 items-center rounded-full px-2 text-caption font-medium', stageClass)}>
@@ -143,8 +132,8 @@ export function CustomerPanel({ conv, onView360, onCreateQuote, onTransfer }: Cu
           </div>
         </Section>
 
-        {/* 4. 历史触达 */}
-        <Section title={t('inbox.outreachHistory')} index={3}>
+        {/* 3. 历史触达 */}
+        <Section title={t('inbox.outreachHistory')} index={2}>
           <div className="flex flex-col">
             {conv.touchTimeline.map((timelineItem, i) => (
               <div key={`${timelineItem.date}-${i}`} className="relative flex gap-2.5 pb-3 last:pb-0">
@@ -161,42 +150,6 @@ export function CustomerPanel({ conv, onView360, onCreateQuote, onTransfer }: Cu
           </div>
         </Section>
 
-        {/* 5. AI 备注 */}
-        <motion.div
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.3, delay: 0.32, ease: EASE }}
-          className="rounded-lg bg-pine-50 p-3"
-        >
-          <div className="flex items-center gap-1.5">
-            <Lightbulb size={13} className="text-amber-500" />
-            <span className="text-caption font-medium text-sand-700">{t('inbox.aiNotes')}</span>
-          </div>
-          <p className="mt-1.5 text-caption leading-5 text-sand-600">{conv.aiNote}</p>
-        </motion.div>
-
-        {/* 6. 快捷操作 */}
-        <Section title={t('inbox.quickActions')} index={5}>
-          <div className="flex flex-col">
-            {[
-              { icon: CircleUserRound, labelKey: 'inbox.viewCustomer360', onClick: onView360, requiresLead: true },
-              { icon: FileSignature, labelKey: 'inbox.createQuoteTask', onClick: onCreateQuote },
-              { icon: UserRoundPlus, labelKey: 'inbox.transferToColleague', onClick: onTransfer },
-            ].map((a) => (
-              <button
-                key={a.labelKey}
-                type="button"
-                onClick={a.onClick}
-                disabled={a.requiresLead && !conv.leadId}
-                title={a.requiresLead && !conv.leadId ? t('inbox.noLinkedLead') : undefined}
-                className="flex cursor-pointer items-center gap-2.5 rounded-md px-2 py-2 text-left text-body-sm text-sand-700 transition-colors duration-fast hover:bg-sand-100 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
-              >
-                <a.icon size={14} className="text-sand-400" />
-                {t(a.labelKey)}
-              </button>
-            ))}
-          </div>
-        </Section>
       </div>
     </motion.aside>
   )

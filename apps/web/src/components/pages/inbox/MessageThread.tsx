@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
-  FileText, Image, Languages, MoreHorizontal, Paperclip, SendHorizontal, Star, UserPlus, X,
+  FileText, Image, Languages, MoreHorizontal, Paperclip, SendHorizontal, Star, X,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { CHANNEL_MAP } from '@/data/mock'
@@ -18,17 +18,12 @@ import { bindConversationAssetWorkflow } from '@/lib/email/composer-assets-clien
 import type { AttachmentKind } from '@/lib/email/attachment-rules'
 import type { AutonomousReplyRunDto } from '@/lib/email/inbox-client'
 import { useLanguage } from '@/i18n/LanguageProvider'
-import { originalText, type TranslationKey } from '@/i18n/types'
+import { type TranslationKey } from '@/i18n/types'
 import { getInboxPresentation, type LocalizedInboxText } from './inbox-data'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 const DOCUMENT_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.rtf,.csv,.dwg,.dxf,.step,.stp,.iges,.igs,.stl,.obj,.3mf,.zip'
 const IMAGE_ACCEPT = '.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.tif,.tiff,image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,image/tiff'
-const ASSIGNEES = [
-  originalText('李婷 · 欧洲区'),
-  originalText('王磊 · 美洲区'),
-  originalText('陈曦 · 亚太区'),
-] as const
 
 /* ---------------- 消息气泡 ---------------- */
 
@@ -283,10 +278,8 @@ interface MessageThreadProps {
   onToggleTranslate: () => void
   starred: boolean
   onToggleStar: () => void
-  onAssign: (member: string) => void
   onMarkUnread: () => void
   onArchive: () => void
-  onView360: () => void
   suggestionVisible: boolean
   suggestionExpanded: boolean
   onToggleSuggestionExpanded: () => void
@@ -312,7 +305,7 @@ export function MessageThread(props: MessageThreadProps) {
   const {
     conv, messages, autonomousReplyRuns, autonomousReplyRunsStatus, autonomousReplyRunsError,
     showTranslated, translationStatus, onToggleTranslate,
-    starred, onToggleStar, onAssign, onMarkUnread, onArchive, onView360,
+    starred, onToggleStar, onMarkUnread, onArchive,
     suggestionVisible, suggestionExpanded, onToggleSuggestionExpanded, tone, onToneChange, nonce, regenerating,
     onRegenerate, onAdopt, onEditDraft, onDismissSuggestion, onGenerateSuggestion,
     input, onInputChange, attachments, onAddAttachments, onRemoveAttachment, onSend,
@@ -385,24 +378,6 @@ export function MessageThread(props: MessageThreadProps) {
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                aria-label={t('inbox.assignConversation')}
-                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors duration-fast hover:bg-sand-100"
-              >
-                <UserPlus size={15} />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44 rounded-lg">
-              {ASSIGNEES.map((m) => (
-                <DropdownMenuItem key={m} className="cursor-pointer" onSelect={() => onAssign(m)}>
-                  {t('inbox.assignTo', { member: m })}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
                 aria-label={t('inbox.moreActions')}
                 className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors duration-fast hover:bg-sand-100"
               >
@@ -410,12 +385,6 @@ export function MessageThread(props: MessageThreadProps) {
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-44 rounded-lg">
-              <DropdownMenuItem
-                className="cursor-pointer"
-                disabled={!conv.leadId}
-                title={!conv.leadId ? t('inbox.noLinkedLead') : undefined}
-                onSelect={onView360}
-              >{t('inbox.viewCustomer360')}</DropdownMenuItem>
               <DropdownMenuItem className="cursor-pointer" onSelect={onMarkUnread}>{t('inbox.markUnread')}</DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem className="cursor-pointer" onSelect={onArchive}>{t('inbox.archiveConversation')}</DropdownMenuItem>

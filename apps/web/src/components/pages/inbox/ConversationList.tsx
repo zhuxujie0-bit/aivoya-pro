@@ -1,5 +1,5 @@
 import { forwardRef } from 'react'
-import { Search } from 'lucide-react'
+import { Search, Star } from 'lucide-react'
 import { motion } from 'framer-motion'
 import {
   ALL_INTENTS,
@@ -104,8 +104,9 @@ export const ConversationList = forwardRef<HTMLInputElement, ConversationListPro
               {active && <span className="absolute left-0 top-0 h-full w-0.5 bg-pine-600" />}
               <CompanyAvatar company={customer.company} channel={conv.channel} />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className={cn('truncate text-body-sm', unread > 0 ? 'font-semibold text-sand-900' : 'font-medium text-sand-800')}>
-                  {displayText(conv.displayName, presentation?.displayName, t)} · {displayText(conv.companyName ?? t('inbox.unknownCompany'), presentation?.companyName, t)}
+                <span className={cn('flex items-center gap-1 truncate text-body-sm', unread > 0 ? 'font-semibold text-sand-900' : 'font-medium text-sand-800')}>
+                  {conv.starred && <Star size={11} className="shrink-0 fill-amber-500 text-amber-500" aria-label={t('inbox.starConversation')} />}
+                  <span className="truncate">{displayText(conv.displayName, presentation?.displayName, t)} · {displayText(conv.companyName ?? t('inbox.unknownCompany'), presentation?.companyName, t)}</span>
                 </span>
                 <span className="truncate font-mono text-[10px] text-sand-400">{conv.customerHandle}</span>
                 <span className={cn('truncate text-caption', unread > 0 ? 'text-sand-700' : 'text-sand-500')}>
