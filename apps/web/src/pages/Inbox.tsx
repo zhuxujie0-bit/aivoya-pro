@@ -1,17 +1,14 @@
 import { localErrorMessage } from '@/i18n/local-error'
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { useNavigate } from 'react-router'
-import { Inbox as InboxIcon, Sparkles, UserPlus } from 'lucide-react'
+import { Inbox as InboxIcon, Sparkles } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { toast } from 'sonner'
 import { ChannelIcon, EmptyState } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
 import { Switch } from '@/components/ui/switch'
-import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
-import { CHANNEL_MAP, type ChannelKey } from '@/data/mock'
+import { CHANNEL_MAP } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
   copyInboxPresentation,
@@ -21,7 +18,6 @@ import {
 import { ConversationList } from '@/components/pages/inbox/ConversationList'
 import { MessageThread } from '@/components/pages/inbox/MessageThread'
 import { CustomerPanel } from '@/components/pages/inbox/CustomerPanel'
-import { SendConfirmDialog } from '@/components/pages/inbox/SendConfirmDialog'
 import { sendConversationReply } from '@/lib/email/client'
 import {
   generateConversationDraft,
@@ -42,11 +38,6 @@ import { originalText } from '@/i18n/types'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 const leaveCrmMutationUnwired = () => undefined
-const ASSIGNEES = [
-  originalText('李婷 · 欧洲区'),
-  originalText('王磊 · 美洲区'),
-  originalText('陈曦 · 亚太区'),
-] as const
 
 type SugState = 'visible' | 'collapsed' | 'sent'
 type TranslationState = 'original' | 'loading' | 'translated' | 'error'
@@ -83,7 +74,6 @@ export default function Inbox() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [intent, setIntent] = useState<Intent | 'all'>('all')
-  const [channelFilter, setChannelFilter] = useState<'all' | ChannelKey>('all')
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [translationStates, setTranslationStates] = useState<Record<string, TranslationState>>({})
   const [aiMode, setAiMode] = useState(true)
@@ -95,7 +85,6 @@ export default function Inbox() {
   const [regenerating, setRegenerating] = useState(false)
   const [input, setInput] = useState('')
   const [pendingAttachments, setPendingAttachments] = useState<File[]>([])
-  const [confirmText, setConfirmText] = useState<string | null>(null)
   const [sendingReply, setSendingReply] = useState(false)
   const [autonomousReplyRunsState, setAutonomousReplyRunsState] = useState<AutonomousReplyRunsState>({
     conversationId: null,
@@ -190,11 +179,10 @@ export default function Inbox() {
       const customer = customerOf(c)
       if (q && !`${customer.contact.name} ${customer.company} ${c.preview}`.toLowerCase().includes(q)) return false
       if (intent !== 'all' && c.intent !== intent) return false
-      if (channelFilter !== 'all' && c.channel !== channelFilter) return false
       if (unreadOnly && (c.unread === 0 || c.read)) return false
       return true
     })
-  }, [conversations, search, intent, channelFilter, unreadOnly])
+  }, [conversations, search, intent, unreadOnly])
 
   /* '/' 聚焦搜索（inbox.md §交互补充） */
   useEffect(() => {
@@ -292,7 +280,6 @@ export default function Inbox() {
     setSugStates((s) => ({ ...s, [selectedConv.conversationId]: 'sent' }))
     setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.conversationId]: false }))
     void persistConversationState(selectedConv.conversationId, { read: true })
-    setConfirmText(null)
     if (selectedConv.channel !== 'whatsapp') {
       const msg: ChatMessage = {
         id: `local-${Date.now()}`,
@@ -327,8 +314,7 @@ export default function Inbox() {
       toast.info(tRef.current('inbox.enterReplyOrAddAttachment'))
       return
     }
-    if (aiMode) setConfirmText(text)
-    else void doSend(text)
+    void doSend(text)
   }
 
   const addAttachments = (files: File[], kind: AttachmentKind) => {
@@ -468,59 +454,20 @@ export default function Inbox() {
           <span className="text-sand-400">{conversationCountsError ? t('inbox.dataUnavailable') : ''}</span>
         </p>
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          {/* 渠道筛选图标组 */}
+          {/* 渠道：V1 仅邮件（LinkedIn/WhatsApp 暂不上线），保留一个邮件标识 */}
           <div className="flex items-center gap-0.5 rounded-md border border-sand-300 bg-white p-0.5">
-            <button
-              type="button"
-              onClick={() => setChannelFilter('all')}
-              className={cn(
-                'h-7 cursor-pointer rounded px-2 text-caption transition-colors duration-fast',
-                channelFilter === 'all' ? 'bg-pine-100 font-medium text-pine-700' : 'text-sand-500 hover:text-sand-800',
-              )}
+            <span
+              title={CHANNEL_MAP.email.label}
+              className="flex h-7 w-7 items-center justify-center rounded bg-pine-100 text-pine-700"
             >
-              {t('inbox.all')}
-            </button>
-            {(['email', 'linkedin', 'whatsapp'] as const).map((ch) => (
-              <button
-                key={ch}
-                type="button"
-                onClick={() => setChannelFilter(ch)}
-                title={CHANNEL_MAP[ch].label}
-                aria-pressed={channelFilter === ch}
-                className={cn(
-                  'flex h-7 w-7 cursor-pointer items-center justify-center rounded transition-colors duration-fast',
-                  channelFilter === ch ? 'bg-pine-100' : 'hover:bg-sand-100',
-                )}
-              >
-                <ChannelIcon channel={ch} size={13} />
-              </button>
-            ))}
+              <ChannelIcon channel="email" size={13} />
+            </span>
           </div>
           {/* 仅未读 */}
           <label className="flex cursor-pointer items-center gap-1.5 text-caption text-sand-600">
             <Switch checked={unreadOnly} onCheckedChange={setUnreadOnly} aria-label={t('inbox.unreadOnly')} />
             {t('inbox.unreadOnly')}
           </label>
-          {/* 批量分配 */}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm">
-                <UserPlus size={14} />
-                {t('inbox.bulkAssign')}
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-48 rounded-lg">
-              {ASSIGNEES.map((m) => (
-                <DropdownMenuItem
-                  key={m}
-                  className="cursor-pointer"
-                  onSelect={leaveCrmMutationUnwired}
-                >
-                  {t('inbox.assignTo', { member: m })}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
           {/* AI 辅助模式 */}
           <Button
             size="sm"
@@ -646,6 +593,7 @@ export default function Inbox() {
               onAddAttachments={addAttachments}
               onRemoveAttachment={(index) => setPendingAttachments((files) => files.filter((_, itemIndex) => itemIndex !== index))}
               onSend={() => requestSend(input)}
+              sending={sendingReply}
             />
           ) : (
             <div className="flex flex-1 items-center justify-center bg-sand-50">
@@ -675,16 +623,6 @@ export default function Inbox() {
           </motion.div>
         )}
       </div>
-
-      {/* 发送确认（人工授权） */}
-      <SendConfirmDialog
-        conv={selectedConv}
-        text={confirmText ?? ''}
-        attachments={pendingAttachments}
-        open={confirmText !== null}
-        onOpenChange={(open) => !open && setConfirmText(null)}
-        onConfirm={() => confirmText !== null && void doSend(confirmText, pendingAttachments)}
-      />
     </motion.div>
   )
 }

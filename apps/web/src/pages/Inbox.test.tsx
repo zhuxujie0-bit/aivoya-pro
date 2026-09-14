@@ -161,13 +161,9 @@ describe('Unibox UI preservation', () => {
       : []
 
     expect(within(header!).getByText('统一回复')).toBeTruthy()
+    // V1 仅邮件：渠道筛选（全部/LinkedIn/WhatsApp）与批量分配已移除；邮件仅作静态标识（非按钮）。
     expect(controls).toEqual([
-      '全部',
-      'Email',
-      'LinkedIn',
-      'WhatsApp',
       '仅未读',
-      '批量分配',
       'AI 辅助模式 · 开',
     ])
   })
@@ -205,8 +201,6 @@ describe('Unibox UI preservation', () => {
 
     await user.click(screen.getByRole('button', { name: '创建报价任务' }))
     await user.click(screen.getByRole('button', { name: '移交同事' }))
-    await user.click(screen.getByRole('button', { name: '批量分配' }))
-    await user.click(await screen.findByText('分配给 李婷 · 欧洲区'))
     await user.click(screen.getByRole('button', { name: '分配会话' }))
     await user.click(await screen.findByText('分配给 陈曦 · 亚太区'))
 
@@ -315,7 +309,7 @@ describe('Unibox accurate live data', () => {
     expect(screen.getAllByText('linkedin.com/in/linkedin-buyer')).toHaveLength(2)
   })
 
-  it('uses the real lead id for both customer-360 entries and the send payload', async () => {
+  it('uses the real lead id for the customer-360 entry and the send payload', async () => {
     emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
     const fetchSpy = vi.fn(async () => new Response(JSON.stringify({
       ok: true,
@@ -331,10 +325,6 @@ describe('Unibox accurate live data', () => {
     await user.click(screen.getByRole('button', { name: '查看客户 360' }))
     expect(screen.getByTestId('location').textContent).toBe('/leads?leadId=lead-1')
 
-    await user.click(screen.getByRole('button', { name: '更多操作' }))
-    await user.click(await screen.findByRole('menuitem', { name: '查看客户 360' }))
-    expect(screen.getByTestId('location').textContent).toBe('/leads?leadId=lead-1')
-
     await user.click(screen.getByRole('button', { name: /AI 辅助模式/ }))
     await user.type(screen.getByPlaceholderText(/输入回复/), 'Reply with the real lead')
     await user.click(screen.getByRole('button', { name: '发送' }))
@@ -347,7 +337,7 @@ describe('Unibox accurate live data', () => {
     await waitFor(() => expect(emailApi.setConversationState).toHaveBeenCalledWith('conversation-1', { read: true }))
   })
 
-  it('disables both customer-360 entries when the conversation has no linked lead', async () => {
+  it('disables the customer-360 entry when the conversation has no linked lead', async () => {
     emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation({ leadId: null })] })
     const user = userEvent.setup()
     renderInbox()
@@ -355,11 +345,6 @@ describe('Unibox accurate live data', () => {
     const panelEntry = await screen.findByRole<HTMLButtonElement>('button', { name: '查看客户 360' })
     expect(panelEntry.disabled).toBe(true)
     expect(panelEntry.title).toBe('尚未关联线索')
-
-    await user.click(screen.getByRole('button', { name: '更多操作' }))
-    const menuEntry = await screen.findByRole('menuitem', { name: '查看客户 360' })
-    expect(menuEntry.getAttribute('aria-disabled')).toBe('true')
-    expect(menuEntry.getAttribute('title')).toBe('尚未关联线索')
   })
 
   it('shows pending score data and uncalibrated conversion without numeric zero', async () => {
@@ -456,7 +441,7 @@ describe('Unibox accurate live data', () => {
     expect(screen.getAllByText('Please send the catalog.')).toHaveLength(2)
   })
 
-  it('persists A/B stars independently and sends read/archive state mutations', async () => {
+  it('persists A/B stars independently and sends read state mutations', async () => {
     emailApi.listLiveConversations.mockResolvedValue({
       ok: true,
       conversations: [
@@ -500,10 +485,6 @@ describe('Unibox accurate live data', () => {
     expect(screen.getByRole('button', { name: '星标会话' }).getAttribute('aria-pressed')).toBe('false')
     await user.click(screen.getByRole('button', { name: '星标会话' }))
     await waitFor(() => expect(emailApi.setConversationState).toHaveBeenCalledWith('conversation-2', { starred: true }))
-
-    await user.click(screen.getByRole('button', { name: '更多操作' }))
-    await user.click(await screen.findByRole('menuitem', { name: '归档会话' }))
-    await waitFor(() => expect(emailApi.setConversationState).toHaveBeenCalledWith('conversation-2', { archived: true }))
   })
 
   it('does not select an archived conversation after refresh or login', async () => {
