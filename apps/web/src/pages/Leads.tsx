@@ -38,6 +38,7 @@ import {
   updateTask3LeadContactEmail,
   releaseTask3Lead,
   verifyTask3Leads,
+  listTask3Leads,
   type CompanySocialLinksDto,
   type CompanyTradeDetailDto,
   type LeadPoolSummaryDto,
