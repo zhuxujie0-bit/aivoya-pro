@@ -6,7 +6,7 @@ import { localErrorMessage } from '@/i18n/local-error'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
-  Check, Database, FileUp, LayoutTemplate, Loader2, RefreshCw, Radar, ShieldCheck, Sparkles, Users,
+  Check, Database, LayoutTemplate, Loader2, RefreshCw, ShieldCheck, Sparkles, Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -618,11 +618,9 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
             >
               {step === 0 && (
                 <div className="space-y-5">
-                  <RadioGroup value={source} onValueChange={changeSource} className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
+                  <RadioGroup value={source} onValueChange={changeSource} className="grid grid-cols-1 gap-2.5">
                     {[
                       { v: 'pool', icon: Database, label: t('campaigns.filterLeadPool'), desc: t('campaigns.filterLeadPoolDescription') },
-                      { v: 'search', icon: Radar, label: t('campaigns.newSearch'), desc: t('campaigns.newSearchDescription') },
-                      { v: 'import', icon: FileUp, label: t('campaigns.importList'), desc: t('campaigns.importListDescription') },
                     ].map((o) => (
                       <label
                         key={o.v}
@@ -643,7 +641,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                     ))}
                   </RadioGroup>
 
-                  {source === 'pool' ? (
+                  {source === 'pool' && (
                     <div className="space-y-3">
                       {/* 筛选行：国家 + 公司名搜索 + 全选/清空 */}
                       <div className="flex flex-wrap items-center gap-2">
@@ -772,18 +770,6 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                           <p className="mt-3 text-caption text-sand-500">{t('cx-flow.campaignSelectOneCustomer')}</p>
                         )}
                       </div>
-                    </div>
-                  ) : (
-                    <div className="rounded-md border border-sand-200 bg-sand-50/60 p-4">
-                      <p className="flex items-center gap-2 text-body-sm font-semibold text-sand-900">
-                        <Users size={14} className="text-pine-600" />
-                        {t(source === 'search' ? 'campaigns.newSearch' : 'campaigns.importList')}
-                      </p>
-                      <p className="mt-2.5 text-caption text-sand-600">
-                        {source === 'search'
-                          ? t('campaigns.searchComingSoon')
-                          : t('campaigns.importComingSoon')}
-                      </p>
                     </div>
                   )}
                 </div>
