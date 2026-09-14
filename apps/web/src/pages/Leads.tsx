@@ -26,6 +26,7 @@ import { BatchBar } from '@/components/pages/leads/BatchBar'
 import { MultiSelect } from '@/components/pages/leads/MultiSelect'
 import { ImportCsvDialog } from '@/components/pages/leads/ImportCsvDialog'
 import { ManualCustomerDialog } from '@/components/pages/leads/ManualCustomerDialog'
+import { AddToGroupDialog } from '@/components/pages/leads/AddToGroupDialog'
 import {
   enrichTask3CompanySocials,
   fetchTask3CompanyTradeDetail,
@@ -45,6 +46,7 @@ import {
 import { getLocalLeadPageErrorKey, listTask3LeadPage, type LeadPageFacets } from '@/components/pages/leads/lead-page-client'
 import type { AudienceLead } from '@/components/pages/campaigns/useAudienceLeads'
 import { assignLeadOwner, listWorkspaceMembers } from '@/lib/crm/client'
+import { listCustomerGroups, type CustomerGroupSummary } from '@/lib/crm/groups-client'
 import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 import type { WorkspaceMemberDto } from '@/server/crm/crm-api'
 import { getLeadDrawerSourceProvenance, task3LeadToLead, leadRecordToDisplayResult } from '@/components/pages/leads/task3-leads-adapter'
@@ -183,6 +185,12 @@ export default function Leads() {
   const [leadsLoading, setLeadsLoading] = useState(true)
   const [tab, setTab] = useState<TabKey>('square')
   const [relation, setRelation] = useState<LeadRelationFilter | undefined>()
+  // Customer Groups (task 8): private, per-user named groups. `groupFilter` narrows the table to
+  // one group; `addToGroupTarget` holds the leads the "Add to group" dialog is operating on.
+  const [groupFilter, setGroupFilter] = useState<string | undefined>()
+  const [groups, setGroups] = useState<CustomerGroupSummary[]>([])
+  const [groupsLoaded, setGroupsLoaded] = useState(false)
+  const [addToGroupTarget, setAddToGroupTarget] = useState<Lead[] | null>(null)
   const [claiming, setClaiming] = useState<ReadonlySet<string>>(new Set())
   const [search, setSearch] = useState('')
   const [verifReq, setVerifReq] = useState<ReadonlySet<number>>(new Set())
@@ -280,6 +288,21 @@ export default function Leads() {
     return () => { cancelled = true }
   }, [assignOpen, membersLoaded, leadApiConfig])
 
+  // Customer groups are the caller's own, so they load lazily the first time the group filter or
+  // the "Add to group" dialog is opened — same "never fetch at mount" rule as the member roster.
+  const loadGroups = useCallback(async () => {
+    const result = await listCustomerGroups(leadApiConfig)
+    if (result.ok) setGroups(result.groups)
+    setGroupsLoaded(true)
+  }, [leadApiConfig])
+  const ensureGroupsLoaded = useCallback(() => {
+    if (!groupsLoaded) void loadGroups()
+  }, [groupsLoaded, loadGroups])
+  const addToGroupOpen = addToGroupTarget !== null
+  useEffect(() => {
+    if (addToGroupOpen) ensureGroupsLoaded()
+  }, [addToGroupOpen, ensureGroupsLoaded])
+
   const leadPageQuery = useMemo(() => buildLeadPageQuery({
     page,
     pageSize,
@@ -287,6 +310,7 @@ export default function Leads() {
     tab: 'pool',
     view: tab,
     relation,
+    group: groupFilter,
     countries,
     stages,
     sources,
@@ -294,7 +318,7 @@ export default function Leads() {
     scoreBand,
     sort: sort.key,
     dir: sort.dir,
-  }), [page, pageSize, debouncedSearch, tab, relation, countries, stages, sources, verifReq, scoreBand, sort])
+  }), [page, pageSize, debouncedSearch, tab, relation, groupFilter, countries, stages, sources, verifReq, scoreBand, sort])
 
   const refreshLeadPage = useCallback(() => {
     const controller = new AbortController()
@@ -426,8 +450,12 @@ export default function Leads() {
     for (const c of countries) out.push({ key: `c-${c}`, label: c, onRemove: () => setCountries((s) => toggleInSet(s, c)) })
     for (const s of stages) out.push({ key: `s-${s}`, label: displayStage(s, t), onRemove: () => setStages((prev) => toggleInSet(prev, s)) })
     for (const s of sources) out.push({ key: `src-${s}`, label: t('leads.sourceFilter', { source: displaySource(s, t) }), onRemove: () => setSources((prev) => toggleInSet(prev, s)) })
+    if (groupFilter) {
+      const active = groups.find((group) => group.id === groupFilter)
+      if (active) out.push({ key: `grp-${active.id}`, label: active.name, onRemove: () => setGroupFilter(undefined) })
+    }
     return out
-  }, [verifReq, scoreBand, countries, stages, sources, t])
+  }, [verifReq, scoreBand, countries, stages, sources, groupFilter, groups, t])
 
   const hasFilter = chips.length > 0 || search.trim() !== '' || relation !== undefined
   const resetFilters = () => {
@@ -438,6 +466,7 @@ export default function Leads() {
     setCountries(new Set())
     setStages(new Set())
     setSources(new Set())
+    setGroupFilter(undefined)
     setPage(1)
   }
 
@@ -954,6 +983,26 @@ export default function Leads() {
                       <SelectItem value="low">{t('leads.priorityBelow60')}</SelectItem>
                     </SelectContent>
                   </Select>
+                  <Select
+                    value={groupFilter ?? 'all'}
+                    onOpenChange={(open) => { if (open) ensureGroupsLoaded() }}
+                    onValueChange={(v) => {
+                      setGroupFilter(v === 'all' ? undefined : v)
+                      setPage(1)
+                    }}
+                  >
+                    <SelectTrigger className="h-9 border-sand-300 bg-white text-body-sm text-sand-700">
+                      <SelectValue placeholder={t('groups.filterByGroup')} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">{t('groups.allGroups')}</SelectItem>
+                      {groups.map((group) => (
+                        <SelectItem key={group.id} value={group.id}>
+                          {group.name} · {group.memberCount}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   <MultiSelect
                     label={t('leads.country')}
                     options={countryOptions}
@@ -1201,6 +1250,7 @@ export default function Leads() {
           })
           setSelected(new Set())
         }}
+        onAddToGroup={() => setAddToGroupTarget(selectedLeads)}
         onAssign={() => setAssignTarget(selectedLeads)}
         onExport={() => {
           exportLeads(selectedLeads, t('leads.exportFilename'))
@@ -1218,6 +1268,21 @@ export default function Leads() {
           busy={assigning}
           onPick={(member) => void assignSelectedTo(member)}
           onClose={() => setAssignTarget(null)}
+        />
+      )}
+
+      {addToGroupOpen && (
+        <AddToGroupDialog
+          open
+          onOpenChange={(next) => { if (!next) setAddToGroupTarget(null) }}
+          leadIds={(addToGroupTarget ?? []).map((lead) => lead.id)}
+          groups={groups}
+          apiBaseUrl={leadApiConfig.apiBaseUrl}
+          onDone={() => {
+            setAddToGroupTarget(null)
+            setSelected(new Set())
+            void loadGroups()
+          }}
         />
       )}
 

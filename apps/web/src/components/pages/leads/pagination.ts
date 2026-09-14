@@ -17,6 +17,8 @@ export interface LeadPageQuery {
   tab: LeadPageTab
   view: LeadPageView
   relation?: LeadRelationFilter
+  /** Restrict to members of this Customer Group (owned by the caller). Empty = no group filter. */
+  group?: string
   country: string[]
   stage: string[]
   source: string[]
@@ -42,6 +44,7 @@ export interface LeadPageQueryInput {
   tab: LeadPageTab
   view: LeadPageView
   relation?: LeadRelationFilter
+  group?: string
   countries: ReadonlySet<string>
   stages: ReadonlySet<string>
   sources: ReadonlySet<string>
@@ -72,6 +75,7 @@ export function buildLeadPageQuery(input: LeadPageQueryInput): LeadPageQuery {
     tab: input.tab,
     view: input.view,
     relation: input.relation,
+    group: input.group?.trim() || undefined,
     country: [...input.countries].sort(),
     stage: [...input.stages].sort(),
     source: [...input.sources].sort(),
@@ -94,6 +98,7 @@ export function serializeLeadPageQuery(query: LeadPageQuery): string {
   params.set('tab', query.tab)
   params.set('view', query.view)
   if (query.relation) params.set('relation', query.relation)
+  if (query.group) params.set('group', query.group)
   query.country.forEach((value) => params.append('country', value))
   query.stage.forEach((value) => params.append('stage', value))
   query.source.forEach((value) => params.append('source', value))

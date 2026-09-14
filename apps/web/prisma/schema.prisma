@@ -280,6 +280,7 @@ model Lead {
   owner            WorkspaceMember?    @relation("LeadOwner", fields: [tenantId, ownerMemberId], references: [tenantId, id], onDelete: Restrict)
   currentScoreSnapshot LeadScoreSnapshot? @relation("CurrentLeadScore", fields: [tenantId, id, currentScoreSnapshotId], references: [tenantId, leadId, id], onDelete: Restrict)
   userRelations       UserLeadRelation[]
+  groupMemberships    CustomerGroupMembership[]
 
   @@unique([tenantId, dedupKey])
   @@unique([tenantId, id])
@@ -307,6 +308,38 @@ model UserLeadRelation {
   @@unique([tenantId, userId, leadId, relationType])
   @@index([tenantId, userId, status, updatedAt(sort: Desc), leadId], map: "UserLeadRelation_user_active_updated_idx")
   @@index([tenantId, leadId, status, relationType], map: "UserLeadRelation_lead_active_type_idx")
+}
+
+// Named customer groups (checklist task 8). Private to their creator (per-user): a group is
+// scoped by (tenantId, userId), and only its owner can see it or add members. Replaces the
+// never-shipped "List" concept from the naming table.
+model CustomerGroup {
+  id        String   @id @default(cuid())
+  tenantId  String   @default("default")
+  userId    String
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  memberships CustomerGroupMembership[]
+
+  @@unique([tenantId, userId, name])
+  @@index([tenantId, userId, updatedAt(sort: Desc)], map: "CustomerGroup_owner_updated_idx")
+}
+
+model CustomerGroupMembership {
+  id            String   @id @default(cuid())
+  tenantId      String   @default("default")
+  groupId       String
+  leadId        String
+  addedByUserId String
+  createdAt     DateTime @default(now())
+
+  group CustomerGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  lead  Lead          @relation(fields: [tenantId, leadId], references: [tenantId, id], onDelete: Cascade)
+
+  @@unique([tenantId, groupId, leadId])
+  @@index([tenantId, leadId], map: "CustomerGroupMembership_lead_idx")
 }
 
 model LeadEvidence {

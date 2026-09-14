@@ -1640,6 +1640,16 @@ function leadPageWhere(tenantId: string, input: LeadPageQuery, userId: string): 
         ${input.relation ? Prisma.sql`AND ulr."relationType"=${input.relation}::"UserLeadRelationType"` : Prisma.empty}
     )`)
   }
+  if (input.group) {
+    // Only members of the caller's own Customer Group. Joining CustomerGroup on userId makes
+    // another user's group id return zero rows rather than leaking their membership.
+    conditions.push(Prisma.sql`EXISTS (
+      SELECT 1 FROM "CustomerGroupMembership" cgm
+      JOIN "CustomerGroup" cg ON cg.id=cgm."groupId"
+      WHERE cgm."tenantId"=l."tenantId" AND cgm."leadId"=l.id
+        AND cgm."groupId"=${input.group} AND cg."userId"=${userId}
+    )`)
+  }
   if (input.tab === "pending") conditions.push(Prisma.sql`l."verificationStatus" <> 'verified'`)
   if (input.tab === "risk") conditions.push(Prisma.sql`(l."verificationStatus"='undeliverable' OR l.stage='disqualified')`)
   if (input.q) {

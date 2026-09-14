@@ -531,6 +531,8 @@ export interface LeadPageQuery {
   tab: "pool" | "all" | "pending" | "risk"
   view: "square" | "mine"
   relation?: UserLeadRelationType
+  /** Restrict to members of this Customer Group. Ownership is enforced against the caller's userId. */
+  group?: string
   countries: string[]
   stages: string[]
   sources: string[]
@@ -622,7 +624,13 @@ export interface SearchLeadsRepositoryFactory {
   forTenant(tenantId: string): SearchLeadsRepository
 }
 
-export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
+export function createInMemorySearchLeadsRepository(
+  seed: { groups?: ReadonlyArray<{ id: string; userId: string; leadIds: readonly string[] }> } = {},
+): SearchLeadsRepository {
+  // Optional Customer Group seed so the group filter (and its per-owner isolation) is unit-testable
+  // without a database. Read live (not copied) so a test can seed leads first, capture their ids,
+  // then populate a group's leadIds before querying. In production these tables live in Prisma.
+  const groupSeed = seed.groups ?? []
   const jobs = new Map<string, SearchJobRecord>()
   const resultsByJob = new Map<string, SearchLeadResult[]>()
   const idempotency = new Map<string, string>()
@@ -876,9 +884,16 @@ export function createInMemorySearchLeadsRepository(): SearchLeadsRepository {
     },
     async listLeadPage(input, userId) {
       let items = Array.from(leads.values())
-        .filter((lead) => input.view === "square"
-          ? lead.squareStatus !== "HIDDEN"
-          : activeInMemoryRelations(userId, lead.id).some((relation) => !input.relation || relation.relationType === input.relation))
+        .filter((lead) => {
+          if (input.group) {
+            // Unknown group, or one owned by another user, matches nothing — never leaks membership.
+            const group = groupSeed.find((entry) => entry.id === input.group)
+            if (!group || group.userId !== userId || !group.leadIds.includes(lead.id)) return false
+          }
+          return input.view === "square"
+            ? lead.squareStatus !== "HIDDEN"
+            : activeInMemoryRelations(userId, lead.id).some((relation) => !input.relation || relation.relationType === input.relation)
+        })
         .map((lead) => {
           const expanded = expandLead(lead, companies, contacts, evidence)
           return {
@@ -1931,6 +1946,8 @@ export function parseLeadPageQuery(url: URL): { ok: true; value: LeadPageQuery }
   const relation = relationParam
     ? ({ searched: "SEARCHED", claimed: "CLAIMED", imported: "IMPORTED" } as const)[relationParam as "searched" | "claimed" | "imported"]
     : undefined
+  const groupRaw = (url.searchParams.get("group") ?? "").trim()
+  const group = groupRaw && groupRaw.length <= 256 ? groupRaw : undefined
   const scoreBand = oneOf("scoreBand", ["all", "high", "mid", "low"] as const, "all")
   const sort = oneOf("sort", ["priority", "company"] as const, "priority")
   const dir = oneOf("dir", ["asc", "desc"] as const, "desc")
@@ -1950,6 +1967,7 @@ export function parseLeadPageQuery(url: URL): { ok: true; value: LeadPageQuery }
       tab,
       view,
       relation,
+      group,
       countries: uniqueBounded("country"),
       stages: uniqueBounded("stage"),
       sources: uniqueBounded("source"),
