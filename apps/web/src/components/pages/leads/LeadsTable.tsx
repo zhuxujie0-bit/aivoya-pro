@@ -1,9 +1,9 @@
 import { Fragment } from 'react'
 import {
-  ArrowUpDown, ChevronRight, Info, Loader2, Mail, MailCheck, MoreHorizontal, Phone, Ship, UserRound, UserRoundPlus,
+  ArrowUpDown, ChevronRight, Loader2, Mail, MailCheck, MoreHorizontal, Phone, Ship, UserRound, UserRoundPlus,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
-import { ScoreTrio, VerificationBadge } from '@/components/shared'
+import { VerificationBadge } from '@/components/shared'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Button } from '@/components/ui/button'
 import {
@@ -142,32 +142,8 @@ export function LeadsTable({
               <th className="bg-sand-100 px-3 py-2.5">{t('leads.country')}</th>
               {showPoolDetails && <th className="bg-sand-100 px-3 py-2.5">{t('leads.leadInformation')}</th>}
               <th className="bg-sand-100 px-3 py-2.5">{t('leads.threeLevelVerification')}</th>
-              <th className="bg-sand-100 px-3 py-2.5">
-                <span className="inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => onSort('priority')}
-                    className={cn(
-                      'inline-flex cursor-pointer items-center gap-1 hover:text-sand-900',
-                      sort.key === 'priority' && 'text-pine-700',
-                    )}
-                  >
-                    {t('leads.threeDimensionScore')}
-                    <ArrowUpDown size={11} className={cn(sort.key === 'priority' && sort.dir === 'asc' && 'rotate-180')} />
-                  </button>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Info size={12} className="cursor-help text-sand-400" />
-                    </TooltipTrigger>
-                    <TooltipContent side="top" className="max-w-[240px] bg-pine-950 text-caption text-white">
-                      {t('leads.scoreExplanation')}
-                    </TooltipContent>
-                  </Tooltip>
-                </span>
-              </th>
               <th className="bg-sand-100 px-3 py-2.5">{t('leads.stage')}</th>
               {showOwner && <th className="bg-sand-100 px-3 py-2.5">{t('leads.owner')}</th>}
-              <th className="bg-sand-100 px-3 py-2.5">{t('leads.recentActivity')}</th>
             </tr>
           </thead>
           <tbody>
@@ -367,9 +343,6 @@ export function LeadsTable({
                         )}
                       </td>
                       <td className="px-3 py-2">
-                        <ScoreTrio scores={lead.scores} />
-                      </td>
-                      <td className="px-3 py-2">
                         <StageBadge stage={lead.stage} />
                       </td>
                       {showOwner && (
@@ -386,9 +359,6 @@ export function LeadsTable({
                           )}
                         </td>
                       )}
-                      <td className="max-w-[180px] px-3 py-2">
-                        <span className="block truncate text-caption text-sand-500">{displayLeadText(lead.lastActivity, presentation?.lastActivity, t)}</span>
-                      </td>
                     </motion.tr>
                     <AnimatePresence>
                       {isExpanded && (
