@@ -1,29 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
-  FileText, Image, Languages, MoreHorizontal, Paperclip, SendHorizontal, Star, X,
+  FileText, Image, Languages, Loader2, Paperclip, SendHorizontal, Star, X,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { CHANNEL_MAP } from '@/data/mock'
 import { ChannelIcon } from '@/components/shared'
-import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 import { customerOf, type ChatMessage, type Conversation } from './inbox-data'
 import { AiSuggestionCard, SuggestionCollapsed, type Tone } from './AiSuggestionCard'
 import { ComposerAssetPicker } from './ComposerAssetPicker'
 import { formatAttachmentSize } from './attachment-selection'
 import { bindConversationAssetWorkflow } from '@/lib/email/composer-assets-client'
-import type { AttachmentKind } from '@/lib/email/attachment-rules'
+import { attachmentKind, type AttachmentKind } from '@/lib/email/attachment-rules'
 import type { AutonomousReplyRunDto } from '@/lib/email/inbox-client'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { type TranslationKey } from '@/i18n/types'
 import { getInboxPresentation, type LocalizedInboxText } from './inbox-data'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
-const DOCUMENT_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.rtf,.csv,.dwg,.dxf,.step,.stp,.iges,.igs,.stl,.obj,.3mf,.zip'
-const IMAGE_ACCEPT = '.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.tif,.tiff,image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,image/tiff'
+const DOCUMENT_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.odp,.txt,.rtf,.csv,.dwg,.dxf,.step,.stp,.iges,.igs,.stl,.obj,.3mf,.zip,.jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.tif,.tiff,image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,image/tiff'
 
 /* ---------------- 消息气泡 ---------------- */
 
@@ -298,6 +294,7 @@ interface MessageThreadProps {
   onAddAttachments: (files: File[], kind: AttachmentKind) => void
   onRemoveAttachment: (index: number) => void
   onSend: () => void
+  sending: boolean
 }
 
 export function MessageThread(props: MessageThreadProps) {
@@ -305,10 +302,10 @@ export function MessageThread(props: MessageThreadProps) {
   const {
     conv, messages, autonomousReplyRuns, autonomousReplyRunsStatus, autonomousReplyRunsError,
     showTranslated, translationStatus, onToggleTranslate,
-    starred, onToggleStar, onMarkUnread, onArchive,
+    starred, onToggleStar,
     suggestionVisible, suggestionExpanded, onToggleSuggestionExpanded, tone, onToneChange, nonce, regenerating,
     onRegenerate, onAdopt, onEditDraft, onDismissSuggestion, onGenerateSuggestion,
-    input, onInputChange, attachments, onAddAttachments, onRemoveAttachment, onSend,
+    input, onInputChange, attachments, onAddAttachments, onRemoveAttachment, onSend, sending,
   } = props
   const customer = customerOf(conv)
   const presentation = getInboxPresentation(conv)
@@ -317,7 +314,6 @@ export function MessageThread(props: MessageThreadProps) {
   const canAttach = canReply && conv.channel !== 'linkedin'
   const scrollRef = useRef<HTMLDivElement>(null)
   const documentInputRef = useRef<HTMLInputElement>(null)
-  const imageInputRef = useRef<HTMLInputElement>(null)
   const [assetPickerKind, setAssetPickerKind] = useState<'IMAGE' | 'DOCUMENT' | 'VIDEO' | undefined>()
   const [assetPickerOpen, setAssetPickerOpen] = useState(false)
 
@@ -374,22 +370,6 @@ export function MessageThread(props: MessageThreadProps) {
           >
             <Star size={15} className={cn(starred && 'fill-amber-500 text-amber-500')} />
           </button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                aria-label={t('inbox.moreActions')}
-                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 transition-colors duration-fast hover:bg-sand-100"
-              >
-                <MoreHorizontal size={15} />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44 rounded-lg">
-              <DropdownMenuItem className="cursor-pointer" onSelect={onMarkUnread}>{t('inbox.markUnread')}</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem className="cursor-pointer" onSelect={onArchive}>{t('inbox.archiveConversation')}</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
         </div>
       </header>
 
@@ -471,7 +451,13 @@ export function MessageThread(props: MessageThreadProps) {
                 className="hidden"
                 onChange={(event) => {
                   const files = Array.from(event.currentTarget.files ?? [])
-                  if (files.length) onAddAttachments(files, 'document')
+                  // 一个回形针支持文档与图片：按文件真实类型分组，各自按对应 kind 校验添加。
+                  const groups = new Map<AttachmentKind, File[]>()
+                  for (const file of files) {
+                    const kind = attachmentKind({ name: file.name, type: file.type }) ?? 'document'
+                    groups.set(kind, [...(groups.get(kind) ?? []), file])
+                  }
+                  for (const [kind, group] of groups) onAddAttachments(group, kind)
                   event.currentTarget.value = ''
                 }}
               />
@@ -485,37 +471,16 @@ export function MessageThread(props: MessageThreadProps) {
               >
                 <Paperclip size={15} />
               </button>
-              <input
-                ref={imageInputRef}
-                type="file"
-                multiple
-                accept={IMAGE_ACCEPT}
-                className="hidden"
-                onChange={(event) => {
-                  const files = Array.from(event.currentTarget.files ?? [])
-                  if (files.length) onAddAttachments(files, 'image')
-                  event.currentTarget.value = ''
-                }}
-              />
-              <button
-                type="button"
-                aria-label={t('inbox.addImage')}
-                title={t(canAttach ? 'inbox.addImageFromLocalOrLibrary' : 'inbox.channelNoAttachments')}
-                disabled={!canAttach}
-                onClick={() => { setAssetPickerKind('IMAGE'); setAssetPickerOpen(true) }}
-                className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-100"
-              >
-                <Image size={15} />
-              </button>
             </div>
             <textarea
               value={input}
               disabled={!canReply}
               onChange={(e) => onInputChange(e.target.value)}
               onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                // 回车直接发送；Shift+Enter 换行。输入法（中文）组字期间的回车不发送。
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault()
-                  onSend()
+                  if (!sending) onSend()
                 }
               }}
               rows={2}
@@ -525,11 +490,12 @@ export function MessageThread(props: MessageThreadProps) {
             <button
               type="button"
               onClick={onSend}
-              disabled={!canReply || (!input.trim() && attachments.length === 0)}
-              aria-label={t('inbox.send')}
+              disabled={sending || !canReply || (!input.trim() && attachments.length === 0)}
+              aria-label={t(sending ? 'inbox.sending' : 'inbox.send')}
+              aria-busy={sending}
               className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-md bg-pine-800 text-white transition-colors duration-fast hover:bg-pine-700 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <SendHorizontal size={15} />
+              {sending ? <Loader2 size={15} className="animate-spin" /> : <SendHorizontal size={15} />}
             </button>
           </div>
         </div>
@@ -538,7 +504,7 @@ export function MessageThread(props: MessageThreadProps) {
         open={assetPickerOpen}
         kind={assetPickerKind}
         onClose={() => setAssetPickerOpen(false)}
-        onPickLocal={() => assetPickerKind === 'IMAGE' ? imageInputRef.current?.click() : documentInputRef.current?.click()}
+        onPickLocal={() => documentInputRef.current?.click()}
         onSelect={(file, asset) => {
           onAddAttachments([file], asset.kind === 'IMAGE' ? 'image' : asset.kind === 'VIDEO' ? 'video' : 'document')
           if (asset.workflowRunId) void bindConversationAssetWorkflow(conv.conversationId, asset.workflowRunId).catch(() => undefined)
