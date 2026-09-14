@@ -46,7 +46,7 @@ export default defineMessages({
     "inbox.conversationArchived": "会话已归档",
     "inbox.undo": "撤销",
     "inbox.draftLoaded": "草稿已载入输入框",
-    "inbox.editThenSendShortcut": "可编辑后发送（Ctrl+Enter）",
+    "inbox.editThenSendShortcut": "可编辑后发送（回车发送，Shift+Enter 换行）",
     "inbox.selectConversationToStart": "选择左侧会话开始处理",
     "inbox.aiPreparedSuggestions": "AI 已为 {count} 条会话准备好建议回复",
 
@@ -157,7 +157,7 @@ export default defineMessages({
     "inbox.channelNoAttachments": "该渠道暂不支持附件",
     "inbox.addImage": "添加图片",
     "inbox.addImageFromLocalOrLibrary": "从本地或内容资产库添加图片",
-    "inbox.replyPlaceholder": "输入回复，或采用上方 AI 建议…（Ctrl+Enter 发送）",
+    "inbox.replyPlaceholder": "输入回复，或采用上方 AI 建议…（回车发送，Shift+Enter 换行）",
     "inbox.send": "发送",
     "inbox.sending": "发送中…",
 
@@ -259,7 +259,7 @@ export default defineMessages({
     "inbox.conversationArchived": "Conversation archived",
     "inbox.undo": "Undo",
     "inbox.draftLoaded": "Draft loaded into the composer",
-    "inbox.editThenSendShortcut": "Edit before sending (Ctrl+Enter)",
+    "inbox.editThenSendShortcut": "Edit before sending (Enter to send, Shift+Enter for a new line)",
     "inbox.selectConversationToStart": "Select a conversation on the left to get started",
     "inbox.aiPreparedSuggestions": "AI has prepared suggested replies for {count} conversations",
 
@@ -370,7 +370,7 @@ export default defineMessages({
     "inbox.channelNoAttachments": "This channel does not support attachments yet",
     "inbox.addImage": "Add image",
     "inbox.addImageFromLocalOrLibrary": "Add an image from your device or content library",
-    "inbox.replyPlaceholder": "Enter a reply or use the AI suggestion above… (Ctrl+Enter to send)",
+    "inbox.replyPlaceholder": "Enter a reply or use the AI suggestion above… (Enter to send, Shift+Enter for a new line)",
     "inbox.send": "Send",
     "inbox.sending": "Sending…",
 
