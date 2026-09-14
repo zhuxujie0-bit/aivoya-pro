@@ -33,7 +33,6 @@ import {
   claimTask3Lead,
   contactsFromTask3Lead,
   getTask3LeadDetail,
-  listTask3Leads,
   normalizeTask3ApiBaseUrl,
   refreshTask3LeadContacts,
   updateTask3LeadContactEmail,
@@ -43,7 +42,7 @@ import {
   type CompanyTradeDetailDto,
   type LeadPoolSummaryDto,
 } from '@/lib/search-leads/client'
-import { getLocalLeadPageErrorKey, listTask3LeadPage, type LeadPageFacets } from '@/components/pages/leads/lead-page-client'
+import { getLocalLeadPageErrorKey, listTask3LeadPage } from '@/components/pages/leads/lead-page-client'
 import type { AudienceLead } from '@/components/pages/campaigns/useAudienceLeads'
 import { assignLeadOwner, listWorkspaceMembers } from '@/lib/crm/client'
 import { listCustomerGroups, type CustomerGroupSummary } from '@/lib/crm/groups-client'
@@ -166,7 +165,6 @@ export default function Leads() {
   const [leads, setLeads] = useState<Lead[]>(() => [])
   const [summary, setSummary] = useState<LeadPoolSummaryDto>(EMPTY_SUMMARY)
   const [pageMeta, setPageMeta] = useState<LeadPageMeta>(() => normalizeLeadPageMeta(undefined, 20))
-  const [facets, setFacets] = useState<LeadPageFacets>({ countries: [] })
   // 首屏真实线索还在拉取时不要先渲染「空状态」——否则会闪一下「还没有符合条件的线索」再出数据。
   const [leadsLoading, setLeadsLoading] = useState(true)
   const [tab, setTab] = useState<TabKey>('square')
@@ -202,17 +200,6 @@ export default function Leads() {
   /** 待分配的目标线索：行内入口传单条,批量条传已选集合;null = 弹窗关闭。 */
   const [assignTarget, setAssignTarget] = useState<Lead[] | null>(null)
   const [assigning, setAssigning] = useState(false)
-  const countryOptions = useMemo(() => {
-    const options: string[] = []
-    const seen = new Set<string>()
-    for (const country of facets.countries) {
-      if (country && !seen.has(country)) {
-        options.push(country)
-        seen.add(country)
-      }
-    }
-    return options
-  }, [facets.countries])
   const tabs: readonly { key: TabKey; label: string; count?: number; danger?: boolean }[] = [
     { key: 'square', label: t('leads.leadSquare'), count: summary.leadCount },
     { key: 'mine', label: t('leads.myLeads') },
@@ -327,7 +314,6 @@ export default function Leads() {
         })
         setLeads(response.leads.map(task3LeadToLead))
         setSummary(response.summary ?? EMPTY_SUMMARY)
-        setFacets(response.facets ?? { countries: [] })
         setPageMeta(normalizeLeadPageMeta(response.page, pageSize))
       })
       .catch((error) => {
@@ -940,23 +926,6 @@ export default function Leads() {
                     </div>
                   </TooltipProvider>
                   <Select
-                    value={scoreBand}
-                    onValueChange={(v) => {
-                      setScoreBand(v as ScoreBand)
-                      setPage(1)
-                    }}
-                  >
-                    <SelectTrigger className="h-9 border-sand-300 bg-white text-body-sm text-sand-700">
-                      <SelectValue placeholder={t('leads.scoreRange')} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">{t('leads.scoreRangeAll')}</SelectItem>
-                      <SelectItem value="high">{t('leads.priorityAtLeast80')}</SelectItem>
-                      <SelectItem value="mid">{t('leads.priority60To79')}</SelectItem>
-                      <SelectItem value="low">{t('leads.priorityBelow60')}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select
                     value={groupFilter ?? 'all'}
                     onOpenChange={(open) => { if (open) ensureGroupsLoaded() }}
                     onValueChange={(v) => {
@@ -976,15 +945,6 @@ export default function Leads() {
                       ))}
                     </SelectContent>
                   </Select>
-                  <MultiSelect
-                    label={t('leads.country')}
-                    options={countryOptions}
-                    selected={countries}
-                    onToggle={(v) => {
-                      setCountries((s) => toggleInSet(s, v))
-                      setPage(1)
-                    }}
-                  />
                   <MultiSelect
                     label={t('leads.stage')}
                     options={ALL_STAGES}
