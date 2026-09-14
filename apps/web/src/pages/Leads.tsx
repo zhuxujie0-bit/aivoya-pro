@@ -33,6 +33,7 @@ import {
   claimTask3Lead,
   contactsFromTask3Lead,
   getTask3LeadDetail,
+  listTask3Leads,
   normalizeTask3ApiBaseUrl,
   refreshTask3LeadContacts,
   updateTask3LeadContactEmail,
