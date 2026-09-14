@@ -609,7 +609,25 @@ async function handleApproveReview(
 
 async function handleStartCampaign(id: string, context: CampaignServerContext): Promise<Response> {
   const { actor, repository } = context
-  const result = await repository.startCampaign(actor.tenantId, id, new Date(), campaignScope(actor))
+  const tenantId = actor.tenantId
+  const scope = campaignScope(actor)
+
+  // 客户开发 V1 去掉了人工授权：启动前自动批准该任务下所有待审内容，让 startCampaign
+  // 的 unapproved_audience 拦截不再挡路。只对当前 scope 可见的任务生效，避免越权批准。
+  if (
+    typeof repository.listPendingReviews === "function"
+    && typeof repository.findCampaign === "function"
+    && (await repository.findCampaign(tenantId, id, scope))
+  ) {
+    const pending = await repository.listPendingReviews(tenantId, id)
+    for (const review of pending) {
+      if (review.status === "pending-approval") {
+        await repository.approveReview(tenantId, review.messageId)
+      }
+    }
+  }
+
+  const result = await repository.startCampaign(tenantId, id, new Date(), scope)
   if (result.kind === "not_found") return notFound(`Campaign ${id} was not found.`)
   if (result.kind === "blocked") {
     return jsonResponse({
