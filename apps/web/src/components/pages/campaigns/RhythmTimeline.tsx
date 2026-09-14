@@ -10,8 +10,8 @@ import { cn } from '@/lib/utils'
 import type { RhythmStep } from './data'
 import { useLanguage } from '@/i18n/LanguageProvider'
 
-/** 可切换的外发渠道（着陆页不参与节奏编排）。 */
-const SWITCHABLE_CHANNELS: readonly Exclude<ChannelKey, 'landing'>[] = ['email', 'linkedin', 'whatsapp']
+/** 可切换的外发渠道（着陆页不参与节奏编排）。默认给全渠道，调用方可收窄。 */
+const DEFAULT_SWITCHABLE_CHANNELS: readonly Exclude<ChannelKey, 'landing'>[] = ['email', 'linkedin', 'whatsapp']
 
 interface RhythmTimelineProps {
   steps: readonly RhythmStep[]
@@ -22,10 +22,12 @@ interface RhythmTimelineProps {
   onAdd?: () => void
   /** 逐节点切换渠道（可编辑态）。 */
   onChannelChange?: (index: number, channel: Exclude<ChannelKey, 'landing'>) => void
+  /** 允许切换到的渠道集合。只有 1 个时隐藏切换器（客户开发 V1 = 纯 Email）。 */
+  switchableChannels?: readonly Exclude<ChannelKey, 'landing'>[]
   className?: string
 }
 
-export function RhythmTimeline({ steps, editable = false, onWaitChange, onRemove, onAdd, onChannelChange, className }: RhythmTimelineProps) {
+export function RhythmTimeline({ steps, editable = false, onWaitChange, onRemove, onAdd, onChannelChange, switchableChannels = DEFAULT_SWITCHABLE_CHANNELS, className }: RhythmTimelineProps) {
   const { t } = useLanguage()
   return (
     <div className={cn('overflow-x-auto pb-1', className)}>
@@ -65,9 +67,9 @@ export function RhythmTimeline({ steps, editable = false, onWaitChange, onRemove
                 </motion.span>
                 <p className="mt-2 font-mono text-caption font-semibold text-sand-900">{step.day}</p>
                 <p className="text-body-sm font-medium text-sand-800">{step.label}</p>
-                {editable && onChannelChange && (
+                {editable && onChannelChange && switchableChannels.length > 1 && (
                   <div className="mt-1.5 flex items-center gap-1 rounded-full border border-sand-200 bg-white p-0.5 shadow-card">
-                    {SWITCHABLE_CHANNELS.map((ch) => {
+                    {switchableChannels.map((ch) => {
                       const active = step.channel === ch
                       return (
                         <button

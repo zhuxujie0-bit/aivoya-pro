@@ -85,17 +85,17 @@ async function selectVerifiedLead() {
 async function reachContentStep() {
   await selectVerifiedLead()
   fireEvent.click(screen.getByRole('button', { name: '下一步' }))
-  await waitFor(() => expect(screen.getByText('触达渠道')).toBeTruthy())
+  // 客户开发 V1 是纯 Email：内容步不再有渠道选择器，用「生成」按钮作为落点。
+  await waitFor(() => expect(screen.getByRole('button', { name: '生成渠道原生内容' })).toBeTruthy())
 }
 
-async function reachAuthorizationStep() {
+// 节奏步是最后一步（授权步已移除）：生成内容后进入，底部即为「创建开发任务」。
+async function reachRhythmStep() {
   await reachContentStep()
   fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
-  await waitFor(() => expect(screen.getAllByText(/已生成预览/)).toHaveLength(2))
+  await waitFor(() => expect(screen.getAllByText(/已生成预览/)).toHaveLength(1))
   fireEvent.click(screen.getByRole('button', { name: '下一步' }))
   await waitFor(() => expect(screen.getByText(/触达节点编排/)).toBeTruthy())
-  fireEvent.click(screen.getByRole('button', { name: '下一步' }))
-  await waitFor(() => expect(screen.getByText(/等待人工授权/)).toBeTruthy())
 }
 
 beforeEach(() => {
@@ -164,26 +164,21 @@ describe('CreateCampaignWizard 受众步骤', () => {
 })
 
 describe('CreateCampaignWizard 内容与提交准入', () => {
-  it('不提供未接线的活动级限额、收件人时区或免审授权控件', async () => {
+  it('不提供未接线的活动级限额、收件人时区或授权控件', async () => {
     render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
-    await reachContentStep()
-    fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
-    await waitFor(() => expect(screen.getAllByText(/已生成预览/)).toHaveLength(2))
-    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
+    await reachRhythmStep()
 
+    // 节奏（末）步：没有每日上限 / 时区优化 / 授权范围等控件；执行限制说明与另存模板可见。
     expect(screen.queryByLabelText('每日发送上限')).toBeNull()
     expect(screen.queryByText('时区智能优化')).toBeNull()
     expect(screen.getByText('发送速率与频次沿用系统设置中已连接发件账号的限制。')).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
     expect(screen.queryByText('授权范围')).toBeNull()
-    expect(screen.queryByText('授权模板后自动')).toBeNull()
-    expect(screen.getByText('当前每次外发仍需人工审核。模板不会获得免审权限。')).toBeTruthy()
+    expect(screen.queryByText(/等待人工授权/)).toBeNull()
     expect(screen.getByText('另存为触达模板')).toBeTruthy()
     expect(screen.queryByText(/每日上限|时区优化/)).toBeNull()
   })
 
-  it('产品和渠道已选择但未成功生成所有预览时不能进入节奏步骤', async () => {
+  it('内容未成功生成所有预览时不能进入节奏步骤', async () => {
     contentClientMocks.generateCampaignContent.mockResolvedValue({
       ok: false,
       error: { category: 'provider_error', message: 'generation failed', retryable: true },
@@ -193,7 +188,8 @@ describe('CreateCampaignWizard 内容与提交准入', () => {
 
     expect((screen.getByRole('button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
-    await waitFor(() => expect(contentClientMocks.generateCampaignContent).toHaveBeenCalledTimes(2))
+    // 纯 Email：只生成一次。
+    await waitFor(() => expect(contentClientMocks.generateCampaignContent).toHaveBeenCalledTimes(1))
 
     expect((screen.getByRole('button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByText('请先成功生成所有已选渠道的内容。')).toBeTruthy()
@@ -203,7 +199,7 @@ describe('CreateCampaignWizard 内容与提交准入', () => {
     render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
     await reachContentStep()
     fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
-    await waitFor(() => expect(screen.getAllByText(/已生成预览/)).toHaveLength(2))
+    await waitFor(() => expect(screen.getAllByText(/已生成预览/)).toHaveLength(1))
 
     fireEvent.click(screen.getByRole('button', { name: '上一步' }))
     fireEvent.click(screen.getByRole('button', { name: '清空' }))
@@ -211,30 +207,7 @@ describe('CreateCampaignWizard 内容与提交准入', () => {
     fireEvent.click(screen.getByRole('button', { name: '下一步' }))
 
     await waitFor(() => expect(screen.getByText('请先成功生成所有已选渠道的内容。')).toBeTruthy())
-    expect(screen.queryByText(/已生成预览，提交后进入审核流程/)).toBeNull()
-    expect((screen.getByRole('button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(true)
-  })
-
-  it('生成等待期间修改渠道后忽略旧响应且不重复生成', async () => {
-    const pending: Array<(value: typeof generatedContent) => void> = []
-    contentClientMocks.generateCampaignContent.mockImplementation(() => (
-      new Promise((resolve) => pending.push(resolve))
-    ))
-    render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
-    await reachContentStep()
-
-    fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
-    await waitFor(() => expect(contentClientMocks.generateCampaignContent).toHaveBeenCalledTimes(2))
-    fireEvent.click(screen.getByRole('button', { name: /LinkedIn/ }))
-
-    await act(async () => {
-      pending.forEach((resolve) => resolve(generatedContent))
-      await Promise.resolve()
-    })
-
-    await waitFor(() => expect(screen.getByRole('button', { name: '生成渠道原生内容' })).toBeTruthy())
-    expect(contentClientMocks.generateCampaignContent).toHaveBeenCalledTimes(2)
-    expect(screen.queryByText(/已生成预览，提交后进入审核流程/)).toBeNull()
+    expect(screen.queryByText(/已生成预览/)).toBeNull()
     expect((screen.getByRole('button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
@@ -245,11 +218,12 @@ describe('CreateCampaignWizard 内容与提交准入', () => {
         : generatedContent
     ))
     render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
-    await reachAuthorizationStep()
+    await reachRhythmStep()
 
-    fireEvent.click(screen.getByRole('button', { name: '提交预检并创建' }))
+    fireEvent.click(screen.getByRole('button', { name: '创建开发任务' }))
 
-    await waitFor(() => expect(screen.getByText('触达渠道')).toBeTruthy())
+    // 失败会退回内容步（生成按钮重新出现），且不创建活动。
+    await waitFor(() => expect(screen.getByRole('button', { name: '生成渠道原生内容' })).toBeTruthy())
     expect(campaignClientMocks.createCampaign).not.toHaveBeenCalled()
     expect(screen.getByText('请先成功生成所有已选渠道的内容。')).toBeTruthy()
   })
@@ -259,8 +233,8 @@ describe('CreateCampaignWizard 内容与提交准入', () => {
     campaignClientMocks.createCampaign.mockReturnValue(new Promise((resolve) => { resolveCreate = resolve }))
     const onCreated = vi.fn()
     render(<CreateCampaignWizard open onOpenChange={noop} onCreated={onCreated} />)
-    await reachAuthorizationStep()
-    const submit = screen.getByRole('button', { name: '提交预检并创建' })
+    await reachRhythmStep()
+    const submit = screen.getByRole('button', { name: '创建开发任务' })
 
     act(() => {
       submit.click()
@@ -273,40 +247,24 @@ describe('CreateCampaignWizard 内容与提交准入', () => {
       steps: Array<{ channel: string; body: string }>
     }
     expect(input.leadIds).toEqual(['lead-verified-1'])
-    // 节奏只覆盖已勾选的渠道；默认是 Email + LinkedIn。
+    // 客户开发 V1 纯 Email：默认节奏是「首轮 + 跟进」两个 Email 节点。
     expect(input.steps).toHaveLength(2)
-    expect(input.steps.map((step) => step.channel)).toEqual(['email', 'linkedin'])
+    expect(input.steps.map((step) => step.channel)).toEqual(['email', 'email'])
     expect(input.steps.every((step) => step.body.trim().length > 0)).toBe(true)
     resolveCreate({ ok: true, campaign: { id: 'campaign-1' } })
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
   })
 
-  it('发送节奏只包含已勾选的渠道', async () => {
-    // 默认节奏曾经固定 Email→LinkedIn→WhatsApp，而默认渠道只有前两个。新建出来的活动
-    // 因此天生带一个用户没选过的 WhatsApp 节点，执行器跑不了它，活动详情一直显示
-    // 「当前发送节奏不可执行」、启动按钮永远点不动——而问题出在一个他从没碰过的渠道上。
+  it('默认节奏是纯 Email 的首轮 + 跟进，不含其它渠道', async () => {
     render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
     await reachContentStep()
-    fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
-    await waitFor(() => expect(screen.getAllByText(/已生成预览/)).toHaveLength(2))
-    fireEvent.click(screen.getByRole('button', { name: '下一步' }))
-
-    expect(screen.getByText('Email 首轮')).toBeTruthy()
-    expect(screen.getByText('LinkedIn 连接')).toBeTruthy()
-    expect(screen.queryByText('WhatsApp 跟进')).toBeNull()
-  })
-
-  it('取消勾选某个渠道时，它的节点从节奏里消失', async () => {
-    render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
-    await reachContentStep()
-    // 只留 Email
-    fireEvent.click(screen.getByRole('button', { name: /LinkedIn/ }))
     fireEvent.click(screen.getByRole('button', { name: '生成渠道原生内容' }))
     await waitFor(() => expect(screen.getAllByText(/已生成预览/)).toHaveLength(1))
     fireEvent.click(screen.getByRole('button', { name: '下一步' }))
 
     expect(screen.getByText('Email 首轮')).toBeTruthy()
+    expect(screen.getByText('Email 跟进')).toBeTruthy()
     expect(screen.queryByText('LinkedIn 连接')).toBeNull()
-    expect(screen.queryByText('WhatsApp 跟进')).toBeNull()
+    expect(screen.queryByText(/WhatsApp/)).toBeNull()
   })
 })

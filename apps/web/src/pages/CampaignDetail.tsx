@@ -8,7 +8,7 @@ import { localErrorMessage } from '@/i18n/local-error'
 import { useEffect, useState, useLayoutEffect, useRef } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowRight, CalendarClock, Check, ChevronRight, Loader2, MailOpen, Pause, Pencil, Play, RefreshCw, Reply, ShieldCheck, Trash2, X } from 'lucide-react'
+import { ArrowRight, CalendarClock, ChevronRight, Loader2, MailOpen, Pause, Pencil, Play, RefreshCw, Reply, ShieldCheck, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -27,7 +27,6 @@ import { useLanguage } from '@/i18n/LanguageProvider'
 import type { TranslationKey } from '@/i18n/types'
 import {
   getCampaign,
-  approveCampaignReview,
   materializeCampaign,
   startCampaign,
   updateCampaignSteps,
@@ -120,7 +119,6 @@ export default function CampaignDetail() {
   const [execution, setExecution] = useState<CampaignExecutionDto | null>(null)
   const [reviews, setReviews] = useState<ReviewItemDto[]>([])
   const [startBlockers, setStartBlockers] = useState<CampaignStartBlockerDto[]>([])
-  const [reviewPending, setReviewPending] = useState<string | null>(null)
   const [startPending, setStartPending] = useState(false)
   const [materializePending, setMaterializePending] = useState(false)
   const [senderEmail, setSenderEmail] = useState('')
@@ -174,20 +172,6 @@ export default function CampaignDetail() {
     }
     setCampaign(res.campaign)
     notify(tRef.current(next === 'paused' ? 'campaigns.pausedNotification' : 'campaigns.resumedNotification'))
-  }
-
-  async function approveReview(messageId: string) {
-    if (reviewPending) return
-    setReviewPending(messageId)
-    const res = await approveCampaignReview(messageId)
-    setReviewPending(null)
-    if (!res.ok) {
-      toast.error(res.error?.message ?? t('cx-campaigns.approvalFailed'))
-      return
-    }
-    setReviews((current) => current.map((item) => item.messageId === messageId ? { ...item, status: 'approved' } : item))
-    setCampaign((current) => current ? { ...current, pendingReviewCount: Math.max(0, (current.pendingReviewCount ?? 0) - 1) } : current)
-    toast.success(t('cx-campaigns.approvedNotSent'), { description: t('cx-campaigns.approvedThenStart') })
   }
 
   async function startDraftCampaign() {
@@ -372,7 +356,7 @@ export default function CampaignDetail() {
           <div className="flex shrink-0 items-center gap-2">
             {draft ? <Button
               className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
-              disabled={startPending || campaign.materialization?.status !== 'ready' || reviews.length === 0 || reviews.some((item) => item.status !== 'approved') || execution?.executable === false}
+              disabled={startPending || campaign.materialization?.status !== 'ready' || execution?.executable === false}
               onClick={startDraftCampaign}
             >
               {startPending ? <Loader2 size={14} className="mr-1.5 animate-spin" /> : <Play size={14} className="mr-1.5" />}
@@ -433,15 +417,11 @@ export default function CampaignDetail() {
                     <p className="mt-1 font-mono text-caption text-sand-600">{item.recipient || t('cx-campaigns.missingRecipientEmail')} · {CHANNEL_MAP[toChannelKey(item.channel)].label}</p>
                   </div>
                   <span className="rounded-full bg-sand-100 px-2 py-1 text-caption text-sand-700">
-                    {item.status === 'pending-approval' ? t('cx-campaigns.statusPendingReview') : item.status === 'approved' ? t('cx-campaigns.approvedNotSent') : item.status === 'pending' || item.status === 'scheduled' ? t('cx-campaigns.statusScheduled') : item.status === 'sent' ? t('cx-campaigns.statusSent') : item.status === 'failed' ? t('cx-campaigns.statusFailed') : item.status}
+                    {item.status === 'pending-approval' || item.status === 'approved' ? t('cx-campaigns.statusReadyToSend') : item.status === 'pending' || item.status === 'scheduled' ? t('cx-campaigns.statusScheduled') : item.status === 'sent' ? t('cx-campaigns.statusSent') : item.status === 'failed' ? t('cx-campaigns.statusFailed') : item.status}
                   </span>
                 </div>
                 <p className="mt-3 text-body-sm font-medium text-sand-900">{item.subject || t('cx-campaigns.noSubject')}</p>
                 <p className="mt-1 whitespace-pre-wrap text-body-sm leading-6 text-sand-700">{item.body}</p>
-                {item.status === 'pending-approval' ? <Button size="sm" className="mt-3 cursor-pointer bg-pine-800 text-white hover:bg-pine-700" disabled={reviewPending === item.messageId} onClick={() => approveReview(item.messageId)}>
-                  {reviewPending === item.messageId ? <Loader2 size={13} className="mr-1.5 animate-spin" /> : <Check size={13} className="mr-1.5" />}
-                  {t('cx-campaigns.approveContent')}
-                </Button> : null}
               </div>
             ))}
           </div>
@@ -581,6 +561,7 @@ export default function CampaignDetail() {
               <RhythmTimeline
                 steps={toRhythmSteps(rhythmDraft, t)}
                 editable
+                switchableChannels={['email']}
                 onChannelChange={(index, channel) => patchDraft(index, { channel })}
                 onWaitChange={(index, days) => {
                   // 该节点与上一节点的间隔变为 days，之后所有节点级联位移。

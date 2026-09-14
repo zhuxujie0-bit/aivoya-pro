@@ -30,16 +30,16 @@ import { originalText, type TranslationKey } from '@/i18n/types'
 
 /* ============================== 步骤配置 ============================== */
 
+// 客户开发 V1 去掉了「授权」步：选客户 → 生成内容 → 定节奏，即可创建并发送。
 const STEPS = [
   { labelKey: 'campaigns.stepAudience', en: 'AUDIENCE' },
   { labelKey: 'campaigns.stepContent', en: 'CONTENT' },
   { labelKey: 'campaigns.stepRhythm', en: 'RHYTHM' },
-  { labelKey: 'campaigns.stepAuthorize', en: 'AUTHORIZE' },
 ] as const
 
 type Outbound = Exclude<ChannelKey, 'landing'>
 
-const OUTBOUND: readonly Outbound[] = ['email', 'linkedin', 'whatsapp']
+// 客户开发 V1 仅用 Email：不让用户选渠道，也不生成非 Email 节点（执行器只跑 Email）。
 
 /** 单个渠道的真实生成预览（为首个选中线索生成）。 */
 interface ChannelPreview {
@@ -53,21 +53,21 @@ interface ChannelPreview {
 
 const DEFAULT_FOLLOW_UP_GAP_DAYS = 7
 
-const DEFAULT_CHANNELS: Outbound[] = ['email', 'linkedin']
+const DEFAULT_CHANNELS: Outbound[] = ['email']
 
 /**
- * 默认节奏必须只覆盖默认勾选的渠道。曾经它固定是 Email→LinkedIn→WhatsApp，而默认渠道
- * 只有前两个：新建出来的活动天生带一个用户从没选过的 WhatsApp 节点，执行器跑不了它，
- * 于是活动详情一直显示「当前发送节奏不可执行」、启动按钮永远灰着。
+ * 客户开发 V1 是纯 Email 流程：默认节奏是「首轮邮件 + 一封跟进」，全部走 Email，
+ * 跟进时机仍可在「节奏」步编辑。不放非 Email 节点——执行器只跑 Email，否则详情页
+ * 会一直显示「当前发送节奏不可执行」、发送按钮灰着。
  */
 const DEFAULT_RHYTHM: RhythmStep[] = [
   { day: 'D0', waitDays: 0, channel: 'email', label: originalText('Email 首轮'), done: false },
-  { day: 'D3', waitDays: 3, channel: 'linkedin', label: originalText('LinkedIn 连接'), done: false },
+  { day: 'D3', waitDays: 3, channel: 'email', label: originalText('Email 跟进'), done: false },
 ]
 
 const DEFAULT_RHYTHM_LABEL_KEYS: TranslationKey[] = [
   'campaigns.rhythmEmailFirst',
-  'campaigns.rhythmLinkedinConnect',
+  'campaigns.rhythmChannelFollowUp',
 ]
 
 const BUILTIN_TEMPLATE_IDS = new Set([
@@ -116,8 +116,10 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   // 复制对象，避免与内置常量共享引用被后续编辑改动。
   useEffect(() => {
     if (!open || !preset) return
-    setChannels(preset.channels.length > 0 ? [...preset.channels] : ['email'])
-    setRhythm(preset.rhythm.map((s) => ({ ...s })))
+    // 客户开发 V1 只发 Email：无论模板带什么渠道，都收敛成纯 Email 节奏，避免混进
+    // 执行器跑不了的 LinkedIn/WhatsApp 节点。跟进时机（waitDays）保留模板的设置。
+    setChannels(['email'])
+    setRhythm(preset.rhythm.map((s) => ({ ...s, channel: 'email' })))
     setRhythmLabelKeys(preset.builtin && BUILTIN_TEMPLATE_IDS.has(preset.id) ? preset.rhythm.map((_, index) => `campaigns.template.${preset.id}.rhythm.${index}`) : preset.rhythm.map(() => null))
     setRole(preset.role)
     setTone(preset.tone)
@@ -213,7 +215,9 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
     && channels.length > 0
     && channels.every((channel) => Boolean(previews[channel]?.body.trim()))
   const rhythmReady = rhythm.length > 0
-  const stepReady = [audienceReady, contentReady, rhythmReady, audienceReady && contentReady && rhythmReady]
+  const stepReady = [audienceReady, contentReady, rhythmReady]
+  // 末步（节奏）就绪 = 前三步都满足，可直接创建。
+  const canSubmit = audienceReady && contentReady && rhythmReady
   const canNext = stepReady[step] && !generating && !submitting
 
   const invalidatePreviews = () => {
@@ -263,40 +267,6 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   const changeTone = (nextTone: string) => {
     setTone(nextTone)
     invalidatePreviews()
-  }
-
-  const toggleChannel = (ch: Outbound) => {
-    setChannels((prev) => {
-      const next = prev.includes(ch) ? prev.filter((c) => c !== ch) : [...prev, ch]
-      // 节奏必须跟着渠道走。默认节奏写死 Email→LinkedIn→WhatsApp，所以只勾 Email 的活动
-      // 仍然带着两个执行器跑不了的节点，创建出来就是「当前发送节奏不可执行」、启动按钮
-      // 永远灰着——用户看不出问题出在一个他从没选过的渠道上。
-      syncRhythmToChannels(next)
-      return next
-    })
-    invalidatePreviews()
-  }
-
-  /** 删掉未选渠道的节点；一个都不剩时按第一个已选渠道补一个首轮节点。 */
-  const syncRhythmToChannels = (selected: readonly Outbound[]) => {
-    // rhythm 取自当前渲染的闭包，和 rhythmLabelKeys 下标一一对应，所以两者用同一组
-    // 保留下标裁剪，标签不会错位。
-    const keptIndexes = rhythm
-      .map((step, index) => (selected.includes(step.channel as Outbound) ? index : -1))
-      .filter((index) => index >= 0)
-    const first = selected[0]
-    if (keptIndexes.length > 0) {
-      setRhythm(recomputeDays(keptIndexes.map((index) => rhythm[index]!)))
-      setRhythmLabelKeys(keptIndexes.map((index) => rhythmLabelKeys[index] ?? null))
-      return
-    }
-    if (!first) {
-      setRhythm([])
-      setRhythmLabelKeys([])
-      return
-    }
-    setRhythm(recomputeDays([{ day: 'D0', waitDays: 0, channel: first, label: channelStepLabel(first, 0), done: false }]))
-    setRhythmLabelKeys([null])
   }
 
   const generate = async () => {
@@ -777,33 +747,6 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
 
               {step === 1 && (
                 <div className="space-y-5">
-                  <div>
-                    <p className="mb-2 text-body-sm font-medium text-sand-900">{t('campaigns.outreachChannels')}</p>
-                    <div className="flex flex-wrap gap-2">
-                      {OUTBOUND.map((ch) => {
-                        const on = channels.includes(ch)
-                        return (
-                          <button
-                            key={ch}
-                            type="button"
-                            onClick={() => toggleChannel(ch)}
-                            className={cn(
-                              'flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-body-sm transition-colors duration-fast',
-                              on ? 'border-pine-600 bg-pine-50 text-pine-800' : 'border-sand-200 text-sand-500 hover:border-sand-300',
-                            )}
-                          >
-                            <ChannelIcon channel={ch} size={14} />
-                            {CHANNEL_MAP[ch].label}
-                            {on && <Check size={13} className="text-pine-600" />}
-                          </button>
-                        )
-                      })}
-                    </div>
-                    <p className="mt-2 text-caption text-sand-500">
-                      {t('cx-campaigns.channelExecutionNotice')}
-                    </p>
-                  </div>
-
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                       {/* min-w-0：网格列默认按内容撑开，完整产品名会把这一列推宽并压住右邻的「目标角色」。 */}
                       <div className="min-w-0">
@@ -920,29 +863,13 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                 <div className="space-y-5">
                   <div className="rounded-md border border-sand-200 p-4">
                     <p className="mb-3 text-body-sm font-medium text-sand-900">{t('campaigns.nodeArrangement')}</p>
-                    <RhythmTimeline steps={displayRhythm} editable onWaitChange={onWaitChange} onRemove={onRemove} onAdd={onAdd} onChannelChange={onNodeChannelChange} />
+                    <RhythmTimeline steps={displayRhythm} editable onWaitChange={onWaitChange} onRemove={onRemove} onAdd={onAdd} onChannelChange={onNodeChannelChange} switchableChannels={['email']} />
                   </div>
                   <div className="rounded-md border border-sand-200 bg-sand-50/60 px-4 py-3">
                     <p className="text-body-sm font-medium text-sand-900">{t('cx-campaigns.executionLimits')}</p>
                     <p className="mt-1 text-caption text-sand-600">
                       {t('cx-campaigns.executionLimitsDescription')}
                     </p>
-                  </div>
-                </div>
-              )}
-
-              {step === 3 && (
-                <div className="space-y-5">
-                  <div className="rounded-md border border-amber-500/40 bg-warning-bg px-5 py-4">
-                    <p className="flex items-center gap-2 text-body-sm font-semibold text-amber-600">
-                      <ShieldCheck size={16} />
-                      {t('campaigns.awaitingAuthorizationTitle')}
-                    </p>
-                    <p className="mt-2 text-body-sm leading-6 text-sand-800">
-                      {t('cx-campaigns.reviewQueueIntro', { count: audienceCount })}
-                      <span className="font-semibold text-amber-600">{t('campaigns.unauthorizedNotSent')}</span>。
-                    </p>
-                    <p className="mt-2 text-caption font-medium text-amber-700">{t('cx-campaigns.reviewRequiredNotice')}</p>
                   </div>
 
                   <div className="rounded-md border border-sand-200 p-4">
@@ -1009,12 +936,12 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
               </Button>
             ) : (
               <Button
-                className="cursor-pointer bg-amber-500 text-pine-950 hover:bg-amber-400"
+                className="cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
                 onClick={submit}
-                disabled={submitting || !stepReady[3]}
+                disabled={submitting || !canSubmit}
               >
                 {submitting && <Loader2 size={14} className="mr-1.5 animate-spin" />}
-                {t(submitting ? 'campaigns.submitting' : 'campaigns.submitPrecheck')}
+                {t(submitting ? 'campaigns.submitting' : 'campaigns.createTask')}
               </Button>
             )}
           </div>

@@ -51,25 +51,24 @@ beforeEach(() => {
 
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
-describe('CampaignDetail review and explicit start', () => {
-  it('shows the real review, keeps approval unsent, then requires a separate start click', async () => {
+describe('CampaignDetail send (no approval step)', () => {
+  it('shows the email preview ready to send and sends with a single click, no approval', async () => {
     render(<MemoryRouter initialEntries={['/campaigns/campaign-1']}><Routes><Route path="/campaigns/:id" element={<CampaignDetail />} /></Routes></MemoryRouter>)
     await waitFor(() => expect(screen.getByText('ada@example.com · Email')).toBeTruthy())
-    const start = screen.getByRole('button', { name: '启动并排程发送' }) as HTMLButtonElement
-    expect(start.disabled).toBe(true)
+    // 客户开发 V1 去掉了审批：内容就绪即可直接发送，无需先批准。
+    const send = screen.getByRole('button', { name: '发送邮件' }) as HTMLButtonElement
+    expect(send.disabled).toBe(false)
     expect(screen.getAllByText('供应稳定性').length).toBeGreaterThan(0)
     expect(screen.getAllByText('正文内容').length).toBeGreaterThan(0)
+    // 预览显示为「待发送」，且没有任何「批准」按钮。
+    expect(screen.getByText('待发送')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '批准内容' })).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: '批准内容' }))
-    await waitFor(() => expect(screen.getByText('已批准，尚未发送')).toBeTruthy())
-    expect(mocks.startCampaign).not.toHaveBeenCalled()
-    expect((screen.getByRole('button', { name: '启动并排程发送' }) as HTMLButtonElement).disabled).toBe(false)
-
-    fireEvent.click(screen.getByRole('button', { name: '启动并排程发送' }))
+    fireEvent.click(send)
     await waitFor(() => expect(mocks.startCampaign).toHaveBeenCalledWith('campaign-1'))
   })
 
-  it('keeps the CX102 unsupported-channel blocker and channel editing behavior', async () => {
+  it('keeps the CX102 unsupported-channel blocker; the email-only editor hides channel switching', async () => {
     const pausedCampaign = { ...campaign, status: 'paused', statusLabel: '已暂停' }
     const steps = [
       { id: 'step-1', position: 0, dayOffset: 0, channel: 'email', subject: 'Hello', body: 'Email body' },
@@ -80,20 +79,13 @@ describe('CampaignDetail review and explicit start', () => {
       metrics: { ...campaign.metrics, opened: 0, audienceCount: 1 }, trend: [], reviews: [],
       execution: { executable: false, blockers: [{ code: 'unsupported_step_channel', channels: ['linkedin'], stepIds: ['step-2'], message: '当前 Campaign 执行器仅支持 Email；LinkedIn 节点不会执行。' }] },
     })
-    mocks.updateCampaignSteps.mockImplementation(async (_id: string, nextSteps: typeof steps) => ({
-      ok: true, campaign: pausedCampaign, steps: nextSteps, audience: [],
-      metrics: { ...campaign.metrics, opened: 0, audienceCount: 1 }, trend: [],
-      execution: { executable: false, blockers: [] },
-    }))
     render(<MemoryRouter initialEntries={['/campaigns/campaign-1']}><Routes><Route path="/campaigns/:id" element={<CampaignDetail />} /></Routes></MemoryRouter>)
 
     expect(await screen.findByText('当前 Campaign 执行器仅支持 Email；LinkedIn 节点不会执行。')).toBeTruthy()
     expect((screen.getByRole('button', { name: '恢复活动' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: '编辑' }))
-    fireEvent.click(screen.getAllByTitle('切换为WhatsApp')[1]!)
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    await waitFor(() => expect(mocks.updateCampaignSteps).toHaveBeenCalledOnce())
-    expect(mocks.updateCampaignSteps.mock.calls[0]![1][1]).toMatchObject({ id: 'step-2', channel: 'whatsapp' })
+    // 纯 Email：节奏时间线不再提供切换到其它渠道的开关。
+    expect(screen.queryByTitle(/切换为/)).toBeNull()
   })
 
   it('shows a persisted materialization failure after refresh and retries without starting or sending', async () => {
