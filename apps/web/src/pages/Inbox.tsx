@@ -17,7 +17,6 @@ import {
 import { ConversationList } from '@/components/pages/inbox/ConversationList'
 import { MessageThread } from '@/components/pages/inbox/MessageThread'
 import { CustomerPanel } from '@/components/pages/inbox/CustomerPanel'
-import { SendConfirmDialog } from '@/components/pages/inbox/SendConfirmDialog'
 import { sendConversationReply } from '@/lib/email/client'
 import {
   generateConversationDraft,
@@ -84,7 +83,6 @@ export default function Inbox() {
   const [regenerating, setRegenerating] = useState(false)
   const [input, setInput] = useState('')
   const [pendingAttachments, setPendingAttachments] = useState<File[]>([])
-  const [confirmText, setConfirmText] = useState<string | null>(null)
   const [sendingReply, setSendingReply] = useState(false)
   const [autonomousReplyRunsState, setAutonomousReplyRunsState] = useState<AutonomousReplyRunsState>({
     conversationId: null,
@@ -281,7 +279,6 @@ export default function Inbox() {
     setSugStates((s) => ({ ...s, [selectedConv.conversationId]: 'sent' }))
     setSuggestionExpandedByConversation((states) => ({ ...states, [selectedConv.conversationId]: false }))
     void persistConversationState(selectedConv.conversationId, { read: true })
-    setConfirmText(null)
     if (selectedConv.channel !== 'whatsapp') {
       const msg: ChatMessage = {
         id: `local-${Date.now()}`,
@@ -316,8 +313,7 @@ export default function Inbox() {
       toast.info(tRef.current('inbox.enterReplyOrAddAttachment'))
       return
     }
-    if (aiMode) setConfirmText(text)
-    else void doSend(text)
+    void doSend(text)
   }
 
   const addAttachments = (files: File[], kind: AttachmentKind) => {
@@ -613,6 +609,7 @@ export default function Inbox() {
               onAddAttachments={addAttachments}
               onRemoveAttachment={(index) => setPendingAttachments((files) => files.filter((_, itemIndex) => itemIndex !== index))}
               onSend={() => requestSend(input)}
+              sending={sendingReply}
             />
           ) : (
             <div className="flex flex-1 items-center justify-center bg-sand-50">
@@ -637,16 +634,6 @@ export default function Inbox() {
           </motion.div>
         )}
       </div>
-
-      {/* 发送确认（人工授权） */}
-      <SendConfirmDialog
-        conv={selectedConv}
-        text={confirmText ?? ''}
-        attachments={pendingAttachments}
-        open={confirmText !== null}
-        onOpenChange={(open) => !open && setConfirmText(null)}
-        onConfirm={() => confirmText !== null && void doSend(confirmText, pendingAttachments)}
-      />
     </motion.div>
   )
 }
