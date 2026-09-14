@@ -114,18 +114,18 @@ export function LeadsTable({
   return (
     <TooltipProvider delayDuration={200}>
       <div data-lenis-prevent className="max-h-[640px] overflow-auto">
-        <table className="w-full border-collapse text-body-sm">
-          <thead className="sticky top-0 z-10">
+        <table className="w-full min-w-[1200px] border-collapse text-body-sm">
+          <thead className="sticky top-0 z-20">
             <tr className="bg-sand-100 text-left text-caption font-medium text-sand-600">
-              <th className="w-[42px] bg-sand-100 py-2.5 pl-4 pr-1">
+              <th className="sticky left-0 z-30 w-[42px] bg-sand-100 py-2.5 pl-4 pr-1">
                 <Checkbox
                   checked={allSelected ? true : someSelected ? 'indeterminate' : false}
                   onCheckedChange={onToggleSelectAll}
                   aria-label={t('leads.selectAll')}
                 />
               </th>
-              <th className="w-[28px] bg-sand-100" />
-              <th className="bg-sand-100 px-3 py-2.5">
+              <th className="sticky left-[42px] z-30 w-[28px] bg-sand-100" />
+              <th className="sticky left-[70px] z-30 w-[300px] border-r border-sand-200 bg-sand-100 px-3 py-2.5">
                 <button
                   type="button"
                   onClick={() => onSort('company')}
@@ -138,6 +138,7 @@ export function LeadsTable({
                   <ArrowUpDown size={11} className={cn(sort.key === 'company' && sort.dir === 'asc' && 'rotate-180')} />
                 </button>
               </th>
+              <th className="w-[132px] bg-sand-100 px-3 py-2.5">{t('leads.actions')}</th>
               <th className="bg-sand-100 px-3 py-2.5">{t('leads.country')}</th>
               {showPoolDetails && <th className="bg-sand-100 px-3 py-2.5">{t('leads.leadInformation')}</th>}
               <th className="bg-sand-100 px-3 py-2.5">{t('leads.threeLevelVerification')}</th>
@@ -167,7 +168,6 @@ export function LeadsTable({
               <th className="bg-sand-100 px-3 py-2.5">{t('leads.stage')}</th>
               {showOwner && <th className="bg-sand-100 px-3 py-2.5">{t('leads.owner')}</th>}
               <th className="bg-sand-100 px-3 py-2.5">{t('leads.recentActivity')}</th>
-              <th className="w-[110px] bg-sand-100 px-3 py-2.5 text-right">{t('leads.actions')}</th>
             </tr>
           </thead>
           <tbody>
@@ -177,6 +177,101 @@ export function LeadsTable({
                 const isExpanded = expandedId === lead.id
                 const isVerifying = verifying.has(lead.id)
                 const presentation = getLeadPresentation(lead)
+                // Actions cell, rendered between the frozen customer column and country (left-aligned).
+                const actionsCell = (
+                  <td className="w-[132px] px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                    <div className="flex items-center justify-start gap-0.5">
+                      {showClaim && onClaim && (() => {
+                        const claimState = claimStateForLead?.(lead) ?? 'AVAILABLE'
+                        const isClaiming = claiming?.has(lead.id) ?? false
+                        return (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={claimState !== 'AVAILABLE' || isClaiming}
+                            onClick={() => onClaim(lead)}
+                            className="h-7 px-2 text-caption bg-pine-800 text-white hover:bg-pine-700 disabled:bg-sand-200 disabled:text-sand-500"
+                          >
+                            {isClaiming ? <Loader2 size={13} className="animate-spin" /> : null}
+                            {t(claimState === 'ALREADY_IN_MY_LEADS' ? 'leads.alreadyInMyLeads' : claimState === 'CLAIMED_BY_OTHER' ? 'leads.alreadyClaimed' : isClaiming ? 'leads.claiming' : 'leads.claim')}
+                          </Button>
+                        )
+                      })()}
+                      <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-fast group-hover:opacity-100">
+                        {onAssign && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              onClick={() => onAssign(lead)}
+                              aria-label={t('leads.assignSalesperson')}
+                              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
+                            >
+                              <UserRoundPlus size={14} />
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent side="top" className="bg-pine-950 text-caption text-white">{t('leads.assignSalesperson')}</TooltipContent>
+                        </Tooltip>
+                        )}
+                        <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            onClick={() => onSendContent(lead)}
+                            aria-label={t('leads.sendContent')}
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
+                          >
+                            <Mail size={14} />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent side="top" className="bg-pine-950 text-caption text-white">{t('leads.sendContent')}</TooltipContent>
+                        </Tooltip>
+                        <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            onClick={() => onOpenDrawer(lead)}
+                            aria-label={t('leads.customer360')}
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
+                          >
+                            <UserRound size={14} />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent side="top" className="bg-pine-950 text-caption text-white">{t('leads.customer360')}</TooltipContent>
+                        </Tooltip>
+                        <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label={t('leads.moreActions')}
+                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
+                          >
+                            <MoreHorizontal size={14} />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-40 rounded-lg">
+                          <DropdownMenuItem className="cursor-pointer" onSelect={() => onRowAction('recheck', lead)}>
+                            {t('leads.reverify')}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem className="cursor-pointer" onSelect={() => onRowAction('campaign', lead)}>
+                            {t('leads.addToCampaign')}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem className="cursor-pointer" onSelect={() => onRowAction('export', lead)}>
+                            {t('leads.exportBusinessCard')}
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            className="cursor-pointer text-danger focus:text-danger"
+                            onSelect={() => onRowAction('remove', lead)}
+                          >
+                            {t('leads.removeFromMyLeads')}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </div>
+                  </td>
+                )
                 return (
                   <Fragment key={lead.id}>
                     <motion.tr
@@ -188,18 +283,20 @@ export function LeadsTable({
                       onDoubleClick={() => onToggleExpand(lead.id)}
                       className={cn(
                         'group h-[52px] cursor-pointer border-b border-sand-200 transition-colors duration-fast',
-                        isSelected ? 'bg-pine-50 shadow-[inset_2px_0_0_0_#265947]' : 'hover:bg-sand-100',
-                        isExpanded && 'bg-sand-50',
+                        // Exactly one concrete background so the sticky (frozen) cells can inherit it.
+                        isSelected ? 'bg-pine-50 shadow-[inset_2px_0_0_0_#265947]'
+                          : isExpanded ? 'bg-sand-50'
+                          : 'bg-white hover:bg-sand-100',
                       )}
                     >
-                      <td className="py-2 pl-4 pr-1" onClick={(e) => e.stopPropagation()}>
+                      <td className="sticky left-0 z-10 w-[42px] bg-inherit py-2 pl-4 pr-1" onClick={(e) => e.stopPropagation()}>
                         <Checkbox
                           checked={isSelected}
                           onCheckedChange={() => onToggleSelect(lead.id)}
                           aria-label={t('leads.selectCompany', { company: displayLeadText(lead.company, presentation?.company, t) })}
                         />
                       </td>
-                      <td className="pr-1" onClick={(e) => e.stopPropagation()}>
+                      <td className="sticky left-[42px] z-10 w-[28px] bg-inherit pr-1" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
                           onClick={() => onToggleExpand(lead.id)}
@@ -212,7 +309,7 @@ export function LeadsTable({
                           />
                         </button>
                       </td>
-                      <td className="px-3 py-2">
+                      <td className="sticky left-[70px] z-10 w-[300px] max-w-[300px] border-r border-sand-200 bg-inherit px-3 py-2">
                         <div className="flex min-w-0 flex-col">
                           <span className="truncate font-semibold text-sand-900">{displayLeadText(lead.company, presentation?.company, t)}</span>
                           <span className="truncate text-caption text-sand-500">
@@ -229,6 +326,7 @@ export function LeadsTable({
                           )}
                         </div>
                       </td>
+                      {actionsCell}
                       <td className="px-3 py-2">
                         <span className="inline-flex items-center gap-1.5">
                           <span className="rounded border border-sand-200 bg-sand-100 px-1 font-mono text-[10px] font-medium leading-4 text-sand-600">
@@ -290,98 +388,6 @@ export function LeadsTable({
                       )}
                       <td className="max-w-[180px] px-3 py-2">
                         <span className="block truncate text-caption text-sand-500">{displayLeadText(lead.lastActivity, presentation?.lastActivity, t)}</span>
-                      </td>
-                      <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center justify-end gap-0.5">
-                          {showClaim && onClaim && (() => {
-                            const claimState = claimStateForLead?.(lead) ?? 'AVAILABLE'
-                            const isClaiming = claiming?.has(lead.id) ?? false
-                            return (
-                              <Button
-                                type="button"
-                                size="sm"
-                                disabled={claimState !== 'AVAILABLE' || isClaiming}
-                                onClick={() => onClaim(lead)}
-                                className="h-7 px-2 text-caption bg-pine-800 text-white hover:bg-pine-700 disabled:bg-sand-200 disabled:text-sand-500"
-                              >
-                                {isClaiming ? <Loader2 size={13} className="animate-spin" /> : null}
-                                {t(claimState === 'ALREADY_IN_MY_LEADS' ? 'leads.alreadyInMyLeads' : claimState === 'CLAIMED_BY_OTHER' ? 'leads.alreadyClaimed' : isClaiming ? 'leads.claiming' : 'leads.claim')}
-                              </Button>
-                            )
-                          })()}
-                          <div className="flex items-center gap-0.5 opacity-0 transition-opacity duration-fast group-hover:opacity-100">
-                            {onAssign && (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <button
-                                  type="button"
-                                  onClick={() => onAssign(lead)}
-                                  aria-label={t('leads.assignSalesperson')}
-                                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
-                                >
-                                  <UserRoundPlus size={14} />
-                                </button>
-                              </TooltipTrigger>
-                              <TooltipContent side="top" className="bg-pine-950 text-caption text-white">{t('leads.assignSalesperson')}</TooltipContent>
-                            </Tooltip>
-                            )}
-                            <Tooltip>
-                            <TooltipTrigger asChild>
-                              <button
-                                type="button"
-                                onClick={() => onSendContent(lead)}
-                                aria-label={t('leads.sendContent')}
-                                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
-                              >
-                                <Mail size={14} />
-                              </button>
-                            </TooltipTrigger>
-                            <TooltipContent side="top" className="bg-pine-950 text-caption text-white">{t('leads.sendContent')}</TooltipContent>
-                            </Tooltip>
-                            <Tooltip>
-                            <TooltipTrigger asChild>
-                              <button
-                                type="button"
-                                onClick={() => onOpenDrawer(lead)}
-                                aria-label={t('leads.customer360')}
-                                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
-                              >
-                                <UserRound size={14} />
-                              </button>
-                            </TooltipTrigger>
-                            <TooltipContent side="top" className="bg-pine-950 text-caption text-white">{t('leads.customer360')}</TooltipContent>
-                            </Tooltip>
-                            <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <button
-                                type="button"
-                                aria-label={t('leads.moreActions')}
-                                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
-                              >
-                                <MoreHorizontal size={14} />
-                              </button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-40 rounded-lg">
-                              <DropdownMenuItem className="cursor-pointer" onSelect={() => onRowAction('recheck', lead)}>
-                                {t('leads.reverify')}
-                              </DropdownMenuItem>
-                              <DropdownMenuItem className="cursor-pointer" onSelect={() => onRowAction('campaign', lead)}>
-                                {t('leads.addToCampaign')}
-                              </DropdownMenuItem>
-                              <DropdownMenuItem className="cursor-pointer" onSelect={() => onRowAction('export', lead)}>
-                                {t('leads.exportBusinessCard')}
-                              </DropdownMenuItem>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem
-                                className="cursor-pointer text-danger focus:text-danger"
-                                onSelect={() => onRowAction('remove', lead)}
-                              >
-                                {t('leads.removeFromMyLeads')}
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                            </DropdownMenu>
-                          </div>
-                        </div>
                       </td>
                     </motion.tr>
                     <AnimatePresence>
