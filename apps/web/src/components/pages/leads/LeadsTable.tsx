@@ -1,6 +1,6 @@
 import { Fragment } from 'react'
 import {
-  ArrowUpDown, ChevronRight, Loader2, Mail, MailCheck, MoreHorizontal, Phone, Ship, UserRound, UserRoundPlus,
+  ArrowUpDown, ChevronRight, Loader2, MailCheck, MoreHorizontal, Phone, Ship, UserRoundPlus,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { VerificationBadge } from '@/components/shared'
@@ -61,7 +61,6 @@ interface LeadsTableProps {
   verifying: ReadonlySet<string>
   sort: SortState
   onSort: (key: SortKey) => void
-  onSendContent: (lead: Lead) => void
   onReverify: (lead: Lead) => void
   onManualReview: (lead: Lead) => void
   onRowAction: (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => void
@@ -101,7 +100,7 @@ export function LeadsTable({
   leads, selected, onToggleSelect, onToggleSelectAll,
   expandedId, onToggleExpand, onOpenDrawer,
   verifying, sort, onSort,
-  onSendContent, onReverify, onManualReview, onRowAction,
+  onReverify, onManualReview, onRowAction,
   showOwner = false, onAssign,
   showPoolDetails = false, poolDetailsForLead,
   showClaim = false, claiming, claimStateForLead, onClaim,
@@ -189,32 +188,6 @@ export function LeadsTable({
                           <TooltipContent side="top" className="bg-pine-950 text-caption text-white">{t('leads.assignSalesperson')}</TooltipContent>
                         </Tooltip>
                         )}
-                        <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button
-                            type="button"
-                            onClick={() => onSendContent(lead)}
-                            aria-label={t('leads.sendContent')}
-                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
-                          >
-                            <Mail size={14} />
-                          </button>
-                        </TooltipTrigger>
-                        <TooltipContent side="top" className="bg-pine-950 text-caption text-white">{t('leads.sendContent')}</TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button
-                            type="button"
-                            onClick={() => onOpenDrawer(lead)}
-                            aria-label={t('leads.customer360')}
-                            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sand-500 hover:bg-sand-200 hover:text-pine-700"
-                          >
-                            <UserRound size={14} />
-                          </button>
-                        </TooltipTrigger>
-                        <TooltipContent side="top" className="bg-pine-950 text-caption text-white">{t('leads.customer360')}</TooltipContent>
-                        </Tooltip>
                         <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <button

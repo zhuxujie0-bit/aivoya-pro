@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router"
 import { toast } from "sonner"
 
@@ -180,23 +181,29 @@ describe("Leads", () => {
     expect(screen.getByText(/暂无邮箱/)).toBeTruthy()
   })
 
-  it("explains the email requirement and opens customer details before campaign entry", async () => {
+  it("adds a lead to the campaign wizard from the row menu without requiring an email", async () => {
     vi.stubGlobal("fetch", async () => json(pageResponse([
       persistedManualLead({
         id: "lead-campaign-email-pending",
         company: { name: "Campaign Email Pending Co", country: "Germany" },
       }),
     ])))
-
-    render(<MemoryRouter><Leads /></MemoryRouter>)
+    const router = createMemoryRouter([
+      { path: "/leads", element: <Leads /> },
+      { path: "/campaigns", element: <div data-testid="campaigns-route">Campaign wizard</div> },
+    ], { initialEntries: ["/leads"] })
+    const user = userEvent.setup()
+    render(<RouterProvider router={router} />)
 
     await screen.findByText("Campaign Email Pending Co")
-    fireEvent.click(screen.getByRole("button", { name: "发内容" }))
+    // The send-content shortcut is gone; "Add to campaign" now opens the wizard directly,
+    // no email-required gate and no customer-details detour.
+    expect(screen.queryByRole("button", { name: "发内容" })).toBeNull()
+    await user.click(screen.getAllByRole("button", { name: "更多操作" })[0])
+    await user.click(await screen.findByRole("menuitem", { name: "加入活动" }))
 
-    expect(toast.info).toHaveBeenCalledWith("暂不能进入活动", {
-      description: "请先在客户详情补全有效邮箱；未验证的有效邮箱也可创建草稿。",
-    })
-    expect(screen.getByRole("dialog")).toBeTruthy()
+    expect(await screen.findByTestId("campaigns-route")).toBeTruthy()
+    expect(toast.info).not.toHaveBeenCalled()
   })
 
   it("navigates selected leads to the campaign wizard instead of reporting a fixed campaign success", async () => {
