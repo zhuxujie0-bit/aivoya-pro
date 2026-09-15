@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router'
 import {
-  Bell, Bot, Boxes, ChevronsUpDown, FolderOpen, Inbox, LayoutDashboard,
+  Bell, Boxes, ChevronsUpDown, FolderOpen, Inbox, LayoutDashboard,
   Menu, PanelLeftClose, PanelLeftOpen, Receipt, Search, Send, Settings, ShieldCheck,
   Target, UserPlus,
 } from 'lucide-react'
@@ -59,11 +59,6 @@ const NAV_GROUPS: readonly NavGroup[] = [
     labelKey: 'core.navEngage', items: [
       { to: '/campaigns', labelKey: 'core.pageCampaigns', icon: Send },
       { to: '/inbox', labelKey: 'core.pageUnifiedInbox', icon: Inbox },
-    ],
-  },
-  {
-    labelKey: 'core.navInsight', items: [
-      { to: '/agents', labelKey: 'core.pageAgentCenter', icon: Bot },
     ],
   },
   { labelKey: 'core.navSystem', items: [

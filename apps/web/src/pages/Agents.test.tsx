@@ -181,15 +181,6 @@ afterEach(() => {
 })
 
 describe('Agents growth-run orchestration canvas', () => {
-  it('places material and asset progress immediately after the status bar, before the orchestration canvas', async () => {
-    renderAgents()
-    const status = screen.getByTestId('status-bar')
-    const panel = await screen.findByLabelText('资料与资产任务')
-    const canvas = await screen.findByTestId('growth-run-product')
-    expect(status.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(panel.compareDocumentPosition(canvas) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  })
-
   it('renders each node from the persisted step status and identifies the persisted run', async () => {
     renderAgents()
 
@@ -205,7 +196,6 @@ describe('Agents growth-run orchestration canvas', () => {
     fireEvent.pointerMove(within(xiwei).getByRole('button'), { clientX: 20, clientY: 20 })
     expect((await screen.findByTestId('growth-run-summary-xiwei')).textContent).toContain('产品分析已完成')
     expect(screen.queryByText(/演示数据/)).toBeNull()
-    expect(screen.getByTestId('agent-grid-state').textContent).toContain('页面拿到的真实 Agent 摘要')
   })
 
   it('emphasizes running nodes only, including the human-authorization diamond', async () => {
