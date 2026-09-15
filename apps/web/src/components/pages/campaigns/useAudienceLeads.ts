@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { listTask3Leads } from '@/lib/search-leads/client'
+import { listTask3LeadPage } from '@/components/pages/leads/lead-page-client'
+import { buildLeadPageQuery, LEADS_PAGE_SIZE_OPTIONS } from '@/components/pages/leads/pagination'
 import { originalText } from '@/i18n/types'
 
 /**
@@ -70,7 +72,7 @@ export function toAudienceLead(value: unknown): AudienceLead {
 }
 
 /** 拉取真实线索池并映射为受众行；带加载态与错误降级。 */
-export function useAudienceLeads(enabled: boolean): AudienceLeadsState {
+export function useAudienceLeads(enabled: boolean, groupId?: string): AudienceLeadsState {
   const [state, setState] = useState<AudienceLeadsState>({
     loading: enabled,
     error: false,
@@ -84,13 +86,31 @@ export function useAudienceLeads(enabled: boolean): AudienceLeadsState {
     setState((prev) => ({ ...prev, loading: true, error: false }))
 
     async function load() {
-      const result = await listTask3Leads({ signal: controller.signal })
+      // 无分组：拉全部真实线索。选了客户分组：复用线索池的分组筛选
+      // （GET /leads/page?group=…），只取该分组成员作为受众。
+      const result = groupId
+        ? await listTask3LeadPage(buildLeadPageQuery({
+            page: 1,
+            pageSize: LEADS_PAGE_SIZE_OPTIONS[LEADS_PAGE_SIZE_OPTIONS.length - 1],
+            search: '',
+            tab: 'pool',
+            view: 'square',
+            group: groupId,
+            countries: new Set<string>(),
+            stages: new Set<string>(),
+            sources: new Set<string>(),
+            verifReq: new Set<number>(),
+            scoreBand: 'all',
+            sort: 'recent',
+            dir: 'desc',
+          }), { signal: controller.signal })
+        : await listTask3Leads({ signal: controller.signal })
       if (cancelled || controller.signal.aborted) return
       if (!result.ok) {
         setState({ loading: false, error: true, leads: [] })
         return
       }
-      const leads = result.leads.map(toAudienceLead)
+      const leads = (result.leads as unknown[]).map(toAudienceLead)
       setState({ loading: false, error: false, leads })
     }
 
@@ -99,7 +119,7 @@ export function useAudienceLeads(enabled: boolean): AudienceLeadsState {
       cancelled = true
       controller.abort()
     }
-  }, [enabled])
+  }, [enabled, groupId])
 
   return state
 }
