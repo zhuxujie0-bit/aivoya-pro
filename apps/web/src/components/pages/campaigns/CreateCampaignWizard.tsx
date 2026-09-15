@@ -131,7 +131,6 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   // 受众：真实线索池
   const { loading: leadsLoading, error: leadsError, leads } = useAudienceLeads(open && source === 'pool')
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
-  const [countryFilter, setCountryFilter] = useState('all')
   const [companyQuery, setCompanyQuery] = useState('')
   const [verifiedOnly, setVerifiedOnly] = useState(false)
 
@@ -183,25 +182,16 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
     }
   }, [productOptions, product])
 
-  const distinctCountries = useMemo(() => {
-    const set = new Set<string>()
-    mergedLeads.forEach((l) => {
-      if (l.country) set.add(l.country)
-    })
-    return Array.from(set).sort()
-  }, [mergedLeads])
-
   const verifiedCount = useMemo(() => mergedLeads.filter((l) => l.verified).length, [mergedLeads])
 
   const filteredLeads = useMemo(() => {
     const q = companyQuery.trim().toLowerCase()
     return mergedLeads.filter((l) => {
       if (verifiedOnly && !l.verified) return false
-      if (countryFilter !== 'all' && l.country !== countryFilter) return false
       if (q && !l.company.toLowerCase().includes(q)) return false
       return true
     })
-  }, [mergedLeads, countryFilter, companyQuery, verifiedOnly])
+  }, [mergedLeads, companyQuery, verifiedOnly])
 
   const selectedLeads = useMemo(
     () => mergedLeads.filter((l) => selectedIds.has(l.id)),
@@ -615,15 +605,6 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                     <div className="space-y-3">
                       {/* 筛选行：国家 + 公司名搜索 + 全选/清空 */}
                       <div className="flex flex-wrap items-center gap-2">
-                        <Select value={countryFilter} onValueChange={setCountryFilter}>
-                          <SelectTrigger className="h-9 w-40"><SelectValue placeholder={t('campaigns.allCountries')} /></SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="all">{t('campaigns.allCountries')}</SelectItem>
-                            {distinctCountries.map((c) => (
-                              <SelectItem key={c} value={c}>{c}</SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
                         <Input
                           value={companyQuery}
                           onChange={(e) => setCompanyQuery(e.target.value)}
