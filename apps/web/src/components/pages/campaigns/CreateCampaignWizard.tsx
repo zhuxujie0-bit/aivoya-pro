@@ -20,6 +20,7 @@ import { CHANNEL_MAP, fmtNum, type ChannelKey } from '@/data/mock'
 import { createCampaign, materializeCampaign } from '@/lib/campaigns/client'
 import { generateCampaignContent, type CampaignContentChannel } from '@/lib/campaigns/content-client'
 import { listProducts, type ProductView } from '@/lib/products/client'
+import { listCustomerGroups, type CustomerGroupSummary } from '@/lib/crm/groups-client'
 import { cn } from '@/lib/utils'
 import { RhythmTimeline } from './RhythmTimeline'
 import { hasMissingAudienceCompany, useAudienceLeads, type AudienceLead } from './useAudienceLeads'
@@ -128,11 +129,26 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
     setStep(0)
   }, [open, preset])
 
-  // 受众：真实线索池
-  const { loading: leadsLoading, error: leadsError, leads } = useAudienceLeads(open && source === 'pool')
+  // 受众：真实线索池 / 客户分组（列表）
+  const [groupId, setGroupId] = useState('')
+  const [groups, setGroups] = useState<CustomerGroupSummary[]>([])
+  const { loading: leadsLoading, error: leadsError, leads } = useAudienceLeads(
+    open && (source === 'pool' || (source === 'group' && !!groupId)),
+    source === 'group' ? groupId : undefined,
+  )
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [companyQuery, setCompanyQuery] = useState('')
   const [verifiedOnly, setVerifiedOnly] = useState(false)
+
+  // 打开向导时加载当前用户的客户分组（列表），供「客户分组」来源选择。
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    void listCustomerGroups().then((res) => {
+      if (!cancelled && res.ok) setGroups(res.groups)
+    })
+    return () => { cancelled = true }
+  }, [open])
 
   // 「发内容」带入的线索：打开向导即切到线索池来源并预勾选。
   useEffect(() => {
@@ -200,7 +216,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
   const audienceCount = selectedIds.size
 
   const productName = productOptions.find((p) => p.id === product)?.name ?? ''
-  const audienceReady = source === 'pool' && selectedLeads.length > 0
+  const audienceReady = (source === 'pool' || source === 'group') && selectedLeads.length > 0
   const contentReady = Boolean(productName)
     && channels.length > 0
     && channels.every((channel) => Boolean(previews[channel]?.body.trim()))
@@ -241,6 +257,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
 
   const changeSource = (nextSource: string) => {
     setSource(nextSource)
+    setSelectedIds(new Set())
     invalidatePreviews()
   }
 
@@ -581,6 +598,7 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                   <RadioGroup value={source} onValueChange={changeSource} className="grid grid-cols-1 gap-2.5">
                     {[
                       { v: 'pool', icon: Database, label: t('campaigns.filterLeadPool'), desc: t('campaigns.filterLeadPoolDescription') },
+                      { v: 'group', icon: Users, label: t('campaigns.customerGroupSource'), desc: t('campaigns.customerGroupSourceDescription') },
                     ].map((o) => (
                       <label
                         key={o.v}
@@ -601,10 +619,22 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                     ))}
                   </RadioGroup>
 
-                  {source === 'pool' && (
+                  {(source === 'pool' || source === 'group') && (
                     <div className="space-y-3">
-                      {/* 筛选行：国家 + 公司名搜索 + 全选/清空 */}
+                      {/* 筛选行：客户分组（仅分组来源）+ 公司名搜索 + 全选/清空 */}
                       <div className="flex flex-wrap items-center gap-2">
+                        {source === 'group' && (
+                          <Select value={groupId} onValueChange={setGroupId}>
+                            <SelectTrigger className="h-9 w-56"><SelectValue placeholder={t('campaigns.selectCustomerGroup')} /></SelectTrigger>
+                            <SelectContent>
+                              {groups.length === 0 ? (
+                                <div className="px-2 py-1.5 text-caption text-sand-500">{t('campaigns.noCustomerGroups')}</div>
+                              ) : groups.map((g) => (
+                                <SelectItem key={g.id} value={g.id}>{g.name} · {g.memberCount}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        )}
                         <Input
                           value={companyQuery}
                           onChange={(e) => setCompanyQuery(e.target.value)}
