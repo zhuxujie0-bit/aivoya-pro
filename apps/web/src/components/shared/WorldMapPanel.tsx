@@ -5,7 +5,7 @@ import { fmtNum } from '@/data/mock'
 import { WORLD_DOTS, WORLD_DOTS_COLS, WORLD_DOTS_ROWS } from '@/data/worldDots'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
-import { countryDisplayName } from '@/lib/country-normalization'
+import { countryDisplayName, normalizeCountryIdentity } from '@/lib/country-normalization'
 
 const VW = 970
 const VH = 380
@@ -37,13 +37,32 @@ export interface WorldMarket {
 }
 
 /**
+ * 同一国家在生产数据里可能以多条记录出现（如「美国」「United States」「USA」三种写法各一条）。
+ * 按 country-normalization 的规范身份合并（找不到规范身份时退回原始 iso），customers/monthlyNew
+ * 求和，避免 Top 市场列表出现重复国家（收敛改造 2026-09-14）。
+ */
+function dedupeMarketsByCountry(markets: readonly WorldMarket[]): WorldMarket[] {
+  const merged = new Map<string, WorldMarket>()
+  for (const m of markets) {
+    const identity = normalizeCountryIdentity(m.country) ?? normalizeCountryIdentity(m.iso)
+    const key = identity?.iso ?? m.iso
+    const existing = merged.get(key)
+    merged.set(key, existing
+      ? { ...existing, customers: existing.customers + m.customers, monthlyNew: existing.monthlyNew + m.monthlyNew }
+      : { ...m, iso: key })
+  }
+  return [...merged.values()]
+}
+
+/**
  * 世界地图客户分布（design.md §7.7）：SVG 点阵（陆地 sand-300）+ 目标市场 amber 脉冲动点
  * + 右侧 Top 市场列表。租户所在地未由当前会话提供，不画出发点或连线。
  */
 export function WorldMapPanel({ markets, loading = false, error, showList = true, fallbackImage = false, className }: WorldMapPanelProps) {
   const { locale, t } = useLanguage()
   const [hover, setHover] = useState<WorldMarket | null>(null)
-  const sorted = [...markets].sort((a, b) => b.customers - a.customers)
+  const deduped = dedupeMarketsByCountry(markets)
+  const sorted = [...deduped].sort((a, b) => b.customers - a.customers)
   const maxCustomers = sorted[0]?.customers ?? 1
 
   if (loading) return <div className={cn('h-[380px] animate-pulse rounded-md bg-sand-100', className)} aria-label={t('shared.marketDataLoading')} />

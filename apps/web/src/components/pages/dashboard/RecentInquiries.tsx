@@ -24,13 +24,15 @@ const CHANNEL_LABEL: Record<string, string> = {
   whatsapp: 'WhatsApp',
 }
 
+// 收敛改造（2026-09-14）：原「意图」「分类」两列口径重复，只保留一个（分类，更接近「客户
+// 等级」）。分类列的文案理想上应改名为「客户等级」/「Customer tier」，但 label 复用既有 key
+// dashboard.inquiryHeaderCategory（"分类"/"Category"）——i18n/catalogs 本轮不可改，已在报告里
+// 标注，需要协调后再改字面文案。
 const HEADERS = [
   { key: 'customer', labelKey: 'dashboard.inquiryHeaderCustomer' },
   { key: 'channel', labelKey: 'dashboard.inquiryHeaderChannel' },
-  { key: 'intent', labelKey: 'dashboard.inquiryHeaderIntent' },
-  { key: 'summary', labelKey: 'dashboard.inquiryHeaderSummary' },
-  { key: 'time', labelKey: 'dashboard.inquiryHeaderTime' },
   { key: 'category', labelKey: 'dashboard.inquiryHeaderCategory' },
+  { key: 'time', labelKey: 'dashboard.inquiryHeaderTime' },
 ] as const
 
 const INTENT_LABEL_KEYS: Partial<Record<LiveConversationDto['intent'], string>> = {
@@ -181,16 +183,13 @@ export function RecentInquiries() {
   if (state.loading) {
     return (
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[760px] border-collapse text-left">
+        <table className="w-full min-w-[560px] border-collapse text-left">
           <thead>
             <tr className="bg-sand-100">
               {HEADERS.map((header) => (
                 <th
                   key={header.key}
-                  className={cn(
-                    'px-4 py-2.5 text-caption font-medium text-sand-600 first:pl-5 last:pr-5',
-                    header.key === 'category' && 'text-right',
-                  )}
+                  className="px-4 py-2.5 text-caption font-medium text-sand-600 first:pl-5 last:pr-5"
                 >
                   {t(header.labelKey)}
                 </th>
@@ -201,8 +200,8 @@ export function RecentInquiries() {
             {[0, 1, 2, 3, 4].map((i) => (
               <tr key={i} className="border-b border-sand-200 last:border-0">
                 {HEADERS.map((header, j) => (
-                  <td key={header.key} className={cn('h-[52px] px-4 first:pl-5 last:pr-5', header.key === 'category' && 'text-right')}>
-                    <Skeleton className={cn('h-4', j === 0 ? 'w-32' : j === 3 ? 'w-40' : 'w-16', header.key === 'category' && 'ml-auto w-16')} />
+                  <td key={header.key} className="h-[52px] px-4 first:pl-5 last:pr-5">
+                    <Skeleton className={cn('h-4', j === 0 ? 'w-32' : 'w-16')} />
                   </td>
                 ))}
               </tr>
@@ -235,17 +234,11 @@ export function RecentInquiries() {
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[760px] border-collapse text-left">
+      <table className="w-full min-w-[560px] border-collapse text-left">
         <thead>
           <tr className="bg-sand-100">
             {HEADERS.map((header) => (
-              <th
-                key={header.key}
-                className={cn(
-                  'px-4 py-2.5 text-caption font-medium text-sand-600 first:pl-5 last:pr-5',
-                  header.key === 'category' && 'text-right',
-                )}
-              >
+              <th key={header.key} className="px-4 py-2.5 text-caption font-medium text-sand-600 first:pl-5 last:pr-5">
                 {t(header.labelKey)}
               </th>
             ))}
@@ -272,12 +265,7 @@ export function RecentInquiries() {
                   {q.channelLabel}
                 </span>
               </td>
-              <td className="max-w-[160px] truncate px-4 text-body-sm text-sand-800">{q.intent}</td>
-              <td className="max-w-[240px] truncate px-4 text-caption text-sand-600" title={q.summary}>
-                {q.summary}
-              </td>
-              <td className="whitespace-nowrap px-4 text-caption text-sand-500">{q.time}</td>
-              <td className="px-4 pr-5 text-right">
+              <td className="px-4">
                 <motion.span
                   initial={{ scale: 0.8, opacity: 0 }}
                   whileInView={{ scale: 1, opacity: 1 }}
@@ -288,6 +276,7 @@ export function RecentInquiries() {
                   {q.categoryLabel}
                 </motion.span>
               </td>
+              <td className="whitespace-nowrap px-4 pr-5 text-caption text-sand-500">{q.time}</td>
             </motion.tr>
           ))}
         </tbody>
