@@ -9,7 +9,6 @@ import Dashboard from '@/pages/Dashboard'
 import Products from '@/pages/Products'
 import ProductDetail from '@/pages/ProductDetail'
 import Content from '@/pages/Content'
-import Search from '@/pages/Search'
 import Leads from '@/pages/Leads'
 import Campaigns from '@/pages/Campaigns'
 import CampaignDetail from '@/pages/CampaignDetail'
@@ -40,7 +39,9 @@ export default function App() {
         <Route path="products" element={<Products />} />
         <Route path="products/:id" element={<ProductDetail />} />
         <Route path="content" element={<Content />} />
-        <Route path="search" element={<Search />} />
+        {/* 客户搜索入口下线：后台统一决定用 API 还是爬虫获客，前端不再单独暴露该页面。
+            用重定向而非删除路由，是为了兼容可能存在的书签或硬编码跳转，避免白屏。 */}
+        <Route path="search" element={<Navigate to="/" replace />} />
         <Route path="leads" element={<Leads />} />
         <Route path="campaigns" element={<Campaigns />} />
         <Route path="campaigns/:id" element={<CampaignDetail />} />

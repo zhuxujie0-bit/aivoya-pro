@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
-  Boxes, FileText, LayoutDashboard, FolderOpen, Radar, Target, Send, Inbox,
+  Boxes, FileText, LayoutDashboard, FolderOpen, Target, Send, Inbox,
   TrendingUp, Bot, Settings, Building2,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -20,7 +20,6 @@ export const PAGE_COMMANDS: readonly { to: string; label: string; labelKey: Tran
   { to: '/', label: originalText('增长工作台'), labelKey: 'layout.pageGrowthWorkspace', icon: LayoutDashboard },
   { to: '/products', label: originalText('产品资料库'), labelKey: 'layout.pageProductLibrary', icon: Boxes },
   { to: '/content', label: originalText('内容资产'), labelKey: 'layout.pageContentAssets', icon: FolderOpen },
-  { to: '/search', label: originalText('客户搜索'), labelKey: 'layout.pageCustomerSearch', icon: Radar },
   { to: '/leads', label: originalText('线索池'), labelKey: 'layout.pageLeadPool', icon: Target },
   { to: '/campaigns', label: originalText('多渠道触达'), labelKey: 'layout.pageMultichannelOutreach', icon: Send },
   { to: '/inbox', label: originalText('统一回复'), labelKey: 'layout.pageUnifiedInbox', icon: Inbox },

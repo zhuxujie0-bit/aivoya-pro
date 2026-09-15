@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router'
 import {
   Bell, Bot, Boxes, ChevronsUpDown, FolderOpen, Inbox, LayoutDashboard,
-  Menu, PanelLeftClose, PanelLeftOpen, Radar, Receipt, Search, Send, Settings, ShieldCheck,
+  Menu, PanelLeftClose, PanelLeftOpen, Receipt, Search, Send, Settings, ShieldCheck,
   Target, TrendingUp, UserPlus,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -52,7 +52,6 @@ const NAV_GROUPS: readonly NavGroup[] = [
   },
   {
     labelKey: 'core.navAcquire', items: [
-      { to: '/search', labelKey: 'core.pageCustomerSearch', icon: Radar },
       { to: '/leads', labelKey: 'core.pageLeadPool', icon: Target },
     ],
   },
