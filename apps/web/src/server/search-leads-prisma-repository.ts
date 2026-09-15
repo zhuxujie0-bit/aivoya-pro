@@ -370,6 +370,10 @@ function createTenantRepository(client: PrismaClient, tenantId: string): SearchL
         ? input.dir === "asc"
           ? Prisma.sql`c.name ASC, l."updatedAt" DESC, l.id ASC`
           : Prisma.sql`c.name DESC, l."updatedAt" DESC, l.id ASC`
+        : input.sort === "recent"
+          ? input.dir === "asc"
+            ? Prisma.sql`l."updatedAt" ASC, l.id ASC`
+            : Prisma.sql`l."updatedAt" DESC, l.id ASC`
         : input.dir === "asc"
           ? Prisma.sql`${priority} ASC, l."updatedAt" DESC, l.id ASC`
           : Prisma.sql`${priority} DESC, l."updatedAt" DESC, l.id ASC`

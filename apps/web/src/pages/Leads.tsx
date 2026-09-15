@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import {
-  ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Handshake, Loader2, MailCheck, Megaphone, Phone, RefreshCw, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus, UserRoundPlus,
+  ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Loader2, MailCheck, Megaphone, Phone, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { toast } from 'sonner'
@@ -9,6 +9,10 @@ import {
   EmptyState, FilterBar, PageHeader, SectionCard, useCountUp, type FilterChip,
 } from '@/components/shared'
 import { Button } from '@/components/ui/button'
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
 import { Toaster } from '@/components/ui/sonner'
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
@@ -17,7 +21,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { fmtNum } from '@/data/mock'
 import { cn } from '@/lib/utils'
 import {
-  ALL_SOURCES, ALL_STAGES,
+  ALL_STAGES,
   getLeadPresentation,
   type Lead, type LeadSource, type LeadStageEx, type LocalizedLeadText, type ScoreBand,
 } from '@/components/pages/leads/leads-data'
@@ -32,7 +36,6 @@ import {
   claimTask3Lead,
   contactsFromTask3Lead,
   getTask3LeadDetail,
-  listTask3Leads,
   normalizeTask3ApiBaseUrl,
   refreshTask3LeadContacts,
   updateTask3LeadContactEmail,
@@ -65,6 +68,7 @@ import {
   parseLeadPageSize,
   type LeadPageMeta,
   type LeadsPageSize,
+  type LeadPageView,
   type LeadRelationFilter,
 } from '@/components/pages/leads/pagination'
 import { useLanguage } from '@/i18n/LanguageProvider'
@@ -87,7 +91,28 @@ function toPreselectLead(lead: Lead): AudienceLead {
   }
 }
 
-type TabKey = 'square' | 'mine'
+/**
+ * 单一列表的归属筛选。后端的 view / relation 枚举语义原样保留（square = 全部可见
+ * 线索池, mine = 与我有关系的线索; relation 仍可细分「我搜到的 / 我认领的 / 我导入的」）,
+ * 界面上只留「全部 / 我的客户」两项——「我导入的」是 relation 的一个切片,
+ * 与归属这个维度不同层,放在同一行会让人以为它和「我的客户」互斥。
+ */
+type LeadScope = 'all' | 'mine'
+
+const SCOPE_VIEW: Record<LeadScope, LeadPageView> = {
+  all: 'square',
+  mine: 'mine',
+}
+
+const SCOPE_RELATION: Record<LeadScope, LeadRelationFilter | undefined> = {
+  all: undefined,
+  mine: undefined,
+}
+
+const SCOPE_OPTIONS: readonly { key: LeadScope; labelKey: TranslationKey }[] = [
+  { key: 'all', labelKey: 'leads.all' },
+  { key: 'mine', labelKey: 'leads.myLeads' },
+]
 
 const EMPTY_SUMMARY: LeadPoolSummaryDto = {
   leadCount: 0,
@@ -181,16 +206,18 @@ export default function Leads() {
   const [facets, setFacets] = useState<LeadPageFacets>({ countries: [] })
   // 首屏真实线索还在拉取时不要先渲染「空状态」——否则会闪一下「还没有符合条件的线索」再出数据。
   const [leadsLoading, setLeadsLoading] = useState(true)
-  const [tab, setTab] = useState<TabKey>('square')
-  const [relation, setRelation] = useState<LeadRelationFilter | undefined>()
+  const [scope, setScope] = useState<LeadScope>('all')
   const [claiming, setClaiming] = useState<ReadonlySet<string>>(new Set())
+  /** 待确认的「取消认领」目标：反向切换必须先弹确认,正向不弹。 */
+  const [releaseTarget, setReleaseTarget] = useState<Lead | null>(null)
   const [search, setSearch] = useState('')
   const [verifReq, setVerifReq] = useState<ReadonlySet<number>>(new Set())
   const [scoreBand, setScoreBand] = useState<ScoreBand>('all')
   const [countries, setCountries] = useState<ReadonlySet<string>>(new Set())
   const [stages, setStages] = useState<ReadonlySet<string>>(new Set())
   const [sources, setSources] = useState<ReadonlySet<string>>(new Set())
-  const [sort, setSort] = useState<SortState>({ key: 'priority', dir: 'desc' })
+  // 默认按导入时间倒序——刚导入的一批必须在第一页第一屏。
+  const [sort, setSort] = useState<SortState>({ key: 'recent', dir: 'desc' })
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [drawerLead, setDrawerLead] = useState<Lead | null>(null)
@@ -198,8 +225,8 @@ export default function Leads() {
   const [verifying, setVerifying] = useState<ReadonlySet<string>>(new Set())
   const [importOpen, setImportOpen] = useState(false)
   const [manualCustomerOpen, setManualCustomerOpen] = useState(false)
-  const [explainerOpen, setExplainerOpen] = useState(true)
-  const [syncingTask3Leads, setSyncingTask3Leads] = useState(false)
+  // 说明性内容，销售看一次就够，不该每次打开都占掉八分之一屏——默认折叠，展开交互保留。
+  const [explainerOpen, setExplainerOpen] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState<LeadsPageSize>(20)
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -220,10 +247,6 @@ export default function Leads() {
     }
     return options
   }, [facets.countries])
-  const tabs: readonly { key: TabKey; label: string; count?: number; danger?: boolean }[] = [
-    { key: 'square', label: t('leads.leadSquare'), count: summary.leadCount },
-    { key: 'mine', label: t('leads.myLeads') },
-  ]
   const rawLeadsRef = useRef<Map<string, unknown>>(new Map())
   const handledDeepLinkRef = useRef<string | null>(null)
   const leadApiConfig = useMemo(() => ({ apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL) }), [])
@@ -245,7 +268,8 @@ export default function Leads() {
         rawLeadsRef.current.set(lead.id, raw)
         setDrawerLead(lead)
         setDrawerOpen(true)
-        setTab('mine')
+        // 单一列表下不再切换归属筛选:「全部」本来就包含深链进来的这条,
+        // 切到「我的客户」反而可能把它筛掉。
         setSelected((current) => new Set(current).add(lead.id))
         setSearch(lead.company)
         setDebouncedSearch(lead.company)
@@ -285,8 +309,8 @@ export default function Leads() {
     pageSize,
     search: debouncedSearch,
     tab: 'pool',
-    view: tab,
-    relation,
+    view: SCOPE_VIEW[scope],
+    relation: SCOPE_RELATION[scope],
     countries,
     stages,
     sources,
@@ -294,7 +318,7 @@ export default function Leads() {
     scoreBand,
     sort: sort.key,
     dir: sort.dir,
-  }), [page, pageSize, debouncedSearch, tab, relation, countries, stages, sources, verifReq, scoreBand, sort])
+  }), [page, pageSize, debouncedSearch, scope, countries, stages, sources, verifReq, scoreBand, sort])
 
   const refreshLeadPage = useCallback(() => {
     const controller = new AbortController()
@@ -429,10 +453,10 @@ export default function Leads() {
     return out
   }, [verifReq, scoreBand, countries, stages, sources, t])
 
-  const hasFilter = chips.length > 0 || search.trim() !== '' || relation !== undefined
+  const hasFilter = chips.length > 0 || search.trim() !== '' || scope !== 'all'
   const resetFilters = () => {
     setSearch('')
-    setRelation(undefined)
+    setScope('all')
     setVerifReq(new Set())
     setScoreBand('all')
     setCountries(new Set())
@@ -582,24 +606,26 @@ export default function Leads() {
     }
   }
 
-  const syncTask3Leads = async () => {
-    if (syncingTask3Leads) return
-    setSyncingTask3Leads(true)
+  /*
+   * 认领是双向的：正向直接执行,反向（取消认领）必须先过一次确认。
+   * 走的是行内「移出我的客户」已经在用的 /release 接口,不新增后端形态。
+   */
+  const releaseLead = async (lead: Lead) => {
+    if (claiming.has(lead.id)) return
+    setClaiming((current) => new Set(current).add(lead.id))
     try {
-      const response = await listTask3Leads({
-        apiBaseUrl: normalizeTask3ApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
-      })
-      if (!response.ok) throw new Error(response.error?.message || tRef.current('leads.realDataSyncFailed'))
-      toast.success(tRef.current(response.leads.length === 1 ? 'leads.syncedOneRealLead' : 'leads.syncedRealLeads', { count: response.leads.length }), {
-        description: response.leads.length > 0 ? tRef.current('leads.syncedLeadsNextStep') : tRef.current('leads.noTask3Leads'),
-      })
+      const result = await releaseTask3Lead(lead.id, `lead-release-${lead.id}-${Date.now()}`, leadApiConfig)
+      if (!result.ok) throw new Error(result.error?.message || tRef.current('leads.releaseFailed'))
+      toast.success(tRef.current('leads.released'), { description: tRef.current('leads.companyRemovedFromMyLeads', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current) }) })
       refreshLeadPage()
     } catch (error) {
-      toast.error(tRef.current('leads.syncRealDataFailed'), {
-        description: error instanceof Error ? error.message : tRef.current('leads.confirmBackendStarted'),
-      })
+      toast.error(tRef.current('leads.releaseFailed'), { description: error instanceof Error ? error.message : tRef.current('leads.tryAgainLater') })
     } finally {
-      setSyncingTask3Leads(false)
+      setClaiming((current) => {
+        const next = new Set(current)
+        next.delete(lead.id)
+        return next
+      })
     }
   }
 
@@ -642,16 +668,6 @@ export default function Leads() {
     if (ok > 0) refreshLeadPage()
   }
 
-  const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
-    if (action === 'recheck') runVerification(new Set([lead.id]))
-    if (action === 'campaign') startEmailCampaign(lead)
-    if (action === 'export') {
-      exportLeads([lead], t('leads.businessCardFilename', { id: lead.id }))
-      toast.success(tRef.current('leads.businessCardExported'), { description: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current) })
-    }
-    if (action === 'remove') removeLeads(new Set([lead.id]))
-  }
-
   return (
     <motion.div
       initial={{ opacity: 0, y: 12 }}
@@ -674,26 +690,11 @@ export default function Leads() {
               <Upload size={14} />
               {t('leads.importCsv')}
             </Button>
-            <Button variant="outline" onClick={() => void syncTask3Leads()} disabled={syncingTask3Leads}>
-              <RefreshCw size={14} className={syncingTask3Leads ? 'animate-spin' : undefined} />
-              {t('leads.syncRealData')}
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => runVerification(new Set(leads.map((l) => l.id)))}
-              disabled={verifying.size > 0 || leads.length === 0}
-            >
-              <ShieldCheck size={14} />
-              {t('leads.batchVerify')}
-            </Button>
-            <Button
-              className="bg-amber-500 text-pine-950 hover:bg-amber-400"
-              disabled={selected.size === 0 || verifying.size > 0}
-              onClick={() => runVerification(selected)}
-            >
-              <ShieldCheck size={14} />
-              {t(verifying.size > 0 ? 'leads.verifying' : 'leads.runThreeLevelVerification')}
-            </Button>
+            {/*
+              页头只保留「往库里加客户」的两个入口。原来的「同步真实数据」「批量验证」
+              「运行三级验证」都是对已选行的批量动作,批量条里已经有,放在页头反而
+              让人以为它们作用于整页。
+            */}
           </>
         }
       />
@@ -752,75 +753,37 @@ export default function Leads() {
         </motion.section>
       )}
 
-      {/* Section 1 — Tabs + 统计条 */}
+      {/* Section 1 — 归属筛选（单一列表，无 tab）+ 统计条 */}
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.5, delay: 0.08, ease: EASE }}
         className="mb-4"
       >
-        <div className="flex items-end justify-between gap-4 border-b border-sand-200">
-          <div className="flex gap-1" role="tablist" aria-label={t('leads.leadViews')}>
-            {tabs.map((t) => {
-              const active = tab === t.key
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => {
-                    setTab(t.key)
-                    setPage(1)
-                  }}
-                  className={cn(
-                    'relative cursor-pointer px-3 py-2 text-body-sm transition-colors duration-fast',
-                    active ? 'font-medium text-pine-800' : 'text-sand-500 hover:text-sand-800',
-                  )}
-                >
-                  {t.label}
-                  {t.count !== undefined && <span
-                    className={cn(
-                      'ml-1.5 rounded-full px-1.5 py-0.5 font-mono text-[10px]',
-                      t.danger ? 'bg-danger-bg text-danger' : 'bg-sand-100 text-sand-600',
-                    )}
-                  >
-                    {fmtNum(t.count)}
-                  </span>}
-                  {active && (
-                    <motion.span
-                      layoutId="leads-tab-indicator"
-                      className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-amber-500"
-                      transition={{ duration: 0.25, ease: EASE }}
-                    />
-                  )}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-        {tab === 'mine' && (
-          <div className="mt-3 flex flex-wrap items-center gap-2" aria-label={t('leads.myLeadSourceFilters')}>
-            {([
-              [undefined, t('leads.all')],
-              ['searched', t('leads.leadsISearched')],
-              ['claimed', t('leads.leadsIClaimed')],
-              ['imported', t('leads.leadsIImported')],
-            ] as const).map(([value, label]) => (
+        <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('leads.leadViews')}>
+          {SCOPE_OPTIONS.map((option) => {
+            const active = scope === option.key
+            return (
               <button
-                key={value ?? 'all'}
+                key={option.key}
                 type="button"
-                onClick={() => { setRelation(value); setPage(1) }}
+                aria-pressed={active}
+                onClick={() => { setScope(option.key); setPage(1) }}
                 className={cn(
-                  'cursor-pointer rounded-full border px-3 py-1 text-caption transition-colors',
-                  relation === value ? 'border-pine-600 bg-pine-50 text-pine-700' : 'border-sand-200 bg-white text-sand-600 hover:border-sand-300',
+                  'cursor-pointer rounded-full border px-3 py-1 text-caption transition-colors duration-fast',
+                  active ? 'border-pine-600 bg-pine-50 font-medium text-pine-700' : 'border-sand-200 bg-white text-sand-600 hover:border-sand-300',
                 )}
               >
-                {label}
+                {t(option.labelKey)}
+                {option.key === 'all' && (
+                  <span className="ml-1.5 rounded-full bg-sand-100 px-1.5 py-0.5 font-mono text-[10px] text-sand-600">
+                    {fmtNum(summary.leadCount)}
+                  </span>
+                )}
               </button>
-            ))}
-          </div>
-        )}
+            )
+          })}
+        </div>
         <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-2">
           <MiniStat label={t('leads.allThreePassed')} value={summary.fullyVerifiedRate} suffix="%" decimals={1} />
           <MiniStat label={t('leads.currentPassRate')} value={summary.verificationPassRate} suffix="%" decimals={1} />
@@ -937,23 +900,12 @@ export default function Leads() {
                       })}
                     </div>
                   </TooltipProvider>
-                  <Select
-                    value={scoreBand}
-                    onValueChange={(v) => {
-                      setScoreBand(v as ScoreBand)
-                      setPage(1)
-                    }}
-                  >
-                    <SelectTrigger className="h-9 border-sand-300 bg-white text-body-sm text-sand-700">
-                      <SelectValue placeholder={t('leads.scoreRange')} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">{t('leads.scoreRangeAll')}</SelectItem>
-                      <SelectItem value="high">{t('leads.priorityAtLeast80')}</SelectItem>
-                      <SelectItem value="mid">{t('leads.priority60To79')}</SelectItem>
-                      <SelectItem value="low">{t('leads.priorityBelow60')}</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  {/*
+                    「评分区间」与「来源」两个筛选器已下线：三维评分列上一轮就隐藏了,
+                    按一个看不见的分数筛选没有意义;来源只有「搜索 / 导入 / 手动添加」
+                    几种,列里已经写着,再给一个筛选器只是占位。
+                    对应的 state 与请求参数保持不变,后端契约不受影响。
+                  */}
                   <MultiSelect
                     label={t('leads.country')}
                     options={countryOptions}
@@ -973,16 +925,6 @@ export default function Leads() {
                     }}
                     renderOption={(value) => displayStage(value, t)}
                   />
-                  <MultiSelect
-                    label={t('leads.source')}
-                    options={ALL_SOURCES}
-                    selected={sources}
-                    onToggle={(v) => {
-                      setSources((s) => toggleInSet(s, v))
-                      setPage(1)
-                    }}
-                    renderOption={(value) => displaySource(value, t)}
-                  />
                 </>
               }
             />
@@ -994,20 +936,23 @@ export default function Leads() {
               {t('leads.loadingLeads')}
             </div>
           ) : leads.length === 0 && pageMeta.total === 0 ? (
+            // 归属筛选（我的客户 / 我搜到的 / …）现在也算一种筛选,所以非「全部」的空结果
+            // 走「没有符合筛选的客户 + 清空筛选」这一条;只有真的一条都没有才是库空。
+            // 库空态不再提供「去搜索」——网页版客户搜索已下线,那个按钮只会把人弹回首页。
             <EmptyState
               icon={Target}
-              title={hasFilter ? t('cx-flow.leadsNoFilterResults') : t(tab === 'square' ? 'leads.squareEmpty' : 'leads.myLeadsEmpty')}
-              description={hasFilter
-                ? t('cx-flow.leadsAdjustOrClearFilters')
-                : tab === 'square'
-                ? t('leads.squareEmptyDescription')
-                : relation ? t('leads.relationEmptyDescription') : t('leads.myLeadsEmptyDescription')}
-              actionLabel={hasFilter ? t('cx-flow.leadsClearFilters') : t('leads.goSearch')}
-              onAction={hasFilter ? resetFilters : () => navigate('/search')}
+              title={hasFilter ? t('cx-flow.leadsNoFilterResults') : t('leads.squareEmpty')}
+              description={hasFilter ? t('cx-flow.leadsAdjustOrClearFilters') : t('leads.squareEmptyDescription')}
+              actionLabel={hasFilter ? t('cx-flow.leadsClearFilters') : undefined}
+              onAction={hasFilter ? resetFilters : undefined}
             />
           ) : (
             <>
-              {tab === 'square' ? <LeadsTable
+              {/*
+                单一列表：来源/导入时间与认领入口对每一行都成立,不再按 tab 分叉。
+                认领按钮本来就按 claimState 决定显示与禁用,已认领的行自然会显示成不可点。
+              */}
+              <LeadsTable
                 showPoolDetails
                 poolDetailsForLead={(lead) => {
                   const raw = rawLeadsRef.current.get(lead.id) as { sourceCategory?: string; updatedAt?: string } | undefined
@@ -1020,6 +965,7 @@ export default function Leads() {
                   return raw?.claimState ?? 'AVAILABLE'
                 }}
                 onClaim={(lead) => void claimLead(lead)}
+                onRelease={(lead) => setReleaseTarget(lead)}
                 leads={leads}
                 selected={selected}
                 onToggleSelect={(id) => setSelected((s) => toggleInSet(s, id))}
@@ -1030,34 +976,13 @@ export default function Leads() {
                 verifying={verifying}
                 sort={sort}
                 onSort={onSort}
-                onSendContent={startEmailCampaign}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
                 onManualReview={(lead) => {
                   toast.info(t('cx-actions.manualReviewUnavailable'), { description: t('cx-actions.manualReviewNextStep') }); openDrawer(lead)
                 }}
-                onRowAction={onRowAction}
                 showOwner={canAssign}
                 onAssign={canAssign ? (lead) => setAssignTarget([lead]) : undefined}
-              /> : <LeadsTable
-                leads={leads}
-                selected={selected}
-                onToggleSelect={(id) => setSelected((s) => toggleInSet(s, id))}
-                onToggleSelectAll={toggleSelectAll}
-                expandedId={expandedId}
-                onToggleExpand={(id) => setExpandedId((prev) => (prev === id ? null : id))}
-                onOpenDrawer={openDrawer}
-                verifying={verifying}
-                sort={sort}
-                onSort={onSort}
-                onSendContent={startEmailCampaign}
-                onReverify={(lead) => runVerification(new Set([lead.id]))}
-                onManualReview={(lead) => {
-                  toast.info(t('cx-actions.manualReviewUnavailable'), { description: t('cx-actions.manualReviewNextStep') }); openDrawer(lead)
-                }}
-                onRowAction={onRowAction}
-                showOwner={canAssign}
-                onAssign={canAssign ? (lead) => setAssignTarget([lead]) : undefined}
-              />}
+              />
               {/* 分页 */}
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-sand-200 px-4 py-2.5">
                 <div className="flex flex-wrap items-center gap-2 text-caption text-sand-500">
@@ -1210,6 +1135,28 @@ export default function Leads() {
         onClear={() => setSelected(new Set())}
       />
 
+      {/* 反向切换的二次确认。用项目里的 AlertDialog,不用 window.confirm。 */}
+      <AlertDialog open={releaseTarget !== null} onOpenChange={(open) => { if (!open) setReleaseTarget(null) }}>
+        <AlertDialogContent className="rounded-xl sm:max-w-[420px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('leads.releaseTitle')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('leads.releaseDescription')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('leads.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                const target = releaseTarget
+                setReleaseTarget(null)
+                if (target) void releaseLead(target)
+              }}
+            >
+              {t('leads.confirmRelease')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {assignOpen && (
         <AssignOwnerDialog
           members={members}
@@ -1224,6 +1171,12 @@ export default function Leads() {
       {/* 客户 360 Drawer — reuses the search CompanyDrawer for a consistent rich layout */}
       <CompanyDrawer
         enableBuyerReport
+        /*
+          买家情报包 / 信号时间线 / AI 建议这三块在客户库里全是「暂不可用」「尚无数据」
+          「暂无有据可查的分析」——评不准、没数据的东西不如不给。组件代码保留,
+          搜索页那边不受影响,这里只是不渲染。
+        */
+        hideSpeculativeSections
         customer={drawerCustomer}
         presentations={drawerPresentations}
         dossierPresentations={drawerDossierPresentations}
@@ -1237,7 +1190,12 @@ export default function Leads() {
         loadContacts={loadContacts}
         onUpdateContactEmail={updateContactEmail}
         footer={() => (
-          <div className="space-y-2"><div className="flex flex-wrap items-center gap-2">
+          /*
+            只留「发起触达」——它真的会带着这条客户跳到统一回复。
+            「生成报价资料」是个永远禁用的占位（Winston 清单第四节明写不做报价）,
+            「转交同事」点了只弹一条 toast,没有真实动作,两个都不渲染。
+          */
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               className="flex-1 cursor-pointer bg-pine-800 text-white hover:bg-pine-700"
               onClick={() => { if (drawerLead) startEmailCampaign(drawerLead) }}
@@ -1245,24 +1203,7 @@ export default function Leads() {
               <Send size={14} />
               {t('leads.startOutreach')}
             </Button>
-            <Button
-              variant="outline"
-              className="cursor-pointer border-sand-300 text-sand-700 hover:bg-sand-100"
-              disabled
-              title={t('cx-actions.quoteUnavailable')}
-            >
-              <Handshake size={14} />
-              {t('leads.generateQuoteMaterials')}
-            </Button>
-            {canAssign && <Button
-              variant="ghost"
-              className="cursor-pointer text-sand-600"
-              onClick={() => { if (drawerLead) { setAssignTarget([drawerLead]); setDrawerOpen(false) } }}
-            >
-              <UserRoundPlus size={14} />
-              {t('leads.transferToColleague')}
-            </Button>}
-          </div><p className="text-caption text-sand-500">{t('cx-actions.quoteUnavailable')}</p></div>
+          </div>
         )}
       />
 

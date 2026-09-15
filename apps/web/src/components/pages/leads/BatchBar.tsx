@@ -1,4 +1,4 @@
-import { FolderPlus, ShieldCheck, UserRoundMinus, UserRoundPlus, X } from 'lucide-react'
+import { Megaphone, ShieldCheck, UserRoundMinus, UserRoundPlus, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Button } from '@/components/ui/button'
 import { useLanguage } from '@/i18n/LanguageProvider'
@@ -42,9 +42,13 @@ export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAssign
             <ShieldCheck size={14} />
             {t(verifying ? 'leads.verifying' : 'leads.batchVerify')}
           </Button>
+          {/*
+            这个动作真正做的是「带着选中客户进入触达活动向导」，不是新建一个开发任务。
+            「客户分组」还没做，等它上线时那才是另一个动作、另一个名字。
+          */}
           <Button size="sm" variant="outline" onClick={onAddToCampaign} disabled={verifying}>
-            <FolderPlus size={14} />
-            {t('leads.addToCampaign')}
+            <Megaphone size={14} />
+            {t('leads.addToOutreachCampaign')}
           </Button>
           {showAssign && (
             <Button size="sm" variant="outline" onClick={onAssign} disabled={verifying}>

@@ -6,7 +6,7 @@ export type LeadsPageSize = (typeof LEADS_PAGE_SIZE_OPTIONS)[number]
 export type LeadPageTab = 'pool' | 'all' | 'pending' | 'risk'
 export type LeadPageView = 'square' | 'mine'
 export type LeadRelationFilter = 'searched' | 'claimed' | 'imported'
-export type LeadPageSortKey = 'priority' | 'company'
+export type LeadPageSortKey = 'priority' | 'company' | 'recent'
 export type LeadPageSortDirection = 'asc' | 'desc'
 export type LeadPageVerification = 'phone' | 'email' | 'customs'
 
