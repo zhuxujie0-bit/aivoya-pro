@@ -82,7 +82,7 @@ describe('CampaignDetail send (no approval step)', () => {
     render(<MemoryRouter initialEntries={['/campaigns/campaign-1']}><Routes><Route path="/campaigns/:id" element={<CampaignDetail />} /></Routes></MemoryRouter>)
 
     expect(await screen.findByText('当前 Campaign 执行器仅支持 Email；LinkedIn 节点不会执行。')).toBeTruthy()
-    expect((screen.getByRole('button', { name: '恢复活动' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '恢复开发任务' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: '编辑' }))
     // 纯 Email：节奏时间线不再提供切换到其它渠道的开关。
     expect(screen.queryByTitle(/切换为/)).toBeNull()

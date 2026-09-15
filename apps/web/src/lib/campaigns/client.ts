@@ -268,7 +268,7 @@ async function requestCampaignsApi<T extends Record<string, unknown>>(
       ok: false,
       error: markLocalError({
         category: "malformed_provider_response",
-        message: "活动接口返回了无法识别的响应。",
+        message: "开发任务接口返回了无法识别的响应。",
         retryable: false,
       }, { key: 'campaigns.malformedResponse' }),
     }))
@@ -278,7 +278,7 @@ async function requestCampaignsApi<T extends Record<string, unknown>>(
       ok: false,
       error: markLocalError({
         category: "network_error",
-        message: "无法连接活动服务，请确认服务正在运行后重试。",
+        message: "无法连接开发任务服务，请确认服务正在运行后重试。",
         retryable: true,
       }, { key: 'campaigns.serviceUnavailableDetailed' }),
     } as CampaignsApiResponse<T>

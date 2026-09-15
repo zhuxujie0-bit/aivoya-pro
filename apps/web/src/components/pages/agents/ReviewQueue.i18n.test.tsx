@@ -59,7 +59,7 @@ afterEach(() => {
 describe('review queue completion language', () => {
   it.each([
     // 本分支批准只记录审核结果，不承诺外发；活动仍需在详情页显式启动。
-    { action: 'approve', ok: true, title: 'Approved, not sent', description: 'Open the campaign details to confirm and start explicitly.' },
+    { action: 'approve', ok: true, title: 'Approved, not sent', description: 'Open the development task details to confirm and start explicitly.' },
     { action: 'approve', ok: false, title: 'Authorization failed', description: 'The server did not confirm this action. Try again later.' },
     { action: 'reject', ok: true, title: 'Rejected', description: 'Reason: 理由保持原文 agents.rejected' },
     { action: 'reject', ok: false, title: 'Rejection failed', description: 'The server did not confirm this action. Try again later.' },
