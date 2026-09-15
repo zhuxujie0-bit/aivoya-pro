@@ -92,6 +92,15 @@ export default defineMessages({
     "products.productAvatarAlt": "{product}头像",
     "products.productCoverAlt": "{product}封面图",
     "products.generating": "生成中",
+    // 「已等待 N 秒」是这里唯一有真实来源的数字（服务端 startedAt）。出图接口不上报
+    // 完成度，所以刻意不写成百分比——环的填充是节奏，这个数字才是事实。
+    "products.generatingElapsedSeconds": "已等待 {seconds} 秒",
+    "products.generatingElapsedMinutes": "已等待 {minutes} 分 {seconds} 秒",
+    // 头像和封面会同时出现在同一张卡片上，读屏和测试都要能把两个环分开。
+    "products.generatingAvatarLabel": "正在生成{product}的产品头像",
+    "products.generatingCoverLabel": "正在生成{product}的封面图",
+    "products.generationStalled": "生成可能已中断",
+    "products.generationStalledHint": "这张图已经等了很久，多半是生成任务中断了。进入产品详情页会自动重试一次。",
     "products.avatarGenerationFailed": "头像生成失败",
     "products.coverGenerationFailed": "封面图生成失败",
     "products.generationFailed": "生成失败",
@@ -434,6 +443,12 @@ export default defineMessages({
     "products.productAvatarAlt": "{product} avatar",
     "products.productCoverAlt": "{product} cover image",
     "products.generating": "Generating",
+    "products.generatingElapsedSeconds": "{seconds}s elapsed",
+    "products.generatingElapsedMinutes": "{minutes}m {seconds}s elapsed",
+    "products.generatingAvatarLabel": "Generating avatar for {product}",
+    "products.generatingCoverLabel": "Generating cover image for {product}",
+    "products.generationStalled": "Generation may have stalled",
+    "products.generationStalledHint": "This image has been pending for a long time; the generation job most likely stalled. Opening the product detail page retries it once.",
     "products.avatarGenerationFailed": "Avatar generation failed",
     "products.coverGenerationFailed": "Cover image generation failed",
     "products.generationFailed": "Generation failed",

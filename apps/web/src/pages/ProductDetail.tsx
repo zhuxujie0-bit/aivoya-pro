@@ -21,13 +21,14 @@ import { ANALYZED_FALLBACK_COVER } from '@/components/pages/products/analyzed-ca
 import { GrowthRunPanel } from '@/components/pages/products/GrowthRunPanel'
 import { useGrowthRunRef } from '@/lib/products/useGrowthRun'
 import {
-  archiveProduct, getProduct, getProductProfileImages, listProductFiles, listProductParseJobs,
-  removeProductFile, requestProductProfileImages, startProductFileParse, updateProductName,
-  type ProductProfileImageState,
+  archiveProduct, getProduct, listProductFiles, listProductParseJobs,
+  removeProductFile, startProductFileParse, updateProductName,
 } from '@/lib/products/client'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
-import { ProductGeneratedImage, type GeneratedImageState } from '@/components/pages/products/ProductGeneratedImage'
+import { ProductGeneratedImage } from '@/components/pages/products/ProductGeneratedImage'
+import { generatedImageFromState } from '@/components/pages/products/profile-image-state'
+import { useProductProfileImages } from '@/components/pages/products/useProductProfileImages'
 import { MaterialReadOutcome } from '@/components/pages/products/MaterialReadOutcome'
 import { productEvidenceFromJob, type ProductEvidenceOutcome } from '@/components/pages/products/product-evidence'
 import { PARSE_ONLY_SPAN, displayPercent, resolveParseTarget } from '@/components/pages/products/parse-progress'
@@ -66,13 +67,6 @@ function fileKindTint(kind: ProductFileView['kind'] | undefined): string {
   return kind && Object.prototype.hasOwnProperty.call(PRODUCT_FILE_KIND_TINT, kind)
     ? PRODUCT_FILE_KIND_TINT[kind]
     : 'bg-sand-100 text-sand-600'
-}
-
-function generatedImageFromState(state: ProductProfileImageState): GeneratedImageState | undefined {
-  if (state.status === 'ready') return { status: 'ready', url: state.contentPath }
-  if (state.status === 'pending') return { status: 'pending' }
-  if (state.status === 'failed') return { status: 'failed' }
-  return undefined
 }
 
 /**
@@ -319,10 +313,13 @@ function CanonicalProductDetail({
   const [removeTarget, setRemoveTarget] = useState<ProductFileView | null>(null)
   const [removing, setRemoving] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
-  const [profileImages, setProfileImages] = useState<{
-    avatar: ProductProfileImageState
-    cover: ProductProfileImageState
-  }>()
+  /*
+    视觉素材的读取 + 轮询 + 失败重试都在这个 hook 里，和一级页的产品卡片共用同一份实现。
+    `recoverOnFailure` 只在详情页开：读到 failed 时补发一次 mode:"manual"（每次进页面至多一次），
+    否则服务端 claimInitial 的幂等会让"失败一次 = 终身失败"——出图服务短暂不可达就够让
+    一个产品永远没有封面。列表页不能开，一屏十几张卡会同时打出十几个出图任务。
+  */
+  const profileImages = useProductProfileImages(product.id, product.name, { recoverOnFailure: true })
   const [addMaterialOpen, setAddMaterialOpen] = useState(false)
   const growthRun = useGrowthRunRef(product.id)
   const refreshSequence = useRef(0)
@@ -358,63 +355,11 @@ function CanonicalProductDetail({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [succeededJobCount, product.id, onProductChange])
 
-  useEffect(() => {
-    let active = true
-    setProfileImages(undefined)
-
-    /*
-      六维评分和「产品简介 / 产品定位」整块从前台隐藏后，这里原来那次
-      getProductDimensionScores 也停掉了——结果没有任何地方渲染。
-      server/product-dimension-scoring.ts（coverage-evidence-v1）和这个接口一行未动。
-    */
-
-    /*
-      视觉素材只在进页面时读一次。生成要跑几十秒到几分钟，期间状态一直停在
-      「正在生成」，除非用户自己刷新——真机上等了半小时才看见结果，就是因为这个。
-      有素材还在生成时接着轮询，两张都落定（ready / failed）就停。
-    */
-    let imagePoll: ReturnType<typeof setTimeout> | undefined
-    /*
-      失败一次就是终身失败——这是真机上「封面图一直写着生成失败」的真正原因，不是生成慢。
-      服务端 claimInitial 用 `createMany({ skipDuplicates })` 且要求两行都是新建的，只要
-      avatar/cover 行已经存在（哪怕是 FAILED），之后所有 mode:"initial" 都抢不到 claim，
-      于是再也不会有第二次尝试。出图服务当时只是短暂不可达（IMAGE_GENERATION_UNREACHABLE，
-      建行与失败相差几毫秒），代价却是这个产品永远没有封面。
-
-      服务端本来就有 mode:"manual"（prepareManual 把两行重置回 GENERATING 再跑），只是前台
-      从没调用过。这里在读到 failed 时补一次：每次进这一页至多一次，避免出图真的坏掉时反复打。
-    */
-    let recoveryAttempted = false
-    const readImages = () => {
-      void getProductProfileImages(product.id)
-        .then((images) => {
-          if (!active) return
-          setProfileImages({ avatar: images.avatar, cover: images.cover })
-          const pending = images.avatar?.status === 'pending' || images.cover?.status === 'pending'
-          if (pending) {
-            imagePoll = setTimeout(readImages, PROFILE_IMAGE_POLL_MS)
-            return
-          }
-          const failed = images.avatar?.status === 'failed' || images.cover?.status === 'failed'
-          if (!failed || recoveryAttempted) return
-          recoveryAttempted = true
-          void requestProductProfileImages({ id: product.id, name: product.name }, 'manual').then(() => {
-            if (!active) return
-            imagePoll = setTimeout(readImages, PROFILE_IMAGE_POLL_MS)
-          })
-        })
-        .catch(() => {
-          // 视觉素材是可选增强；读取失败时交给 ProductGeneratedImage 的中性占位。
-        })
-    }
-    readImages()
-
-    return () => {
-      active = false
-      if (imagePoll) clearTimeout(imagePoll)
-    }
-    // name 是值不是引用：产品对象被刷新但名字没变时不会重跑这次读取。
-  }, [product.id, product.name])
+  /*
+    六维评分和「产品简介 / 产品定位」整块从前台隐藏后，这一处原来那次
+    getProductDimensionScores 也停掉了——结果没有任何地方渲染。
+    server/product-dimension-scoring.ts（coverage-evidence-v1）和这个接口一行未动。
+  */
 
   const refreshFiles = useCallback(async () => {
     const sequence = ++refreshSequence.current
@@ -538,6 +483,8 @@ function CanonicalProductDetail({
               variant="cover"
               image={profileImages ? generatedImageFromState(profileImages.cover) : undefined}
               productName={displayName}
+              // 这个位置只有 96–144px 宽（16:9 算下来 54–81px 高），环下面放不了文案。
+              density="compact"
               className="w-24 shrink-0 rounded-lg sm:w-36"
             />
             <div className="min-w-0">
@@ -862,9 +809,6 @@ function fileReadOutcome(
     && entry.result !== null)
   return job ? productEvidenceFromJob(job, file.originalName).outcome : undefined
 }
-
-/** 生成一张图要几十秒到几分钟，五秒一问既不迟钝也不吵。 */
-const PROFILE_IMAGE_POLL_MS = 5_000
 
 function isParseActive(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): boolean {
   const job = parseJobs.find(({ productFileId }) => productFileId === file.id)

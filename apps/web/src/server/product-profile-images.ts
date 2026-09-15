@@ -362,7 +362,24 @@ export function serializeProductProfileImage(
   productId: string,
 ): Record<string, unknown> {
   if (!row) return { status: "empty", message: "产品视觉素材暂未生成。" }
-  if (row.status === "GENERATING") return { status: "pending", message: "正在生成产品视觉素材。" }
+  /*
+    生成中唯一能诚实上报的量是**这次生成从什么时候开始的**。
+
+    出图这条链路没有任何中间进度可报：generateProductProfileImages 里就是一次
+    `generator.generate()` 的 await，图片接口本身不是流式的，所以不存在「已完成 60%」
+    这种数据——硬编一个百分比就是假进度。
+
+    `updatedAt` 而不是 `createdAt`：prepareManual（失败后重试）是 upsert update，
+    把同一行重置回 GENERATING，此时 createdAt 还是第一次尝试的时刻，拿它算「已等待」
+    会得出几天。updatedAt 由 @updatedAt 维护，正好是本次生成开始的时刻。
+
+    前端拿它做两件事：按已用时长爬一个环（同 parse-progress 的 trickle 模型），
+    以及在超过合理时长后把「正在生成」改口为「可能已中断」——GENERATING 行在进程重启后
+    会永久滞留，没有 reaper 之前前端至少不该继续宣称它在跑。
+  */
+  if (row.status === "GENERATING") {
+    return { status: "pending", message: "正在生成产品视觉素材。", startedAt: row.updatedAt.toISOString() }
+  }
   if (row.status === "FAILED") return { status: "failed", message: productProfileImageFailureMessage(row.errorCode) }
   return {
     status: "ready",
