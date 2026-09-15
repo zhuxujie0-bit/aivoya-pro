@@ -10,6 +10,7 @@ export const SETTINGS_SECTIONS = [
   { id: 'buyer-intelligence', label: originalText('买家情报源') },
   { id: 'brand', label: originalText('品牌与签名') },
   { id: 'billing', label: originalText('用量与账单') },
+  { id: 'agents', label: originalText('AI Agent 中心') },
 ] as const
 
 export type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]['id']
@@ -21,6 +22,7 @@ const SETTINGS_SECTION_LABEL_KEYS = new Map<SettingsSection, TranslationKey>([
   [SETTINGS_SECTIONS[2], 'settings.nav.buyerIntelligence'],
   [SETTINGS_SECTIONS[3], 'settings.nav.brand'],
   [SETTINGS_SECTIONS[4], 'settings.nav.billing'],
+  [SETTINGS_SECTIONS[5], 'settings.nav.agentCenter'],
 ])
 
 interface SettingsNavProps {

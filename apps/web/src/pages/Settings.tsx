@@ -8,6 +8,7 @@ import { IntegrationsSection } from '@/components/pages/settings/IntegrationsSec
 import { BuyerIntelligenceProviderSection } from '@/components/pages/settings/BuyerIntelligenceProviderSection'
 import { BrandSection } from '@/components/pages/settings/BrandSection'
 import { BillingSection } from '@/components/pages/settings/BillingSection'
+import { AgentCenterSection } from '@/components/pages/settings/AgentCenterSection'
 import { useLanguage } from '@/i18n/LanguageProvider'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
@@ -43,6 +44,7 @@ export default function Settings() {
               <BuyerIntelligenceProviderSection />
               <BrandSection />
               <BillingSection />
+              <AgentCenterSection />
             </>
           ) : (
             // 成员只读额度：显示「还剩 N」，隐藏价目、升级与购买入口。

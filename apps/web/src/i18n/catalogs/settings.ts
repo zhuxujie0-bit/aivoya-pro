@@ -100,6 +100,9 @@ export default defineMessages({
     'settings.nav.compliance': '合规与安全',
     'settings.nav.brand': '品牌与签名',
     'settings.nav.billing': '用量与账单',
+    'settings.nav.agentCenter': 'AI Agent 中心',
+    'settings.agentCenter.title': 'AI Agent 中心',
+    'settings.agentCenter.description': '增长闭环编排与待人工授权队列（高级）。展开查看。',
 
     'settings.team.title': '团队与权限',
     'settings.team.description': '新增登录账号、按功能授权、停用或启用成员',
@@ -527,6 +530,9 @@ export default defineMessages({
     'settings.nav.compliance': 'Compliance & Security',
     'settings.nav.brand': 'Brand & Signature',
     'settings.nav.billing': 'Usage & Billing',
+    'settings.nav.agentCenter': 'AI Agent Center',
+    'settings.agentCenter.title': 'AI Agent Center',
+    'settings.agentCenter.description': 'Growth-loop orchestration and the awaiting-manual-authorization queue (advanced). Expand to view.',
 
     'settings.team.title': 'Team & Permissions',
     'settings.team.description': 'Add login accounts, grant access by function, and suspend or activate members',
