@@ -280,11 +280,14 @@ describe('CanonicalProductCard', () => {
       }
     })
 
-    it('环随已等待时长推进，且中心写的是秒数不是完成百分比', async () => {
+    it('环心的数字就是环的填充度，两者必须是同一个数', async () => {
       /*
-        出图接口不上报完成度（服务端就是一次 await，图片接口不流式），
-        所以环的填充只是节奏，真正能核验的数字是「已等待多久」。
-        写个百分比数字就是在编——这正是这几轮一直在消灭的东西。
+        第一版环心放的是已等待秒数（`6s`），想法是"不是完成度就别写成百分比"。
+        真机验收当场推翻：铭哥把 `6s` 读成 6%，反馈"快完成了还显示 18%，数值和 graph 不匹配"。
+        环心那个位置的视觉约定就是百分比，放别的量只会被读成一个对不上的百分比——
+        界面看着像坏了，比直接给百分比更糟。
+
+        所以环心 = 环的填充度，严格同一个数。真实的秒数没丢，挪到下面那行文案里。
       */
       vi.useFakeTimers()
       vi.setSystemTime(new Date('2026-09-15T03:00:18.000Z'))
@@ -293,7 +296,6 @@ describe('CanonicalProductCard', () => {
         renderCard()
 
         await vi.waitFor(() => expect(screen.getByRole('progressbar', { name: '正在生成精密齿板的封面图' })).toBeTruthy())
-        expect(screen.getByText('18s')).toBeTruthy()
 
         const ring = screen.getByRole('progressbar', { name: '正在生成精密齿板的封面图' })
         const value = Number(ring.getAttribute('aria-valuenow'))
@@ -301,6 +303,13 @@ describe('CanonicalProductCard', () => {
         expect(value).toBe(74)
         // 铁律：满环只能由 READY 给出。
         expect(value).toBeLessThan(100)
+
+        // 环心写的必须就是这个数，不是别的量。
+        expect(screen.getByText(`${value}%`)).toBeTruthy()
+        // 秒数仍然可见，只是在下面那行——那个位置没有百分比的视觉约定。
+        expect(screen.getByText('生成中 · 18 秒')).toBeTruthy()
+        // 环心不能再出现会被读成百分比的裸秒数。
+        expect(screen.queryByText('18s')).toBeNull()
       } finally {
         vi.useRealTimers()
       }

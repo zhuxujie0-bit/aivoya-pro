@@ -92,10 +92,10 @@ export default defineMessages({
     "products.productAvatarAlt": "{product}头像",
     "products.productCoverAlt": "{product}封面图",
     "products.generating": "生成中",
-    // 「已等待 N 秒」是这里唯一有真实来源的数字（服务端 startedAt）。出图接口不上报
-    // 完成度，所以刻意不写成百分比——环的填充是节奏，这个数字才是事实。
-    "products.generatingElapsedSeconds": "已等待 {seconds} 秒",
-    "products.generatingElapsedMinutes": "已等待 {minutes} 分 {seconds} 秒",
+    // 秒数是这里唯一有真实来源的量（服务端 startedAt），所以它留在文案行里。
+    // 环心放的是环自己的填充度——那个位置的视觉约定就是百分比，放别的量必被误读成百分比。
+    "products.generatingElapsedSeconds": "生成中 · {seconds} 秒",
+    "products.generatingElapsedMinutes": "生成中 · {minutes} 分 {seconds} 秒",
     // 头像和封面会同时出现在同一张卡片上，读屏和测试都要能把两个环分开。
     "products.generatingAvatarLabel": "正在生成{product}的产品头像",
     "products.generatingCoverLabel": "正在生成{product}的封面图",
@@ -443,8 +443,8 @@ export default defineMessages({
     "products.productAvatarAlt": "{product} avatar",
     "products.productCoverAlt": "{product} cover image",
     "products.generating": "Generating",
-    "products.generatingElapsedSeconds": "{seconds}s elapsed",
-    "products.generatingElapsedMinutes": "{minutes}m {seconds}s elapsed",
+    "products.generatingElapsedSeconds": "Generating · {seconds}s",
+    "products.generatingElapsedMinutes": "Generating · {minutes}m {seconds}s",
     "products.generatingAvatarLabel": "Generating avatar for {product}",
     "products.generatingCoverLabel": "Generating cover image for {product}",
     "products.generationStalled": "Generation may have stalled",

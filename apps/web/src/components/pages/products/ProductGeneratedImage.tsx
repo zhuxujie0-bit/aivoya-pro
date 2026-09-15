@@ -7,6 +7,7 @@ import type { GeneratedImageState } from './profile-image-state'
 import {
   PROGRESS_TICK_MS, resolveProfileImageProgress, splitElapsed,
 } from './image-progress'
+import { displayPercent } from './parse-progress'
 
 export interface ProductGeneratedImageProps {
   /**
@@ -91,19 +92,20 @@ export function ProductGeneratedImage({
       { product: productName },
     )
     const elapsed = elapsedMs === undefined ? undefined : splitElapsed(elapsedMs)
-    const elapsedText = elapsed === undefined
-      ? undefined
+    /** 「生成中 · 6 秒」。秒数是这里唯一有真实来源的量，所以它一直在，只是不在环心。 */
+    const statusText = elapsed === undefined
+      ? t('products.generating')
       : elapsed.minutes > 0
         ? t('products.generatingElapsedMinutes', { minutes: elapsed.minutes, seconds: elapsed.seconds })
         : t('products.generatingElapsedSeconds', { seconds: elapsed.seconds })
 
     if (variant === 'avatar') {
-      // 环心放不下文字，时长挂在 title 上——鼠标停一下仍能读到那个真实数字。
+      // 环心放不下文字，状态挂在 title 上——鼠标停一下仍能读到那个真实秒数。
       return (
         <div
           className={cn(baseClassName, 'text-sand-400')}
           style={dimensionStyle}
-          title={elapsedText ? `${t('products.generating')} · ${elapsedText}` : t('products.generating')}
+          title={statusText}
         >
           <ProgressRing
             percent={percent}
@@ -119,11 +121,9 @@ export function ProductGeneratedImage({
     const compact = density === 'compact'
     /*
       compact 下不画下方文案：容器只有 54–81px 高，环加一行字会顶出框。
-      信息没有丢——环心的时长还在，状态由 title 兜底，鼠标停一下就能读到。
+      秒数没有丢，由 title 兜底，鼠标停一下就能读到。
     */
-    const coverTitle = stale
-      ? t('products.generationStalledHint')
-      : elapsedText ? `${t('products.generating')} · ${elapsedText}` : t('products.generating')
+    const coverTitle = stale ? t('products.generationStalledHint') : statusText
 
     return (
       <div
@@ -139,19 +139,26 @@ export function ProductGeneratedImage({
           label={ringLabel}
         >
           {/*
-            环心是**已等待时长**，不是百分比。
-            出图接口不上报完成度，写个百分比数字就是在编——环的填充只是节奏，
-            这一行才是可核验的事实。
+            环心放的是**环自己的填充度**，和那圈弧严格同一个数。
+
+            这里一开始放的是已等待秒数（`6s`），想法是"不给假完成度"。真机验收当场推翻了：
+            铭哥把 `6s` 读成了 **6%**——环心那个位置的视觉约定就是百分比，`s` 那个单位
+            小到根本不会被注意到。结果是数字和弧长对不上，看着像坏了，
+            **比给一个百分比更糟**。
+
+            所以改成两者合一。代价是这个百分比不是完成度（出图接口不上报完成度，
+            它表示的是"已等待时长相对于典型耗时"），但它**没有骗人说自己是完成度**：
+            下面那行写的是「生成中 · 6 秒」，真实的量在那里，而且是用户真正会读的形式。
           */}
-          {elapsedText ? (
-            <span className={cn('tabular-nums text-sand-500', compact ? 'text-[9px]' : 'text-[10px]')}>{elapsed!.minutes > 0
-              ? `${elapsed!.minutes}:${String(elapsed!.seconds).padStart(2, '0')}`
-              : `${elapsed!.seconds}s`}</span>
-          ) : null}
+          {percent === undefined ? null : (
+            <span className={cn('tabular-nums text-sand-500', compact ? 'text-[9px]' : 'text-[10px]')}>
+              {displayPercent(percent)}%
+            </span>
+          )}
         </ProgressRing>
         {compact ? null : (
           <span className={cn('text-[10px]', stale && 'text-amber-600')}>
-            {stale ? t('products.generationStalled') : t('products.generating')}
+            {stale ? t('products.generationStalled') : statusText}
           </span>
         )}
       </div>
