@@ -4,6 +4,9 @@ import {
   getProductProfileImages, requestProductProfileImages,
   type ProductProfileImageState,
 } from '@/lib/products/client'
+import {
+  PRODUCT_PROFILE_IMAGES_STARTED_EVENT, productIdFromProfileImagesEvent,
+} from './profile-image-state'
 
 /** 两次状态读取的间隔。出图正常十几秒，5 秒一拍足够跟上，又不会把接口打满。 */
 export const PROFILE_IMAGE_POLL_MS = 5_000
@@ -96,9 +99,30 @@ export function useProductProfileImages(
     }
     read()
 
+    /*
+      出图任务刚被受理时重新开始读。
+
+      没有这一条，轮询就只覆盖「已经在生成中」：用户停在产品资料库页面上传资料时，
+      卡片是在解析开始前挂载的，那一刻服务端还没有任何图片行，读回来是 `empty`——
+      不是 pending，轮询当场停掉。十几秒后出图才真正开始，而卡片早就不看了。
+      真机上"看不到环、刷新才有图"就是这么来的。
+
+      `empty` 不能无脑接着轮询（从没传过资料的产品永远是 empty，那是一条打不完的请求），
+      所以用事件精确触发。事件在服务端受理之后才发，此时行已建好，读必定是 pending。
+    */
+    const onStarted = (event: Event) => {
+      if (productIdFromProfileImagesEvent(event) !== productId) return
+      // 先掐掉在途的那一拍，否则会出现两条并行的轮询链。
+      if (timer) clearTimeout(timer)
+      recoveryAttempted = false
+      read()
+    }
+    window.addEventListener(PRODUCT_PROFILE_IMAGES_STARTED_EVENT, onStarted)
+
     return () => {
       active = false
       if (timer) clearTimeout(timer)
+      window.removeEventListener(PRODUCT_PROFILE_IMAGES_STARTED_EVENT, onStarted)
     }
     // productName 是值不是引用：产品对象被刷新但名字没变时不会重跑这次读取。
   }, [productId, productName, recoverOnFailure])

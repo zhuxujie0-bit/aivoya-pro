@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router'
 
 import { archiveProduct, getProductProfileImages, listProductFiles, type ProductFileView } from '@/lib/products/client'
 import { CanonicalProductCard } from './CanonicalProductCard'
+import { PRODUCT_PROFILE_IMAGES_STARTED_EVENT } from './profile-image-state'
 
 vi.mock('@/lib/products/client', () => ({
   archiveProduct: vi.fn(),
@@ -160,6 +161,77 @@ describe('CanonicalProductCard', () => {
         },
       }
     }
+
+    function noImagesYet() {
+      return {
+        ok: true as const,
+        productId: PRODUCT_ID,
+        avatar: { status: 'empty' as const, message: '产品视觉素材暂未生成。' },
+        cover: { status: 'empty' as const, message: '产品视觉素材暂未生成。' },
+      }
+    }
+
+    it('出图在卡片挂载之后才开始时，卡片也要跟上——不能只覆盖「已经在生成中」', async () => {
+      /*
+        真机上那条「还是没有环，刷新才有图」的根因，时间线一分不差：
+
+          05:03:27  建产品，卡片挂载 → 读到 empty（出图还没开始）→ 轮询当场停
+          05:03:52  解析完成，出图才建行
+          05:04:11  图 READY
+          05:05:09  卡片仍是空占位
+
+        第一版修复只让「读到 pending」时接着轮询，而卡片读的那一刻服务端一行都还没有。
+        empty 不能无脑接着轮询（没传过资料的产品永远是 empty），所以靠事件精确唤醒。
+      */
+      vi.useFakeTimers()
+      try {
+        vi.mocked(getProductProfileImages).mockResolvedValue(noImagesYet() as never)
+        renderCard()
+
+        await vi.waitFor(() => expect(vi.mocked(getProductProfileImages)).toHaveBeenCalled())
+        // empty 不排下一拍：这是刻意的，否则空产品会挂一条打不完的请求。
+        const callsWhileEmpty = vi.mocked(getProductProfileImages).mock.calls.length
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(vi.mocked(getProductProfileImages).mock.calls.length).toBe(callsWhileEmpty)
+        expect(screen.queryByRole('progressbar')).toBeNull()
+
+        // 解析跑完，出图被服务端受理——上传面板在这时广播。
+        vi.mocked(getProductProfileImages).mockResolvedValue(pendingCover('2026-09-15T03:00:00.000Z') as never)
+        window.dispatchEvent(new CustomEvent(PRODUCT_PROFILE_IMAGES_STARTED_EVENT, {
+          detail: { productId: PRODUCT_ID },
+        }))
+
+        // 收到事件立刻重读，这次读到 pending，环出现、轮询重新跑起来。
+        await vi.waitFor(() => expect(screen.getByRole('progressbar', { name: '正在生成精密齿板的封面图' })).toBeTruthy())
+
+        vi.mocked(getProductProfileImages).mockResolvedValue(readyCover() as never)
+        await vi.advanceTimersByTimeAsync(5_000)
+        await vi.waitFor(() => expect(screen.getByAltText('精密齿板封面图')).toBeTruthy())
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('别的产品的出图事件不会惊动这张卡片', async () => {
+      vi.useFakeTimers()
+      try {
+        vi.mocked(getProductProfileImages).mockResolvedValue(noImagesYet() as never)
+        renderCard()
+
+        await vi.waitFor(() => expect(vi.mocked(getProductProfileImages)).toHaveBeenCalled())
+        const before = vi.mocked(getProductProfileImages).mock.calls.length
+
+        window.dispatchEvent(new CustomEvent(PRODUCT_PROFILE_IMAGES_STARTED_EVENT, {
+          detail: { productId: '99999999-9999-4999-8999-999999999999' },
+        }))
+        await vi.advanceTimersByTimeAsync(1_000)
+
+        // 一屏十几张卡都挂着监听，不按 productId 过滤就是一次广播打十几个请求。
+        expect(vi.mocked(getProductProfileImages).mock.calls.length).toBe(before)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
 
     it('生成完成后卡片自己就换成图，不用点进详情页再退回来', async () => {
       /*

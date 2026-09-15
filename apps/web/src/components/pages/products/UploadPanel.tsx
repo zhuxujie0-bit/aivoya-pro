@@ -39,6 +39,7 @@ import { ProductCombobox } from './ProductCombobox'
 import { PROGRESS_TICK_MS, displayPercent, resolveQueueTarget } from './parse-progress'
 import { useSmoothProgress } from './useSmoothProgress'
 import { productEvidenceFromJob, type ProductEvidenceViewModel } from './product-evidence'
+import { notifyProductProfileImagesStarted } from './profile-image-state'
 
 const ACCEPTED_EXTENSIONS = ['doc', 'docx', 'xls', 'xlsx', 'pdf', 'png', 'jpg', 'jpeg', 'webp', 'zip'] as const
 const FILE_ACCEPT = ACCEPTED_EXTENSIONS.map((extension) => `.${extension}`).join(',')
@@ -228,6 +229,15 @@ export function UploadPanel({
       const current = await getProductProfileImages(productId, clientOptions).catch(() => undefined)
       const previouslyFailed = current?.avatar.status === 'failed' || current?.cover.status === 'failed'
       await requestProductProfileImages({ id: productId, name: product.name }, previouslyFailed ? 'manual' : 'initial')
+      /*
+        告诉页面上这个产品的卡片和详情页：可以开始盯着看了。
+
+        少了这一句，它们就只能等下一次挂载才知道出图开始了——因为轮询只在读到 pending
+        时才继续，而它们上一次读的时候（解析还没完）服务端一行都还没有，读到的是 empty。
+        广播必须在这里、在服务端受理之后，此时 claimInitial 已经建好行，收到的人读一次
+        必定是 pending，不存在竞态。
+      */
+      notifyProductProfileImagesStarted(productId)
     } catch {
       // 出图是增强，失败绝不能影响这次上传的结果。
     }
