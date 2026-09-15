@@ -12,7 +12,6 @@ export default defineMessages({
     "products.bulkImport": "批量导入",
     "products.uploadMaterials": "上传资料",
     "products.productProfiles": "产品档案",
-    "products.fromProductsApi": "来自产品 API",
     "products.loadingProductProfiles": "正在加载产品档案…",
     "products.noProductProfiles": "暂无产品档案，请上传资料创建。",
 
@@ -323,6 +322,7 @@ export default defineMessages({
     "products.growthRunFailureFallback": "增长工作流执行失败，请检查失败步骤后重试。",
     "products.errorUploadStorageUnreachable": "存储服务不可达，请联系管理员检查对象存储公网地址。",
     "products.errorUploadCompleteFailed": "文件上传确认失败，请重试；若持续失败，请联系管理员检查 CORS 与 ETag 配置。",
+    "products.errorUploadInterrupted": "这次上传中断了，和这份资料无关，用同一份资料再传一次就行。",
     "products.errorFileTooLarge": "文件超过可上传上限，请压缩或拆分后再试。",
     "products.errorParseNotEntitled": "当前租户未开通产品资料解析额度，请联系管理员开通相关权限。",
     "products.errorParseQueueStalled": "资料已上传，但解析队列长时间未处理，请联系管理员检查 worker 进程。",
@@ -354,7 +354,6 @@ export default defineMessages({
     "products.bulkImport": "Bulk import",
     "products.uploadMaterials": "Upload materials",
     "products.productProfiles": "Product profiles",
-    "products.fromProductsApi": "From the Products API",
     "products.loadingProductProfiles": "Loading product profiles…",
     "products.noProductProfiles": "No product profiles yet. Upload materials to create one.",
 
@@ -665,6 +664,7 @@ export default defineMessages({
     "products.growthRunFailureFallback": "The growth workflow failed. Review the failed steps and try again.",
     "products.errorUploadStorageUnreachable": "The storage service cannot be reached. Ask an administrator to check the public object storage address.",
     "products.errorUploadCompleteFailed": "Could not confirm the file upload. Try again; if it continues, ask an administrator to check CORS and ETag settings.",
+    "products.errorUploadInterrupted": "This upload was interrupted. Nothing is wrong with the material — upload the same file again.",
     "products.errorFileTooLarge": "The file exceeds the upload limit. Compress or split it and try again.",
     "products.errorParseNotEntitled": "This workspace does not have product material parsing enabled. Ask an administrator to enable access.",
     "products.errorParseQueueStalled": "The material was uploaded, but the parse queue did not process it. Ask an administrator to check the worker process.",
