@@ -14,7 +14,7 @@ const en = (key: string, vars?: Record<string, string | number>) => translate('e
 const zh = (key: string, vars?: Record<string, string | number>) => translate('zh', key, vars)
 const clients = [
   { name: 'growth', run: () => getGrowthSuggestions(), message: '无法连接增长建议服务，请稍后重试。' },
-  { name: 'campaigns', run: () => listCampaigns(), message: '无法连接活动服务，请确认服务正在运行后重试。' },
+  { name: 'campaigns', run: () => listCampaigns(), message: '无法连接开发任务服务，请确认服务正在运行后重试。' },
   { name: 'email', run: () => listEmailProviderPresets(), message: '无法连接邮件服务，请确认服务正在运行后重试。' },
   { name: 'inbox', run: () => listLiveConversations(), message: '无法连接邮件服务，请确认服务正在运行后重试。' },
   { name: 'LinkedIn', run: () => getLinkedInStatus(), message: '无法连接 LinkedIn 服务，请确认服务正在运行后重试。' },
@@ -47,7 +47,7 @@ it.each(clients)('preserves identical and empty API text for $name', async ({ ru
 
 it.each([
   { run: () => getGrowthSuggestions(), message: '增长建议接口返回了无法识别的响应。' },
-  { run: () => listCampaigns(), message: '活动接口返回了无法识别的响应。' },
+  { run: () => listCampaigns(), message: '开发任务接口返回了无法识别的响应。' },
   { run: () => listEmailProviderPresets(), message: '邮件接口返回了无法识别的响应。' },
   { run: () => listComposerAssets(), message: '资产接口返回了非 JSON 响应。' },
 ])('retains and translates local malformed-response copy: $message', async ({ run, message }) => {

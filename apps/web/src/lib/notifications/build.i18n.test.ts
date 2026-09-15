@@ -17,8 +17,8 @@ it('translates builder-owned titles and preserves exported titles and source var
   expect(result.items.map((item) => notificationTitle(item, zh))).toEqual(result.items.map((item) => item.title))
   expect(result.items.map((item) => notificationTitle(item, en))).toEqual([
     'New inquiry from New customer · Inquiry',
-    'Added 新客户 (德国) to the lead pool',
-    'Campaign “客户活动” sent 1 email',
+    'Added 新客户 (德国) to the customer library',
+    'Development task “客户活动” sent 1 email',
   ])
   expect(notificationTitle({ ...result.items[0] }, en)).toBe(result.items[0].title)
   expect(JSON.stringify(result)).toBe(before)
