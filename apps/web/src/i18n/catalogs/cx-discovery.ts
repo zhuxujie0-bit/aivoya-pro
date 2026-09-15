@@ -14,8 +14,8 @@ export default defineMessages({
     'cx-discovery.noReachableChannel': '暂无可触达渠道',
     'cx-discovery.completeEmail': '先补全邮箱',
     'cx-discovery.completeEmailAria': '为 {company} 补全有效邮箱',
-    'cx-discovery.emailBlockedReason': '缺少有效的收件邮箱；LinkedIn 或公司匹配分不能替代 Email 收件人。未验证的有效邮箱可进入活动草稿。',
-    'cx-discovery.emailRequiredForCampaign': '暂不能进入活动',
+    'cx-discovery.emailBlockedReason': '缺少有效的收件邮箱；LinkedIn 或公司匹配分不能替代 Email 收件人。未验证的有效邮箱可进入开发任务草稿。',
+    'cx-discovery.emailRequiredForCampaign': '暂不能进入开发任务',
     'cx-discovery.emailRequiredNextStep': '请先在客户详情补全有效邮箱；未验证的有效邮箱也可创建草稿。',
   },
   en: {
@@ -31,8 +31,8 @@ export default defineMessages({
     'cx-discovery.noReachableChannel': 'No reachable channel',
     'cx-discovery.completeEmail': 'Complete email first',
     'cx-discovery.completeEmailAria': 'Complete a valid email for {company}',
-    'cx-discovery.emailBlockedReason': 'A valid recipient email is required; a LinkedIn URL or company match score cannot replace it. A valid unverified email can enter a campaign draft.',
-    'cx-discovery.emailRequiredForCampaign': 'Campaign unavailable yet',
-    'cx-discovery.emailRequiredNextStep': 'Complete a valid email in customer details. A valid unverified email can also enter a campaign draft.',
+    'cx-discovery.emailBlockedReason': 'A valid recipient email is required; a LinkedIn URL or company match score cannot replace it. A valid unverified email can enter a development task draft.',
+    'cx-discovery.emailRequiredForCampaign': 'Development task unavailable yet',
+    'cx-discovery.emailRequiredNextStep': 'Complete a valid email in customer details. A valid unverified email can also enter a development task draft.',
   },
 })

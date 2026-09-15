@@ -70,8 +70,8 @@ describe("buildNotifications", () => {
       campaigns: [],
     })
     expect(items.map((i) => i.title)).toEqual([
-      "线索池新增 Stanzwerk AG（德国）",
-      "线索池新增 No Country Co",
+      "客户库新增 Stanzwerk AG（德国）",
+      "客户库新增 No Country Co",
     ])
     expect(items.every((i) => i.kind === "lead" && i.route === "/leads")).toBe(true)
   })
@@ -86,8 +86,8 @@ describe("buildNotifications", () => {
       ],
     })
     expect(items.map((i) => i.title)).toEqual([
-      "触达活动「已发活动」已发送 32 封",
-      "活动「草稿活动」已创建",
+      "开发任务「已发活动」已发送 32 封",
+      "开发任务「草稿活动」已创建",
     ])
   })
 

@@ -88,7 +88,7 @@ describe('CampaignDetail review and explicit start', () => {
     render(<MemoryRouter initialEntries={['/campaigns/campaign-1']}><Routes><Route path="/campaigns/:id" element={<CampaignDetail />} /></Routes></MemoryRouter>)
 
     expect(await screen.findByText('当前 Campaign 执行器仅支持 Email；LinkedIn 节点不会执行。')).toBeTruthy()
-    expect((screen.getByRole('button', { name: '恢复活动' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: '恢复开发任务' }) as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: '编辑' }))
     fireEvent.click(screen.getAllByTitle('切换为WhatsApp')[1]!)
     fireEvent.click(screen.getByRole('button', { name: '保存' }))

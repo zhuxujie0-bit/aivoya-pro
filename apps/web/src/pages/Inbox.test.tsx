@@ -328,11 +328,11 @@ describe('Unibox accurate live data', () => {
     renderInbox()
 
     await screen.findByText('来自 Email · postmaster@szyqai.com')
-    await user.click(screen.getByRole('button', { name: '查看客户 360' }))
+    await user.click(screen.getByRole('button', { name: '查看客户信息' }))
     expect(screen.getByTestId('location').textContent).toBe('/leads?leadId=lead-1')
 
     await user.click(screen.getByRole('button', { name: '更多操作' }))
-    await user.click(await screen.findByRole('menuitem', { name: '查看客户 360' }))
+    await user.click(await screen.findByRole('menuitem', { name: '查看客户信息' }))
     expect(screen.getByTestId('location').textContent).toBe('/leads?leadId=lead-1')
 
     await user.click(screen.getByRole('button', { name: /AI 辅助模式/ }))
@@ -352,12 +352,12 @@ describe('Unibox accurate live data', () => {
     const user = userEvent.setup()
     renderInbox()
 
-    const panelEntry = await screen.findByRole<HTMLButtonElement>('button', { name: '查看客户 360' })
+    const panelEntry = await screen.findByRole<HTMLButtonElement>('button', { name: '查看客户信息' })
     expect(panelEntry.disabled).toBe(true)
     expect(panelEntry.title).toBe('尚未关联线索')
 
     await user.click(screen.getByRole('button', { name: '更多操作' }))
-    const menuEntry = await screen.findByRole('menuitem', { name: '查看客户 360' })
+    const menuEntry = await screen.findByRole('menuitem', { name: '查看客户信息' })
     expect(menuEntry.getAttribute('aria-disabled')).toBe('true')
     expect(menuEntry.getAttribute('title')).toBe('尚未关联线索')
   })
