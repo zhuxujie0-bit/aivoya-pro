@@ -52,7 +52,6 @@ interface AssetPreviewDrawerProps {
   onClose: () => void
   onToast: (msg: string) => void
   onRename?: (asset: ContentAsset, newTitle: string) => void
-  onArchive?: (asset: ContentAsset) => void
   onRestore?: (asset: ContentAsset) => void
   assetClient?: Pick<ReturnType<typeof createAssetClient>, 'getAssetDownload'>
   onDownload?: (asset: ContentAsset) => void
@@ -62,7 +61,6 @@ interface AssetPreviewDrawerProps {
 export function AssetPreviewDrawer({
   asset,
   onClose,
-  onArchive,
   onRestore,
   assetClient: injectedClient,
   onDownload,
@@ -159,7 +157,12 @@ export function AssetPreviewDrawer({
                   <Download size={14} className="mr-1.5" />{t('content.downloadFile')}
                 </a>
               )}
-              {archived ? (
+              {/*
+                这里曾经还有一个「归档」按钮。第二轮已经把「已归档」视图整个从前台收起——
+                归档之后用户没有任何入口能再看到它，等于东西凭空消失。按钮撤掉，
+                archiveAsset 后端能力和卡片 hover 遮罩上的归档动作都不动。
+              */}
+              {archived && (
                 asset.archiveRestoreKnown ? (
                   <Button variant="ghost" className="text-pine-700" onClick={() => { closeDrawer(); onRestore?.(asset) }}>
                     <RotateCcw size={14} className="mr-1.5" />{t('content.restore')}
@@ -167,11 +170,7 @@ export function AssetPreviewDrawer({
                 ) : (
                   <Button variant="ghost" disabled aria-label={t('content.cannotRestore')}>{t('content.unknownHistoryCannotRestore')}</Button>
                 )
-              ) : onArchive ? (
-                <Button variant="ghost" className="text-sand-500" onClick={() => { closeDrawer(); onArchive(asset) }}>
-                  <Archive size={14} className="mr-1.5" />{t('content.archive')}
-                </Button>
-              ) : null}
+              )}
             </div>
           </div>
         )}
