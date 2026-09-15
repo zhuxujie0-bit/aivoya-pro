@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import {
   Boxes, FileText, LayoutDashboard, FolderOpen, Target, Send, Inbox,
-  TrendingUp, Bot, Settings, Building2,
+  Bot, Settings, Building2,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { listProducts, type ProductView } from '@/lib/products/client'
@@ -23,7 +23,6 @@ export const PAGE_COMMANDS: readonly { to: string; label: string; labelKey: Tran
   { to: '/leads', label: originalText('线索池'), labelKey: 'layout.pageLeadPool', icon: Target },
   { to: '/campaigns', label: originalText('多渠道触达'), labelKey: 'layout.pageMultichannelOutreach', icon: Send },
   { to: '/inbox', label: originalText('统一回复'), labelKey: 'layout.pageUnifiedInbox', icon: Inbox },
-  { to: '/analytics', label: originalText('效果分析'), labelKey: 'layout.pageAnalytics', icon: TrendingUp },
   { to: '/agents', label: originalText('AI Agent 中心'), labelKey: 'layout.pageAgentCenter', icon: Bot },
   { to: '/settings', label: originalText('系统设置'), labelKey: 'layout.pageSettings', icon: Settings },
 ] as const

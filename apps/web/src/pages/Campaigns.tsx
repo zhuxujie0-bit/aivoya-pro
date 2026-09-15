@@ -10,7 +10,10 @@ import { Clock3, FileText, Gauge, LayoutTemplate, Linkedin, ListChecks, Loader2,
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
-import { PageHeader, StatCard } from '@/components/shared'
+import { PageHeader, SectionCard, StatCard } from '@/components/shared'
+import { TrendChart } from '@/components/pages/analytics/TrendChart'
+import { getAnalytics } from '@/lib/analytics/client'
+import type { AnalyticsDto } from '@/server/analytics-api'
 import type { CampaignItem, CampaignCardStatus } from '@/components/pages/campaigns/data'
 import { CampaignCard } from '@/components/pages/campaigns/CampaignCard'
 import { CreateCampaignWizard } from '@/components/pages/campaigns/CreateCampaignWizard'
@@ -119,6 +122,10 @@ export default function Campaigns() {
   const [handoffs, setHandoffs] = useState<BuyerCampaignHandoff[]>(() => getBuyerCampaignHandoffs())
   const [campaigns, setCampaigns] = useState<CampaignDto[]>([])
   const [loading, setLoading] = useState(true)
+  // 增长趋势图（复用效果分析的 30 天趋势数据）
+  const [analytics, setAnalytics] = useState<AnalyticsDto | null>(null)
+  const [analyticsLoading, setAnalyticsLoading] = useState(true)
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null)
 
   // 线索页「发内容」经导航状态带入线索：自动打开向导并预选受众；随后清掉
   // 历史状态，避免后退/刷新重复弹窗。
@@ -150,6 +157,22 @@ export default function Campaigns() {
     void loadCampaigns(controller.signal)
     return () => controller.abort()
   }, [loadCampaigns])
+
+  // 拉取近 30 天增长趋势，用于统计条下方的趋势图。
+  useEffect(() => {
+    const controller = new AbortController()
+    void getAnalytics('30d', { signal: controller.signal }).then((result) => {
+      if (controller.signal.aborted) return
+      if (result.ok) setAnalytics(result.analytics)
+      else setAnalyticsError(result.localFallback ? tRef.current('analytics.unavailableRetry') : result.message)
+      setAnalyticsLoading(false)
+    }).catch((error) => {
+      if (controller.signal.aborted) return
+      setAnalyticsError(error instanceof Error ? error.message : tRef.current('analytics.unavailableRetry'))
+      setAnalyticsLoading(false)
+    })
+    return () => controller.abort()
+  }, [])
 
   const items = campaigns.map((campaign) => toCampaignItem(campaign, t))
   const activeCount = campaigns.filter((c) => c.status === 'running').length
@@ -268,6 +291,27 @@ export default function Campaigns() {
             className="border-amber-500/50 bg-amber-50/40"
           />
         </div>
+      </motion.div>
+
+      {/* A1.5 — 增长趋势图（复用效果分析趋势，置于统计条下方） */}
+      <motion.div
+        className="mb-4"
+        initial={{ opacity: 0, y: 16 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ delay: 0.12, duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+      >
+        <SectionCard noPadding>
+          <div className="p-6">
+            <TrendChart
+              points={analytics?.trend ?? null}
+              replyRate={analytics?.loop.replyRate ?? null}
+              previousReplyRate={analytics?.loop.previousReplyRate ?? null}
+              rangeDays={30}
+              loading={analyticsLoading}
+              error={analyticsError}
+            />
+          </div>
+        </SectionCard>
       </motion.div>
 
       {handoffs.length > 0 && (

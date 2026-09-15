@@ -3,7 +3,7 @@ import { Navigate, Outlet, useLocation, useNavigate } from 'react-router'
 import {
   Bell, Bot, Boxes, ChevronsUpDown, FolderOpen, Inbox, LayoutDashboard,
   Menu, PanelLeftClose, PanelLeftOpen, Receipt, Search, Send, Settings, ShieldCheck,
-  Target, TrendingUp, UserPlus,
+  Target, UserPlus,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -63,7 +63,6 @@ const NAV_GROUPS: readonly NavGroup[] = [
   },
   {
     labelKey: 'core.navInsight', items: [
-      { to: '/analytics', labelKey: 'core.pageAnalytics', icon: TrendingUp },
       { to: '/agents', labelKey: 'core.pageAgentCenter', icon: Bot },
     ],
   },
