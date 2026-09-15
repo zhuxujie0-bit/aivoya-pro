@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -16,10 +16,6 @@ vi.mock('@/components/pages/dashboard/useDashboardAnalytics', () => ({
 
 vi.mock('@/components/pages/dashboard/useDashboardKpis', () => ({
   useDashboardKpis: vi.fn(),
-}))
-
-vi.mock('@/lib/agent-runs/use-agent-runs', () => ({
-  useAgentRunsPolling: () => ({ loading: false, error: null, summary: null, recent: [] }),
 }))
 
 const FUNNEL_KEYS = ['discovered', 'verified', 'reached', 'opened', 'replied', 'inquiry', 'deal']
@@ -137,12 +133,14 @@ describe('Dashboard identity', () => {
 
     render(<MemoryRouter><Dashboard /></MemoryRouter>)
 
-    expect(cardText('线索池客户')).toContain('—')
+    // 收敛改造（2026-09-14）：首页 KPI 卡片行收敛为 4 张——客户库客户 / 已验证线索 /
+    // 触达发送总量 / 回复（原「活跃询盘」「本月成交」两张卡片已隐藏，不再渲染）。
+    expect(cardText('客户库客户')).toContain('—')
     expect(cardText('已验证线索')).toContain('—')
     expect(cardText('触达发送总量')).toContain('—')
-    expect(cardText('综合回复率')).toContain('—')
-    expect(cardText('活跃询盘')).toContain('—')
-    expect(cardText('本月成交')).toContain('—')
+    expect(cardText('回复')).toContain('—')
+    expect(screen.queryByText('活跃询盘')).toBeNull()
+    expect(screen.queryByText('本月成交')).toBeNull()
     expect(screen.queryByText('12,847')).toBeNull()
     expect(screen.queryByText('3,296')).toBeNull()
     expect(screen.queryByText('$486K')).toBeNull()
@@ -176,20 +174,59 @@ describe('Dashboard identity', () => {
     render(<MemoryRouter><Dashboard /></MemoryRouter>)
 
     await waitFor(() => expect(cardText('已验证线索')).toContain('19,275'))
-    expect(cardText('线索池客户')).toContain('1,500')
+    expect(cardText('客户库客户')).toContain('1,500')
     expect(cardText('触达发送总量')).toContain('14')
-    expect(cardText('活跃询盘')).toContain('12')
-    expect(cardText('综合回复率')).toContain('71.4%')
+    // 回复卡片显示回复封数（10），不再显示回复率百分比——16 封样本量算不出有意义的百分比。
+    expect(cardText('回复')).toContain('10')
   })
 
   it('shows zero for an empty but successful data response', () => {
     render(<MemoryRouter><Dashboard /></MemoryRouter>)
 
-    expect(cardText('线索池客户')).toContain('0')
+    expect(cardText('客户库客户')).toContain('0')
     expect(cardText('已验证线索')).toContain('0')
     expect(cardText('触达发送总量')).toContain('0')
-    expect(cardText('综合回复率')).toContain('0%')
-    expect(cardText('活跃询盘')).toContain('0')
-    expect(cardText('本月成交')).toContain('$0')
+    expect(cardText('回复')).toContain('0')
+  })
+})
+
+describe('Dashboard world map disclosure', () => {
+  it('expands the collapsed map by clicking anywhere on the header row, not just the chevron icon', () => {
+    // 第二轮修复：原来只有一个 24px 的 Chevron 图标能点开地图。现在整条标题栏都是点击目标，
+    // Chevron 只是折叠/展开状态的视觉指示。这里故意点标题文字所在的行（不是 chevron 本身），
+    // 证明命中目标已经放大到整条 block。
+    render(<MemoryRouter><Dashboard /></MemoryRouter>)
+
+    const header = screen.getByRole('button', { name: '世界地图客户分布' })
+    expect(header.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('暂无市场分布')).toBeNull()
+
+    // 点标题栏里的描述文字节点，而不是 chevron 图标——验证整条 block 都能触发展开。
+    fireEvent.click(screen.getByText('按线索关联公司的国家字段聚合'))
+
+    expect(header.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('暂无市场分布')).toBeTruthy()
+
+    fireEvent.click(header)
+    expect(header.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('暂无市场分布')).toBeNull()
+  })
+
+  it('keeps the InfoTip click from also toggling the map disclosure', () => {
+    render(<MemoryRouter><Dashboard /></MemoryRouter>)
+
+    const header = screen.getByRole('button', { name: '世界地图客户分布' })
+    fireEvent.click(within(header).getByRole('button', { name: '口径说明' }))
+
+    expect(header.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('expands the map via keyboard (Enter) on the header row', () => {
+    render(<MemoryRouter><Dashboard /></MemoryRouter>)
+
+    const header = screen.getByRole('button', { name: '世界地图客户分布' })
+    fireEvent.keyDown(header, { key: 'Enter' })
+
+    expect(header.getAttribute('aria-expanded')).toBe('true')
   })
 })
