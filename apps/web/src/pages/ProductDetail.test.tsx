@@ -6,8 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router'
 
 import {
-  archiveProduct, getProduct, getProductDimensionScores, getProductProfileImages, listProductFiles, listProductParseJobs, updateProductName,
+  archiveProduct, getProduct, getProductDimensionScores, getProductProfileImages, listProductFiles, listProductParseJobs,
+  requestProductProfileImages, updateProductName,
 } from '@/lib/products/client'
+
 import ProductDetail from './ProductDetail'
 import { toast } from 'sonner'
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() }, Toaster: () => null }))
@@ -15,10 +17,12 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() }, Toaster:
 vi.mock('@/lib/products/client', () => ({
   archiveProduct: vi.fn(),
   getProduct: vi.fn(),
+  /* 页面已经不读它了；留着这颗 spy 就是为了断言"一次都没问过"。 */
   getProductDimensionScores: vi.fn(),
   getProductProfileImages: vi.fn(),
   listProductFiles: vi.fn(),
   listProductParseJobs: vi.fn(),
+  requestProductProfileImages: vi.fn(),
   updateProductName: vi.fn(),
 }))
 
@@ -26,26 +30,6 @@ const PRODUCT_ID = '11111111-1111-4111-8111-111111111111'
 const FILE_ID = '22222222-2222-4222-8222-222222222222'
 const JOB_ID = '33333333-3333-4333-8333-333333333333'
 const NOW = '2026-09-02T08:00:00.000Z'
-
-/** 真实产品上这一段有 134 条；用可数的条数把折叠行为钉死。 */
-function mockOverviewItems(count: number): void {
-  vi.mocked(getProductDimensionScores).mockResolvedValue({
-    ok: true,
-    productId: PRODUCT_ID,
-    calculatedAt: NOW,
-    overview: {
-      label: '产品简介 / 产品定位',
-      hasData: true,
-      items: Array.from({ length: count }, (_unused, index) => ({
-        title: `简介条目 ${index + 1}`,
-        content: `第 ${index + 1} 条可追溯事实。`,
-        sources: [{ fileName: 'manual.pdf', location: '整份文件' }],
-      })),
-    },
-    materialSummary: { total: 1, parsed: 1 },
-    dimensions: [],
-  } as never)
-}
 
 beforeEach(() => {
   vi.mocked(getProduct).mockResolvedValue({
@@ -88,8 +72,8 @@ beforeEach(() => {
     } as never],
     nextCursor: null,
   })
-  vi.mocked(getProductDimensionScores).mockRejectedValue(new Error('评分读取失败'))
   vi.mocked(getProductProfileImages).mockRejectedValue(new Error('图片读取失败'))
+  vi.mocked(requestProductProfileImages).mockResolvedValue(undefined)
   vi.mocked(updateProductName).mockResolvedValue({
     id: PRODUCT_ID,
     name: '新产品名',
@@ -140,26 +124,13 @@ describe('ProductDetail canonical product evidence', () => {
     expect(screen.getByText('这份资料以图片为主，图片内容仍在读取。')).toBeTruthy()
   })
 
-  it('renders the real overview sources, generated cover, and maps missing scores to null axes', async () => {
-    vi.mocked(getProductDimensionScores).mockResolvedValue({
-      ok: true,
-      productId: PRODUCT_ID,
-      calculatedAt: NOW,
-      overview: {
-        label: '产品简介 / 产品定位',
-        hasData: true,
-        items: [{ title: '产品定位', content: '用于工业散热。', sources: [{ fileName: 'manual.pdf', location: '第 2 页' }] }],
-      },
-      materialSummary: { total: 1, parsed: 1 },
-      dimensions: ['advantages', 'benefits', 'roles', 'scenarios', 'limits', 'credibility'].map((key) => ({
-        key,
-        label: key,
-        score: 72,
-        hasData: key === 'advantages',
-        reason: '真实理由',
-        metrics: { itemCount: 1, substantiveItemCount: 1, evidenceBackedItemCount: 1, preciseEvidenceItemCount: 1, sourceFileCount: 1, averageContentLength: 20 },
-      })),
-    } as never)
+  it('只渲染 AI 封面图；六维雷达图、产品简介 / 定位、已解析知识都不再出现', async () => {
+    /*
+      这三块同源于 coverage-evidence-v1 的解析产物。真实产品上六维里好几维是 0 分，
+      不是产品不好，是资料里没有这类信息——"他们很严谨的，你不能给他假的数据"。
+      2026-09-14 决定整块从前台隐藏：算法、接口、落库都没动，只是不展示。
+      封面图不在此列，继续展示。
+    */
     vi.mocked(getProductProfileImages).mockResolvedValue({
       ok: true,
       productId: PRODUCT_ID,
@@ -175,77 +146,14 @@ describe('ProductDetail canonical product evidence', () => {
       </MemoryRouter>,
     )
 
-    expect(await screen.findByText('产品定位')).toBeTruthy()
-    expect(screen.getAllByText('manual.pdf').length).toBeGreaterThan(0)
-    expect(screen.getByText('第 2 页')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: '精密齿板' })).toBeTruthy()
     expect(screen.getByRole('img', { name: '精密齿板封面图' })).toBeTruthy()
-    const radar = screen.getByRole('img', { name: '六维评分雷达图' })
-    expect(radar.querySelectorAll('line')).toHaveLength(5)
-  })
 
-  it('产品简介默认只铺开 3 条，其余收在「展开全部 N 条」后面', async () => {
-    // 生产实测：这一个 section 全量渲染 134 条，占整页 86% 的高度，把「产品资料」
-    // 和上传确认条推到 20 屏之外。默认必须是收起的。
-    mockOverviewItems(20)
-
-    render(
-      <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
-        <Routes>
-          <Route path="/products/:id" element={<ProductDetail />} />
-        </Routes>
-      </MemoryRouter>,
-    )
-
-    expect(await screen.findByText('简介条目 1')).toBeTruthy()
-    expect(screen.getAllByRole('heading', { name: /^简介条目 \d+$/u })).toHaveLength(3)
-    expect(screen.queryByText('简介条目 4')).toBeNull()
-    expect(screen.getByRole('button', { name: '展开全部 20 条' })).toBeTruthy()
-    // 「来源」这个标签行重复 20 遍不传递信息，来源本身还在。
-    expect(screen.queryByText('来源')).toBeNull()
-    expect(screen.getAllByText('manual.pdf').length).toBeGreaterThan(0)
-  })
-
-  it('展开后 20 条全在，按钮变「收起」，且跟着整页滚而不是自己开一个滚动区', async () => {
-    const user = userEvent.setup()
-    mockOverviewItems(20)
-
-    render(
-      <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
-        <Routes>
-          <Route path="/products/:id" element={<ProductDetail />} />
-        </Routes>
-      </MemoryRouter>,
-    )
-
-    await user.click(await screen.findByRole('button', { name: '展开全部 20 条' }))
-
-    expect(screen.getAllByRole('heading', { name: /^简介条目 \d+$/u })).toHaveLength(20)
-    expect(screen.getByText('简介条目 20')).toBeTruthy()
-    expect(screen.getByRole('button', { name: '收起' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /展开全部/u })).toBeNull()
-    // 展开态跟着整页滚。曾经这里套一个 560px 的滚动容器，结果是滚轮在容器和页面之间
-    // 来回争夺——滚到容器尽头页面不接手，手感是卡住加回弹。默认只显示三条已经解决了
-    // 「一屏被事实清单占满」，展开是用户主动要求看全，不该再被关进一个矮框里。
-    const list = screen.getByRole('heading', { name: '简介条目 1' }).closest('article')!.parentElement!
-    expect(list.className).not.toContain('max-h-')
-    expect(list.className).not.toContain('overflow-y-auto')
-    expect(list.getAttribute('data-lenis-prevent')).toBeNull()
-  })
-
-  it('条数不超过 3 条时不出现展开按钮', async () => {
-    mockOverviewItems(3)
-
-    render(
-      <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
-        <Routes>
-          <Route path="/products/:id" element={<ProductDetail />} />
-        </Routes>
-      </MemoryRouter>,
-    )
-
-    expect(await screen.findByText('简介条目 3')).toBeTruthy()
-    expect(screen.queryByRole('button', { name: /展开全部/u })).toBeNull()
-    expect(screen.queryByRole('button', { name: '收起' })).toBeNull()
+    expect(screen.queryByRole('img', { name: '六维评分雷达图' })).toBeNull()
+    expect(screen.queryByText('产品简介 / 产品定位')).toBeNull()
+    expect(screen.queryByText('已解析知识')).toBeNull()
+    // 评分接口连问都不该问了——问了也没有地方渲染。
+    expect(getProductDimensionScores).not.toHaveBeenCalled()
   })
 
   it('renames the canonical product and updates the displayed name', async () => {
@@ -314,10 +222,14 @@ describe('ProductDetail canonical product evidence', () => {
     expect(await screen.findByText('产品列表')).toBeTruthy()
   })
 
-  it('「添加资料」只有一个入口，落在资料区块而不是主操作区', async () => {
-    // 曾经主操作区也放过一个同名按钮，为的是它在页面底部不够显眼。结果是两个
-    // 「添加资料」同屏，读者要先判断它们是不是同一件事——铭哥看真机时就卡在这里。
-    // 入口留在「产品资料」区块标题行：紧挨着资料列表，是找它的人本来就会去的地方。
+  it('「添加资料」只有一个入口；「生成内容资产」已经搬到一级页卡片上', async () => {
+    /*
+      曾经主操作区也放过一个同名「添加资料」，两个同名按钮同屏，读者要先判断它们是不是
+      同一件事。入口留在「产品资料」区块标题行：紧挨着资料列表，是找它的人本来就会去的地方。
+
+      「生成内容资产」则整颗搬到了一级页的产品卡片——用户不该为了生成内容先点进这一页。
+      这一页收敛后只剩：档案头 + 产品资料列表 + 上传浮层 + 删除产品。
+    */
     render(
       <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
         <Routes>
@@ -326,51 +238,13 @@ describe('ProductDetail canonical product evidence', () => {
       </MemoryRouter>,
     )
 
-    await screen.findByRole('button', { name: '生成内容资产' })
+    await screen.findByRole('heading', { name: '精密齿板' })
     expect(screen.getAllByRole('button', { name: '添加资料' }).length).toBe(1)
-    // 主操作区只留这个页面真正的主 CTA。
-    const primaryBar = screen.getByRole('button', { name: '生成内容资产' }).parentElement!
-    expect(within(primaryBar).queryByRole('button', { name: '添加资料' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '生成内容资产' })).toBeNull()
+    // 删除产品反过来只留在这一页：一级页卡片上的删除紧挨着整张卡的点击区，太容易误触。
+    expect(screen.getByRole('button', { name: '删除产品' })).toBeTruthy()
     // 旧文案承诺的是"选完就传"，那条行为已经改掉了。
     expect(document.body.textContent).not.toContain('资料会直接归入当前产品')
-  })
-
-  describe('资料已解析但没有事实时的说法', () => {
-    async function renderWithOverview(materialSummary: { total: number; parsed: number }) {
-      vi.mocked(getProductDimensionScores).mockResolvedValue({
-        ok: true,
-        productId: PRODUCT_ID,
-        calculatedAt: NOW,
-        overview: { label: '产品简介 / 产品定位', hasData: false, items: [] },
-        materialSummary,
-        dimensions: [],
-      } as never)
-      render(
-        <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
-          <Routes>
-            <Route path="/products/:id" element={<ProductDetail />} />
-          </Routes>
-        </MemoryRouter>,
-      )
-      await screen.findByRole('button', { name: '生成内容资产' })
-    }
-
-    it('资料解析完却零事实时，不断言"资料里没有证据"', async () => {
-      // 提炼环节自己失败（模型不可用等）时也是这个状态。把它讲成正常空态，
-      // 等于用一句假话盖住一次真实故障——2026-09-09 就是这么藏了大半天。
-      await renderWithOverview({ total: 3, parsed: 3 })
-
-      await waitFor(() => expect(document.body.textContent).toContain('还没有从中提炼出可追溯的事实'))
-      expect(document.body.textContent).toContain('已解析 3 份资料')
-      expect(document.body.textContent).not.toContain('暂无已解析的产品简介或定位证据')
-    })
-
-    it('一份都还没解析时，保留原来的空态说法', async () => {
-      await renderWithOverview({ total: 1, parsed: 0 })
-
-      await waitFor(() => expect(document.body.textContent).toContain('暂无已解析的产品简介或定位证据'))
-      expect(document.body.textContent).not.toContain('还没有从中提炼出可追溯的事实')
-    })
   })
 })
 
@@ -393,4 +267,97 @@ it('uses the completion locale for a product rename and preserves the new produc
   expect(toast.success).toHaveBeenCalledWith('Renamed')
   expect(await screen.findByRole('heading', { name: '中文产品原名' })).toBeTruthy()
   expect(updateProductName).toHaveBeenCalledExactlyOnceWith(PRODUCT_ID, '中文产品原名')
+})
+
+/*
+  真机现象：加第二份资料时「N 份资料」实时跟着变，「N 条知识点」却一直停在进页面那一刻的
+  数字，非得手动刷新页面才更新。
+
+  原因是这一页的 ProductView 只在进页面时读一次（外层 useEffect([id]) 的那次 getProduct），
+  而上传后跑的轮询是 refreshFiles——它只刷资料列表和解析任务，从不重读产品本身。
+  「N 份资料」来自被刷新的文件列表，「N 条知识点」来自那份再没更新过的 ProductView。
+*/
+it('第二份资料解析完成后知识点数跟着变，不用手动刷新页面', async () => {
+  vi.mocked(getProduct).mockResolvedValue({
+    id: PRODUCT_ID, name: '精密齿板', description: '产品说明', status: 'ACTIVE',
+    knowledgePointCount: 15, sourceFileCount: 1, version: 1, createdAt: NOW, updatedAt: NOW,
+  })
+  render(
+    <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+      <Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes>
+    </MemoryRouter>,
+  )
+  expect(await screen.findByText('15')).toBeTruthy()
+
+  const SECOND_FILE_ID = '44444444-4444-4444-8444-444444444444'
+  const SECOND_JOB_ID = '55555555-5555-4555-8555-555555555555'
+  vi.mocked(listProductFiles).mockResolvedValue({
+    items: [
+      { id: FILE_ID, productId: PRODUCT_ID, originalName: 'manual.pdf', status: 'PARSED' },
+      { id: SECOND_FILE_ID, productId: PRODUCT_ID, originalName: 'supplement.docx', status: 'PARSED' },
+    ] as never,
+    nextCursor: null,
+  })
+  const succeededJob = (id: string, productFileId: string) => ({
+    id, productFileId, type: 'product.prepare-evidence.v2', status: 'SUCCEEDED',
+    generation: 0, attempts: 1, progress: 100, errorCode: null, createdAt: NOW, updatedAt: NOW,
+    result: { productId: PRODUCT_ID, productFileId, businessOutcome: 'COMPLETE', blocks: [] },
+  })
+  vi.mocked(listProductParseJobs).mockResolvedValue({
+    items: [succeededJob(JOB_ID, FILE_ID), succeededJob(SECOND_JOB_ID, SECOND_FILE_ID)] as never,
+    nextCursor: null,
+  })
+  vi.mocked(getProduct).mockResolvedValue({
+    id: PRODUCT_ID, name: '精密齿板', description: '产品说明', status: 'ACTIVE',
+    knowledgePointCount: 24, sourceFileCount: 2, version: 1, createdAt: NOW, updatedAt: NOW,
+  })
+
+  // 「份资料」会跟着文件列表走——真机上这一半本来就是对的。
+  expect(await screen.findByText('2', {}, { timeout: 5_000 })).toBeTruthy()
+  // 「条知识点」才是回归点：它必须在同一次轮询里跟上，而不是等用户按刷新。
+  expect(await screen.findByText('24', {}, { timeout: 5_000 })).toBeTruthy()
+}, 15_000)
+
+/*
+  真机现象：封面图区一直写着「生成失败」，等五六分钟也不会变。
+
+  不是慢，是失败一次就是终身失败：服务端 claimInitial 用 createMany({ skipDuplicates })
+  且要求两行都是新建的，avatar/cover 行一旦存在（哪怕 FAILED）就再也抢不到 claim，
+  于是 mode:"initial" 永远不会有第二次尝试。服务端本来就有 mode:"manual" 可以把两行
+  重置回 GENERATING，只是前台从没调用过。
+*/
+it('读到封面生成失败时补一次 manual 重生成，且每次进页面至多一次', async () => {
+  vi.mocked(getProductProfileImages).mockResolvedValue({
+    ok: true, productId: PRODUCT_ID,
+    avatar: { status: 'failed', message: '头像生成失败' },
+    cover: { status: 'failed', message: '封面图生成失败' },
+  } as never)
+  render(
+    <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+      <Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes>
+    </MemoryRouter>,
+  )
+
+  await waitFor(() => expect(requestProductProfileImages).toHaveBeenCalledTimes(1))
+  expect(requestProductProfileImages).toHaveBeenCalledWith({ id: PRODUCT_ID, name: '精密齿板' }, 'manual')
+  // 出图真的坏掉时不能反复打：这一页在读到再次失败后不再补第二次。
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  expect(requestProductProfileImages).toHaveBeenCalledTimes(1)
+})
+
+it('已经生成好的封面不会被重新触发', async () => {
+  vi.mocked(getProductProfileImages).mockResolvedValue({
+    ok: true, productId: PRODUCT_ID,
+    avatar: { status: 'ready', mimeType: 'image/png', byteSize: 1, contentPath: '/a', updatedAt: NOW },
+    cover: { status: 'ready', mimeType: 'image/png', byteSize: 1, contentPath: '/c', updatedAt: NOW },
+  } as never)
+  render(
+    <MemoryRouter initialEntries={[`/products/${PRODUCT_ID}`]}>
+      <Routes><Route path="/products/:id" element={<ProductDetail />} /></Routes>
+    </MemoryRouter>,
+  )
+
+  await screen.findByRole('heading', { name: '精密齿板' })
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  expect(requestProductProfileImages).not.toHaveBeenCalled()
 })

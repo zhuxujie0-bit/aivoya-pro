@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState, useLayoutEffect } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'framer-motion'
-import { ArrowLeft, Boxes, File, LoaderCircle, Pencil, RefreshCw, Sparkles, Trash2 } from 'lucide-react'
+import { ArrowLeft, Boxes, File, LoaderCircle, Pencil, RefreshCw, Trash2 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
-import type { KnowledgeEntryView, ProductFileView, ProductParseJobView, ProductView } from '@aivoya/contracts/products'
+import type { ProductFileView, ProductParseJobView, ProductView } from '@aivoya/contracts/products'
 import { AgentAvatar, EmptyState, SectionCard } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -21,18 +21,18 @@ import { ANALYZED_FALLBACK_COVER } from '@/components/pages/products/analyzed-ca
 import { GrowthRunPanel } from '@/components/pages/products/GrowthRunPanel'
 import { useGrowthRunRef } from '@/lib/products/useGrowthRun'
 import {
-  archiveProduct, getProduct, getProductDimensionScores, getProductProfileImages, listProductFiles, listProductKnowledge, listProductParseJobs,
+  archiveProduct, getProduct, listProductFiles, listProductParseJobs,
   removeProductFile, startProductFileParse, updateProductName,
-  type ProductDimensionScores, type ProductProfileImageState,
 } from '@/lib/products/client'
-import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAssetWorkflowDialog'
-import { CanonicalKnowledgePanel } from '@/components/pages/products/CanonicalKnowledgePanel'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
-import { ProductGeneratedImage, type GeneratedImageState } from '@/components/pages/products/ProductGeneratedImage'
+import { ProductGeneratedImage } from '@/components/pages/products/ProductGeneratedImage'
+import { generatedImageFromState } from '@/components/pages/products/profile-image-state'
+import { useProductProfileImages } from '@/components/pages/products/useProductProfileImages'
 import { MaterialReadOutcome } from '@/components/pages/products/MaterialReadOutcome'
 import { productEvidenceFromJob, type ProductEvidenceOutcome } from '@/components/pages/products/product-evidence'
-import { ProductRadarChart, type ProductRadarScores } from '@/components/pages/products/ProductRadarChart'
+import { PARSE_ONLY_SPAN, displayPercent, resolveParseTarget } from '@/components/pages/products/parse-progress'
+import { useSmoothProgress } from '@/components/pages/products/useSmoothProgress'
 import { PRODUCT_FILE_KIND_ICON, PRODUCT_FILE_KIND_TINT } from '@/components/pages/products/ProductFilesPreview'
 
 type Translator = ReturnType<typeof useLanguage>['t']
@@ -69,21 +69,13 @@ function fileKindTint(kind: ProductFileView['kind'] | undefined): string {
     : 'bg-sand-100 text-sand-600'
 }
 
-/** 产品简介默认展开的条数：够看出这个产品是什么，又不把下面的区块推出屏幕。 */
-const OVERVIEW_COLLAPSED_COUNT = 3
-
-function radarScoresFromProjection(projection: ProductDimensionScores): ProductRadarScores {
-  return Object.fromEntries(projection.dimensions.map(({ key, score, hasData }) => [key, hasData ? score : null])) as ProductRadarScores
-}
-
-function generatedImageFromState(state: ProductProfileImageState): GeneratedImageState | undefined {
-  if (state.status === 'ready') return { status: 'ready', url: state.contentPath }
-  if (state.status === 'pending') return { status: 'pending' }
-  if (state.status === 'failed') return { status: 'failed' }
-  return undefined
-}
-
-/** 知识档案详情（products.md 视图 B：档案头 + 七维价值结构 + 价值主张生成器） */
+/**
+ * 知识档案详情（products.md 视图 B）。
+ *
+ * 2026-09-14 收敛后这一页的定位是一句话：让系统知道我卖什么，从而知道该找谁。
+ * 页面只剩档案头 + 产品资料列表 + 上传浮层 + 删除产品；六维评分、产品简介/定位、
+ * 已解析知识这三块解析结果整块从前台隐藏——后台照常解析、算法一行未动。
+ */
 export default function ProductDetail() {
   const { t } = useLanguage()
   const { id } = useParams()
@@ -91,9 +83,6 @@ export default function ProductDetail() {
   const analyzed = useAnalyzedProduct(id)
   const [canonicalProduct, setCanonicalProduct] = useState<ProductView | null>(null)
   const [canonicalFiles, setCanonicalFiles] = useState<readonly ProductFileView[]>([])
-  const [canonicalKnowledge, setCanonicalKnowledge] = useState<readonly KnowledgeEntryView[]>([])
-  const [canonicalKnowledgeLoading, setCanonicalKnowledgeLoading] = useState(false)
-  const [canonicalKnowledgeError, setCanonicalKnowledgeError] = useState('')
   const [canonicalParseJobs, setCanonicalParseJobs] = useState<readonly ProductParseJobView[]>([])
   const [canonicalParseJobsReady, setCanonicalParseJobsReady] = useState(false)
   const [canonicalLoading, setCanonicalLoading] = useState(Boolean(id && isCanonicalId(id)))
@@ -107,9 +96,6 @@ export default function ProductDetail() {
       if (!active) return
       setCanonicalProduct(null)
       setCanonicalFiles([])
-      setCanonicalKnowledge([])
-      setCanonicalKnowledgeLoading(Boolean(canonicalId))
-      setCanonicalKnowledgeError('')
       setCanonicalParseJobs([])
       setCanonicalParseJobsReady(false)
       setCanonicalError('')
@@ -123,18 +109,11 @@ export default function ProductDetail() {
       setCanonicalProduct(loadedProduct)
       setCanonicalFiles(files.items)
       setCanonicalError('')
-      try {
-        const knowledge = await listProductKnowledge(canonicalId!)
-        if (!active) return
-        setCanonicalKnowledge(knowledge.items)
-        setCanonicalKnowledgeError('')
-      } catch {
-        if (!active) return
-        setCanonicalKnowledge([])
-        setCanonicalKnowledgeError('products.knowledgeUnavailable')
-      } finally {
-        if (active) setCanonicalKnowledgeLoading(false)
-      }
+      /*
+        这里原来还会 listProductKnowledge 把「已解析知识」读出来。那一块随六维评分一起
+        从前台撤下了，读回来也没有地方渲染，所以连这次请求一并停掉。
+        接口、落库、证据链都没动，要把面板放回来时恢复这段读取 + 下面注释掉的 JSX。
+      */
       try {
         const parseJobs = await retryParseJobListing(canonicalId!)
         if (!active) return
@@ -181,18 +160,13 @@ export default function ProductDetail() {
     return <CanonicalProductDetail
       product={canonicalProduct}
       files={canonicalFiles}
-      knowledge={canonicalKnowledge}
-      knowledgeLoading={canonicalKnowledgeLoading}
-      knowledgeError={canonicalKnowledgeError ? t(canonicalKnowledgeError) : ''}
       parseJobs={canonicalParseJobs}
       parseJobsReady={canonicalParseJobsReady}
       errorKey={canonicalError}
       onFilesChange={setCanonicalFiles}
       onParseJobsChange={setCanonicalParseJobs}
       onParseJobsReady={setCanonicalParseJobsReady}
-      onKnowledgeChange={setCanonicalKnowledge}
-      onKnowledgeLoadingChange={setCanonicalKnowledgeLoading}
-      onKnowledgeErrorChange={setCanonicalKnowledgeError}
+      onProductChange={setCanonicalProduct}
       onBack={() => navigate('/products')}
     />
   }
@@ -306,41 +280,29 @@ function AnalyzedDetail({ analyzed, onBack }: { analyzed: AnalyzedProduct; onBac
 function CanonicalProductDetail({
   product,
   files,
-  knowledge,
-  knowledgeLoading,
-  knowledgeError,
   parseJobs,
   parseJobsReady,
   errorKey,
   onFilesChange,
   onParseJobsChange,
   onParseJobsReady,
-  onKnowledgeChange,
-  onKnowledgeLoadingChange,
-  onKnowledgeErrorChange,
+  onProductChange,
   onBack,
 }: {
   product: ProductView
   files: readonly ProductFileView[]
-  knowledge: readonly KnowledgeEntryView[]
-  knowledgeLoading: boolean
-  knowledgeError: string
   parseJobs: readonly ProductParseJobView[]
   parseJobsReady: boolean
   errorKey: string
   onFilesChange: (files: readonly ProductFileView[]) => void
   onParseJobsChange: (jobs: readonly ProductParseJobView[]) => void
   onParseJobsReady: (ready: boolean) => void
-  onKnowledgeChange: (entries: readonly KnowledgeEntryView[]) => void
-  onKnowledgeLoadingChange: (loading: boolean) => void
-  onKnowledgeErrorChange: (error: string) => void
+  onProductChange: (product: ProductView) => void
   onBack: () => void
 }) {
-  const { t, locale } = useLanguage()
+  const { t } = useLanguage()
   const tRef = useRef(t)
   useLayoutEffect(() => { tRef.current = t }, [t])
-  const [generationOpen, setGenerationOpen] = useState(false)
-  const [overviewExpanded, setOverviewExpanded] = useState(false)
   const [displayName, setDisplayName] = useState(product.name)
   const [renameOpen, setRenameOpen] = useState(false)
   const [renameName, setRenameName] = useState(product.name)
@@ -351,76 +313,54 @@ function CanonicalProductDetail({
   const [removeTarget, setRemoveTarget] = useState<ProductFileView | null>(null)
   const [removing, setRemoving] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
-  const [dimensionScores, setDimensionScores] = useState<ProductDimensionScores>()
-  const [scoreLoading, setScoreLoading] = useState(true)
-  const [scoreError, setScoreError] = useState(false)
-  const [profileImages, setProfileImages] = useState<{
-    avatar: ProductProfileImageState
-    cover: ProductProfileImageState
-  }>()
+  /*
+    视觉素材的读取 + 轮询 + 失败重试都在这个 hook 里，和一级页的产品卡片共用同一份实现。
+    `recoverOnFailure` 只在详情页开：读到 failed 时补发一次 mode:"manual"（每次进页面至多一次），
+    否则服务端 claimInitial 的幂等会让"失败一次 = 终身失败"——出图服务短暂不可达就够让
+    一个产品永远没有封面。列表页不能开，一屏十几张卡会同时打出十几个出图任务。
+  */
+  const profileImages = useProductProfileImages(product.id, product.name, { recoverOnFailure: true })
   const [addMaterialOpen, setAddMaterialOpen] = useState(false)
   const growthRun = useGrowthRunRef(product.id)
   const refreshSequence = useRef(0)
   const parsedCount = files.filter((file) => file.status === 'PARSED' || hasSucceededParseJob(file, parseJobs)).length
 
+  /*
+    档案头上的「N 条知识点」来自 ProductView.knowledgePointCount，而 ProductView 原来只在
+    进页面时读一次（外层 useEffect([id]) 的那次 getProduct），此后再没有人重新读过它。
+    上传第二份资料时轮询的是 refreshFiles——它只刷资料列表和解析任务，所以「N 份资料」
+    实时跟着变、「N 条知识点」却一直停在进页面那一刻的数字，非得手动刷新页面才更新。
+
+    触发点必须挑在「知识点已经落库」之后，否则补读也是白读。worker 里这两步不在一个事务：
+    recordEvidenceResult 先单独提交（顺带把文件置为 PARSED），随后才去跑知识提炼——中间隔着
+    一次模型调用。所以不能用「文件变成 PARSED」当信号（那时知识点还是旧值），要用
+    「解析任务变成 SUCCEEDED」：任务是在 processor 整个跑完、知识提炼那次事务也提交之后
+    才被标成 SUCCEEDED 的，严格晚于知识落库。
+
+    只有计数真的变了才回写，避免每次拿到新对象引用后触发无谓的重渲染。
+  */
+  const succeededJobCount = parseJobs.filter(({ status }) => status === 'SUCCEEDED').length
   useEffect(() => {
     let active = true
-    setDimensionScores(undefined)
-    setScoreLoading(true)
-    setScoreError(false)
-    setProfileImages(undefined)
-
-    void getProductDimensionScores(product.id)
-      .then((projection) => {
+    void getProduct(product.id)
+      .then((next) => {
         if (!active) return
-        setDimensionScores(projection)
-        setScoreError(false)
+        if (next.knowledgePointCount !== product.knowledgePointCount || next.sourceFileCount !== product.sourceFileCount) {
+          onProductChange(next)
+        }
       })
-      .catch(() => {
-        if (active) setScoreError(true)
-      })
-      .finally(() => {
-        if (active) setScoreLoading(false)
-      })
+      .catch(() => undefined)
+    return () => { active = false }
+    // product.knowledgePointCount / sourceFileCount 只用于比较，不参与触发。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [succeededJobCount, product.id, onProductChange])
 
-    /*
-      视觉素材只在进页面时读一次。生成要跑几十秒到几分钟，期间状态一直停在
-      「正在生成」，除非用户自己刷新——真机上等了半小时才看见结果，就是因为这个。
-      有素材还在生成时接着轮询，两张都落定（ready / failed）就停。
-    */
-    let imagePoll: ReturnType<typeof setTimeout> | undefined
-    const readImages = () => {
-      void getProductProfileImages(product.id)
-        .then((images) => {
-          if (!active) return
-          setProfileImages({ avatar: images.avatar, cover: images.cover })
-          const pending = images.avatar?.status === 'pending' || images.cover?.status === 'pending'
-          if (pending) imagePoll = setTimeout(readImages, PROFILE_IMAGE_POLL_MS)
-        })
-        .catch(() => {
-          // 视觉素材是可选增强；读取失败时交给 ProductGeneratedImage 的中性占位。
-        })
-    }
-    readImages()
+  /*
+    六维评分和「产品简介 / 产品定位」整块从前台隐藏后，这一处原来那次
+    getProductDimensionScores 也停掉了——结果没有任何地方渲染。
+    server/product-dimension-scoring.ts（coverage-evidence-v1）和这个接口一行未动。
+  */
 
-    return () => {
-      active = false
-      if (imagePoll) clearTimeout(imagePoll)
-    }
-  }, [product.id])
-
-  const refreshKnowledge = useCallback(async () => {
-    onKnowledgeLoadingChange(true)
-    try {
-      const page = await listProductKnowledge(product.id)
-      onKnowledgeChange(page.items)
-      onKnowledgeErrorChange('')
-    } catch {
-      onKnowledgeErrorChange('products.knowledgeUnavailable')
-    } finally {
-      onKnowledgeLoadingChange(false)
-    }
-  }, [onKnowledgeChange, onKnowledgeErrorChange, onKnowledgeLoadingChange, product.id])
   const refreshFiles = useCallback(async () => {
     const sequence = ++refreshSequence.current
     try {
@@ -430,7 +370,6 @@ function CanonicalProductDetail({
       ])
       if (sequence !== refreshSequence.current) return
       onFilesChange(filePage.items)
-      if (filePage.items.filter(({ status }) => status === 'PARSED').length > parsedCount) void refreshKnowledge()
       if (parseJobPage) {
         const listedJobIds = new Set(parseJobPage.items.map(({ id }) => id))
         const stillAccepted = parseJobs.filter(({ id, status }) => ['ACCEPTED', 'QUEUED', 'RUNNING'].includes(status)
@@ -446,7 +385,7 @@ function CanonicalProductDetail({
       if (sequence !== refreshSequence.current) return
       setFileError(loadError instanceof Error ? { text: loadError.message } : { key: 'products.materialStatusRefreshFailed' })
     }
-  }, [onFilesChange, onParseJobsChange, onParseJobsReady, parseJobs, parsedCount, product.id, refreshKnowledge])
+  }, [onFilesChange, onParseJobsChange, onParseJobsReady, parseJobs, product.id])
 
   useEffect(() => {
     const activeJob = parseJobs.some(({ status }) => ['ACCEPTED', 'QUEUED', 'RUNNING'].includes(status))
@@ -534,9 +473,8 @@ function CanonicalProductDetail({
       </button>
       <section className="rounded-lg border border-sand-200 bg-white p-6 shadow-card">
         {/*
-          1024 宽下右侧那块（180px 雷达图 + 标签留白 + 两个按钮）是 shrink-0，而左侧
-          min-w-0 允许一直压到零宽，于是 flex-wrap 永远不触发：产品名被挤成一字一行，
-          徽章竖成一列，雷达图压住标题。窄屏改为上下堆叠，够宽了才并排。
+          右侧原来是「180px 雷达图 + 生成内容资产 + 删除产品」。雷达图整块隐藏、
+          生成按钮前置到了一级页的产品卡片上，这里只剩删除产品一颗按钮。
         */}
         <div className="flex flex-col gap-4 xl:flex-row xl:flex-wrap xl:items-start xl:justify-between">
           <div className="flex min-w-0 flex-1 items-start gap-4">
@@ -545,6 +483,8 @@ function CanonicalProductDetail({
               variant="cover"
               image={profileImages ? generatedImageFromState(profileImages.cover) : undefined}
               productName={displayName}
+              // 这个位置只有 96–144px 宽（16:9 算下来 54–81px 高），环下面放不了文案。
+              density="compact"
               className="w-24 shrink-0 rounded-lg sm:w-36"
             />
             <div className="min-w-0">
@@ -591,30 +531,26 @@ function CanonicalProductDetail({
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-4 xl:shrink-0">
-            {/* 六维评分：后端没有数据的维度显式映射为 null，绝不当作 0。 */}
-            <ProductRadarChart
-              scores={dimensionScores ? radarScoresFromProjection(dimensionScores) : undefined}
-              size={180}
-              showLabels
-              // 还有资料在解析时，空态说的是「稍后出来」而不是「暂无」——分不是没有，是还没算。
-              parsing={files.some((file) => file.status === 'PROCESSING' || isParseActive(file, parseJobs))}
-              className="shrink-0"
-            />
+            {/*
+              六维雷达图曾经占住这里 180px 见方。真实产品上好几个维度是 0 分——不是产品
+              不好，是用户上传的资料里根本没有这类信息。给工厂客户看评不准的分，比不给
+              更伤信任。2026-09-14 决定：整块从前台隐藏，评分算法与接口一行不动。
+              恢复时把下面这段取消注释，并把上面那次 getProductDimensionScores 读取加回来。
+
+              <ProductRadarChart
+                scores={dimensionScores ? radarScoresFromProjection(dimensionScores) : undefined}
+                size={180}
+                showLabels
+                parsing={files.some((file) => file.status === 'PROCESSING' || isParseActive(file, parseJobs))}
+                className="shrink-0"
+              />
+            */}
             <div className="flex flex-wrap items-center gap-2">
               {/*
-                这里曾经也放过一个「添加资料」，为的是它在页面底部不够显眼。但两个同名
-                按钮同屏出现，读者要先判断它们是不是同一件事——铭哥看真机时就卡在这里。
-                入口保留在「产品资料」区块的标题行：那里紧挨着资料列表，是找它的人本来
-                就会去的地方。主操作区只留这个页面真正的主 CTA。
+                「生成内容资产」搬到了一级页的产品卡片上——用户不该为了生成内容先点进
+                这一页。「删除产品」反过来只留在这里：一级页卡片上的删除紧挨着整张卡的
+                点击区，误触代价是一整个档案；真要删，人肯定会先点进来看一眼。
               */}
-              <Button
-                className="bg-pine-800 text-white hover:bg-pine-700"
-                disabled={parsedCount === 0}
-                title={parsedCount === 0 ? t('products.requiresParsedMaterial') : undefined}
-                onClick={() => setGenerationOpen(true)}
-              >
-                <Sparkles size={15} /> {t('products.generateContentAssets')}
-              </Button>
               <Button
                 type="button"
                 variant="outline"
@@ -627,126 +563,16 @@ function CanonicalProductDetail({
           </div>
         </div>
       </section>
-      <section className="mt-4 rounded-lg border border-sand-200 bg-white p-5 shadow-card" aria-labelledby="product-overview-heading">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <div>
-            <h2 id="product-overview-heading" className="text-h3 text-sand-900">{t('products.productOverviewPositioning')}</h2>
-            <p className="mt-1 text-caption text-sand-500">{t('products.traceableFactsOnly')}</p>
-          </div>
-          {dimensionScores && (
-            <span className="text-caption text-sand-500">
-              {t('products.materialsParsedSummary', { parsed: dimensionScores.materialSummary.parsed, total: dimensionScores.materialSummary.total })}
-            </span>
-          )}
-        </div>
-        {scoreLoading && !dimensionScores && <p className="mt-4 text-body-sm text-sand-500">{t('products.loadingProductOverview')}</p>}
-        {!scoreLoading && scoreError && !dimensionScores && (
-          <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">{t('products.productOverviewUnavailable')}</p>
-        )}
-        {!scoreLoading && dimensionScores && !dimensionScores.overview.hasData && (
-          <p className="mt-4 rounded-md border border-dashed border-sand-300 px-4 py-3 text-body-sm text-sand-500">
-            {/* 资料已经解析完却一条事实都没有，不等于「资料里没有证据」——提炼环节自己
-                失败时也是这个状态。断言前者会把一次真实故障讲成正常空态。 */}
-            {dimensionScores.materialSummary.parsed > 0
-              ? t('products.overviewParsedButEmpty', { parsed: dimensionScores.materialSummary.parsed })
-              : t('products.noProductOverviewEvidence')}
-          </p>
-        )}
-        {/*
-          定位短文：读者要的是「这是个什么产品、给谁用」，而不是自己把六条参数拼起来。
-          事实清单仍然在下面，随时能核对。模型不可用或事实太少时这段不出现，不编。
-        */}
-        {dimensionScores?.overview.summary && (() => {
-          const summary = dimensionScores.overview.summary
-          const positioning = summary.positioning
-            ? (locale === 'en' ? summary.positioning.en : summary.positioning.zh)
-            : undefined
-          const lines: readonly (readonly [string, string])[] = positioning
-            ? ([
-              ['products.positioningBuyer', positioning.buyer],
-              ['products.positioningScenario', positioning.scenario],
-              ['products.positioningConstraint', positioning.constraint],
-            ] as const).filter(([, value]) => value.length > 0)
-            : []
-          return (
-            <div className="mt-4 space-y-4">
-              <div>
-                <p className="text-micro-upper text-sand-400">{t('products.overviewHeading')}</p>
-                <p className="mt-1 whitespace-pre-wrap text-body leading-relaxed text-sand-800">
-                  {locale === 'en' ? summary.en : summary.zh}
-                </p>
-              </div>
-              {lines.length > 0 && (
-                <div>
-                  <p className="text-micro-upper text-sand-400">{t('products.positioningHeading')}</p>
-                  <dl className="mt-1 grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-3">
-                    {lines.map(([labelKey, value]) => (
-                      <div key={labelKey} className="min-w-0">
-                        <dt className="text-caption text-sand-500">{t(labelKey as never)}</dt>
-                        <dd className="mt-0.5 text-body-sm leading-relaxed text-sand-800">{value}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                </div>
-              )}
-            </div>
-          )
-        })()}
-        {dimensionScores?.overview.hasData && (
-          <>
-            {dimensionScores.overview.summary && (
-              <p className="mt-4 text-caption text-sand-500">{t('products.traceableFactsBelow')}</p>
-            )}
-            {/*
-              这一段会把资料里的每一条事实都渲染出来，真实产品上是 134 条。全量铺开
-              时它单独占了整页 86% 的高度，把「产品资料」和上传确认条推到 20 屏之外，
-              等于把页面其余部分埋了。默认只给前 3 条，展开也钉死在一个滚动容器里。
-            */}
-            {/*
-              这里曾经在展开时套一个 560px 的滚动容器。它带来的不是「更紧凑」，而是滚轮
-              在容器和整页之间来回争夺：滚到容器尽头页面不接手，手感是卡住加回弹。
-              默认只显示前三条已经解决了「一屏被事实清单占满」的问题，展开就让它跟着
-              整页滚，不再套矮容器。
-            */}
-            <div className="mt-4 space-y-1.5">
-              {(overviewExpanded
-                ? dimensionScores.overview.items
-                : dimensionScores.overview.items.slice(0, OVERVIEW_COLLAPSED_COUNT)
-              ).map((item, index) => (
-                <article key={`${item.title}-${index}`} className="rounded-md border border-sand-200 bg-sand-50/50 px-3 py-1.5">
-                  <h3 className="text-body-sm font-semibold text-sand-900">{item.title}</h3>
-                  <p className="mt-0.5 whitespace-pre-wrap text-body-sm text-sand-700">{item.content}</p>
-                  {/* 「来源」这两个字重复 134 遍不传递任何信息，来源本身压成内容下方一行小字。 */}
-                  <p className="text-caption text-sand-500">
-                    {item.sources.length > 0
-                      ? item.sources.map((source, sourceIndex) => (
-                        <span key={source.id ?? source.evidenceId ?? `${source.productFileId ?? source.fileName}-${source.location}`}>
-                          {sourceIndex > 0 && <span className="px-1 text-sand-300">·</span>}
-                          <span className="text-sand-600">{source.fileName}</span>
-                          <span className="px-1 text-sand-400">·</span>
-                          <span>{source.location}</span>
-                          {source.createdAt && <><span className="px-1 text-sand-300">·</span><span>{t('cx-discovery.productSourceDate', { date: source.createdAt.slice(0, 10) })}</span></>}
-                        </span>
-                      ))
-                      : <span className="text-sand-400">{t('products.sourceNotLocated')}</span>}
-                  </p>
-                </article>
-              ))}
-            </div>
-            {dimensionScores.overview.items.length > OVERVIEW_COLLAPSED_COUNT && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="mt-3"
-                onClick={() => setOverviewExpanded((expanded) => !expanded)}
-              >
-                {overviewExpanded ? t('products.collapseOverview') : t('products.expandAllOverview', { count: dimensionScores.overview.items.length })}
-              </Button>
-            )}
-          </>
-        )}
-      </section>
+      {/*
+        「产品简介 / 产品定位」整块曾经在这里：一段定位短文 + 三条定位维度 + 一份可追溯
+        事实清单（真实产品上 134 条，默认铺开前 3 条）。它和六维评分同源，来自同一份
+        coverage-evidence-v1 的解析产物。评审上的结论是：给工厂客户看评不准的分析，比
+        不给更伤信任——"他们很严谨的，你不能给他假的数据"。2026-09-14 决定整块从前台
+        隐藏。后台照常解析、照常落库，getProductDimensionScores 接口和
+        server/product-dimension-scoring.ts 一行未动，数据够了再把这一段放回来。
+
+        已知未修（本轮不处理）：这些维度的正文在界面切成英文后仍然是中文。
+      */}
       <section className="mt-4 rounded-lg border border-sand-200 bg-white p-5 shadow-card">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-h3 text-sand-900">{t(files.length === 1 ? 'products.productMaterialOne' : 'products.productMaterialsMany')}</h2>
@@ -791,9 +617,10 @@ function CanonicalProductDetail({
                     {parseJobsReady && file.status === 'READY' && !isParseActive(file, parseJobs) && !hasSucceededParseJob(file, parseJobs) && (
                       <Button size="sm" variant="outline" onClick={() => void startParse(file)}>{t('products.startParsing')}</Button>
                     )}
-                    {parseProgress(file, parseJobs) !== undefined && (
-                      <span className="font-mono text-caption text-sand-500">{parseProgress(file, parseJobs)}%</span>
-                    )}
+                    {(() => {
+                      const job = visibleParseJob(file, parseJobs)
+                      return job ? <ParseProgressPercent key={job.id} job={job} /> : null
+                    })()}
                     {parseError(file, parseJobs, t) && <span className="text-caption text-danger">{parseError(file, parseJobs, t)}</span>}
                     <Button size="sm" variant="outline" className="ml-auto text-danger hover:text-danger" onClick={() => setRemoveTarget(file)}>
                       <Trash2 size={13} /> {t('products.removeFromProduct')}
@@ -848,22 +675,25 @@ function CanonicalProductDetail({
           <GrowthRunPanel runId={growthRun.runId} />
         </div>
       )}
-      {(knowledge.length > 0 || knowledgeLoading || knowledgeError) && (
-        <div className="mt-4">
-          <CanonicalKnowledgePanel
-            entries={knowledge}
-            files={files}
-            loading={knowledgeLoading}
-            error={knowledgeError}
-            onRetry={() => void refreshKnowledge()}
-          />
-        </div>
-      )}
-      <ContentAssetWorkflowDialog
-        open={generationOpen}
-        onOpenChange={setGenerationOpen}
-        initialProductId={product.id}
-      />
+      {/*
+        「已解析知识」面板曾在这里铺开每一条提炼出来的知识点。它和六维评分、产品简介
+        同源，一起在 2026-09-14 从前台隐藏：解析结果不够齐时，把半张表摆给客户看，
+        比不摆更伤信任。CanonicalKnowledgePanel 组件保留原样，数据够了直接放回来：
+
+        {(knowledge.length > 0 || knowledgeLoading || knowledgeError) && (
+          <div className="mt-4">
+            <CanonicalKnowledgePanel
+              entries={knowledge} files={files}
+              loading={knowledgeLoading} error={knowledgeError}
+              onRetry={() => void refreshKnowledge()}
+            />
+          </div>
+        )}
+      */}
+      {/*
+        「生成内容资产」的工作流浮层跟着按钮一起搬到了一级页的产品卡片
+        （CanonicalProductCard）。这一页不再是生成内容的入口。
+      */}
       <AlertDialog open={removeTarget !== null} onOpenChange={(open) => !open && !removing && setRemoveTarget(null)}>
         <AlertDialogContent className="rounded-xl sm:max-w-[440px]">
           <AlertDialogHeader>
@@ -980,20 +810,32 @@ function fileReadOutcome(
   return job ? productEvidenceFromJob(job, file.originalName).outcome : undefined
 }
 
-/** 生成一张图要几十秒到几分钟，五秒一问既不迟钝也不吵。 */
-const PROFILE_IMAGE_POLL_MS = 5_000
-
 function isParseActive(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): boolean {
   const job = parseJobs.find(({ productFileId }) => productFileId === file.id)
   return job !== undefined && ['ACCEPTED', 'QUEUED', 'RUNNING'].includes(job.status)
 }
 
-function parseProgress(file: ProductFileView, parseJobs: readonly ProductParseJobView[]): number | undefined {
+/** 还该显示百分比的那个解析任务；已完成 / 已终止 / 文件已落库都不再显示。 */
+function visibleParseJob(
+  file: ProductFileView, parseJobs: readonly ProductParseJobView[],
+): ProductParseJobView | undefined {
   if (hasSucceededParseJob(file, parseJobs)) return undefined
   const job = parseJobs.find(({ productFileId }) => productFileId === file.id)
   if (!job || job.status === 'DEAD' || job.status === 'CANCELLED' || job.status === 'BLOCKED') return undefined
   if (file.status === 'PARSED') return undefined
-  return job.progress
+  return job
+}
+
+/**
+ * 资料行上的解析百分比。
+ *
+ * 直接把 `job.progress` 写出来的问题和上传面板那条进度条是同一个：后端只在 0/5/25/75/95
+ * 这几个离散点上报，数字先跳一下、然后长时间不动（95 之后还有落库和抽知识点）。
+ * 这里复用同一套锚点 + 爬行，于是两个入口读出来的是同一条刻度、同一种手感。
+ */
+function ParseProgressPercent({ job }: { job: ProductParseJobView }) {
+  const value = useSmoothProgress(resolveParseTarget(job.progress, job.imageProgress, PARSE_ONLY_SPAN))
+  return <span className="font-mono text-caption text-sand-500">{displayPercent(value)}%</span>
 }
 
 function parseError(file: ProductFileView, parseJobs: readonly ProductParseJobView[], t: Translator): string | undefined {

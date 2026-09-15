@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import {
-  BadgeDollarSign, Boxes, Download, FolderOpen, Inbox, Loader2, Plus,
+  ChevronDown, ChevronUp, Download, Loader2,
   Radar, Reply, Send, ShieldCheck,
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -12,22 +12,20 @@ import { fmtNum } from '@/data/mock'
 import { useWorkspaceSession } from '@/lib/team/use-workspace-session'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
-import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { Toaster } from '@/components/ui/sonner'
 import { KpiCard } from '@/components/pages/dashboard/KpiCard'
-import { GrowthFunnel } from '@/components/pages/dashboard/GrowthFunnel'
-import { ChannelDonut } from '@/components/pages/dashboard/ChannelDonut'
-import { AgentLiveFeed } from '@/components/pages/dashboard/AgentLiveFeed'
-import { TaskOverview } from '@/components/pages/dashboard/TaskOverview'
-import { AiSuggestions } from '@/components/pages/dashboard/AiSuggestions'
+// 收敛改造（2026-09-14）：渠道构成 / AI Agent 实时动态 / AI 增长建议 / 今日任务概况
+// 均已隐藏，组件文件保留，未来若要恢复直接取消下面几行注释即可。
+// import { GrowthFunnel } from '@/components/pages/dashboard/GrowthFunnel'
+// import { ChannelDonut } from '@/components/pages/dashboard/ChannelDonut'
+// import { AgentLiveFeed } from '@/components/pages/dashboard/AgentLiveFeed'
+// import { TaskOverview } from '@/components/pages/dashboard/TaskOverview'
+// import { AiSuggestions } from '@/components/pages/dashboard/AiSuggestions'
 import { RecentInquiries } from '@/components/pages/dashboard/RecentInquiries'
 import { InfoTip } from '@/components/pages/dashboard/InfoTip'
 import { useDashboardKpis } from '@/components/pages/dashboard/useDashboardKpis'
 import { useDashboardAnalytics } from '@/components/pages/dashboard/useDashboardAnalytics'
-import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
+// import { useAgentRunsPolling } from '@/lib/agent-runs/use-agent-runs'
 import { useLanguage } from '@/i18n/LanguageProvider'
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
@@ -83,12 +81,12 @@ export default function Dashboard() {
   const session = useWorkspaceSession()
   const currentUserName = session?.displayName
   const [range, setRange] = useState('30d')
-  const [compare, setCompare] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
+  // 世界地图默认折叠（收敛改造：详情下沉到页面底部，默认不占首屏空间）
+  const [mapExpanded, setMapExpanded] = useState(false)
   const { loading: kpiLoading, leadsError, campaignsError, kpis } = useDashboardKpis()
   const dashboardAnalytics = useDashboardAnalytics(range)
-  const agentRuns = useAgentRunsPolling({ includeRecent: true, recentLimit: 12 })
   const analytics = dashboardAnalytics.analytics
   const verifiedStage = findFunnelStage(analytics, 'verified')
   const inquiryStage = findFunnelStage(analytics, 'inquiry')
@@ -200,28 +198,7 @@ export default function Dashboard() {
                 {exporting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
                 {t('dashboard.exportWeeklyReport')}
               </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button className="bg-pine-800 text-white hover:bg-pine-700">
-                    <Plus size={15} />
-                    {t('dashboard.newGrowthTask')}
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-44 rounded-lg">
-                  <DropdownMenuItem className="cursor-pointer" onSelect={() => navigate('/search')}>
-                    <Radar size={14} className="text-agent-lieying" /> {t('dashboard.startCustomerSearch')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem className="cursor-pointer" onSelect={() => navigate('/products')}>
-                    <Boxes size={14} className="text-agent-xiwei" /> {t('dashboard.uploadProductMaterials')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem className="cursor-pointer" onSelect={() => navigate('/campaigns')}>
-                    <Send size={14} className="text-agent-feishu" /> {t('dashboard.createOutreachCampaign')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem className="cursor-pointer" onSelect={() => navigate('/content')}>
-                    <FolderOpen size={14} className="text-agent-zhibi" /> {t('dashboard.generateContent')}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
+              {/* 「新建增长任务」下拉已删除：四个跳转项与侧栏导航完全重复（收敛改造 2026-09-14）。 */}
             </>
           }
         />
@@ -229,8 +206,8 @@ export default function Dashboard() {
 
       {/* 内容区（时间范围切换时 250ms 刷新过渡） */}
       <motion.div animate={{ opacity: refreshing ? 0.4 : 1 }} transition={{ duration: 0.25 }} className="flex flex-col gap-4">
-        {/* Section 1 — KPI 卡片行（6 张） */}
-        <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
+        {/* Section 1 — KPI 卡片行（4 张，合并原「6 张 KPI + 增长漏斗」，收敛改造 2026-09-14） */}
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
           {[
             // 累计发现客户 —— 实时：线索池累计线索数（listTask3Leads）
             <KpiCard
@@ -277,18 +254,17 @@ export default function Dashboard() {
                   : t('dashboard.totalOutreachSentTip')
               }
             />,
-            // 综合回复率 —— 实时：回复数 ÷ 发送数（listCampaigns 聚合）
+            // 回复封数（原「综合回复率」改为显示回复封数，收敛改造 2026-09-14）：
+            // 样本量小时百分比没有意义（如 16 封邮件的回复率），直接显示回复了几封更诚实。
+            // label 复用既有 key dashboard.funnelStageReplied（"回复"/"Replied"），没有新增
+            // i18n key；理想文案应为更明确的「已回复封数」，需要协调 i18n 目录后再改。
             <KpiCard
-              key="replyRate"
-              label={t('dashboard.overallReplyRate')}
-              value={kpis.replyRate ?? 0}
+              key="replied"
+              label={t('dashboard.funnelStageReplied')}
+              value={kpis.totalReplied ?? 0}
               icon={Reply}
               loading={kpiLoading}
-              // 接口失败和「一封没发所以算不出」都显示 —；两者都不该显示 0.0%。
-              unavailable={campaignsError || kpis.replyRate === null}
-              decimals={1}
-              suffix="%"
-              accent
+              unavailable={campaignsError}
               subline={
                 campaignsError
                   ? undefined
@@ -302,29 +278,8 @@ export default function Dashboard() {
                     : t('dashboard.replyRateTip')
               }
             />,
-            // 活跃询盘 —— analytics 漏斗中的询盘级
-            <KpiCard
-              key="inquiries"
-              label={t('dashboard.activeInquiries')}
-              value={inquiryStage?.value ?? 0}
-              icon={Inbox}
-              loading={dashboardAnalytics.loading}
-              unavailable={Boolean(dashboardAnalytics.error)}
-              subline={analytics ? t('dashboard.comparedWithPreviousPeriod', { value: signedCount(analytics.summary.inquiries.delta) }) : undefined}
-              tip={dashboardAnalytics.error ? t('dashboard.dashboardDataUnavailable') : t('dashboard.activeInquiriesTip')}
-            />,
-            // 本月成交 —— analytics 漏斗中的成交级及 Deal 金额摘要
-            <KpiCard
-              key="deals"
-              label={t('dashboard.dealsThisMonth')}
-              value={deals?.amount ?? 0}
-              icon={BadgeDollarSign}
-              loading={dashboardAnalytics.loading}
-              unavailable={Boolean(dashboardAnalytics.error) || (deals !== null && deals.amount === null)}
-              format={(v) => formatMoney(v, deals?.currency ?? 'USD')}
-              subline={deals ? t(deals.count === 1 ? 'dashboard.oneOrderWithComparison' : 'dashboard.orderCountWithComparison', { count: fmtNum(deals.count), comparison: deals.deltaPct === null ? '' : t('dashboard.orderPreviousComparison', { value: `${deals.deltaPct >= 0 ? '+' : ''}${deals.deltaPct.toFixed(1)}` }) }) : undefined}
-              tip={dashboardAnalytics.error ? t('dashboard.dashboardDataUnavailable') : deals?.amount === null ? t('dashboard.dealAmountUnavailable') : t('dashboard.dealsTip')}
-            />,
+            // 隐藏：「活跃询盘」「本月成交」两张 KPI 卡（收敛改造 2026-09-14）。
+            // 前期没有真实成交数据来源，显示出来就是编的；漏斗/成交口径仍保留给「导出周报」使用，不在首屏展示。
           ].map((card, i) => (
             <motion.div
               key={i}
@@ -337,119 +292,17 @@ export default function Dashboard() {
           ))}
         </div>
 
-        {/* Section 2 — 增长漏斗 + 渠道构成（8:4） */}
-        <Section i={1} className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-          <SectionCard
-            className="xl:col-span-2"
-            title={
-              <span className="inline-flex items-center gap-1.5">
-                {t('dashboard.growthFunnelCurrentWindow')}
-                <InfoTip text={t('dashboard.growthFunnelDefinition')} />
-              </span>
-            }
-            actions={
-              <label className="flex cursor-pointer items-center gap-2 text-caption text-sand-600">
-                {t('dashboard.comparedWithLastMonth')}
-                <Switch checked={compare} onCheckedChange={setCompare} aria-label={t('dashboard.compareWithLastMonth')} />
-              </label>
-            }
-          >
-            <GrowthFunnel
-              compare={compare}
-              stages={dashboardAnalytics.analytics?.funnel ?? []}
-              previous={Object.fromEntries((dashboardAnalytics.analytics?.previousFunnel ?? []).map((stage) => [stage.key, stage.value]))}
-              loading={dashboardAnalytics.loading}
-              error={dashboardAnalytics.error}
-            />
-          </SectionCard>
+        {/*
+         * 隐藏区块（收敛改造 2026-09-14，组件文件均保留，恢复时取消注释即可）：
+         * - 增长漏斗 + 渠道构成：漏斗与上面的 KPI 卡片在报同一批数字，已合并为单一卡片行；
+         *   渠道构成（ChannelDonut）本身只有 Email 一个上线渠道，饼图没有意义。
+         * - AI Agent 实时动态 + 今日任务概况：用户不关心当前是哪个 Agent 在工作；
+         *   今日任务概况全部字段恒为「—」（见 TaskOverview.tsx），未接入真实数据源，隐藏。
+         * - AI 增长建议：给不出可执行的「今天该优先跟进谁」，保留只会制造噪音。
+         */}
 
-          <SectionCard
-            title={
-              <span className="inline-flex items-center gap-1.5">
-                {t('dashboard.outreachChannelMix')}
-                <InfoTip text={t('dashboard.outreachChannelMixDefinition')} />
-              </span>
-            }
-          >
-            <ChannelDonut
-              slices={dashboardAnalytics.analytics?.channels ?? []}
-              loading={dashboardAnalytics.loading}
-              error={dashboardAnalytics.error}
-            />
-          </SectionCard>
-        </Section>
-
-        {/* Section 3 — 世界地图客户分布 + Top 市场 */}
-        <Section i={2}>
-          <SectionCard
-            title={
-              <span className="inline-flex items-center gap-1.5">
-                {t('dashboard.customerDistributionMap')}
-                <InfoTip text={t('dashboard.customerDistributionMapDefinition')} />
-              </span>
-            }
-            description={t('dashboard.customerDistributionDescription')}
-          >
-            <WorldMapPanel
-              markets={dashboardAnalytics.analytics?.markets ?? []}
-              loading={dashboardAnalytics.loading}
-              error={dashboardAnalytics.error}
-              showList
-            />
-          </SectionCard>
-        </Section>
-
-        {/* Section 4 — AI Agent 实时动态 + 今日任务概况（8:4） */}
-        <Section i={3} className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-          <SectionCard
-            className="xl:col-span-2"
-            title={
-              <span className="inline-flex items-center gap-2">
-                {t('dashboard.agentLiveActivity')}
-                {!agentRuns.loading && !agentRuns.error && agentRuns.summary !== null && (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-pine-50 px-2 py-0.5">
-                    <span className="relative flex h-1.5 w-1.5">
-                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-danger opacity-75" />
-                      <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-danger" />
-                    </span>
-                    <span className="text-micro text-danger">LIVE</span>
-                  </span>
-                )}
-              </span>
-            }
-            actions={<InfoTip text={t('dashboard.agentLiveActivityDefinition')} />}
-          >
-            <AgentLiveFeed items={agentRuns.recent} loading={agentRuns.loading} error={agentRuns.error} />
-          </SectionCard>
-
-          <SectionCard
-            title={
-              <span className="inline-flex items-center gap-1.5">
-                {t('dashboard.todayTaskOverview')}
-                <InfoTip text={t('dashboard.todayTaskOverviewDefinition')} />
-              </span>
-            }
-          >
-            <TaskOverview />
-          </SectionCard>
-        </Section>
-
-        {/* Section 5 — AI 增长建议 */}
-        <Section i={4}>
-          <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <h2 className="text-h2 text-sand-900">{t('dashboard.aiGrowthSuggestions')}</h2>
-              <p className="mt-0.5 text-caption text-sand-600">{t('dashboard.aiGrowthSuggestionsDescription')}</p>
-            </div>
-            <Button variant="ghost" size="sm" className="text-pine-700" onClick={() => navigate('/agents')}>
-              {t('dashboard.allSuggestions')}
-            </Button>
-          </div>
-          <AiSuggestions />
-        </Section>
-
-        {/* Section 6 — 最近询盘 */}
-        <Section i={5}>
+        {/* Section 2 — 最近询盘 */}
+        <Section i={1}>
           <SectionCard
             noPadding
             title={
@@ -465,6 +318,57 @@ export default function Dashboard() {
             }
           >
             <RecentInquiries />
+          </SectionCard>
+        </Section>
+
+        {/* Section 3 — 世界地图客户分布 + Top 市场（移到页面底部，默认折叠） */}
+        {/*
+          第二轮修复：原来只有右侧一个 24px 的 Chevron 图标能点开，命中成本按 Fitts 定律远高于
+          整条约 1400px 宽的标题栏。改为整条 header 可点击展开/折叠；Chevron 只保留朝向作为
+          纯状态指示，不再单独承担点击。不用 SectionCard 内置的 title/description/actions
+          （那条 header 不可点击），改成自绘 header，可点击目标是整条 div，用 role="button" +
+          aria-expanded + 键盘 Enter/Space 补齐语义；InfoTip 是嵌在里面的真实 button，单独
+          stopPropagation 避免点它时把手风琴也带着切换。
+        */}
+        <Section i={2}>
+          <SectionCard noPadding>
+            <div
+              role="button"
+              tabIndex={0}
+              aria-expanded={mapExpanded}
+              aria-label={t('dashboard.customerDistributionMap')}
+              onClick={() => setMapExpanded((v) => !v)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  setMapExpanded((v) => !v)
+                }
+              }}
+              className="flex w-full cursor-pointer flex-wrap items-center justify-between gap-3 border-b border-sand-200 px-5 py-3.5 text-left transition-colors duration-fast hover:bg-sand-50"
+            >
+              <div className="min-w-0">
+                <h3 className="inline-flex items-center gap-1.5 text-h3 text-sand-900">
+                  {t('dashboard.customerDistributionMap')}
+                  <span onClick={(event) => event.stopPropagation()}>
+                    <InfoTip text={t('dashboard.customerDistributionMapDefinition')} />
+                  </span>
+                </h3>
+                <p className="mt-0.5 text-caption text-sand-600">{t('dashboard.customerDistributionDescription')}</p>
+              </div>
+              <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded text-sand-500">
+                {mapExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+              </span>
+            </div>
+            {mapExpanded && (
+              <div className="p-5">
+                <WorldMapPanel
+                  markets={dashboardAnalytics.analytics?.markets ?? []}
+                  loading={dashboardAnalytics.loading}
+                  error={dashboardAnalytics.error}
+                  showList
+                />
+              </div>
+            )}
           </SectionCard>
         </Section>
       </motion.div>

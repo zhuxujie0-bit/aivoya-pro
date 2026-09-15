@@ -1,22 +1,25 @@
 import { getCanonicalAssetPresentation } from './mapCanonicalAsset'
 /**
- * 资产卡片（content.md §2）：封面按类型区分比例，hover 遮罩操作，多选 checkbox，性能行 + AI 溯源徽章。
+ * 资产卡片（content.md §2）：封面按类型区分比例，多选 checkbox，性能行 + AI 溯源徽章。
+ *
+ * 版式基准是产品资料库的 CanonicalProductCard——标题排版、卡体内边距、底部信息行、
+ * hover 位移、以及「删除按钮与标题同行」这套结构全部照它对齐，两个库的卡片看起来是同一套东西。
+ * 唯一刻意不统一的是封面区高度（这里 180px，产品卡 150px）：内容资产里竖版海报/手册居多，
+ * 压到 150 会显示不全。
  */
 import {
-  useEffect, useMemo, useRef, useState, type ReactNode, type SyntheticEvent,
+  useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode, type SyntheticEvent,
 } from 'react'
 import { motion } from 'framer-motion'
 import {
-  Archive, BadgeCheck, Clapperboard, Eye, FileText, Frame, Image as ImageIcon, Play, RotateCcw, ScanFace,
+  BadgeCheck, Clapperboard, FileText, Frame, Image as ImageIcon, Play, ScanFace, Trash2,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { ChannelIcon } from '@/components/shared'
-import { Checkbox } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
 import { createAssetClient } from '@/lib/assets/client'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import type { TranslationKey } from '@/i18n/types'
-import { AiTraceBadge } from './EvidenceBits'
 import { ContentImageLightbox } from './ContentImageLightbox'
 import { TYPE_LABEL, type AssetType, type ContentAsset } from './data'
 import { resolveCoverFit, type CoverFit } from './resolveCoverFit'
@@ -41,12 +44,19 @@ const TYPE_ICON: Record<AssetType, LucideIcon> = {
   document: FileText,
 }
 
+/**
+ * 六个类型的角标底色必须都是**不透明实色**。
+ * 原来一半用色阶（bg-pine-100 / bg-amber-100）、一半用 10% 透明叠加（bg-[#xxx]/10）——
+ * 角标浮在封面图上时，透明的那几个会把底图透出来，于是「数字人」看着是透明的、
+ * 「海报」「手册」是实心的，同一排角标两种质感。
+ * 这里把三个透明值换成它们在白底上的等效实色（10% 前景 + 90% 白），色相不变、不再透图。
+ */
 const TYPE_TINT: Record<AssetType, string> = {
   copy: 'bg-pine-100 text-pine-700',
-  image: 'bg-[#2B6C9C]/10 text-[#2B6C9C]',
+  image: 'bg-[#EAF0F5] text-[#2B6C9C]',
   poster: 'bg-amber-100 text-amber-600',
-  video: 'bg-[#BE4A38]/10 text-[#BE4A38]',
-  dh: 'bg-[#946B2D]/10 text-[#946B2D]',
+  video: 'bg-[#F9EDEB] text-[#BE4A38]',
+  dh: 'bg-[#F4F0EA] text-[#946B2D]',
   document: 'bg-pine-100 text-pine-700',
 }
 
@@ -72,15 +82,28 @@ interface AssetCardProps {
   selected: boolean
   onToggleSelect: (id: string) => void
   onPreview: (asset: ContentAsset) => void
+  /**
+   * 单资产归档能力（含撤销）。卡片上的 hover 遮罩入口已撤下（见文件头注释与下方卡体说明），
+   * 这两个 prop 与其背后的 archiveAsset / restoreAsset 能力刻意保留：归档视图只是从前台隐藏，
+   * 能力本身没有下线，重新给它一个入口时不需要再改接口。
+   */
   onArchive: (asset: ContentAsset) => void
   onRestore?: (asset: ContentAsset) => void
+  /** 打开删除二次确认；确认浮层由 Content.tsx 以网格兄弟节点的身份渲染。 */
+  onDelete: (asset: ContentAsset) => void
   onImageError?: (asset: ContentAsset, error: unknown) => void
   /** 测试注入；生产环境省略，内部按需 createAssetClient()。 */
   assetClient?: Pick<ReturnType<typeof createAssetClient>, 'getAssetDownload'>
 }
 
+/*
+  onArchive / onRestore 刻意不在这里解构：卡片上已经没有归档入口了，但接口保留（见 AssetCardProps
+  上的说明），解构出来只会变成一个未使用变量。
+*/
 export function AssetCard({
-  asset, index, selected, onToggleSelect, onPreview, onArchive, onRestore, onImageError,
+  // onToggleSelect 保留在 props 接口里但不再解构：卡片上的多选入口已撤，
+  // 调用方仍在传值，删接口会牵动 Content.tsx 与批量条，不属于本次范围。
+  asset, index, selected, onPreview, onDelete, onImageError,
   assetClient: injectedClient,
 }: AssetCardProps) {
   const { t } = useLanguage()
@@ -100,6 +123,13 @@ export function AssetCard({
   // 让浏览器用首帧当封面——已归档资产不再签发下载地址，跳过请求。
   const needsVideoCover = !asset.cover
     && asset.mimeType === 'video/mp4' && asset.assetStatus !== 'ARCHIVED'
+
+  const handleDeleteClick = (event: MouseEvent<HTMLButtonElement>) => {
+    // 卡片本体的 onClick 会打开预览抽屉，删除按钮的点击不能顺带把它带出来。
+    event.preventDefault()
+    event.stopPropagation()
+    onDelete(asset)
+  }
 
   const handleImageError = (event: SyntheticEvent<HTMLImageElement>) => {
     setFailedCover(asset.cover)
@@ -193,15 +223,24 @@ export function AssetCard({
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ delay: Math.min(index, 11) * 0.05, duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+      // 位移交给 Framer（原来是 CSS hover:-translate-y-0.5），和产品卡 whileHover={{ y: -2 }} 同一套动效。
+      whileHover={{ y: -2 }}
       onClick={() => onPreview(asset)}
       className={cn(
-        'group relative flex h-full min-h-0 cursor-pointer flex-col overflow-hidden rounded-lg border bg-white shadow-card transition-all duration-fast',
-        'hover:-translate-y-0.5 hover:shadow-raised',
+        'group relative flex h-full min-h-0 cursor-pointer flex-col overflow-hidden rounded-lg border bg-white shadow-card transition-shadow duration-fast hover:shadow-raised',
         selected ? 'border-pine-600 ring-1 ring-pine-600/30' : 'border-sand-200',
       )}
     >
       {/* ================= 封面区 ================= */}
-      <div ref={coverBoxRef} className="relative h-[180px] shrink-0 overflow-hidden">
+      {/*
+        封面吸收卡片的剩余高度（`flex-1`），文字区保持内容高度。
+        上一版把封面钉死 180px、文字区去掉 flex-1 之后，等高网格里多出来的空间
+        全部堆在卡片底部——上紧下空。图片类卡片的通行解法是反过来：文字区定高保证
+        三行节奏一致，弹性留给图片（Pinterest / Unsplash / Dribbble / Behance 都是
+        这个结构），因为视线主要落在图上，图大一点只赚不亏。
+        min-h 保底 180px，避免某行只有矮卡时封面被压扁。
+      */}
+      <div ref={coverBoxRef} className="relative min-h-[180px] flex-1 overflow-hidden">
         {asset.cover && !imageFailed ? (
           canLightbox ? (
             <button
@@ -247,30 +286,23 @@ export function AssetCard({
           </>
         )}
 
-        {/* 左上：多选 checkbox + 类型角标 */}
-        <div className="absolute left-2 top-2 flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-          <span
-            className={cn(
-              'flex h-5 w-5 items-center justify-center rounded bg-white/95 shadow-card transition-opacity duration-fast',
-              selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
-            )}
-          >
-            <Checkbox
-              checked={selected}
-              onCheckedChange={() => onToggleSelect(asset.id)}
-              aria-label={t('content.selectAsset', { title: asset.title })}
-              className="h-4 w-4 cursor-pointer border-sand-300 data-[state=checked]:border-pine-600 data-[state=checked]:bg-pine-600"
-            />
-          </span>
+        {/*
+          左上：类型角标。
+          这里原本还有一枚悬停才浮现的多选 checkbox，它把类型角标往右挤了 26px，
+          于是角标压在封面主体上、被图案盖住。多选唯一的去处是批量归档条，而归档
+          视图已经隐藏、归档后的东西用户找不回来——这个入口本身就不该留。
+          z-10 是必须的：封面媒体是 absolute inset-0 铺满的，不抬层级角标会被盖住。
+        */}
+        <div className="absolute left-2 top-2 z-10 flex items-center gap-1.5">
+          {/* 纯平面：不加 shadow。角标已是不透明实色，本身就压得住底图，投影只会让它像一枚浮起的按钮、和封面打架。 */}
           <span className={cn('flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium', TYPE_TINT[asset.type])}>
             <TypeIcon size={10} />
             {assetTypeLabel(asset.type, t)}
           </span>
         </div>
 
-        {/* 右上：AI 溯源徽章（+ 琥珀表现徽章） */}
+        {/* 右上：琥珀表现徽章。删除按钮已搬进卡体与标题同行，这个角落不再有两个元素抢位置。 */}
         <div className="absolute right-2 top-2 flex flex-col items-end gap-1">
-          <AiTraceBadge items={asset.evidence} />
           {asset.topBadge && (
             <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-semibold text-pine-950">
               <BadgeCheck size={10} />
@@ -279,43 +311,48 @@ export function AssetCard({
           )}
         </div>
 
-        {/* hover 遮罩操作（底部升起） */}
-        <div
-          className="absolute inset-x-0 bottom-0 flex translate-y-full items-center justify-center gap-1.5 bg-gradient-to-t from-pine-950/85 to-pine-950/40 py-2.5 transition-transform duration-base ease-out-expo group-hover:translate-y-0"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {[
-            { icon: Eye, labelKey: 'content.preview', act: () => onPreview(asset), danger: false, disabled: false },
-            asset.assetStatus === 'ARCHIVED'
-              ? asset.archiveRestoreKnown
-                ? { icon: RotateCcw, labelKey: 'content.restore', act: () => onRestore?.(asset), danger: false, disabled: false }
-                : { icon: RotateCcw, labelKey: 'content.cannotRestore', act: () => {}, danger: false, disabled: true }
-              : { icon: Archive, labelKey: 'content.archive', act: () => onArchive(asset), danger: false, disabled: false },
-          ].map((a) => (
-            <button
-              key={a.labelKey}
-              type="button"
-              onClick={a.act}
-              disabled={a.disabled}
-              title={t(a.labelKey)}
-              className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-md backdrop-blur-sm transition-colors duration-fast ${
-                a.danger
-                  ? 'bg-red-500/25 text-red-100 hover:bg-red-500/50'
-                  : 'bg-white/15 text-white hover:bg-white/30'
-              }`}
-            >
-              <a.icon size={14} />
-            </button>
-          ))}
-        </div>
+        {/*
+          这里原来是一条 hover 才升起的遮罩，里面放「预览」和「归档」两个按钮，现已整条撤下：
+          - 「预览」和点卡片本体是同一个结果，同一张卡上并存两条通向同一处的路径只会拉长决策时间；
+          - 「归档」的去处（归档视图）已从页面收敛，给一个「东西会消失到你找不到的地方」的动作
+            比不给更糟；
+          - 两个都撤掉之后遮罩本身就是空的。
+          渐进展示只适合「低频且用户已知其存在」的操作，这两条都不符合；hover 才出现的目标还要
+          先悬停、等动画、再瞄准，获取成本高于常驻控件。
+          归档能力本身没有下线：批量操作条仍可归档，onArchive/onRestore 接口保留。
+        */}
       </div>
 
       {/* ================= 卡体 ================= */}
-      <div className="flex min-h-0 flex-1 flex-col p-3.5">
-        <h4 className="truncate text-body-sm font-semibold text-sand-900" title={asset.title}>
-          {asset.title}
-        </h4>
-        <div className="mt-1.5 flex min-w-0 items-center gap-1.5 truncate text-caption text-sand-500">
+      {/*
+        三行（标题 / 渠道语言 / 类型状态）之间的间隔必须相等。原来第二个间隔是
+        `mt-auto` 撑开的——它把末行推到卡片底部吸收所有剩余空间，于是三个间隔成了
+        6px、20~40px（随卡高浮动）、12px，看上去就是"文字分布不均"。
+        三行都是单行定高（标题 truncate、另两行也不换行），卡体高度天然一致，
+        不需要 flex-1 + mt-auto 来对齐末行。
+      */}
+      <div className="flex flex-col p-4">
+        <div className="flex items-start justify-between gap-3">
+          <h3 className="min-w-0 truncate text-h3 text-sand-900" title={asset.title}>
+            {asset.title}
+          </h3>
+          {/*
+            删除按钮从封面图右上角搬到这里——和产品卡（CanonicalProductCard）完全同一个位置、
+            同一套尺寸：22px 容器（= text-h3 的行高）+ 18px 图标 + 透明底。
+            卡片本体带 onClick={() => onPreview(asset)}，所以这里必须 preventDefault +
+            stopPropagation，否则点删除会顺带把预览抽屉打开。
+          */}
+          <button
+            type="button"
+            aria-label={t('content.deleteNamed', { title: asset.title })}
+            title={t('content.delete')}
+            className="flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-md text-sand-400 transition-colors hover:bg-danger/10 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger"
+            onClick={handleDeleteClick}
+          >
+            <Trash2 size={18} aria-hidden="true" />
+          </button>
+        </div>
+        <div className="mt-2 flex min-w-0 items-center gap-1.5 truncate text-caption text-sand-500">
           {/*
             市场和语言都可能没有值。原来空值会渲染成「未设置」，于是常态是
             「通用 未设置 · en-US」——两个占位词加一个语言代码，三样都不是给用户看的。
@@ -326,7 +363,8 @@ export function AssetCard({
           {asset.market && asset.language && <span className="text-sand-300">·</span>}
           {asset.language && <span>{presentation?.language ? t(presentation.language) : asset.language}</span>}
         </div>
-        <p className="mt-auto border-t border-sand-200 pt-2 font-mono text-[11px] text-sand-600">{assetPerformanceLabel(asset, t)}</p>
+        {/* 分隔线上下各 4px，加上 1px 边框视觉上约等于上面两处的 8px，三个间隔才真正齐 */}
+        <p className="mt-1 border-t border-sand-200 pt-1 font-mono text-caption text-sand-600">{assetPerformanceLabel(asset, t)}</p>
       </div>
     </motion.article>
     {lightboxSrc && <ContentImageLightbox src={lightboxSrc} alt={asset.title} onClose={() => setLightboxSrc(null)} />}

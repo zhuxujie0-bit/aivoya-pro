@@ -18,6 +18,7 @@ import {
   getProduct,
   getProductDimensionScores,
   getProductJob,
+  getProductProfileImages,
   listProductKnowledge,
   parseProductFile,
   ProductsApiError,
@@ -35,7 +36,10 @@ import {
 import { setGrowthRunRef } from '@/lib/products/growth-run-store'
 import { MaterialReadOutcome } from './MaterialReadOutcome'
 import { ProductCombobox } from './ProductCombobox'
+import { PROGRESS_TICK_MS, displayPercent, resolveQueueTarget } from './parse-progress'
+import { useSmoothProgress } from './useSmoothProgress'
 import { productEvidenceFromJob, type ProductEvidenceViewModel } from './product-evidence'
+import { notifyProductProfileImagesStarted } from './profile-image-state'
 
 const ACCEPTED_EXTENSIONS = ['doc', 'docx', 'xls', 'xlsx', 'pdf', 'png', 'jpg', 'jpeg', 'webp', 'zip'] as const
 const FILE_ACCEPT = ACCEPTED_EXTENSIONS.map((extension) => `.${extension}`).join(',')
@@ -47,6 +51,11 @@ const FILE_ACCEPT = ACCEPTED_EXTENSIONS.map((extension) => `.${extension}`).join
  */
 const UPLOAD_FILE_CONCURRENCY = 3
 const POLL_INTERVAL_MS = 1_500
+/**
+ * 解析任务列表里连续多少次读不到刚受理的 job 才认定它真的不存在。
+ * 8 次 × 1.5s = 12 秒，足够盖住列表落后一两拍；再长就该让用户看到失败了。
+ */
+const PARSE_JOB_LISTING_MISS_LIMIT = 8
 const EVIDENCE_JOB_TYPE = 'product.prepare-evidence.v2'
 /** Products 页监听此事件刷新真实产品列表。 */
 const PRODUCT_CREATED_EVENT = 'aivoya:product-created'
@@ -99,6 +108,11 @@ interface QueueItem {
   readonly fileType: string
   readonly occurredAt: string
   readonly stage: QueueStage
+  /**
+   * **原始**进度，不是显示值：上传阶段是浏览器侧的字节百分比，解析阶段是后端上报值，
+   * 两者都是各自量纲下的 0-100。把它们映射到同一条单调的显示刻度是
+   * `parse-progress.ts` 的事——那里才知道上传占多少、解析占多少。
+   */
   readonly progress: number
   readonly imageProgress?: { readonly completed: number; readonly total: number }
   readonly parseStatus?: ParseJobStatus
@@ -197,6 +211,13 @@ export function UploadPanel({
    *
    * 服务端 `mode:"initial"` 幂等（claimInitial 抢不到就返回），所以这里多调几次
    * 也不会重复生成；本地这把锁只是省掉没必要的往返。
+   *
+   * 但「幂等」同时意味着**失败也只有一次机会**：claimInitial 是
+   * `createMany({ skipDuplicates })` 且要求两行都是新建的，只要 avatar/cover 行已经存在，
+   * 不管它们是 READY 还是 FAILED，之后的 initial 都抢不到 claim，于是产品封面永远停在
+   * 「生成失败」。真机上出图服务短暂不可达（代理端口改掉那次）就足以让一个产品终身没有封面。
+   * 所以这里先读一次当前状态：上一轮失败过就走 `mode:"manual"`，它会把两行重置回
+   * GENERATING 再跑一次；没失败过仍然走 initial，保持原来的幂等语义。
    */
   const profileImageLocks = useRef(new Set<string>())
   const ensureProfileImages = async (productId: string) => {
@@ -205,14 +226,26 @@ export function UploadPanel({
     try {
       const product = await getProduct(productId, clientOptions)
       await getProductDimensionScores(productId, clientOptions).catch(() => undefined)
-      await requestProductProfileImages({ id: productId, name: product.name })
+      const current = await getProductProfileImages(productId, clientOptions).catch(() => undefined)
+      const previouslyFailed = current?.avatar.status === 'failed' || current?.cover.status === 'failed'
+      await requestProductProfileImages({ id: productId, name: product.name }, previouslyFailed ? 'manual' : 'initial')
+      /*
+        告诉页面上这个产品的卡片和详情页：可以开始盯着看了。
+
+        少了这一句，它们就只能等下一次挂载才知道出图开始了——因为轮询只在读到 pending
+        时才继续，而它们上一次读的时候（解析还没完）服务端一行都还没有，读到的是 empty。
+        广播必须在这里、在服务端受理之后，此时 claimInitial 已经建好行，收到的人读一次
+        必定是 pending，不存在竞态。
+      */
+      notifyProductProfileImagesStarted(productId)
     } catch {
       // 出图是增强，失败绝不能影响这次上传的结果。
     }
   }
 
   const poll = async (
-    itemId: string, productId: string, productFileId: string, jobId: string, fileName: string, transientFailures = 0,
+    itemId: string, productId: string, productFileId: string, jobId: string, fileName: string,
+    transientFailures = 0, listingMisses = 0,
   ): Promise<void> => {
     if (!mounted.current) return
     try {
@@ -257,6 +290,23 @@ export function UploadPanel({
       })
     } catch (error) {
       if (!mounted.current) return
+      /*
+        PRODUCT_PARSE_JOB_NOT_FOUND 不是服务端的判决，是客户端自己造出来的 404：
+        getProductJob 在「这个产品的解析任务列表」里没找到刚受理的 job 就抛它。列表
+        落后一两拍是正常的（刚 202 受理、或读到的是上一份分页快照），服务端那边任务照跑
+        照完。把它当成终审，界面就会写着「这份资料没有读取成功」，而数据库里这条任务
+        business_outcome 是 COMPLETE——同一份文件两次上传结果不一致就是这么来的。
+        产品详情页早就按「列表可能落后」处理（保留还没被列出来的 ACCEPTED 任务），
+        这里对齐同一套判断，只在连续找不到足够多次之后才认定失败。
+      */
+      if (errorCodeOf(error) === 'PRODUCT_PARSE_JOB_NOT_FOUND' && listingMisses < PARSE_JOB_LISTING_MISS_LIMIT) {
+        patchItem(itemId, { stage: 'parsing', error: { key: 'products.statusReadRetrying' } })
+        window.setTimeout(
+          () => void poll(itemId, productId, productFileId, jobId, fileName, transientFailures, listingMisses + 1),
+          POLL_INTERVAL_MS,
+        )
+        return
+      }
       if (error instanceof ParseJobIntegrityError || isDeterministicClientError(error)) {
         patchItem(itemId, {
           stage: 'failed', progress: 0, error: friendlyError(error, 'parse'),
@@ -353,10 +403,10 @@ export function UploadPanel({
           const uploadId = await retryTransientCommand(
             () => uploadProductMaterial(file, {
               ...clientOptions,
-              onUploadProgress: (progress) => patchItem(id, { stage: 'uploading', progress: Math.round(progress * 45) }),
+              onUploadProgress: (progress) => patchItem(id, { stage: 'uploading', progress: Math.round(progress * 100) }),
             }, `${operationKey}:upload`),
           )
-          patchItem(id, { uploadId, stage: 'attaching', progress: 48 })
+          patchItem(id, { uploadId, stage: 'attaching', progress: 100 })
           if (!productId) throw new Error(MISSING_TARGET_PRODUCT_ERROR)
           phase = 'attach'
           const productFile = await retryTransientCommand(
@@ -487,20 +537,8 @@ export function UploadPanel({
 
   const filteredProducts = products.filter((product) => product.name.toLocaleLowerCase().includes(appendSearch.trim().toLocaleLowerCase()))
 
-  const Shell = bare
-    ? ({ children }: { children: ReactNode }) => <div className="space-y-0">{children}</div>
-    : ({ children }: { children: ReactNode }) => (
-      <SectionCard
-        title={compact ? t('products.addMaterials') : t('products.uploadAndParse')}
-        description={compact ? t('products.compactUploadDescription') : t('products.uploadDescription')}
-        contentClassName="p-5"
-      >
-        {children}
-      </SectionCard>
-    )
-
   return (
-    <Shell>
+    <Shell bare={bare} compact={compact}>
       {!compact && (
         <motion.div
           role="button" tabIndex={busy ? -1 : 0} aria-label={t('products.uploadProductMaterialsAria')} aria-disabled={busy}
@@ -560,6 +598,27 @@ export function UploadPanel({
       </div>
 
     </Shell>
+  )
+}
+
+/**
+ * 面板外壳。**必须留在模块作用域**——它曾经定义在 UploadPanel 的渲染函数体里，
+ * 于是每次 render 都是一个全新的函数，也就是一个全新的组件类型。React 遇到类型变化
+ * 只有一个动作：卸载整棵旧子树、重建一棵新的。结果是每敲一个字，确认条里的
+ * 「产品名称」输入框就换一个 DOM 节点，焦点随之丢失——真机上表现为「碰一下键盘就锁掉」。
+ * 顺带受害的还有上传队列：1500ms 一次的轮询同样会把整个列表重建一遍。
+ */
+function Shell({ bare, compact, children }: { bare: boolean; compact: boolean; children: ReactNode }) {
+  const { t } = useLanguage()
+  if (bare) return <div className="space-y-0">{children}</div>
+  return (
+    <SectionCard
+      title={compact ? t('products.addMaterials') : t('products.uploadAndParse')}
+      description={compact ? t('products.compactUploadDescription') : t('products.uploadDescription')}
+      contentClassName="p-5"
+    >
+      {children}
+    </SectionCard>
   )
 }
 
@@ -728,6 +787,7 @@ function QueueRow({ item, onLaunchGrowthRun }: { item: QueueItem; onLaunchGrowth
   const tRef = useRef(t)
   useLayoutEffect(() => { tRef.current = t }, [t])
   const Icon = item.stage === 'done' ? Check : item.stage === 'failed' ? X : item.stage === 'parsing' ? Gem : FileText
+  const percent = displayPercent(useSmoothProgress(resolveQueueTarget(item)))
   return (
     <li className={cn('rounded-md border p-3', item.stage === 'failed' ? 'border-danger/30 bg-danger/5' : 'border-sand-200 bg-white')}>
       <div className="flex items-center gap-2">
@@ -736,8 +796,22 @@ function QueueRow({ item, onLaunchGrowthRun }: { item: QueueItem; onLaunchGrowth
         <span className="flex items-center gap-1 text-caption text-sand-500"><AgentAvatar agent="xiwei" size={20} /> {XIWEI_NAME}</span>
       </div>
       <div className="mt-2 flex items-center gap-2">
-        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-sand-200"><div className={cn('h-full', item.stage === 'failed' ? 'bg-danger' : item.stage === 'done' ? 'bg-success' : 'bg-pine-600')} style={{ width: `${item.progress}%` }} /></div>
-        <span className="w-9 text-right font-mono text-caption text-sand-500">{item.progress}%</span>
+        {/*
+          条本身用 transform: scaleX 推，不用 width：scaleX 走合成层，不会每一拍都触发
+          布局回流——画册类资料要连着爬十几分钟，这个差别是实打实的。transition 的时长
+          与推进的节拍等长，于是两拍之间由浏览器补间，看起来是连续流动而不是一格一格跳。
+        */}
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-sand-200">
+          <div
+            data-testid="queue-progress-bar"
+            className={cn(
+              'h-full w-full origin-left transition-transform ease-linear',
+              item.stage === 'failed' ? 'bg-danger' : item.stage === 'done' ? 'bg-success' : 'bg-pine-600',
+            )}
+            style={{ transform: `scaleX(${percent / 100})`, transitionDuration: `${PROGRESS_TICK_MS}ms` }}
+          />
+        </div>
+        <span data-testid="queue-progress-percent" className="w-9 text-right font-mono text-caption text-sand-500">{percent}%</span>
       </div>
       {item.error ? (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
@@ -748,8 +822,13 @@ function QueueRow({ item, onLaunchGrowthRun }: { item: QueueItem; onLaunchGrowth
         </div>
       ) : (
         <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-caption text-sand-500">
+          {/*
+            队列里原来并排挂着两条状态：阶段（「已上传，排队中」）和作业状态（「排队中」）。
+            同一件事说两遍，第二遍还更短、更少信息。只留阶段这一条——它同时交代了
+            「传完了」和「在排队」，作业的 ACCEPTED / QUEUED 之分是队列内部实现，
+            对用户没有区别。
+          */}
           <span className="inline-flex items-center gap-1"><CloudUpload size={11} />{queueStageLabel(item, t)}</span>
-          {item.stage === 'parsing' && <span className="inline-flex items-center gap-1"><FileSearch size={11} />{parseStatusLabel(item.parseStatus, t)}</span>}
           {item.stage === 'parsing' && item.imageProgress && (
             <span className="inline-flex items-center gap-1" data-testid="image-progress">
               <FileSearch size={11} />{t('products.imageReadProgress', { completed: item.imageProgress.completed, total: item.imageProgress.total })}
@@ -927,14 +1006,6 @@ function isParseJobStatus(value: string): value is ParseJobStatus {
   return value === 'ACCEPTED' || value === 'QUEUED' || value === 'RUNNING'
 }
 
-function parseStatusLabel(status: ParseJobStatus | undefined, t: Translator): string {
-  if (status === undefined) return t('products.readingContent')
-  if (status === 'ACCEPTED') return t('products.fileStatusQueued')
-  if (status === 'QUEUED') return t('products.fileStatusEnqueued')
-  if (status === 'RUNNING') return t('products.readingContent')
-  return String(status)
-}
-
 type UploadPhase = 'upload' | 'create' | 'attach' | 'parse'
 
 function errorCodeOf(value: unknown): string {
@@ -973,7 +1044,22 @@ function friendlyError(value: unknown, phase: UploadPhase = 'parse'): UiMessage 
     return { key: 'products.errorSourceInvalid' }
   }
   if (Object.prototype.hasOwnProperty.call(messages, code)) return { key: messages[code] }
-  return { key: value instanceof ParseJobIntegrityError ? 'products.errorParseIntegrity' : UPLOAD_FAILURE_MESSAGE_KEY }
+  if (value instanceof ParseJobIntegrityError) return { key: 'products.errorParseIntegrity' }
+  /*
+    没有任何业务错误码时，这次失败来自链路本身：fetch 抛出的网络错误、5xx、408、429。
+    这些都跟「这份资料」无关，却一直复用同一句「这份资料没有读取成功，换一份再试」——
+    它把责任推给文件，还指挥用户去做唯一不管用的事（换一份）。同一份文件第二次传就成功，
+    用户看到的却是两个矛盾的结论。这里把链路失败单独说清楚，并明确让他重传同一份。
+  */
+  if (isTransportFailure(value)) return { key: 'products.errorUploadInterrupted' }
+  return { key: UPLOAD_FAILURE_MESSAGE_KEY }
+}
+
+/** 这次失败是否来自链路本身（网络中断 / 5xx / 408 / 429），而不是资料内容或用户输入。 */
+function isTransportFailure(value: unknown): boolean {
+  if (value instanceof ProductsApiError) return !isDeterministicClientError(value)
+  // ProductUploadError 自带业务码，交给上面的映射表；其余全是 fetch 直接抛出的传输错误。
+  return !(value instanceof ProductUploadError)
 }
 
 function parseFailureMessage(code: string, reason: ProductParseFailureReason | undefined): UiMessage {
@@ -1035,15 +1121,26 @@ function isDeterministicClientError(value: unknown): boolean {
     && value.status !== 408 && value.status !== 429
 }
 
+/**
+ * 幂等键在重试之间保持不变，所以重试是安全的；决定结果的只是这个窗口够不够长。
+ *
+ * 原来是 3 次、100ms + 200ms——整个窗口不到 0.3 秒。比它长的中断（一次网关重启、
+ * 一次 Wi-Fi 切换）必然穿透过去，于是同一份文件这一次失败、隔几秒再传就成功。
+ * 4 次、300/900/2700ms 把窗口拉到约 4 秒，覆盖住常见的瞬时中断，同时仍然比用户
+ * 自己重来一次快，也不会在真正的持续故障上把人吊太久。
+ */
+const TRANSIENT_RETRY_BACKOFF_MS = [300, 900, 2_700] as const
+
 async function retryTransientCommand<T>(operation: () => Promise<T>): Promise<T> {
   let lastError: unknown
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt <= TRANSIENT_RETRY_BACKOFF_MS.length; attempt += 1) {
     try {
       return await operation()
     } catch (error) {
       if (isDeterministicClientError(error)) throw error
       lastError = error
-      if (attempt < 2) await new Promise((resolve) => window.setTimeout(resolve, 100 * 2 ** attempt))
+      const delay = TRANSIENT_RETRY_BACKOFF_MS[attempt]
+      if (delay !== undefined) await new Promise((resolve) => window.setTimeout(resolve, delay))
     }
   }
   throw lastError

@@ -12,6 +12,7 @@ vi.mock('@/pages/Login', () => ({ default: () => <div>Login destination</div> })
 vi.mock('@/components/layout/AppLayout', () => ({
   default: () => <div><span>App shell</span><Outlet /></div>,
 }))
+vi.mock('@/pages/Dashboard', () => ({ default: () => <div>Dashboard destination</div> }))
 
 afterEach(cleanup)
 
@@ -51,5 +52,21 @@ describe('unknown addresses', () => {
     )
 
     expect(screen.getByRole('button', { name: '回到增长工作台' })).toBeTruthy()
+  })
+})
+
+describe('retired customer search entry point', () => {
+  it('redirects /search to the growth workspace instead of rendering the standalone page', () => {
+    // The web search page (Apollo 等付费 API) is being retired as a separate
+    // entry point — customer discovery now happens through a single funnel
+    // that the backend routes to API or crawler. Old bookmarks/links to
+    // /search must land on the workspace, not a blank or dead page.
+    render(
+      <MemoryRouter initialEntries={['/search']}>
+        <App />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByText('Dashboard destination')).toBeTruthy()
   })
 })
