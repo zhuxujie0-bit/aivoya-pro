@@ -1,4 +1,6 @@
-import { FolderPlus, ShieldCheck, Users, UserRoundMinus, UserRoundPlus, X } from 'lucide-react'
+// 两边的按钮都保留：Megaphone 是「加入触达活动」（本轮把它和"开发任务"区分开），
+// Users 是「加入分组」（第 8 项，别人做的）。FolderPlus 在合并后已无使用者。
+import { Megaphone, ShieldCheck, Users, UserRoundMinus, UserRoundPlus, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Button } from '@/components/ui/button'
 import { useLanguage } from '@/i18n/LanguageProvider'
@@ -43,9 +45,13 @@ export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAddToG
             <ShieldCheck size={14} />
             {t(verifying ? 'leads.verifying' : 'leads.batchVerify')}
           </Button>
+          {/*
+            这个动作真正做的是「带着选中客户进入触达活动向导」，不是新建一个开发任务。
+            「客户分组」还没做，等它上线时那才是另一个动作、另一个名字。
+          */}
           <Button size="sm" variant="outline" onClick={onAddToCampaign} disabled={verifying}>
-            <FolderPlus size={14} />
-            {t('leads.addToCampaign')}
+            <Megaphone size={14} />
+            {t('leads.addToOutreachCampaign')}
           </Button>
           <Button size="sm" variant="outline" onClick={onAddToGroup} disabled={verifying}>
             <Users size={14} />

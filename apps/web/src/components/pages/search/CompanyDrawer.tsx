@@ -141,6 +141,12 @@ interface CompanyDrawerProps {
   onUpdateContactEmail?: (leadId: string, email: string) => Promise<boolean>
   /** Optional footer override (receives the customer id); used by the Lead Pool. */
   footer?: (id: string) => ReactNode
+  /**
+   * 不渲染买家情报包 / 信号时间线 / AI 建议三块。客户库那边这三块目前只会显示
+   * 「暂不可用」「尚无数据」「暂无有据可查的分析」——评不准、没数据的东西不如不给。
+   * 组件代码全部保留,调用方不传这个开关时行为完全不变。
+   */
+  hideSpeculativeSections?: boolean
 }
 
 export interface SearchResultPresentation {
@@ -159,6 +165,7 @@ export interface BuyerDossierPresentation {
 /** 公司详情 Drawer（search.md Section 5：画像 / 联系人 / 信号时间线 / AI 建议） */
 export function CompanyDrawer({
   enableBuyerReport = false,
+  hideSpeculativeSections = false,
   customer,
   presentations,
   dossierPresentations,
@@ -1087,8 +1094,8 @@ export function CompanyDrawer({
             )}
 
             {/* 3. 买家情报包 */}
-            {reportMode && <div className="mt-4"><LeadBuyerReportPanel state={buyerReport} /></div>}
-            {dossier && !reportMode && (
+            {reportMode && !hideSpeculativeSections && <div className="mt-4"><LeadBuyerReportPanel state={buyerReport} /></div>}
+            {dossier && !reportMode && !hideSpeculativeSections && (
               <motion.div custom={3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
                 <SectionCard
                   title={t('search.buyerIntelligencePackage')}
@@ -1318,7 +1325,7 @@ export function CompanyDrawer({
             )}
 
             {/* 4. 信号时间线 */}
-            {!reportMode && <motion.div custom={4} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+            {!reportMode && !hideSpeculativeSections && <motion.div custom={4} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
               <SectionCard title={t('search.signalTimeline')} description={t('search.lieyingSignalTracking')} contentClassName="p-4">
                 <ul>
                   {profile.signals.map((s, i) => (
@@ -1351,7 +1358,7 @@ export function CompanyDrawer({
             </motion.div>}
 
             {/* 5. AI 建议 */}
-            {!reportMode && <motion.div custom={dossier ? 4 : 3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
+            {!reportMode && !hideSpeculativeSections && <motion.div custom={dossier ? 4 : 3} variants={sectionVariants} initial="hidden" animate="show" className="mt-4">
               <SectionCard title={t('search.aiRecommendations')} description={t('search.zhiyinValueMatchGenerated')} contentClassName="p-4">
                 <div className="flex items-start gap-2.5">
                   <Lightbulb size={16} className="mt-0.5 shrink-0 text-amber-500" />

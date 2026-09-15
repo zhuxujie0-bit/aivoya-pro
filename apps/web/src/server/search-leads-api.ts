@@ -538,7 +538,7 @@ export interface LeadPageQuery {
   sources: string[]
   verifications: Array<"phone" | "email" | "customs">
   scoreBand: "all" | "high" | "mid" | "low"
-  sort: "priority" | "company"
+  sort: "priority" | "company" | "recent"
   dir: "asc" | "desc"
 }
 
@@ -1949,7 +1949,8 @@ export function parseLeadPageQuery(url: URL): { ok: true; value: LeadPageQuery }
   const groupRaw = (url.searchParams.get("group") ?? "").trim()
   const group = groupRaw && groupRaw.length <= 256 ? groupRaw : undefined
   const scoreBand = oneOf("scoreBand", ["all", "high", "mid", "low"] as const, "all")
-  const sort = oneOf("sort", ["priority", "company"] as const, "priority")
+  // 默认按导入/更新时间倒序——最新进客户库的一批必须在第一页看得见。
+  const sort = oneOf("sort", ["priority", "company", "recent"] as const, "recent")
   const dir = oneOf("dir", ["asc", "desc"] as const, "desc")
   const verificationValues = url.searchParams.getAll("verify")
   if (!tab || !view || (relationParam && !relation) || !scoreBand || !sort || !dir || !verificationValues.every((value) => ["phone", "email", "customs"].includes(value))) {
@@ -5670,7 +5671,9 @@ function compareLeadPageRows(left: LeadPageResult["leads"][number], right: LeadP
   const sign = input.dir === "asc" ? 1 : -1
   const value = input.sort === "company"
     ? left.company.name.localeCompare(right.company.name)
-    : left.scores.priority - right.scores.priority
+    : input.sort === "recent"
+      ? left.updatedAt.localeCompare(right.updatedAt)
+      : left.scores.priority - right.scores.priority
   if (value) return value * sign
   const updated = left.updatedAt.localeCompare(right.updatedAt)
   return updated ? -updated : left.id.localeCompare(right.id)

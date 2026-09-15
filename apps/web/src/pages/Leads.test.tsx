@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { createMemoryRouter, MemoryRouter, RouterProvider } from "react-router"
 import { toast } from "sonner"
 
 import Leads from "./Leads"
+import { setSession } from "@/lib/team/session"
 import { LanguageProvider, useLanguage } from "@/i18n/LanguageProvider"
 
 function LocaleSwitch() {
@@ -45,6 +46,9 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+/** 合并后的归属筛选：一行两个互斥项，默认停在「全部」。「我导入的」是 relation 的切片，不是归属维度。 */
+const SCOPE_FILTERS = ["全部", "我的客户"] as const
+
 describe("Leads", () => {
   it("keeps the selected customer when starting outreach from details", async () => {
     const target = persistedManualLead({ id: "lead-detail-outreach", contact: { fullName: "Buyer", email: "buyer@example.com" } })
@@ -69,13 +73,13 @@ describe("Leads", () => {
       ? json({ ok: true, lead: target }) : json(pageResponse([target])))
     render(<MemoryRouter initialEntries={["/leads?leadId=lead-detail-actions"]}><Leads /></MemoryRouter>)
     await screen.findByRole("button", { name: "发起触达" })
+    // 两个假按钮现在一个都不渲染：「转交同事」只弹 toast，「生成报价资料」永远禁用。
     expect(screen.queryByRole("button", { name: "转交同事" })).toBeNull()
-    expect((screen.getByRole("button", { name: "生成报价资料" }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole("button", { name: "生成报价资料" })).toBeNull()
   })
 
   it.each([
     { button: "认领", title: "Claim failed", description: "Claim failed" },
-    { button: "批量验证", title: "Three-level verification failed", description: "The three-level verification service is temporarily unavailable" },
   ])("uses the active locale for a delayed $button response without an error message", async ({ button, title, description }) => {
     let resolve!: (response: Response) => void
     const pending = new Promise<Response>((done) => { resolve = done })
@@ -130,7 +134,7 @@ describe("Leads", () => {
     expect(toast.error).toHaveBeenCalledTimes(1)
   })
 
-  it("keeps the existing lead pool layout and opens one manual-customer dialog before CSV import", () => {
+  it("shows one merged customer list instead of two tabs and opens one manual-customer dialog before CSV import", () => {
     vi.stubGlobal("fetch", async () => json({ ok: true, leads: [] }))
 
     render(<MemoryRouter><Leads /></MemoryRouter>)
@@ -139,14 +143,58 @@ describe("Leads", () => {
     const importCsv = screen.getByRole("button", { name: "导入 CSV" })
     expect(addCustomer.compareDocumentPosition(importCsv) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByRole("heading", { name: "线索" })).toBeTruthy()
-    expect(screen.getByRole("tab", { name: /线索广场/ })).toBeTruthy()
-    expect(screen.getByRole("tab", { name: /我的线索/ })).toBeTruthy()
+    // 同一批数据不再被切成两个页面：没有 tab，只剩一组互斥的归属筛选，默认停在「全部」。
+    expect(screen.queryAllByRole("tab")).toHaveLength(0)
+    expect(screen.queryByText("线索广场")).toBeNull()
+    expect(SCOPE_FILTERS.map((name) => screen.getByRole("button", { name: new RegExp(`^${name}`) }).getAttribute("aria-pressed")))
+      .toEqual(["true", "false"])
+    expect(screen.queryByRole("button", { name: /^我导入的/ })).toBeNull()
     expect(screen.getByPlaceholderText("搜索公司 / 联系人")).toBeTruthy()
+    // 页头只留「添加客户 / 导入 CSV」，三个批量动作按钮已下线。
+    expect(screen.queryByRole("button", { name: "同步真实数据" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "批量验证" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "运行三级验证" })).toBeNull()
+    // 筛选行只剩搜索框、三个验证图标、国家、阶段。
+    expect(screen.queryByText("评分区间")).toBeNull()
+    expect(screen.queryByRole("button", { name: "来源" })).toBeNull()
+    expect(screen.getByRole("button", { name: "国家" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "阶段" })).toBeTruthy()
 
     fireEvent.click(addCustomer)
 
     expect(screen.getByRole("dialog", { name: "添加客户" })).toBeTruthy()
   }, 15_000)
+
+  it("requests the newest-imported-first order by default", async () => {
+    const fetch = vi.fn(async () => json(pageResponse([persistedManualLead()])))
+    vi.stubGlobal("fetch", fetch)
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+    const query = new URL(String(fetch.mock.calls[0][0]), "http://aivoya.test").searchParams
+    expect(query.get("sort")).toBe("recent")
+    expect(query.get("dir")).toBe("desc")
+  })
+
+  it("maps every ownership filter onto the unchanged server view and relation parameters", async () => {
+    const fetch = vi.fn(async () => json(pageResponse([persistedManualLead()])))
+    vi.stubGlobal("fetch", fetch)
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+    await screen.findByText("Nordwind Automotive GmbH")
+
+    for (const [name, view, relation] of [
+      ["全部", "square", null],
+      ["我的客户", "mine", null],
+    ] as const) {
+      fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${name}`) }))
+      await waitFor(() => {
+        const query = new URL(String(fetch.mock.calls.at(-1)?.[0]), "http://aivoya.test").searchParams
+        expect([query.get("view"), query.get("relation")]).toEqual([view, relation])
+      })
+    }
+  })
 
   it("loads the persisted server page on mount and refetches a debounced search", async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -200,7 +248,7 @@ describe("Leads", () => {
     // no email-required gate and no customer-details detour.
     expect(screen.queryByRole("button", { name: "发内容" })).toBeNull()
     await user.click(screen.getAllByRole("button", { name: "更多操作" })[0])
-    await user.click(await screen.findByRole("menuitem", { name: "加入活动" }))
+    await user.click(await screen.findByRole("menuitem", { name: "加入触达活动" }))
 
     expect(await screen.findByTestId("campaigns-route")).toBeTruthy()
     expect(toast.info).not.toHaveBeenCalled()
@@ -222,10 +270,12 @@ describe("Leads", () => {
 
     await screen.findByText("Batch Campaign Buyer")
     fireEvent.click(screen.getByRole("checkbox", { name: "选择 Batch Campaign Buyer", hidden: true }))
-    fireEvent.click(screen.getByRole("button", { name: "加入活动" }))
+    // 批量条这个动作真正做的是带客户进触达活动向导，名字必须和动作一致。
+    expect(screen.queryByRole("button", { name: "加入开发任务" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "加入触达活动" }))
 
     expect(await screen.findByTestId("campaigns-route")).toBeTruthy()
-    expect(toast.success).not.toHaveBeenCalledWith("已加入活动", expect.anything())
+    expect(toast.success).not.toHaveBeenCalledWith("已加入触达活动", expect.anything())
   })
 
   it("keeps square source metadata and the AI insight in the expandable row", async () => {
@@ -238,8 +288,11 @@ describe("Leads", () => {
 
     render(<MemoryRouter><Leads /></MemoryRouter>)
 
+    // 「来源」与「导入时间」现在是两列；列头已说明语义，值里不再重复「发现于」。
     expect(await screen.findByText("海外展会")).toBeTruthy()
-    expect(screen.getByText("发现于 2026-09-03")).toBeTruthy()
+    expect(screen.getByRole("columnheader", { name: /来源/ })).toBeTruthy()
+    expect(screen.getByRole("columnheader", { name: /导入时间/ })).toBeTruthy()
+    expect(screen.getByText("2026-09-03")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "展开验证详情" }))
     expect(screen.getByText("建议先复核联系人，再基于证据切入：Evidence-backed buyer signal")).toBeTruthy()
   })
@@ -249,8 +302,8 @@ describe("Leads", () => {
 
     render(<MemoryRouter><Leads /></MemoryRouter>)
 
-    expect(await screen.findByText("广场还没有线索")).toBeTruthy()
-    expect(screen.getByText("运行一次客户搜索，搜索结果会自动出现在这里。")).toBeTruthy()
+    expect(await screen.findByText("客户库还没有客户")).toBeTruthy()
+    expect(screen.getByText("网页版客户搜索已下线，请在桌面端发起客户搜索，结果会自动出现在这里。")).toBeTruthy()
   })
 
   it("shows a filtered empty state and clears the active filter without claiming the pool is empty", async () => {
@@ -278,19 +331,73 @@ describe("Leads", () => {
     expect(lastRequest).not.toContain("q=does-not-exist")
   })
 
-  it("preserves available and disabled claim states in square list rows", async () => {
-    const leads = [
-      persistedManualLead({ id: "claim-available", company: { name: "Available Buyer", country: "Germany" }, claimState: "AVAILABLE" }),
-      persistedManualLead({ id: "claim-mine", company: { name: "Mine Buyer", country: "Germany" }, claimState: "ALREADY_IN_MY_LEADS" }),
-      persistedManualLead({ id: "claim-other", company: { name: "Other Buyer", country: "Germany" }, claimState: "CLAIMED_BY_OTHER" }),
-    ]
-    vi.stubGlobal("fetch", async () => json(pageResponse(leads)))
+  it("preserves available and disabled claim states in every row of the merged list", async () => {
+    const fetch = vi.fn(async () => json(pageResponse(threeClaimStateLeads())))
+    vi.stubGlobal("fetch", fetch)
 
     render(<MemoryRouter><Leads /></MemoryRouter>)
 
+    // 操作列只剩动作：可认领的能点、我的行变成「取消认领」、别人认领的禁用。
     expect(await screen.findByRole("button", { name: "认领" })).toBeTruthy()
-    expect(screen.getByRole("button", { name: "已在我的线索" })).toHaveProperty("disabled", true)
-    expect(screen.getByRole("button", { name: "已被认领" })).toHaveProperty("disabled", true)
+    expect(screen.getByRole("button", { name: "取消认领" })).toHaveProperty("disabled", false)
+    expect(screen.getByRole("button", { name: "已被其他成员认领" })).toHaveProperty("disabled", true)
+
+    // 认领入口由 claimState 决定，不再由「在哪个 tab 上」决定：换归属筛选后三态不变。
+    fireEvent.click(screen.getByRole("button", { name: /^我的客户/ }))
+    await waitFor(() => expect(String(fetch.mock.calls.at(-1)?.[0])).toContain("view=mine"))
+    expect(await screen.findByRole("button", { name: "认领" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "取消认领" })).toHaveProperty("disabled", false)
+    expect(screen.getByRole("button", { name: "已被其他成员认领" })).toHaveProperty("disabled", true)
+  })
+
+  it("renders the claim state as a short status badge in its own column", async () => {
+    vi.stubGlobal("fetch", async () => json(pageResponse(threeClaimStateLeads())))
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    // 状态不再和动作挤在「操作」列里，而是自己一列；标签短，完整语义放读屏文本。
+    expect(await screen.findByRole("columnheader", { name: "状态" })).toBeTruthy()
+    expect(screen.getByText("可认领")).toBeTruthy()
+    expect(screen.getByText("我的")).toBeTruthy()
+    expect(screen.getByText("已认领")).toBeTruthy()
+    for (const label of ["可认领", "我的", "已认领"]) {
+      expect(screen.getByText(label).textContent).toBe(label)
+    }
+    expect(screen.getByText(/尚未被任何成员认领/)).toBeTruthy()
+    // 「阶段」列不会因为新增状态列而回来：stage 恒为「新发现」，是死信息。
+    expect(screen.queryByRole("columnheader", { name: "阶段" })).toBeNull()
+  })
+
+  it("asks for confirmation before releasing a claimed customer and keeps claiming one-click", async () => {
+    let released = false
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      if (path.endsWith("/api/v1/leads/claim-mine/release") && init?.method === "POST") {
+        released = true
+        return json({ ok: true, leadId: "claim-mine", outcome: "RELEASED", releasedRelationTypes: [], squareStatus: "LISTED" })
+      }
+      if (path.startsWith("/api/v1/leads/page?")) return json(pageResponse(threeClaimStateLeads()))
+      throw new Error(`Unexpected request: ${path}`)
+    })
+    vi.stubGlobal("fetch", fetch)
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    fireEvent.click(await screen.findByRole("button", { name: "取消认领" }))
+    // 反向切换要先过确认，确认框不出现就不能发请求。
+    expect(await screen.findByRole("alertdialog", { name: "取消认领这条客户？" })).toBeTruthy()
+    expect(released).toBe(false)
+
+    fireEvent.click(screen.getByRole("button", { name: "取消" }))
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull())
+    expect(released).toBe(false)
+
+    fireEvent.click(screen.getByRole("button", { name: "取消认领" }))
+    const dialog = await screen.findByRole("alertdialog")
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消认领" }))
+
+    await waitFor(() => expect(released).toBe(true))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("已取消认领", { description: "Mine Buyer 已移出「我的客户」" }))
   })
 
   it("shows the disabled claiming state while a square claim is pending", async () => {
@@ -311,10 +418,32 @@ describe("Leads", () => {
     render(<MemoryRouter><Leads /></MemoryRouter>)
 
     fireEvent.click(await screen.findByRole("button", { name: "认领" }))
-    expect(await screen.findByRole("button", { name: "认领中…" })).toHaveProperty("disabled", true)
+    // 认领中只留转圈，不再把「认领中…」这类长文案塞进操作列；名字走 aria-label。
+    expect(await screen.findByRole("button", { name: "认领中" })).toHaveProperty("disabled", true)
 
     resolveClaim?.(json({ ok: true, lead: target }))
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("认领成功", { description: "Pending Buyer 已加入「我的线索」" }))
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("认领成功", { description: "Pending Buyer 已加入「我的客户」" }))
+  })
+
+  it("keeps the assign entry in its own always-visible column for an admin", async () => {
+    setSession({
+      userId: "admin-1", email: "admin@aivoya.test", displayName: "Admin",
+      role: "admin", functions: [],
+    })
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => String(input).startsWith("/api/v1/leads/page?")
+      ? json(pageResponse([persistedManualLead({ company: { name: "Assign Column Buyer", country: "Germany" } })]))
+      : json({ ok: true, members: [] }))
+
+    render(<MemoryRouter><Leads /></MemoryRouter>)
+
+    await screen.findByText("Assign Column Buyer")
+    // 「分配」是一列，图标常驻——不再是悬停才浮出来的隐藏动作。
+    expect(screen.getByRole("columnheader", { name: "分配" })).toBeTruthy()
+    const assign = screen.getByRole("button", { name: "分配销售" })
+    expect(assign.closest("td")?.className).not.toContain("opacity-0")
+    expect(assign.closest("div")?.className ?? "").not.toContain("group-hover:opacity-100")
+    fireEvent.click(assign)
+    expect(await screen.findByRole("dialog")).toBeTruthy()
   })
 
   it("reports feedback when mount loading fails", async () => {
@@ -354,7 +483,8 @@ describe("Leads", () => {
     fireEvent.click(await screen.findByRole("button", { name: "认领" }))
 
     await waitFor(() => expect(toast.info).toHaveBeenCalledWith("该线索已被认领"))
-    expect(await screen.findByRole("button", { name: "已被认领" })).toBeTruthy()
+    expect(await screen.findByRole("button", { name: "已被其他成员认领" })).toBeTruthy()
+    expect(screen.getByText("已认领")).toBeTruthy()
   })
 
   it("refreshes the persisted server page after a successful manual save", async () => {
@@ -410,6 +540,15 @@ function persistedManualLead(overrides: Record<string, unknown> = {}) {
     evidence: [{ providerId: "manual", claim: "Entered by the sales team", capturedAt: "2026-08-04T10:01:00.000Z" }],
   }
   return { ...base, ...overrides }
+}
+
+/** 三种认领状态各一行，用来验证状态列与双向切换。 */
+function threeClaimStateLeads() {
+  return [
+    persistedManualLead({ id: "claim-available", company: { name: "Available Buyer", country: "Germany" }, claimState: "AVAILABLE" }),
+    persistedManualLead({ id: "claim-mine", company: { name: "Mine Buyer", country: "Germany" }, claimState: "ALREADY_IN_MY_LEADS" }),
+    persistedManualLead({ id: "claim-other", company: { name: "Other Buyer", country: "Germany" }, claimState: "CLAIMED_BY_OTHER" }),
+  ]
 }
 
 function savedManualLead(overrides: Record<string, unknown> = {}) {
