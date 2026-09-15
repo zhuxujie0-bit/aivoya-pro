@@ -643,7 +643,8 @@ export default function Leads() {
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))
-    if (action === 'campaign') startEmailCampaign(lead)
+    // 「加入活动」始终打开活动向导（把该线索预选进去）；不因缺邮箱而跳转到客户详情。
+    if (action === 'campaign') navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })
     if (action === 'export') {
       exportLeads([lead], t('leads.businessCardFilename', { id: lead.id }))
       toast.success(tRef.current('leads.businessCardExported'), { description: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current) })
@@ -1013,7 +1014,6 @@ export default function Leads() {
                 verifying={verifying}
                 sort={sort}
                 onSort={onSort}
-                onSendContent={startEmailCampaign}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
                 onManualReview={(lead) => {
                   toast.info(t('cx-actions.manualReviewUnavailable'), { description: t('cx-actions.manualReviewNextStep') }); openDrawer(lead)
@@ -1032,7 +1032,6 @@ export default function Leads() {
                 verifying={verifying}
                 sort={sort}
                 onSort={onSort}
-                onSendContent={startEmailCampaign}
                 onReverify={(lead) => runVerification(new Set([lead.id]))}
                 onManualReview={(lead) => {
                   toast.info(t('cx-actions.manualReviewUnavailable'), { description: t('cx-actions.manualReviewNextStep') }); openDrawer(lead)
