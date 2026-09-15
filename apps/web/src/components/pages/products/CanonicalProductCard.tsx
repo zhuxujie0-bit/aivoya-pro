@@ -12,12 +12,14 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import {
-  archiveProduct, getProductProfileImages, listProductFiles,
-  type ProductFileView, type ProductProfileImageState, type ProductView,
+  archiveProduct, listProductFiles,
+  type ProductFileView, type ProductView,
 } from '@/lib/products/client'
 import { ContentAssetWorkflowDialog } from '@/components/pages/content/ContentAssetWorkflowDialog'
 import { ProductFilesPreview } from './ProductFilesPreview'
-import { ProductGeneratedImage, type GeneratedImageState } from './ProductGeneratedImage'
+import { ProductGeneratedImage } from './ProductGeneratedImage'
+import { generatedImageFromState, type GeneratedImageState } from './profile-image-state'
+import { useProductProfileImages } from './useProductProfileImages'
 
 // react-router 的 Link 转发 ref 到底层 <a>，可以直接喂给 motion() 做入场动画 + hover 位移，
 // 和内容资产卡（AssetCard）保持同一套动效语言。
@@ -32,13 +34,6 @@ interface CanonicalProductCardProps {
   avatarImage?: GeneratedImageState
   /** 删除成功后通知父级刷新列表；不传则由父级自行决定是否刷新。 */
   onDeleted?: () => void
-}
-
-function generatedImageFromState(state: ProductProfileImageState): GeneratedImageState | undefined {
-  if (state.status === 'ready') return { status: 'ready', url: state.contentPath }
-  if (state.status === 'pending') return { status: 'pending' }
-  if (state.status === 'failed') return { status: 'failed' }
-  return undefined
 }
 
 /**
@@ -56,35 +51,32 @@ export function CanonicalProductCard({
   const [generationOpen, setGenerationOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
-  const [loadedCoverImage, setLoadedCoverImage] = useState<GeneratedImageState | undefined>(coverImage)
-  const [loadedAvatarImage, setLoadedAvatarImage] = useState<GeneratedImageState | undefined>(avatarImage)
+  /*
+    出图是后台任务，发完就不管，跑完不会通知客户端。这里原来只在挂载时读一次状态，
+    于是真机上「图生成好了、卡片一直是转圈，得点进详情页再退回来才看得到」——
+    根因不是动效，是卡片压根没在轮询。
+
+    recoverOnFailure 关着：重试只在详情页发生。列表页一屏十几张卡，每张都自动补发
+    manual 重试，一次进页面就是十几个出图任务同时打出去。
+
+    顺带记一笔：六维评分从卡片撤下后，这个位置原来那次 getProductDimensionScores
+    也一并停掉了——列表页有几张卡就会发几次请求，而结果已经没有任何地方渲染。
+    评分算法（server/product-dimension-scoring.ts）和接口本身一行未动，
+    要把雷达图放回来时，恢复那次读取 + 下面注释掉的那段 JSX 即可。
+  */
+  const polledImages = useProductProfileImages(product.id, product.name)
+  const loadedCoverImage: GeneratedImageState | undefined = polledImages
+    ? generatedImageFromState(polledImages.cover)
+    : coverImage
+  const loadedAvatarImage: GeneratedImageState | undefined = polledImages
+    ? generatedImageFromState(polledImages.avatar)
+    : avatarImage
 
   useEffect(() => {
     let active = true
     listProductFiles(product.id)
       .then((page) => { if (active) setFiles(page.items) })
       .catch(() => { /* 资料列表拉取失败时预览区退回空态，不影响卡片其余信息 */ })
-    return () => { active = false }
-  }, [product.id])
-
-  useEffect(() => {
-    let active = true
-    /*
-      六维评分从卡片撤下后，这里原来那次 getProductDimensionScores 也一并停掉了：
-      列表页有几张卡就会发几次请求，而结果已经没有任何地方渲染。
-      评分算法（server/product-dimension-scoring.ts）和接口本身一行未动，
-      要把雷达图放回来时，恢复这次读取 + 下面注释掉的那段 JSX 即可。
-    */
-    void getProductProfileImages(product.id)
-      .then((images) => {
-        if (!active) return
-        setLoadedAvatarImage(generatedImageFromState(images.avatar))
-        setLoadedCoverImage(generatedImageFromState(images.cover))
-      })
-      .catch(() => {
-        // 图片状态读取失败时维持中性占位，不影响卡片主体。
-      })
-
     return () => { active = false }
   }, [product.id])
 
@@ -150,8 +142,23 @@ export function CanonicalProductCard({
             />
             <div className="absolute inset-0 bg-gradient-to-t from-pine-950/70 via-pine-950/10 to-transparent" />
           </>
+        ) : loadedCoverImage ? (
+          /*
+            正在生成 / 生成失败时，预览区要说出它在发生什么。
+
+            这里原来不管什么状态都只画那枚水印——于是一张刚建好、封面正在生成的卡片，
+            和一张彻底没有封面的卡片长得一模一样。用户反馈「卡片不会自动刷新」有一半
+            是这个造成的：卡片上根本没有任何"在生成"的信号，自然也看不出它什么时候变了。
+          */
+          <ProductGeneratedImage
+            variant="cover"
+            image={loadedCoverImage}
+            productName={product.name}
+            className="h-full w-full rounded-none border-0 bg-transparent"
+          />
         ) : (
-          // 没有可用封面图时，用一枚极淡的水印图标撑住预览区的视觉分量，而不是留白或编造假图。
+          // 从没生成过、或状态读取失败：用一枚极淡的水印图标撑住预览区的视觉分量，
+          // 而不是留白或编造假图——也不暗示"进行中"。
           <Boxes size={96} className="pointer-events-none absolute -bottom-5 -right-5 text-pine-900/[0.06]" aria-hidden="true" />
         )}
 

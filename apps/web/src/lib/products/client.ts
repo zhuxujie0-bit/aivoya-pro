@@ -230,7 +230,9 @@ const productDimensionScoresSchema = z.object({
 }).strict()
 const productProfileImageStateSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('ready'), mimeType: z.string().nullable(), byteSize: z.number().int().nonnegative().nullable(), contentPath: z.string().min(1), updatedAt: z.string().datetime({ offset: true }) }).strict(),
-  z.object({ status: z.literal('pending'), message: z.string() }).strict(),
+  // startedAt 是可选的：这个字段是后加的，而部署里前端和 web server 是同一个包、
+  // 但云端可能先滚到旧版本。缺了它环就退回不定态（只转不填），不会解析失败。
+  z.object({ status: z.literal('pending'), message: z.string(), startedAt: z.string().datetime({ offset: true }).optional() }).strict(),
   z.object({ status: z.literal('failed'), message: z.string() }).strict(),
   z.object({ status: z.literal('empty'), message: z.string() }).strict(),
 ])

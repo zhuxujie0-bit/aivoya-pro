@@ -139,4 +139,43 @@ describe("product profile image generation", () => {
     expect(body.avatar.message).toBe("图片服务繁忙，请稍后重试。")
     expect(body.avatar.message).not.toContain("secret-key")
   })
+
+  it("生成中要带上本次生成的开始时刻——那是前端唯一能诚实展示的量", async () => {
+    /*
+      出图链路没有任何中间进度：generateProductProfileImages 就是一次 generator.generate()
+      的 await，图片接口不流式。所以能给前端的只有「这次生成从什么时候开始的」。
+      少了它，界面上要么什么都不敢说（只能转圈），要么就得编一个百分比。
+
+      用 updatedAt 而不是 createdAt：prepareManual 会把同一行重置回 GENERATING，
+      那时 createdAt 还是第一次尝试的时刻，拿它算已等待时长会得出几天。
+    */
+    const repository = new FakeRepository()
+    // 这个 generator 永不 settle，于是两行一直停在 GENERATING——正是要验的状态。
+    const context = createProductProfileImagesContext({
+      repository,
+      objectStore: objectStore(),
+      tenantId: TENANT_ID,
+      generator: { generate: vi.fn(() => new Promise<never>(() => {})) },
+    })
+    await requestProductProfileImages({ context, productId: PRODUCT_ID, productName: "Test product", mode: "initial" })
+
+    const response = await handleProductProfileImagesRequest(
+      new Request(`http://localhost/api/v1/product-profile-images/${PRODUCT_ID}`), context,
+    )
+    const body = await response.json() as {
+      avatar: { status: string; startedAt?: string }
+      cover: { status: string; startedAt?: string }
+    }
+
+    expect(body.avatar.status).toBe("pending")
+    expect(body.cover.status).toBe("pending")
+    for (const state of [body.avatar, body.cover]) {
+      expect(state.startedAt).toBeTypeOf("string")
+      // 必须是可解析的 ISO 时刻，否则前端只能整段退回不定态。
+      expect(Number.isFinite(Date.parse(state.startedAt!))).toBe(true)
+    }
+    // 取的是仓储里那一行的 updatedAt，不是响应生成的时刻。
+    const row = (await repository.list(TENANT_ID, PRODUCT_ID)).find((item) => item.kind === "avatar")!
+    expect(body.avatar.startedAt).toBe(row.updatedAt.toISOString())
+  })
 })
