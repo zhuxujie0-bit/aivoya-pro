@@ -37,7 +37,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 it.each([
   { name: 'recent inquiries', element: <RecentInquiries />, zh: '无法连接邮件服务，请确认服务正在运行后重试。', en: 'Could not connect to the email service. Check that it is running and try again.', malformed: false },
-  { name: 'campaign analytics', element: <CampaignPerformance rangeDays={30} />, zh: '无法连接活动服务，请确认服务正在运行后重试。', en: 'Couldn’t connect to the campaign service. Confirm it is running and try again.', malformed: false },
+  { name: 'campaign analytics', element: <CampaignPerformance rangeDays={30} />, zh: '无法连接开发任务服务，请确认服务正在运行后重试。', en: 'Couldn’t connect to the development task service. Confirm it is running and try again.', malformed: false },
   { name: 'composer asset picker', element: <ComposerAssetPicker open onClose={() => {}} onSelect={() => {}} onPickLocal={() => {}} />, zh: '资产接口返回了非 JSON 响应。', en: 'The asset service returned an invalid response.', malformed: true },
 ])('keeps $name local error copy reactive while preserving source API copy and fetch count', async ({ element, zh, en, malformed }) => {
   const fetcher = vi.fn(async () => {

@@ -118,7 +118,7 @@ function buildLeadItems(leads: unknown[]): NotificationItem[] {
     .map<NotificationItem>((r) => withNotificationCopy({
       id: `lead-${r.id}`,
       kind: "lead",
-      title: r.country ? `线索池新增 ${r.company}（${r.country}）` : `线索池新增 ${r.company}`,
+      title: r.country ? `客户库新增 ${r.company}（${r.country}）` : `客户库新增 ${r.company}`,
       at: r.at,
       route: "/leads",
     }, {
@@ -136,8 +136,8 @@ function buildCampaignItems(campaigns: CampaignDto[]): NotificationItem[] {
       const sent = c.metrics?.sent ?? 0
       const active = c.status === "running" || c.status === "done"
       const title = active && sent > 0
-        ? `触达活动「${c.name}」已发送 ${sent} 封`
-        : `活动「${c.name}」已创建`
+        ? `开发任务「${c.name}」已发送 ${sent} 封`
+        : `开发任务「${c.name}」已创建`
       return withNotificationCopy({ id: `campaign-${c.id}`, kind: "campaign", title, at: c.createdAt, route: "/campaigns" }, {
         key: active && sent > 0
           ? sent === 1 ? 'layout.notificationCampaignSentOne' : 'layout.notificationCampaignSent'

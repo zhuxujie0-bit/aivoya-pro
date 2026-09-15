@@ -136,7 +136,7 @@ describe('TeamSection management view', () => {
     expect(screen.getByText('Admin Self')).toBeTruthy()
     expect(screen.getByRole('button', { name: '新增账号' })).toBeTruthy()
     // Function labels are rendered for a scoped member.
-    await waitFor(() => expect(screen.getByText('线索池、统一回复')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('客户库、统一回复')).toBeTruthy())
   })
 
   it('wraps member actions when the settings column is narrow', async () => {
