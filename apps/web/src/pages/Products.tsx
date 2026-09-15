@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Plus, Upload } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
@@ -24,33 +24,35 @@ interface CanonicalProductsState {
   products: readonly ProductView[]
   loading: boolean
   error: boolean
+  refresh: () => void
 }
 
-/** Load tenant-scoped products from the canonical API and refresh after upload. */
+/** Load tenant-scoped products from the canonical API and refresh after upload or deletion. */
 function useCanonicalProducts(): CanonicalProductsState {
   const [products, setProducts] = useState<readonly ProductView[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
+  const disposed = useRef(false)
+  const requestId = useRef(0)
+
+  const refresh = useCallback(async () => {
+    const currentRequestId = ++requestId.current
+    setLoading(true)
+    try {
+      const page = await listProducts()
+      if (disposed.current || currentRequestId !== requestId.current) return
+      setProducts(page.items)
+      setError(false)
+    } catch {
+      if (disposed.current || currentRequestId !== requestId.current) return
+      setError(true)
+    } finally {
+      if (!disposed.current && currentRequestId === requestId.current) setLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
-    let disposed = false
-    let requestId = 0
-
-    const refresh = async () => {
-      const currentRequestId = ++requestId
-      setLoading(true)
-      try {
-        const page = await listProducts()
-        if (disposed || currentRequestId !== requestId) return
-        setProducts(page.items)
-        setError(false)
-      } catch {
-        if (disposed || currentRequestId !== requestId) return
-        setError(true)
-      } finally {
-        if (!disposed && currentRequestId === requestId) setLoading(false)
-      }
-    }
+    disposed.current = false
 
     const handleProductCreated = () => {
       void refresh()
@@ -59,12 +61,12 @@ function useCanonicalProducts(): CanonicalProductsState {
     window.addEventListener(PRODUCT_CREATED_EVENT, handleProductCreated)
     void refresh()
     return () => {
-      disposed = true
+      disposed.current = true
       window.removeEventListener(PRODUCT_CREATED_EVENT, handleProductCreated)
     }
-  }, [])
+  }, [refresh])
 
-  return { products, loading, error }
+  return { products, loading, error, refresh: () => { void refresh() } }
 }
 
 /** 产品资料库（products.md 视图 A：上传解析队列 + 产品档案网格） */
@@ -119,7 +121,6 @@ export default function Products() {
       >
         <div className="mb-3 flex items-center justify-between gap-3">
           <h2 id="canonical-products-heading" className="text-h2 text-sand-900">{t('products.productProfiles')}</h2>
-          <span className="text-caption text-sand-500">{t('products.fromProductsApi')}</span>
         </div>
         {canonical.loading && <p className="rounded-lg border border-dashed border-sand-300 p-6 text-body-sm text-sand-600">{t('products.loadingProductProfiles')}</p>}
         {!canonical.loading && canonical.error && (
@@ -131,7 +132,7 @@ export default function Products() {
         {!canonical.loading && !canonical.error && canonical.products.length > 0 && (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             {canonical.products.map((product, index) => (
-              <CanonicalProductCard key={product.id} product={product} index={index} />
+              <CanonicalProductCard key={product.id} product={product} index={index} onDeleted={canonical.refresh} />
             ))}
           </div>
         )}

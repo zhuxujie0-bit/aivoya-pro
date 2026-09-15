@@ -3,18 +3,29 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
 
-import { archiveProduct, getProductDimensionScores, getProductProfileImages, listProductFiles, type ProductDimensionScores } from '@/lib/products/client'
+import { archiveProduct, getProductProfileImages, listProductFiles, type ProductFileView } from '@/lib/products/client'
 import { CanonicalProductCard } from './CanonicalProductCard'
-import { PRODUCT_RADAR_DIMENSIONS, type ProductRadarDimensionKey } from './ProductRadarChart'
 
 vi.mock('@/lib/products/client', () => ({
   archiveProduct: vi.fn(),
-  getProductDimensionScores: vi.fn(),
   getProductProfileImages: vi.fn(),
   listProductFiles: vi.fn(),
+  listProducts: vi.fn(),
+}))
+
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
+
+/*
+  真正的工作流浮层自己要拉产品和资料、还要恢复 localStorage 里的在途作业。
+  这里要验的是「卡片上那颗按钮通不通到浮层」，不是浮层本身——它有自己的测试。
+*/
+vi.mock('@/components/pages/content/ContentAssetWorkflowDialog', () => ({
+  ContentAssetWorkflowDialog: ({ open }: { open: boolean }) =>
+    (open ? <div data-testid="content-asset-workflow-dialog" /> : null),
 }))
 
 const PRODUCT_ID = '11111111-1111-4111-8111-111111111111'
+const FILE_ID = '22222222-2222-4222-8222-222222222222'
 const NOW = '2026-09-02T08:00:00.000Z'
 const product = {
   id: PRODUCT_ID,
@@ -28,37 +39,28 @@ const product = {
   updatedAt: NOW,
 }
 
-/** 六维评分接口响应；null 表示该维度无数据（hasData=false），绝不写成 0 分。 */
-function dimensionScores(values: Record<ProductRadarDimensionKey, number | null>): ProductDimensionScores {
+function file(status: ProductFileView['status']): ProductFileView {
   return {
-    ok: true,
+    id: FILE_ID,
     productId: PRODUCT_ID,
-    calculatedAt: NOW,
-    overview: { label: '产品简介 / 产品定位', hasData: false, items: [] },
-    materialSummary: { total: 1, parsed: 1 },
-    dimensions: PRODUCT_RADAR_DIMENSIONS.map(({ key, label }) => ({
-      key,
-      label,
-      score: values[key] ?? 0,
-      hasData: values[key] !== null,
-      reason: '',
-      metrics: {
-        itemCount: 0,
-        substantiveItemCount: 0,
-        evidenceBackedItemCount: 0,
-        preciseEvidenceItemCount: 0,
-        sourceFileCount: 0,
-        averageContentLength: 0,
-      },
-    })),
-  }
+    originalName: 'manual.pdf',
+    kind: 'DOCUMENT',
+    status,
+  } as unknown as ProductFileView
+}
+
+function renderCard(onDeleted?: () => void) {
+  return render(
+    <MemoryRouter>
+      <CanonicalProductCard product={product} index={0} onDeleted={onDeleted} />
+    </MemoryRouter>,
+  )
 }
 
 beforeEach(() => {
-  vi.mocked(archiveProduct).mockResolvedValue(product)
   vi.mocked(listProductFiles).mockResolvedValue({ items: [], nextCursor: null })
-  vi.mocked(getProductDimensionScores).mockRejectedValue(new Error('评分读取失败'))
   vi.mocked(getProductProfileImages).mockRejectedValue(new Error('图片读取失败'))
+  vi.mocked(archiveProduct).mockResolvedValue({ id: PRODUCT_ID, status: 'ARCHIVED' } as never)
 })
 
 afterEach(() => {
@@ -67,43 +69,64 @@ afterEach(() => {
 })
 
 describe('CanonicalProductCard', () => {
-  it('archives the product after confirmation and refreshes the product list', async () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-    const dispatchEvent = vi.spyOn(window, 'dispatchEvent')
+  it('不再在卡片上画六维雷达图或任何维度分', async () => {
+    /*
+      真实产品上六维里好几维是 0 分——不是产品不好，是用户上传的资料里没有这类信息。
+      给工厂客户看评不准的分，比不给更伤信任，所以整块从前台隐藏。
+      评分算法和 /dimension-scores 接口都没动，这里守的是「前台不再表达它」。
+    */
+    const { container } = renderCard()
 
-    render(
-      <MemoryRouter>
-        <CanonicalProductCard product={product} index={0} />
-      </MemoryRouter>,
-    )
-
-    fireEvent.click(screen.getByRole('button', { name: '删除 精密齿板' }))
-
-    expect(confirm).toHaveBeenCalledWith('确定删除该产品？')
-    await waitFor(() => expect(archiveProduct).toHaveBeenCalledWith(PRODUCT_ID))
-    expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'aivoya:product-created' }))
+    expect(await screen.findByText('精密齿板')).toBeTruthy()
+    expect(screen.queryByLabelText('六维评分雷达图')).toBeNull()
+    expect(screen.queryByText('能力优势')).toBeNull()
+    expect(screen.queryByText('可信度依据')).toBeNull()
+    expect(screen.queryByText('暂无评分数据')).toBeNull()
+    expect(container.textContent).not.toMatch(/\d+\s*%/)
   })
 
-  it('六维评分只用雷达图表达，不再另挂一份逐维进度条', async () => {
-    // 只有两维有数据——这就是资料库里绝大多数产品的真实样子。
-    vi.mocked(getProductDimensionScores).mockResolvedValue(dimensionScores({
-      advantages: 80, benefits: null, roles: null, scenarios: null, limits: null, credibility: 60,
-    }))
+  it('卡片右上角是删除按钮（带二次确认），不再是「↗」外链箭头', async () => {
+    // 点卡片本身就会跳转详情页，箭头是多余的重复提示；删除紧挨着大点击区，
+    // 误触代价是一整个产品档案，所以必须走二次确认才能真正调用 archiveProduct。
+    const onDeleted = vi.fn()
+    const { container } = renderCard(onDeleted)
 
-    const { container } = render(
-      <MemoryRouter>
-        <CanonicalProductCard product={product} index={0} />
-      </MemoryRouter>,
-    )
+    expect(await screen.findByText('精密齿板')).toBeTruthy()
+    expect(container.querySelector('.lucide-arrow-up-right')).toBeNull()
 
-    // 雷达图放大到占满整行并打开标签：六个维度的中文全称直接标在图上。
-    await waitFor(() => expect(screen.getByLabelText('六维评分雷达图')).toBeTruthy())
-    expect(screen.getByText('能力优势')).toBeTruthy()
+    const deleteButton = await screen.findByRole('button', { name: '删除 精密齿板' })
+    fireEvent.click(deleteButton)
 
-    // 原来雷达图右侧那份「优势/收益/角色/场景/限制/依据」进度条列表已经删掉——
-    // 同一份分数不在一张卡上画两遍，缩写标签和空轨道都不该再出现。
-    expect(screen.queryByText('优势')).toBeNull()
-    expect(screen.queryByText('依据')).toBeNull()
-    expect(container.querySelector('ul')).toBeNull()
+    // 点了删除按钮，弹出二次确认之前不能直接调用 archiveProduct。
+    expect(archiveProduct).not.toHaveBeenCalled()
+
+    const confirmButton = await screen.findByRole('button', { name: '确认删除' })
+    fireEvent.click(confirmButton)
+
+    await waitFor(() => expect(archiveProduct).toHaveBeenCalledWith(PRODUCT_ID))
+    await waitFor(() => expect(onDeleted).toHaveBeenCalledOnce())
+  })
+
+  it('「生成内容资产」前置到卡片上；没有已解析资料时禁用并说明原因', async () => {
+    renderCard()
+
+    const generate = await screen.findByRole('button', { name: '生成内容资产' })
+    expect((generate as HTMLButtonElement).disabled).toBe(true)
+    expect(generate.getAttribute('title')).toBe('至少需要一份已解析资料')
+    // 禁用态不能让点击穿透到整张卡的 Link 上，否则「点不动」会变成「莫名跳转」。
+    expect(generate.className).toContain('disabled:pointer-events-auto')
+  })
+
+  it('有已解析资料时按钮可点，并在卡片上就地打开生成浮层', async () => {
+    vi.mocked(listProductFiles).mockResolvedValue({ items: [file('PARSED')], nextCursor: null })
+    renderCard()
+
+    const generate = await screen.findByRole('button', { name: '生成内容资产' })
+    await waitFor(() => expect((generate as HTMLButtonElement).disabled).toBe(false))
+    expect(generate.getAttribute('title')).toBeNull()
+
+    fireEvent.click(generate)
+
+    expect(screen.getByTestId('content-asset-workflow-dialog')).toBeTruthy()
   })
 })
