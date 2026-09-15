@@ -32,7 +32,7 @@ describe('AssetCard', () => {
     render(
       <AssetCard
         asset={asset} index={0} selected={false}
-        onToggleSelect={() => {}} onPreview={() => {}} onArchive={() => {}}
+        onToggleSelect={() => {}} onPreview={() => {}} onArchive={() => {}} onDelete={() => {}}
       />,
     )
     expect(screen.getByText('英语')).toBeTruthy()
@@ -48,7 +48,7 @@ describe('AssetCard', () => {
         selected={false}
         onToggleSelect={() => {}}
         onPreview={onPreview}
-        onArchive={() => {}}
+        onArchive={() => {}} onDelete={() => {}}
       />,
     )
 
@@ -58,6 +58,37 @@ describe('AssetCard', () => {
     expect(screen.getByText('暂无预览图')).toBeTruthy()
     expect(screen.getByText('英语')).toBeTruthy()
     expect(screen.getByRole('article').className).toContain('h-full')
+  })
+
+  it('删除按钮在卡体内常驻、与标题同行，且卡片上没有 hover 遮罩', () => {
+    // 版式对齐产品卡（CanonicalProductCard）：删除按钮不再浮在封面图上，而是和标题同一行；
+    // 同时 hover 才升起的「预览 / 归档」遮罩整条撤掉，卡片只剩「点卡片=预览」和「删除」两条路径。
+    const onDelete = vi.fn()
+    const onPreview = vi.fn()
+    render(
+      <AssetCard
+        asset={asset} index={0} selected={false}
+        onToggleSelect={() => {}} onPreview={onPreview} onArchive={() => {}} onDelete={onDelete}
+      />,
+    )
+
+    // 遮罩上的两个入口都不存在了（归档入口收敛到批量操作条，预览等同于点卡片本体）。
+    expect(screen.queryByRole('button', { name: '归档' })).toBeNull()
+    expect(screen.queryByTitle('归档')).toBeNull()
+    expect(screen.queryByTitle('预览')).toBeNull()
+    expect(document.querySelector('.group-hover\\:translate-y-0')).toBeNull()
+
+    // 删除按钮未悬停即可见，且位于卡体（标题所在的容器）内，不在封面区。
+    const deleteButton = screen.getByRole('button', { name: '删除「英文资产」' })
+    expect(deleteButton.className).not.toMatch(/opacity-0|group-hover/)
+    expect(deleteButton.className).toContain('h-[22px]')
+    const heading = screen.getByRole('heading', { name: '英文资产' })
+    expect(heading.parentElement?.contains(deleteButton)).toBe(true)
+
+    // 点删除不应顺带触发卡片本体的 onPreview。
+    fireEvent.click(deleteButton)
+    expect(onDelete).toHaveBeenCalledWith(asset)
+    expect(onPreview).not.toHaveBeenCalled()
   })
 
   it('点击图片打开 lightbox，Esc 关闭且不打开资产抽屉', () => {
@@ -70,7 +101,7 @@ describe('AssetCard', () => {
         selected={false}
         onToggleSelect={() => {}}
         onPreview={onPreview}
-        onArchive={() => {}}
+        onArchive={() => {}} onDelete={() => {}}
       />,
     )
 
@@ -98,7 +129,7 @@ describe('AssetCard', () => {
         selected={false}
         onToggleSelect={() => {}}
         onPreview={onPreview}
-        onArchive={() => {}}
+        onArchive={() => {}} onDelete={() => {}}
       />,
     )
 
@@ -118,7 +149,7 @@ describe('AssetCard', () => {
         selected={false}
         onToggleSelect={() => {}}
         onPreview={() => {}}
-        onArchive={() => {}}
+        onArchive={() => {}} onDelete={() => {}}
         assetClient={{ getAssetDownload }}
       />,
     )
@@ -142,7 +173,7 @@ describe('AssetCard', () => {
         selected={false}
         onToggleSelect={() => {}}
         onPreview={onPreview}
-        onArchive={() => {}}
+        onArchive={() => {}} onDelete={() => {}}
       />,
     )
 
@@ -173,7 +204,7 @@ describe('AssetCard', () => {
         selected={false}
         onToggleSelect={() => {}}
         onPreview={() => {}}
-        onArchive={() => {}}
+        onArchive={() => {}} onDelete={() => {}}
         assetClient={{ getAssetDownload }}
       />,
     )
@@ -204,7 +235,7 @@ describe('AssetCard', () => {
         selected={false}
         onToggleSelect={() => {}}
         onPreview={() => {}}
-        onArchive={() => {}}
+        onArchive={() => {}} onDelete={() => {}}
         assetClient={{ getAssetDownload }}
       />,
     )

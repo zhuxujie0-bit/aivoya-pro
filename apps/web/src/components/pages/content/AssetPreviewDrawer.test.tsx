@@ -39,6 +39,9 @@ describe('AssetPreviewDrawer canonical preview', () => {
     expect(screen.getByText('通用')).toBeTruthy()
     expect(screen.getByText('齿轮产品')).toBeTruthy()
     expect(screen.queryByText('执笔')).toBeNull()
+    // 第三轮修复：归档之后用户没有入口能再看到归档资产（已归档视图整个隐藏），
+    // 留着这个按钮是在提供一个有去无回的动作，撤掉——archiveAsset 后端能力不动。
+    expect(screen.queryByRole('button', { name: '归档' })).toBeNull()
   })
 
   it('点击抽屉图片打开 lightbox，点击蒙版关闭', async () => {

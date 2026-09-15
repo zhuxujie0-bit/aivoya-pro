@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
-import { LanguageProvider, useLanguage } from '@/i18n/LanguageProvider'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import type { AssetView, AssetFolderView } from '@aivoya/contracts/assets'
 import { toast } from 'sonner'
@@ -23,6 +21,33 @@ vi.mock('sonner', () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
   Toaster: () => null,
 }))
+
+/*
+  卡片上那条 hover 才升起的遮罩（「预览」+「归档」）已经整条撤下：预览和点卡片本体是同一个结果，
+  归档视图也早已从页面收敛。单资产归档能力（含撤销）没有下线——Content 仍把它挂在 AssetCard 的
+  onArchive 上，只是当前没有卡片级的可见入口（页面上可见的归档入口是多选后的批量操作条）。
+
+  为了继续覆盖「归档 → 撤销 → 撤销失败上报」这条链路，这里给 AssetCard 包一层只记录 props 的壳：
+  渲染的仍然是真实卡片（其余用例照常按真实 DOM 断言），只是把 onArchive 捞出来供测试直接调用。
+*/
+const { archiveHandlers } = vi.hoisted(() => ({ archiveHandlers: new Map<string, () => void>() }))
+vi.mock('@/components/pages/content/AssetCard', async (importOriginal) => {
+  const React = await import('react')
+  const actual = await importOriginal<typeof import('@/components/pages/content/AssetCard')>()
+  return {
+    AssetCard: (props: Parameters<typeof actual.AssetCard>[0]) => {
+      archiveHandlers.set(props.asset.id, () => props.onArchive(props.asset))
+      return React.createElement(actual.AssetCard, props)
+    },
+  }
+})
+
+/** 触发某份资产的单资产归档能力（卡片上已无可见入口，见上方说明）。 */
+function archiveById(id: string) {
+  const trigger = archiveHandlers.get(id)
+  if (!trigger) throw new Error(`no archive handler captured for ${id}`)
+  act(() => { trigger() })
+}
 
 const now = '2026-09-01T08:00:00.000Z'
 const actorId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
@@ -164,6 +189,7 @@ async function renderContent(fetchImpl: typeof fetch, expectedTitle: string | nu
 
 afterEach(() => {
   cleanup()
+  archiveHandlers.clear()
   localStorage.removeItem('aivoya_locale')
   vi.unstubAllGlobals()
   vi.clearAllMocks()
@@ -229,176 +255,136 @@ describe('Content canonical asset library', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('找不到该资产')
   })
 
-  it('exposes the three real actions and routes generation to products', async () => {
+  it('is a pure result library: no generation/archive-view/folder entry points, exactly three filters', async () => {
     const api = createCanonicalFetch()
     await renderContent(api.fetchImpl)
 
-    expect(screen.getByRole('button', { name: '已归档' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: '新建文件夹' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '去产品页生成内容' }))
-    expect(screen.getByTestId('location').textContent).toBe('/products')
+    // 生成/归档视图/自建文件夹/移动 入口已全部收敛出页面
+    expect(screen.queryByRole('button', { name: '已归档' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '返回资产库' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '新建文件夹' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '去产品页生成内容' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '移动' })).toBeNull()
+    expect(screen.queryByText('渠道')).toBeNull()
+    expect(screen.queryByText('目标市场')).toBeNull()
+
+    // 只剩搜索、语言、产品三个筛选控件
+    expect(screen.getByPlaceholderText('搜索资产标题…')).toBeTruthy()
+    expect(screen.getByText('全部语言')).toBeTruthy()
+    expect(screen.getByText('全部产品')).toBeTruthy()
   })
 
-  it('loads archived assets by status and restores with the current optimistic version', async () => {
+  it('archives an asset from the grid and restores it via the undo toast on success', async () => {
+    // 归档视图已从页面收敛，恢复现在只能走归档 toast 的撤销动作——不再有单独的「已归档」页面可跳转。
     const api = createCanonicalFetch()
     await renderContent(api.fetchImpl)
-    const poster = screen.getByText('海报资产').closest('article')!
-    fireEvent.click(poster)
-    fireEvent.click(await screen.findByRole('button', { name: '归档' }))
+    // 第四轮：预览抽屉的「归档」按钮（第三轮撤）和卡片 hover 遮罩上的「归档」（本轮撤）都没有了，
+    // 单资产归档能力改为直接调用 Content 挂在 AssetCard onArchive 上的那个入口，见文件头说明。
+    archiveById(assetIds.poster)
     await waitFor(() => expect(screen.queryByText('海报资产')).toBeNull())
 
-    fireEvent.click(screen.getByRole('button', { name: '已归档' }))
-    expect(await screen.findByText('海报资产')).toBeTruthy()
-    fireEvent.click(screen.getByText('海报资产').closest('article')!)
-    fireEvent.click(await screen.findByRole('button', { name: '恢复' }))
-    await waitFor(() => expect(screen.queryByText('海报资产')).toBeNull())
+    const options = vi.mocked(toast.success).mock.calls.at(-1)?.[1] as { action?: { onClick?: () => void } }
+    options.action?.onClick?.()
+    await waitFor(() => expect(screen.getByText('海报资产')).toBeTruthy())
 
     expect(api.calls).toEqual(expect.arrayContaining([
       expect.objectContaining({ path: `/api/v1/assets/${assetIds.poster}`, method: 'DELETE', body: { version: 1 } }),
-      expect.objectContaining({ path: expect.stringContaining('status=ARCHIVED'), method: 'GET' }),
       expect.objectContaining({ path: `/api/v1/assets/${assetIds.poster}/restore`, method: 'POST', body: { version: 2 } }),
     ]))
   })
 
-  it('confirms and deletes an asset from the visible list through the canonical API', async () => {
+  it('shows the per-card delete button at rest inside the card body, with no hover overlay left', async () => {
+    // 第二轮修复：卡片右上角原来是一个悬停才出现的绿色 Link2 图标，且删除按钮也要靠悬停才显示，
+    // 两者会在 hover 时重叠。现在 Link2 图标整个删掉，删除按钮常驻不再依赖 opacity-0/group-hover。
+    // 第四轮：删除按钮从封面图的覆盖层搬进卡体、与标题同行（对齐产品资料库的卡片），
+    // 同时 hover 遮罩（预览 / 归档）整条撤下。
     const api = createCanonicalFetch()
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await renderContent(api.fetchImpl)
+
+    const deleteButton = screen.getByRole('button', { name: '删除「海报资产」' })
+    expect(deleteButton.className).not.toMatch(/opacity-0/)
+    expect(deleteButton.className).not.toMatch(/group-hover/)
+    expect(document.querySelector('svg.lucide-link-2')).toBeNull()
+
+    // 删除按钮与标题同一行，不再浮在封面图上。
+    const heading = screen.getByRole('heading', { name: '海报资产' })
+    expect(heading.parentElement?.contains(deleteButton)).toBe(true)
+    expect(deleteButton.className).toContain('h-[22px]')
+
+    // 卡片上不再有 hover 才升起的遮罩，也没有遮罩里的「预览 / 归档」入口。
+    const poster = heading.closest('article')!
+    expect(within(poster).queryByTitle('归档')).toBeNull()
+    expect(within(poster).queryByTitle('预览')).toBeNull()
+    expect(poster.querySelector('.group-hover\\:translate-y-0')).toBeNull()
+  })
+
+  it('confirms and deletes an asset from the visible list through the project AlertDialog (not window.confirm)', async () => {
+    // 第三轮修复：原生 window.confirm 换成项目自己的 AlertDialog，和产品资料库的删除确认
+    // 保持同一套组件与视觉风格。这里断言弹窗走的是 role="alertdialog"，不是浏览器原生弹窗。
+    const api = createCanonicalFetch()
+    const confirmSpy = vi.spyOn(window, 'confirm')
     await renderContent(api.fetchImpl)
 
     fireEvent.click(screen.getByRole('button', { name: '删除「海报资产」' }))
+    expect(confirmSpy).not.toHaveBeenCalled()
+
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('确定删除「海报资产」吗？此操作不可撤销。')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }))
 
     await waitFor(() => expect(screen.queryByText('海报资产')).toBeNull())
-    expect(confirm).toHaveBeenCalledWith('确定删除「海报资产」吗？删除后资产将移入已归档。')
     expect(api.calls).toContainEqual(expect.objectContaining({
       path: `/api/v1/assets/${assetIds.poster}`, method: 'DELETE', body: { version: 1 },
     }))
     expect(toast.success).toHaveBeenCalledWith('已删除「海报资产」')
-    confirm.mockRestore()
+    confirmSpy.mockRestore()
+  })
+
+  it('「删除中」这个反馈态一旦出现就停留得足够久，不会一闪而过', async () => {
+    /*
+      验收手册上的原话是「几乎没有察觉，太快了」：删除请求常常 100–300ms 就回来了，
+      转圈和文案在同一帧里出现又消失，只留下「我是不是没点到」的疑惑。
+      现在给它一个最小显示时长——请求再快，这个态也要看得清。
+      这里钉的是「快请求下它仍然可见」，不是具体多少毫秒：mock 的 fetch 立刻就 resolve，
+      没有最小显示时长的话下面这一断言必然落空。
+    */
+    const api = createCanonicalFetch()
+    await renderContent(api.fetchImpl)
+
+    fireEvent.click(screen.getByRole('button', { name: '删除「海报资产」' }))
+    const dialog = await screen.findByRole('alertdialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }))
+
+    // 让请求本身跑完（mock 是同步 resolve 的），此刻仍然应该看得到「删除中…」。
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByText('删除中…')).toBeTruthy()
+
+    await waitFor(() => expect(screen.queryByText('海报资产')).toBeNull())
+    expect(toast.success).toHaveBeenCalledWith('已删除「海报资产」')
   })
 
   it('keeps an asset when deletion confirmation is cancelled', async () => {
     const api = createCanonicalFetch()
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     await renderContent(api.fetchImpl)
 
     fireEvent.click(screen.getByRole('button', { name: '删除「海报资产」' }))
+    const dialog = await screen.findByRole('alertdialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }))
 
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
     expect(screen.getByText('海报资产')).toBeTruthy()
     expect(api.calls).not.toContainEqual(expect.objectContaining({
       path: `/api/v1/assets/${assetIds.poster}`, method: 'DELETE',
     }))
-    confirm.mockRestore()
-  })
-
-  it('creates and renames a canonical folder with returned optimistic versions', async () => {
-    const api = createCanonicalFetch()
-    await renderContent(api.fetchImpl)
-    const user = userEvent.setup()
-
-    await user.click(screen.getByRole('button', { name: '新建文件夹' }))
-    await user.type(screen.getByPlaceholderText('如:Q1 德国活动素材'), '德国活动')
-    await user.click(screen.getByRole('button', { name: '创建' }))
-    expect(await screen.findByText(/德国活动 · 0/u)).toBeTruthy()
-
-    await user.click(screen.getByRole('button', { name: '重命名「德国活动」' }))
-    const input = screen.getByDisplayValue('德国活动')
-    await user.clear(input)
-    await user.type(input, '欧洲活动')
-    await user.click(screen.getByRole('button', { name: '保存' }))
-    expect(await screen.findByText(/欧洲活动 · 0/u)).toBeTruthy()
-
-    expect(api.calls).toEqual(expect.arrayContaining([
-      expect.objectContaining({ path: '/api/v1/asset-folders', method: 'POST', body: { name: '德国活动', parentId: null } }),
-      expect.objectContaining({ path: `/api/v1/asset-folders/${folderId}`, method: 'PATCH', body: { version: 1, name: '欧洲活动' } }),
-    ]))
-  })
-
-  it('moves selected assets through PATCH /assets/:id with each current version', async () => {
-    const api = createCanonicalFetch()
-    api.setFolders([folder()])
-    await renderContent(api.fetchImpl)
-    const user = userEvent.setup()
-
-    await user.click(screen.getByLabelText('选择 海报资产'))
-    await user.click(screen.getByRole('button', { name: '移动' }))
-    await user.click(await screen.findByRole('menuitem', { name: '德国活动' }))
-
-    await waitFor(() => expect(api.calls).toContainEqual(expect.objectContaining({
-      path: `/api/v1/assets/${assetIds.poster}`, method: 'PATCH', body: { version: 1, folderId },
-    })))
-    const movedCard = (await screen.findByText('海报资产')).closest('article')!
-    fireEvent.click(movedCard)
-    fireEvent.click(await screen.findByRole('button', { name: '归档' }))
-    await waitFor(() => expect(api.calls).toContainEqual(expect.objectContaining({
-      path: `/api/v1/assets/${assetIds.poster}`, method: 'DELETE', body: { version: 2 },
-    })))
-  })
-
-  it('keeps the previous folder view when every batch move fails, but switches on partial success', async () => {
-    const api = createCanonicalFetch(); api.setFolders([folder()]); api.failMoves(assetIds.poster, assetIds.manual)
-    await renderContent(api.fetchImpl)
-    const user = userEvent.setup()
-    await user.click(screen.getByLabelText('选择 海报资产'))
-    await user.click(screen.getByLabelText('选择 手册资产'))
-    await user.click(screen.getByRole('button', { name: '移动' }))
-    await user.click(await screen.findByRole('menuitem', { name: '德国活动' }))
-    await waitFor(() => expect(screen.getByText('海报资产')).toBeTruthy())
-    expect(screen.getByText('手册资产')).toBeTruthy()
-
-    api.failMoves(assetIds.manual)
-    await user.click(screen.getByLabelText('选择 海报资产'))
-    await user.click(screen.getByLabelText('选择 手册资产'))
-    await user.click(screen.getByRole('button', { name: '移动' }))
-    await user.click(await screen.findByRole('menuitem', { name: '德国活动' }))
-    await waitFor(() => expect(screen.getByText('海报资产')).toBeTruthy())
-    expect(screen.queryByText('手册资产')).toBeNull()
   })
 
   it('reports a failed toast undo restore instead of faking success', async () => {
     const api = createCanonicalFetch(); await renderContent(api.fetchImpl)
-    fireEvent.click(screen.getByText('海报资产').closest('article')!)
-    fireEvent.click(await screen.findByRole('button', { name: '归档' }))
+    archiveById(assetIds.poster)
     await waitFor(() => expect(vi.mocked(toast.success)).toHaveBeenCalled())
     api.failNextRestore()
     const options = vi.mocked(toast.success).mock.calls.at(-1)?.[1] as { action?: { onClick?: () => void } }
     options.action?.onClick?.()
     await waitFor(() => expect(vi.mocked(toast.error)).toHaveBeenCalledWith('恢复失败', expect.any(Object)))
   })
-
-  it('archives an empty canonical folder and removes it only after server success', async () => {
-    const api = createCanonicalFetch()
-    api.setFolders([folder(2)])
-    await renderContent(api.fetchImpl)
-
-    fireEvent.click(screen.getByRole('button', { name: '归档「德国活动」' }))
-    await waitFor(() => expect(screen.queryByText(/德国活动 · 0/u)).toBeNull())
-    expect(api.calls).toContainEqual(expect.objectContaining({
-      path: `/api/v1/asset-folders/${folderId}`, method: 'DELETE', body: { version: 2 },
-    }))
-  })
-})
-
-function LocaleControl() {
-  const { setLocale } = useLanguage()
-  return <button data-testid="locale-en" onClick={() => setLocale('en')}>English</button>
-}
-
-it('uses the completion locale when a folder is created and leaves its name untouched', async () => {
-  const api = createCanonicalFetch()
-  const pending = Promise.withResolvers<void>()
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (String(input).endsWith('/api/v1/asset-folders') && init?.method === 'POST') await pending.promise
-    return api.fetchImpl(input, init)
-  }))
-  render(<MemoryRouter><LanguageProvider><LocaleControl /><Content /></LanguageProvider></MemoryRouter>)
-  await screen.findByText('海报资产')
-  fireEvent.click(screen.getByRole('button', { name: '新建文件夹' }))
-  fireEvent.change(screen.getByPlaceholderText('如:Q1 德国活动素材'), { target: { value: '客户中文文件夹' } })
-  fireEvent.click(screen.getByRole('button', { name: '创建' }))
-  fireEvent.click(screen.getByTestId('locale-en'))
-  await act(async () => pending.resolve())
-  await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Created folder “客户中文文件夹”'))
-  expect(api.calls.filter(({ method, path }) => method === 'POST' && path === '/api/v1/asset-folders')).toEqual([
-    { path: '/api/v1/asset-folders', method: 'POST', body: { name: '客户中文文件夹', parentId: null } },
-  ])
 })
