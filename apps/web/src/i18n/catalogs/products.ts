@@ -96,8 +96,7 @@ export default defineMessages({
     // 环心放的是环自己的填充度——那个位置的视觉约定就是百分比，放别的量必被误读成百分比。
     "products.generatingElapsedSeconds": "生成中 · {seconds} 秒",
     "products.generatingElapsedMinutes": "生成中 · {minutes} 分 {seconds} 秒",
-    // 头像和封面会同时出现在同一张卡片上，读屏和测试都要能把两个环分开。
-    "products.generatingAvatarLabel": "正在生成{product}的产品头像",
+    // 只有封面那个大环需要读屏标签——头像位在生成中是静态占位，不画环。
     "products.generatingCoverLabel": "正在生成{product}的封面图",
     "products.generationStalled": "生成可能已中断",
     "products.generationStalledHint": "这张图已经等了很久，多半是生成任务中断了。进入产品详情页会自动重试一次。",
@@ -445,7 +444,6 @@ export default defineMessages({
     "products.generating": "Generating",
     "products.generatingElapsedSeconds": "Generating · {seconds}s",
     "products.generatingElapsedMinutes": "Generating · {minutes}m {seconds}s",
-    "products.generatingAvatarLabel": "Generating avatar for {product}",
     "products.generatingCoverLabel": "Generating cover image for {product}",
     "products.generationStalled": "Generation may have stalled",
     "products.generationStalledHint": "This image has been pending for a long time; the generation job most likely stalled. Opening the product detail page retries it once.",

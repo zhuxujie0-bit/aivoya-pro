@@ -306,6 +306,14 @@ describe('CanonicalProductCard', () => {
 
         // 环心写的必须就是这个数，不是别的量。
         expect(screen.getByText(`${value}%`)).toBeTruthy()
+        /*
+          整张卡片只能有**一个**环。
+
+          头像和封面是同一次出图任务里的两张图，各自 await 各自的模型调用，完成时间差几秒。
+          两个环同时转，一是同一件事说了两遍，二是必然出现「大圈已经换成图了、小圈还在转」——
+          真机上就是这么被打回来的。进度只由封面那个大环表达。
+        */
+        expect(screen.getAllByRole('progressbar')).toHaveLength(1)
         // 秒数仍然可见，只是在下面那行——那个位置没有百分比的视觉约定。
         expect(screen.getByText('生成中 · 18 秒')).toBeTruthy()
         // 环心不能再出现会被读成百分比的裸秒数。

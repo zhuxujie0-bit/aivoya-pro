@@ -33,8 +33,6 @@ const COVER_ICON_SIZE = 22
 /** 封面区的环：大到能在环心放下一行时长，又不至于压满整个占位区。 */
 const COVER_RING_SIZE = 52
 const COVER_RING_SIZE_COMPACT = 36
-/** 头像位的环占方块的比例。环心放不下文字，所以只靠填充度表达进度。 */
-const AVATAR_RING_RATIO = 0.62
 
 /**
  * 生成中每 400ms 重算一次环的位置。
@@ -87,10 +85,7 @@ export function ProductGeneratedImage({
 
   if (image?.status === 'pending') {
     const { percent, elapsedMs, stale } = resolveProfileImageProgress(image.startedAt, now)
-    const ringLabel = t(
-      variant === 'avatar' ? 'products.generatingAvatarLabel' : 'products.generatingCoverLabel',
-      { product: productName },
-    )
+    const ringLabel = t('products.generatingCoverLabel', { product: productName })
     const elapsed = elapsedMs === undefined ? undefined : splitElapsed(elapsedMs)
     /** 「生成中 · 6 秒」。秒数是这里唯一有真实来源的量，所以它一直在，只是不在环心。 */
     const statusText = elapsed === undefined
@@ -100,20 +95,22 @@ export function ProductGeneratedImage({
         : t('products.generatingElapsedSeconds', { seconds: elapsed.seconds })
 
     if (variant === 'avatar') {
-      // 环心放不下文字，状态挂在 title 上——鼠标停一下仍能读到那个真实秒数。
+      /*
+        头像位在生成中**不画环**，只给中性占位。
+
+        头像和封面是同一次出图任务里的两张图，各自 await 各自的模型调用，
+        完成时间差几秒。两个环同时转，一是同一件事说了两遍，二是必然出现
+        「大圈已经换成图了、小圈还在转」——看着像其中一个卡住了。
+
+        进度只由封面那个大环表达。真实秒数仍然在 title 里，鼠标停一下读得到。
+      */
       return (
         <div
-          className={cn(baseClassName, 'text-sand-400')}
+          className={cn(baseClassName, 'text-sand-300')}
           style={dimensionStyle}
           title={statusText}
         >
-          <ProgressRing
-            percent={percent}
-            size={Math.round((size ?? 56) * AVATAR_RING_RATIO)}
-            strokeWidth={3}
-            tone={stale ? 'stale' : 'active'}
-            label={ringLabel}
-          />
+          <ImageIcon size={iconSize} aria-hidden />
         </div>
       )
     }
