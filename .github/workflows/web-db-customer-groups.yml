@@ -1,0 +1,104 @@
+name: Ops — add Customer Groups tables to the web DB
+
+# One-off maintenance job. The apps/web migration 20260914120000_customer_groups is applied by
+# the normal deploy to the canonical DB ($DATABASE_DIRECT_URL for db:deploy:web), but the app
+# reads the web DB ($WEB_DATABASE_URL) — so the CustomerGroup / CustomerGroupMembership tables are
+# missing at runtime and the Customer Groups feature silently does nothing. This creates them on
+# the web DB directly (idempotent, additive) so grouping works. Mirrors web-db-owner-column.yml.
+on:
+  workflow_dispatch: {}
+
+jobs:
+  add-tables:
+    runs-on: ubuntu-latest
+    steps:
+      - name: SSH to VPS and create the customer-group tables on the web database
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          : "${VPS_HOST:?VPS_HOST secret is required}"
+          : "${VPS_USER:?VPS_USER secret is required}"
+          : "${VPS_SSH_KEY:?VPS_SSH_KEY secret is required}"
+          [[ "$VPS_HOST" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "invalid VPS_HOST" >&2; exit 1; }
+          [[ "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "invalid VPS_USER" >&2; exit 1; }
+
+          TMP="$(mktemp -d)"; KEY="$TMP/key"; KH="$TMP/known_hosts"
+          trap 'rm -rf "$TMP"' EXIT
+          printf '%s\n' "$VPS_SSH_KEY" >"$KEY"; chmod 600 "$KEY"
+          ssh-keyscan -H "$VPS_HOST" >"$KH" 2>/dev/null; chmod 600 "$KH"
+          SSH=(-q -i "$KEY" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KH")
+
+          ssh "${SSH[@]}" "${VPS_USER}@${VPS_HOST}" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          source /opt/aivoya/shared/.env
+          mask() { sed -E 's#(://[^:]+:)[^@]+@#\1***@#'; }
+
+          echo "== DB env topology (masked) =="
+          for v in DATABASE_URL DATABASE_DIRECT_URL WEB_DATABASE_URL WEB_DATABASE_DIRECT_URL; do
+            val="${!v:-}"
+            if [[ -n "$val" ]]; then echo "$v = $(printf '%s' "$val" | mask)"; else echo "$v = (unset)"; fi
+          done
+
+          # The web app reads WEB_DATABASE_URL (falls back to DATABASE_URL if the web DB isn't split).
+          WEB_RUNTIME="${WEB_DATABASE_URL:-${DATABASE_URL:?no runtime url}}"
+          # Prefer a DDL-capable connection to the web DB: its migrator (direct) URL, else the runtime URL.
+          WEB_DDL="${WEB_DATABASE_DIRECT_URL:-$WEB_RUNTIME}"
+
+          echo "== BEFORE: CustomerGroup table present on the web runtime DB? =="
+          psql "$WEB_RUNTIME" -tAc "SELECT count(*) FROM information_schema.tables WHERE table_name IN ('CustomerGroup','CustomerGroupMembership');"
+
+          echo "== applying additive, idempotent DDL to the web DB =="
+          psql "$WEB_DDL" -v ON_ERROR_STOP=1 <<'SQL'
+          -- Named customer groups (checklist task 8). Private per user. Additive + idempotent.
+          CREATE TABLE IF NOT EXISTS "CustomerGroup" (
+              "id" TEXT NOT NULL,
+              "tenantId" TEXT NOT NULL DEFAULT 'default',
+              "userId" TEXT NOT NULL,
+              "name" TEXT NOT NULL,
+              "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              "updatedAt" TIMESTAMP(3) NOT NULL,
+              CONSTRAINT "CustomerGroup_pkey" PRIMARY KEY ("id")
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS "CustomerGroup_tenantId_userId_name_key" ON "CustomerGroup" ("tenantId","userId","name");
+          CREATE INDEX IF NOT EXISTS "CustomerGroup_owner_updated_idx" ON "CustomerGroup" ("tenantId","userId","updatedAt" DESC);
+
+          CREATE TABLE IF NOT EXISTS "CustomerGroupMembership" (
+              "id" TEXT NOT NULL,
+              "tenantId" TEXT NOT NULL DEFAULT 'default',
+              "groupId" TEXT NOT NULL,
+              "leadId" TEXT NOT NULL,
+              "addedByUserId" TEXT NOT NULL,
+              "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              CONSTRAINT "CustomerGroupMembership_pkey" PRIMARY KEY ("id")
+          );
+          CREATE UNIQUE INDEX IF NOT EXISTS "CustomerGroupMembership_tenantId_groupId_leadId_key" ON "CustomerGroupMembership" ("tenantId","groupId","leadId");
+          CREATE INDEX IF NOT EXISTS "CustomerGroupMembership_lead_idx" ON "CustomerGroupMembership" ("tenantId","leadId");
+
+          -- The membership FK references Lead("tenantId","id"); ensure that unique exists (Lead.id is
+          -- the PK, so (tenantId,id) can never have duplicates — this only matters if the web DB is
+          -- behind on the Lead @@unique([tenantId,id]) migration).
+          CREATE UNIQUE INDEX IF NOT EXISTS "Lead_tenantId_id_key" ON "Lead" ("tenantId","id");
+
+          -- FKs: ADD CONSTRAINT has no IF NOT EXISTS, so guard on pg_constraint for idempotency.
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'CustomerGroupMembership_groupId_fkey') THEN
+              ALTER TABLE "CustomerGroupMembership"
+                ADD CONSTRAINT "CustomerGroupMembership_groupId_fkey"
+                FOREIGN KEY ("groupId") REFERENCES "CustomerGroup" ("id") ON DELETE CASCADE ON UPDATE CASCADE;
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'CustomerGroupMembership_tenantId_leadId_fkey') THEN
+              ALTER TABLE "CustomerGroupMembership"
+                ADD CONSTRAINT "CustomerGroupMembership_tenantId_leadId_fkey"
+                FOREIGN KEY ("tenantId","leadId") REFERENCES "Lead" ("tenantId","id") ON DELETE CASCADE ON UPDATE CASCADE;
+            END IF;
+          END $$;
+          SQL
+
+          echo "== AFTER: both tables present on the web runtime DB? (expect 2) =="
+          psql "$WEB_RUNTIME" -tAc "SELECT count(*) FROM information_schema.tables WHERE table_name IN ('CustomerGroup','CustomerGroupMembership');"
+          echo "== done =="
+          REMOTE
