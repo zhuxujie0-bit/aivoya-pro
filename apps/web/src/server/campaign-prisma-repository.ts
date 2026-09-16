@@ -1288,6 +1288,9 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
                 externalThreadId,
                 customerName: contactName,
                 customerCompany: company,
+                // 出站会话必须带上收件邮箱：统一回复靠 customerHandle 兜底显示对方身份，
+                // 缺它则公司/联系人都取不到而显示「未知」（我们明明是主动发信、邮箱已知）。
+                customerHandle: contactEmail,
                 subject: firstStep.subject ?? "",
                 intent: "多渠道触达",
                 status: "waiting",

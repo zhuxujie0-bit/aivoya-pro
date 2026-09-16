@@ -5,6 +5,7 @@ import { motion } from 'framer-motion'
 import { CHANNEL_MAP } from '@/data/mock'
 import { ChannelIcon } from '@/components/shared'
 import { cn } from '@/lib/utils'
+import { isOutboundChannelEnabled } from '@/config/channel-flags'
 import type { CampaignCardStatus, Paragraph, RhythmStep } from './data'
 
 /* ============================== 状态徽章 ============================== */
@@ -135,7 +136,7 @@ const ALL_OUTBOUND = ['email', 'linkedin', 'whatsapp'] as const
 export function ChannelTrio({ enabled }: { enabled: readonly string[] }) {
   return (
     <span className="inline-flex items-center gap-1.5">
-      {ALL_OUTBOUND.map((ch) => (
+      {ALL_OUTBOUND.filter((ch) => isOutboundChannelEnabled(ch)).map((ch) => (
         <ChannelIcon
           key={ch}
           channel={ch}

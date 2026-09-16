@@ -21,6 +21,8 @@ export interface AudienceLead {
   priority: number
   /** 是否已通过验证（用于列表小提示） */
   verified: boolean
+  /** 收件邮箱：受众必须可寻址，无邮箱者不进可选列表（见 useAudienceLeads 过滤） */
+  email: string
 }
 
 export interface AudienceLeadsState {
@@ -55,7 +57,10 @@ export function toAudienceLead(value: unknown): AudienceLead {
   const company = recordValue(row.company)
   const contact = recordValue(row.contact)
   const scores = recordValue(row.scores)
-  const verificationStatus = stringValue(row.verificationStatus) || stringValue(contact.verificationStatus)
+  // 「仅邮箱已验证」问的是邮箱能不能投递，那是联系人身上的状态；lead 顶层的
+  // verificationStatus 是三级验证的整体结论（常年是 unknown）。先读 lead 会让 `||`
+  // 永远短路在 unknown 上，筛选器恒为 0——与联系人是否真的验证过无关。
+  const verificationStatus = stringValue(contact.verificationStatus) || stringValue(row.verificationStatus)
   const missingCompany = !stringValue(company.name)
   const lead: AudienceLead = {
     id: stringValue(row.id) || `lead-${stringValue(company.name)}`,
@@ -66,6 +71,7 @@ export function toAudienceLead(value: unknown): AudienceLead {
     website: stringValue(company.website) || stringValue(company.domain),
     priority: numberValue(scores.priority),
     verified: verificationStatus === 'verified',
+    email: stringValue(contact.email),
   }
   if (missingCompany) MISSING_COMPANY_LEADS.add(lead)
   return lead
@@ -110,6 +116,9 @@ export function useAudienceLeads(enabled: boolean, groupId?: string): AudienceLe
         setState({ loading: false, error: true, leads: [] })
         return
       }
+      // 受众列表与客户库保持一致：客户库里有的，这里都要有。
+      // 采集来的客户可能尚未补全联系人/邮箱，这类客户仍然要出现在列表里（可见、可搜索），
+      // 由「仅邮箱已验证」筛选器与发送前的资格校验决定谁能真正收信——不在这里预先剔除。
       const leads = (result.leads as unknown[]).map(toAudienceLead)
       setState({ loading: false, error: false, leads })
     }

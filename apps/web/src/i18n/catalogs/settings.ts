@@ -171,7 +171,7 @@ export default defineMessages({
     'settings.team.function.team.description': '管理成员与权限',
 
     'settings.integrations.title': 'API 集成',
-    'settings.integrations.description': '8 个外部服务 · Agent 数据与触达能力来源',
+    'settings.integrations.description': '{count} 个外部服务 · Agent 数据与触达能力来源',
     'settings.integrations.connected': '已连接',
     'settings.integrations.notConnected': '未连接',
     'settings.integrations.authFailed': '认证失败',
@@ -601,7 +601,7 @@ export default defineMessages({
     'settings.team.function.team.description': 'Manage members and permissions',
 
     'settings.integrations.title': 'API Integrations',
-    'settings.integrations.description': '8 external services · Data and outreach capabilities for Agents',
+    'settings.integrations.description': '{count} external services · Data and outreach capabilities for Agents',
     'settings.integrations.connected': 'Connected',
     'settings.integrations.notConnected': 'Not Connected',
     'settings.integrations.authFailed': 'Authentication Failed',

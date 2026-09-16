@@ -254,7 +254,7 @@ describe("Leads", () => {
     expect(toast.info).not.toHaveBeenCalled()
   })
 
-  it("navigates selected leads to the campaign wizard instead of reporting a fixed campaign success", async () => {
+  it("keeps the batch bar down to grouping: no outreach-campaign action once customer groups shipped", async () => {
     const target = persistedManualLead({
       id: "lead-batch-campaign",
       company: { name: "Batch Campaign Buyer", country: "Germany" },
@@ -270,12 +270,12 @@ describe("Leads", () => {
 
     await screen.findByText("Batch Campaign Buyer")
     fireEvent.click(screen.getByRole("checkbox", { name: "选择 Batch Campaign Buyer", hidden: true }))
-    // 批量条这个动作真正做的是带客户进触达活动向导，名字必须和动作一致。
+    // 客户分组上线后，「加入触达活动」与「加入分组」成了同一件事的两个入口。批量条上
+    // 只保留「加入分组」；进开发任务从「客户开发」页新建，或用行级「…」菜单带单个客户过去。
+    // 这条断言是守护：别再把重复入口加回批量条。
+    expect(await screen.findByRole("button", { name: "加入分组" })).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "加入触达活动" })).toBeNull()
     expect(screen.queryByRole("button", { name: "加入开发任务" })).toBeNull()
-    fireEvent.click(screen.getByRole("button", { name: "加入触达活动" }))
-
-    expect(await screen.findByTestId("campaigns-route")).toBeTruthy()
-    expect(toast.success).not.toHaveBeenCalledWith("已加入触达活动", expect.anything())
   })
 
   it("keeps square source metadata and the AI insight in the expandable row", async () => {
