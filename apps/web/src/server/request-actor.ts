@@ -45,10 +45,17 @@ export function createAuthenticatedActorResolver(
   return {
     async resolve(request) {
       const cookie = request.headers.get("cookie")
-      if (!cookie) throw new AuthRequiredError()
+      // 桌面客户端走 Bearer（desktop_access），不带 cookie；/api/v1/me 两者都认，
+      // 所以把 Authorization 也转发过去，否则桌面登录态会被判成未认证（401）。
+      const authorization = request.headers.get("authorization")
+      if (!cookie && !authorization) throw new AuthRequiredError()
       const response = await fetcher(meUrl, {
         method: "GET",
-        headers: { Accept: "application/json", Cookie: cookie },
+        headers: {
+          Accept: "application/json",
+          ...(cookie ? { Cookie: cookie } : {}),
+          ...(authorization ? { Authorization: authorization } : {}),
+        },
       })
       if (!response.ok) throw new AuthRequiredError()
       const current = MeResponseSchema.parse(await response.json())
