@@ -229,6 +229,8 @@ export default function Leads() {
   // 默认按导入时间倒序——刚导入的一批必须在第一页第一屏。
   const [sort, setSort] = useState<SortState>({ key: 'recent', dir: 'desc' })
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set())
+  /** 置 true 可让下一次视图变化不清空选择——给「先选中、再改视图去呈现它」的流程用。 */
+  const keepSelectionOnNextViewChange = useRef(false)
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [drawerLead, setDrawerLead] = useState<Lead | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -280,6 +282,9 @@ export default function Leads() {
         setDrawerOpen(true)
         // 单一列表下不再切换归属筛选:「全部」本来就包含深链进来的这条,
         // 切到「我的客户」反而可能把它筛掉。
+        // 深链会顺手把搜索词改成这家公司（好让它出现在列表里），那次视图变化是本意图的一部分，
+        // 不该触发「视图一变就清空选择」——给它一次豁免。
+        keepSelectionOnNextViewChange.current = true
         setSelected((current) => new Set(current).add(lead.id))
         setSearch(lead.company)
         setDebouncedSearch(lead.company)
@@ -345,6 +350,29 @@ export default function Leads() {
     sort: sort.key,
     dir: sort.dir,
   }), [page, pageSize, debouncedSearch, scope, groupFilter, countries, stages, sources, verifReq, scoreBand, sort])
+
+  // 可见集合一变，选择就清空。
+  //
+  // 选中的是「行」，不是「查询」：筛选/搜索/翻页把一行移出视野后，它既看不见也点不掉，
+  // 而批量操作只作用于当前可见的选中行（selectedLeads 从 leads 里过滤），于是会出现
+  // 「批量条说 2 家、实际只处理 1 家」这种沉默地少做——用户无从察觉。
+  // 与其保留一份看不见、也对不上的选择，不如让它随视图一起重置：显示的数 = 会被操作的数。
+  // 排序不改变集合内容（只改顺序），故不在此列。
+  // 跳过首次挂载：进页面时可能已带着选择，那是初始状态而非视图变化。
+  // 另有豁免：某些流程会「主动改视图以呈现它刚选中的那条」（如 ?leadId= 深链），
+  // 那次变化是意图的一部分，由 keepSelectionOnNextViewChange 放行一次。
+  const viewScopeMounted = useRef(false)
+  useEffect(() => {
+    if (!viewScopeMounted.current) {
+      viewScopeMounted.current = true
+      return
+    }
+    if (keepSelectionOnNextViewChange.current) {
+      keepSelectionOnNextViewChange.current = false
+      return
+    }
+    setSelected((prev) => (prev.size === 0 ? prev : new Set()))
+  }, [debouncedSearch, scope, groupFilter, countries, stages, sources, verifReq, scoreBand, page, pageSize])
 
   const refreshLeadPage = useCallback(() => {
     const controller = new AbortController()
@@ -1184,15 +1212,19 @@ export default function Leads() {
 
       {/* 批量操作浮条 */}
       <BatchBar
-        count={selected.size}
+        // 批量条报的数必须等于真正会被处理的数：批量动作作用于 selectedLeads（当前视图内的选中行）。
+        count={selectedLeads.length}
         verifying={verifying.size > 0}
         showAssign={canAssign}
         onVerify={() => runVerification(selected)}
         onAddToGroup={() => setAddToGroupTarget(selectedLeads)}
         onAssign={() => setAssignTarget(selectedLeads)}
         onExport={() => {
+          // 导出完成即一次动作收尾：和验证/分组/分配/移出一致清空选择，批量条自行收起，
+          // 不必让用户再去点叉。计数用真正被导出的行数，不用可能含视图外项的 selected。
           exportLeads(selectedLeads, t('leads.exportFilename'))
-          toast.success(tRef.current(selected.size === 1 ? 'leads.exportedOneLead' : 'leads.exportedLeads', { count: selected.size }))
+          toast.success(tRef.current(selectedLeads.length === 1 ? 'leads.exportedOneLead' : 'leads.exportedLeads', { count: selectedLeads.length }))
+          setSelected(new Set())
         }}
         onRemove={() => removeLeads(selected)}
         onClear={() => setSelected(new Set())}
