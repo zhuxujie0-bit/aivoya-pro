@@ -106,7 +106,14 @@ export const ConversationList = forwardRef<HTMLInputElement, ConversationListPro
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className={cn('flex items-center gap-1 truncate text-body-sm', unread > 0 ? 'font-semibold text-sand-900' : 'font-medium text-sand-800')}>
                   {conv.starred && <Star size={11} className="shrink-0 fill-amber-500 text-amber-500" aria-label={t('inbox.starConversation')} />}
-                  <span className="truncate">{displayText(conv.displayName, presentation?.displayName, t)} · {displayText(conv.companyName ?? t('inbox.unknownCompany'), presentation?.companyName, t)}</span>
+                  {/* 公司名未知时整段省略，而不是补一句「未知公司」——displayName 已降级到公司名/邮箱域名，
+                      再跟一个「· 未知公司」既重复又像是系统出错。 */}
+                  <span className="truncate">
+                    {displayText(conv.displayName, presentation?.displayName, t)}
+                    {conv.companyName && conv.companyName !== conv.displayName
+                      ? ` · ${displayText(conv.companyName, presentation?.companyName, t)}`
+                      : ''}
+                  </span>
                 </span>
                 <span className="truncate font-mono text-[10px] text-sand-400">{conv.customerHandle}</span>
                 <span className={cn('truncate text-caption', unread > 0 ? 'text-sand-700' : 'text-sand-500')}>

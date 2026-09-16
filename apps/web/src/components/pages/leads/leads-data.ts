@@ -160,7 +160,9 @@ export function buyerIntelligenceLeadToLead(saved: SavedBuyerLead): Lead {
     timeline: [
       { text: { key: 'leads.timelineFromCustomerSearch', vars: { query: saved.query } } },
       {
-        ...(latestShipmentDate === undefined ? { date: { key: 'leads.unknown' } } : {}),
+        // 没有出货日期就不写日期，让这条时间线只讲它确实知道的事（进口信号笔数）。
+        // 原来标「未知」，在一条本应陈述事实的时间线里显得像抓取失败。
+        ...(latestShipmentDate === undefined ? { date: { key: 'leads.emptyValue' } } : {}),
         text: { key: buyer.shipmentFrequency.shipmentCount === 1 ? 'leads.timelineOneImportSignal' : 'leads.timelineImportSignal', vars: { count: buyer.shipmentFrequency.shipmentCount } },
       },
       { date: { key: 'leads.pendingAction' }, text: { key: 'leads.timelineCompleteBuyerContact' } },

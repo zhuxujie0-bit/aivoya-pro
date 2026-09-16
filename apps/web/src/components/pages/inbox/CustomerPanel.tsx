@@ -80,10 +80,19 @@ export function CustomerPanel({ conv }: CustomerPanelProps) {
             <p className="mt-0.5 break-all font-mono text-[10px] text-sand-400">{conv.customerHandle}</p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-700">
-              <span className="font-mono text-[10px] font-medium text-sand-500">{customer.countryIso}</span>
-              {displayText(customer.country, presentation?.customerCountry, t)} · {displayText(conv.city, presentation?.city, t)}
-            </span>
+            {/* 国家/城市任一为空就只显示有的那个，两个都没有就整枚徽章不渲染——
+                「·· 未知 · 未知」这种占位既没信息量，又像是系统没跑通。 */}
+            {(customer.country || conv.city) && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-sand-100 px-2 py-0.5 text-caption text-sand-700">
+                {customer.countryIso !== '--' && (
+                  <span className="font-mono text-[10px] font-medium text-sand-500">{customer.countryIso}</span>
+                )}
+                {[
+                  customer.country ? displayText(customer.country, presentation?.customerCountry, t) : '',
+                  conv.city ? displayText(conv.city, presentation?.city, t) : '',
+                ].filter(Boolean).join(' · ')}
+              </span>
+            )}
           </div>
           <VerificationBadge verification={customer.verification} />
         </motion.div>
