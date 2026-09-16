@@ -113,12 +113,10 @@ export function useAudienceLeads(enabled: boolean, groupId?: string): AudienceLe
         setState({ loading: false, error: true, leads: [] })
         return
       }
-      // 数据契约：只有身份完整（有公司名 + 有邮箱，有邮箱即有联系人）的客户才能被选去发信。
-      // 从源头挡住不完整的，用户根本选不到——发出的每封信、每个会话身份天然完整，
-      // 下游不会再出现「未知公司/联系人」。补全联系人后自然重新进入可选列表。
-      const leads = (result.leads as unknown[])
-        .map(toAudienceLead)
-        .filter((lead) => !hasMissingAudienceCompany(lead) && lead.email.length > 0)
+      // 受众列表与客户库保持一致：客户库里有的，这里都要有。
+      // 采集来的客户可能尚未补全联系人/邮箱，这类客户仍然要出现在列表里（可见、可搜索），
+      // 由「仅邮箱已验证」筛选器与发送前的资格校验决定谁能真正收信——不在这里预先剔除。
+      const leads = (result.leads as unknown[]).map(toAudienceLead)
       setState({ loading: false, error: false, leads })
     }
 

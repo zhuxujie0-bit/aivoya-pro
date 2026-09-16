@@ -1,6 +1,7 @@
-// 两边的按钮都保留：Megaphone 是「加入触达活动」（本轮把它和"开发任务"区分开），
-// Users 是「加入分组」（第 8 项，别人做的）。FolderPlus 在合并后已无使用者。
-import { Megaphone, ShieldCheck, Users, UserRoundMinus, UserRoundPlus, X } from 'lucide-react'
+// 批量动作分三级：主（批量验证，实心）→ 次（加入分组 / 分配，描边）→ 辅（导出 / 移出，幽灵）。
+// 「加入触达活动」已移除：客户分组上线后它与「加入分组」是同一件事的两个入口，
+// 选中客户后要做的是归组；进开发任务走「客户开发」页新建，不从客户库批量条发起。
+import { Download, ShieldCheck, Users, UserRoundMinus, UserRoundPlus, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Button } from '@/components/ui/button'
 import { useLanguage } from '@/i18n/LanguageProvider'
@@ -9,7 +10,6 @@ interface BatchBarProps {
   count: number
   verifying: boolean
   onVerify: () => void
-  onAddToCampaign: () => void
   onAddToGroup: () => void
   onAssign: () => void
   onExport: () => void
@@ -21,7 +21,7 @@ interface BatchBarProps {
 }
 
 /** 多选行后底部浮起批量条（leads.md §交互补充） */
-export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAddToGroup, onAssign, onExport, onRemove, onClear, showAssign = true }: BatchBarProps) {
+export function BatchBar({ count, verifying, onVerify, onAddToGroup, onAssign, onExport, onRemove, onClear, showAssign = true }: BatchBarProps) {
   const { t } = useLanguage()
   return (
     <AnimatePresence>
@@ -45,14 +45,6 @@ export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAddToG
             <ShieldCheck size={14} />
             {t(verifying ? 'leads.verifying' : 'leads.batchVerify')}
           </Button>
-          {/*
-            这个动作真正做的是「带着选中客户进入触达活动向导」，不是新建一个开发任务。
-            「客户分组」还没做，等它上线时那才是另一个动作、另一个名字。
-          */}
-          <Button size="sm" variant="outline" onClick={onAddToCampaign} disabled={verifying}>
-            <Megaphone size={14} />
-            {t('leads.addToOutreachCampaign')}
-          </Button>
           <Button size="sm" variant="outline" onClick={onAddToGroup} disabled={verifying}>
             <Users size={14} />
             {t('groups.addToGroup')}
@@ -64,6 +56,7 @@ export function BatchBar({ count, verifying, onVerify, onAddToCampaign, onAddToG
             </Button>
           )}
           <Button size="sm" variant="ghost" className="text-sand-600" onClick={onExport} disabled={verifying}>
+            <Download size={14} />
             {t('leads.export')}
           </Button>
           {/*

@@ -720,9 +720,8 @@ export default function Leads() {
 
   const onRowAction = (action: 'recheck' | 'campaign' | 'export' | 'remove', lead: Lead) => {
     if (action === 'recheck') runVerification(new Set([lead.id]))
-    // 「加入活动」与「发内容」一致走邮箱资格校验：缺邮箱不带入受众，改为提示先补全联系人
-    // （受众数据契约：能被选去发信的客户必有公司名+邮箱，否则下游会话身份缺失）。
-    if (action === 'campaign') startEmailCampaign(lead)
+    // 「加入活动」始终打开活动向导（把该线索预选进去）；不因缺邮箱而跳转到客户详情。
+    if (action === 'campaign') navigate('/campaigns', { state: { openWizard: true, preselectLeads: [toPreselectLead(lead)] } })
     if (action === 'export') {
       exportLeads([lead], t('leads.businessCardFilename', { id: lead.id }))
       toast.success(tRef.current('leads.businessCardExported'), { description: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current) })
@@ -1189,27 +1188,6 @@ export default function Leads() {
         verifying={verifying.size > 0}
         showAssign={canAssign}
         onVerify={() => runVerification(selected)}
-        onAddToCampaign={() => {
-          const missingEmailLead = selectedLeads.find((lead) => !evaluateCampaignEmailEligibility({
-            email: lead.email?.address,
-            verified: lead.email?.smtp === true,
-            knownInvalid: lead.email?.format === false,
-          }).eligible)
-          if (missingEmailLead) {
-            openDrawer(missingEmailLead)
-            toast.info(t('cx-discovery.emailRequiredForCampaign'), {
-              description: t('cx-discovery.emailRequiredNextStep'),
-            })
-            return
-          }
-          navigate('/campaigns', {
-            state: {
-              openWizard: true,
-              preselectLeads: selectedLeads.map(toPreselectLead),
-            },
-          })
-          setSelected(new Set())
-        }}
         onAddToGroup={() => setAddToGroupTarget(selectedLeads)}
         onAssign={() => setAssignTarget(selectedLeads)}
         onExport={() => {
