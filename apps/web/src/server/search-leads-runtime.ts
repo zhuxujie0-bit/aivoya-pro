@@ -65,7 +65,7 @@ export function createSearchLeadsRuntime(options: SearchLeadsRuntimeOptions = {}
       const url = new URL(request.url)
       const path = url.pathname
       if (request.method === "POST" && isLeadImportWritePath(path)) {
-        return handleLeadImportWrite(request, path, actorResolver, importBatchStore)
+        return handleLeadImportWrite(request, path, actorResolver, importBatchStore, repositoryFactory)
       }
       try {
         const actor = await actorResolver.resolve(request)
@@ -108,6 +108,7 @@ async function handleLeadImportWrite(
   path: string,
   actorResolver: ActorResolver,
   store: ImportBatchStore,
+  repositoryFactory: SearchLeadsRepositoryFactory,
 ): Promise<Response> {
   let actor: Awaited<ReturnType<ActorResolver["resolve"]>>
   try {
@@ -140,6 +141,14 @@ async function handleLeadImportWrite(
       {},
     )
     const result = await store.commit(context, batchId, resolutions)
+    // 导入即归属：把提交成功的线索直接认领进「我的客户」，用户不需再手动认领。
+    const now = new Date().toISOString()
+    const repository = repositoryFactory.forTenant(context.tenantId)
+    await Promise.all(
+      result.items
+        .flatMap((item) => (item.leadId ? [item.leadId] : []))
+        .map((leadId) => repository.claimLead(leadId, context.actorId, now).catch(() => null)),
+    )
     return jsonResponse(result, 201)
   } catch (error) {
     return mapLeadImportError(error)
