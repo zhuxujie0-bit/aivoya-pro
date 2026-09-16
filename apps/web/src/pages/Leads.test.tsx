@@ -142,7 +142,8 @@ describe("Leads", () => {
     const addCustomer = screen.getByRole("button", { name: "添加客户" })
     const importCsv = screen.getByRole("button", { name: "导入 CSV" })
     expect(addCustomer.compareDocumentPosition(importCsv) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.getByRole("heading", { name: "线索" })).toBeTruthy()
+    // 页面大标题必须与侧栏导航、面包屑同名：全站只有「客户库」一个叫法。
+    expect(screen.getByRole("heading", { name: "客户库" })).toBeTruthy()
     // 同一批数据不再被切成两个页面：没有 tab，只剩一组互斥的归属筛选，默认停在「全部」。
     expect(screen.queryAllByRole("tab")).toHaveLength(0)
     expect(screen.queryByText("线索广场")).toBeNull()
