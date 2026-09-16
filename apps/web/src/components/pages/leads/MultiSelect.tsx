@@ -14,25 +14,33 @@ interface MultiSelectProps {
 
 /** 下拉多选（leads.md §3：已选值由 FilterBar chip 化展示，此处按钮显示计数） */
 export function MultiSelect({ label, options, selected, onToggle, renderOption = (value) => value, className }: MultiSelectProps) {
-  const count = options.filter((o) => selected.has(o)).length
+  const picked = options.filter((o) => selected.has(o))
+  const count = picked.length
+  // 筛选状态长在触发它的控件上（Excel 的列头筛选就是这个模型），不另起一排标签：
+  // 「国家: Canada」自己说明了归属，和分组、阶段各自的选中值不会混成一片分不清谁是谁。
+  // 选中多项时显示「首项 +N」，避免把控件撑长。
+  const summary = count === 0
+    ? null
+    : count === 1
+      ? renderOption(picked[0]!)
+      : `${renderOption(picked[0]!)} +${count - 1}`
   return (
     <Popover>
       <PopoverTrigger asChild>
         <button
           type="button"
+          title={count > 0 ? `${label}: ${picked.map(renderOption).join('、')}` : label}
           className={cn(
-            'flex h-9 cursor-pointer items-center gap-1.5 rounded-md border border-sand-300 bg-white px-3 text-body-sm text-sand-700 transition-colors duration-fast hover:border-sand-400',
+            'flex h-9 max-w-[220px] cursor-pointer items-center gap-1.5 rounded-md border border-sand-300 bg-white px-3 text-body-sm text-sand-700 transition-colors duration-fast hover:border-sand-400',
             count > 0 && 'border-pine-600 bg-pine-50 text-pine-700',
             className,
           )}
         >
-          {label}
-          {count > 0 && (
-            <span className="rounded-full bg-pine-600 px-1.5 font-mono text-[10px] font-semibold leading-4 text-white">
-              {count}
-            </span>
+          <span className="shrink-0">{label}</span>
+          {summary && (
+            <span className="truncate font-medium">: {summary}</span>
           )}
-          <ChevronDown size={13} className="text-sand-400" />
+          <ChevronDown size={13} className="shrink-0 text-sand-400" />
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-[180px] rounded-lg border-sand-200 p-1 shadow-overlay">

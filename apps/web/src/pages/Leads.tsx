@@ -491,6 +491,10 @@ export default function Leads() {
     setJumpValue('')
   }
 
+  // 这些 chip 不再渲染成独立的一排：那排里「国家 Canada」和「分组 canada」长得一模一样，
+  // 看不出谁是国家、谁是自己建的分组。改成 Excel 列头筛选那个模型——每个筛选器自己显示
+  // 选中值（国家: Canada / 分组 canada · 2 / 验证图标高亮），归属一目了然，也不多占一行。
+  // 仍然计算它，是因为 hasFilter 要靠它判断「当前是否处于筛选态」（控制重置与空态文案）。
   const chips: FilterChip[] = useMemo(() => {
     const out: FilterChip[] = []
     for (const f of VERIF_FILTERS) {
@@ -953,7 +957,6 @@ export default function Leads() {
                 setSearch(value)
                 setPage(1)
               }}
-              chips={chips}
               onReset={hasFilter ? resetFilters : undefined}
               total={pageMeta.total}
               filters={

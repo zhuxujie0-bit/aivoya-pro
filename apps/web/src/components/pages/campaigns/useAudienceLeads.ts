@@ -57,7 +57,10 @@ export function toAudienceLead(value: unknown): AudienceLead {
   const company = recordValue(row.company)
   const contact = recordValue(row.contact)
   const scores = recordValue(row.scores)
-  const verificationStatus = stringValue(row.verificationStatus) || stringValue(contact.verificationStatus)
+  // 「仅邮箱已验证」问的是邮箱能不能投递，那是联系人身上的状态；lead 顶层的
+  // verificationStatus 是三级验证的整体结论（常年是 unknown）。先读 lead 会让 `||`
+  // 永远短路在 unknown 上，筛选器恒为 0——与联系人是否真的验证过无关。
+  const verificationStatus = stringValue(contact.verificationStatus) || stringValue(row.verificationStatus)
   const missingCompany = !stringValue(company.name)
   const lead: AudienceLead = {
     id: stringValue(row.id) || `lead-${stringValue(company.name)}`,
