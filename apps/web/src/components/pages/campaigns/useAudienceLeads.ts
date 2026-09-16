@@ -21,6 +21,8 @@ export interface AudienceLead {
   priority: number
   /** 是否已通过验证（用于列表小提示） */
   verified: boolean
+  /** 收件邮箱：受众必须可寻址，无邮箱者不进可选列表（见 useAudienceLeads 过滤） */
+  email: string
 }
 
 export interface AudienceLeadsState {
@@ -66,6 +68,7 @@ export function toAudienceLead(value: unknown): AudienceLead {
     website: stringValue(company.website) || stringValue(company.domain),
     priority: numberValue(scores.priority),
     verified: verificationStatus === 'verified',
+    email: stringValue(contact.email),
   }
   if (missingCompany) MISSING_COMPANY_LEADS.add(lead)
   return lead
@@ -110,7 +113,12 @@ export function useAudienceLeads(enabled: boolean, groupId?: string): AudienceLe
         setState({ loading: false, error: true, leads: [] })
         return
       }
-      const leads = (result.leads as unknown[]).map(toAudienceLead)
+      // 数据契约：只有身份完整（有公司名 + 有邮箱，有邮箱即有联系人）的客户才能被选去发信。
+      // 从源头挡住不完整的，用户根本选不到——发出的每封信、每个会话身份天然完整，
+      // 下游不会再出现「未知公司/联系人」。补全联系人后自然重新进入可选列表。
+      const leads = (result.leads as unknown[])
+        .map(toAudienceLead)
+        .filter((lead) => !hasMissingAudienceCompany(lead) && lead.email.length > 0)
       setState({ loading: false, error: false, leads })
     }
 
