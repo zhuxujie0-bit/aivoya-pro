@@ -20,8 +20,10 @@ export function mapLiveConversation(dto: LiveConversationDto): Conversation {
     : identityText(dto.customer?.company)
       ?? identityText(dto.customerCompany)
       ?? (channel === 'email' ? emailDomain(dto.customerHandle) : null)
-  const displayName = contactName
-    ?? (companyName ? `${originalText('未识别联系人 · ')}${companyName}` : dto.customerHandle)
+  // 逐级降级到「我们确实掌握的那条信息」，而不是宣告自己没掌握：
+  // 联系人姓名 → 公司名（或邮箱域名）→ 邮箱地址本身。收件人只有公司邮箱、没有具体对接人，
+  // 是外贸开发信的常态，不是识别失败；写「未识别联系人」等于把我们的数据缺口讲成产品缺陷。
+  const displayName = contactName ?? companyName ?? dto.customerHandle
   const hasIncomingMessage = dto.messages.some((message) => message.direction === 'incoming')
   const customerResult = mapCustomer(dto, uncertain, { displayName, companyName, channel }, hasIncomingMessage)
   const customer = customerResult.customer
@@ -43,9 +45,12 @@ export function mapLiveConversation(dto: LiveConversationDto): Conversation {
     read: dto.read ?? false,
     archived: dto.archived ?? false,
     time: timeLabel(dto.lastMessageAt),
-    language: dto.language || originalText('未知'),
+    // 没探到就留空，渲染层整段省略；写「未知」等于向客户宣告我们没做到。
+    // 注意：历史数据里后端把「未知/unknown」当值写进了 Conversation.language，
+    // 所以不能只判空——这类哨兵值同样要当作「没有这条信息」。
+    language: placeholderFreeText(dto.language),
     preview: dto.preview,
-    city: uncertain ? originalText('未知') : dto.customer?.city || originalText('未知'),
+    city: uncertain ? '' : placeholderFreeText(dto.customer?.city),
     messages: dto.messages.map(mapMessage),
     draft: {
       basedOn: draft?.evidence.length
@@ -72,12 +77,8 @@ export function mapLiveConversation(dto: LiveConversationDto): Conversation {
     } : conversionView(dto),
   }
   const presentation: InboxPresentation = {
-    ...(contactName === null && companyName
-      ? { displayName: { key: 'inbox.unidentifiedContactAtCompany', vars: { company: companyName } } }
-      : {}),
-    ...(companyName === null ? { companyName: { key: 'inbox.unknownCompany' } } : {}),
-    ...(dto.language ? {} : { language: { key: 'inbox.unknown' } }),
-    ...((uncertain || !dto.customer?.city) ? { city: { key: 'inbox.unknown' } } : {}),
+    // 缺联系人姓名时不再套「未识别联系人 · 公司」——displayName 已降级为公司名/邮箱域名。
+    // 缺公司、语言、城市时也不再翻译成「未知」：这些字段留空，由渲染层省略。
     ...customerResult.presentation,
     draftBasedOn: { key: draft?.evidence.length ? 'inbox.verifiedCustomerProductEvidence' : 'inbox.emailContext' },
     touchTimeline: dto.messages.slice(-4).map((message) => ({
@@ -162,8 +163,8 @@ function mapCustomer(
     const stage = leadStage(undefined, hasIncomingMessage)
     return { customer: {
       id: dto.id,
-      company: identity.companyName ?? originalText('未知公司'),
-      country: originalText('未知'),
+      company: identity.companyName ?? '',
+      country: '',
       countryIso: '--',
       role: fallbackRole,
       contact: { name: identity.displayName, title: fallbackRole },
@@ -171,8 +172,7 @@ function mapCustomer(
       scores: { credibility: null, maturity: null, priority: null },
       stage,
     }, presentation: {
-      ...(identity.companyName === null ? { customerCompany: { key: 'inbox.unknownCompany' } } : {}),
-      customerCountry: { key: 'inbox.unknown' },
+
       customerTitle: { key: fallbackRoleKey },
       customerStage: { key: stageKey(stage) },
     } }
@@ -192,8 +192,8 @@ function mapCustomer(
   const stage = leadStage(live?.stage, hasIncomingMessage)
   return { customer: {
     id: dto.id,
-    company: identity.companyName ?? originalText('未知公司'),
-    country: live?.country || originalText('未知'),
+    company: identity.companyName ?? '',
+    country: placeholderFreeText(live?.country),
     countryIso: '--',
     role: fallbackRole,
     contact: {
@@ -204,15 +204,27 @@ function mapCustomer(
     scores,
     stage,
   }, presentation: {
-    ...(identity.companyName === null ? { customerCompany: { key: 'inbox.unknownCompany' } } : {}),
+
     ...(!live?.country ? { customerCountry: { key: 'inbox.unknown' } } : {}),
     ...(contactTitle === null ? { customerTitle: { key: fallbackRoleKey } } : {}),
     customerStage: { key: stageKey(stage) },
   } }
 }
 
-function identityText(value: string | null | undefined): string | null {
+/**
+ * 后端历史上把「未知 / unknown / N/A」当成值写进了 Conversation 的部分字段
+ * （language 就是一例），所以判空拦不住它们。这些是「我们没拿到这条信息」的哨兵，
+ * 不是内容本身——一律归零，由渲染层整段省略，而不是显示给客户看。
+ */
+const MISSING_VALUE_SENTINELS = new Set(['未知', '未识别', 'unknown', 'n/a', 'na', '-', '--'])
+
+function placeholderFreeText(value: string | null | undefined): string {
   const normalized = value?.trim() ?? ''
+  return MISSING_VALUE_SENTINELS.has(normalized.toLowerCase()) ? '' : normalized
+}
+
+function identityText(value: string | null | undefined): string | null {
+  const normalized = placeholderFreeText(value)
   return normalized && normalized !== originalText('待补全联系人') ? normalized : null
 }
 

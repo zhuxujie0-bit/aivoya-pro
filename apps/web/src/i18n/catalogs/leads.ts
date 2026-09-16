@@ -338,6 +338,8 @@ export default defineMessages({
     "leads.supplierCount": "{count} 家供应商",
     "leads.timelineFromCustomerSearch": "来自客户搜索：{query}",
     "leads.unknown": "未知",
+    // 表格/时间线里「这一格没有值」的通行写法：留破折号，不写「未知」。
+    "leads.emptyValue": "—",
     "leads.timelineOneImportSignal": "进口信号：近 12 月匹配进口 {count} 次",
     "leads.timelineImportSignal": "进口信号：近 12 月匹配进口 {count} 次",
     "leads.pendingAction": "待处理",
@@ -683,6 +685,7 @@ export default defineMessages({
     "leads.supplierCount": "{count} suppliers",
     "leads.timelineFromCustomerSearch": "From customer search: {query}",
     "leads.unknown": "Unknown",
+    "leads.emptyValue": "—",
     "leads.timelineOneImportSignal": "Import signal: {count} matching import in the last 12 months",
     "leads.timelineImportSignal": "Import signal: {count} matching imports in the last 12 months",
     "leads.pendingAction": "Pending",

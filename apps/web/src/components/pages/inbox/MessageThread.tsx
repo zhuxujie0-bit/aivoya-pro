@@ -334,7 +334,10 @@ export function MessageThread(props: MessageThreadProps) {
                 <ChannelIcon channel={conv.channel} size={11} />
                 <span className="truncate">{t('inbox.fromChannel', { channel: channel.label, handle: conv.customerHandle })}</span>
               </span>
-              <span className="shrink-0 text-caption text-sand-400">{displayText(conv.language, presentation?.language, t)}</span>
+              {/* 语种没探到就不占这个位；写「未知」等于在客户面前给自己记一笔失败。 */}
+              {conv.language && (
+                <span className="shrink-0 text-caption text-sand-400">{displayText(conv.language, presentation?.language, t)}</span>
+              )}
             </div>
             <p className="truncate text-caption text-sand-500">
               {displayText(customer.company, presentation?.customerCompany, t)} · {displayText(customer.contact.title, presentation?.customerTitle, t)}

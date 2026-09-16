@@ -136,7 +136,13 @@ function mapConversationToLocalizedRow(
   const categoryLabelKey = CATEGORY_LABEL_KEYS[category]
   return {
     ...row,
-    company: dto.customerCompany ?? dto.customer?.company ?? dto.customerName ?? t('dashboard.unknownCustomer'),
+    // 逐级降级到确实掌握的那条：公司名 → 联系人名 → 对方邮箱地址。
+    // 只有公司邮箱、没留公司名是询盘常态，不是识别失败，不该在首页写「未知客户」。
+    company: dto.customerCompany
+      ?? dto.customer?.company
+      ?? dto.customerName
+      ?? dto.customerHandle
+      ?? t('dashboard.unknownCustomer'),
     intent: typeof intentLabelKey === 'string' ? t(intentLabelKey) : dto.intent,
     time: formatLocalizedRelativeTime(dto.lastMessageAt, now, t, date),
     categoryLabel: typeof categoryLabelKey === 'string' ? t(categoryLabelKey) : t('dashboard.inquiryCategoryUncertain'),

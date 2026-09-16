@@ -61,13 +61,15 @@ describe("live Unibox data adapter", () => {
       priorityScore: null,
     }))
 
+    // 没有联系人姓名时降级到公司名（这里是邮箱域名），并且不产出任何「未知/未识别」占位：
+    // 只有公司邮箱是外贸开发信常态，写「未识别」等于把数据缺口讲成产品缺陷。
     expect(conversation.customer).toMatchObject({
       company: "szyqai.com",
-      country: "未知",
-      contact: { name: "未识别联系人 · szyqai.com", title: "邮箱联系人" },
+      country: "",
+      contact: { name: "szyqai.com", title: "邮箱联系人" },
       scores: { credibility: null, maturity: null, priority: null },
     })
-    expect(conversation.displayName).toBe("未识别联系人 · szyqai.com")
+    expect(conversation.displayName).toBe("szyqai.com")
     expect(conversation.dealProbability).toBeNull()
   })
 
@@ -81,11 +83,11 @@ describe("live Unibox data adapter", () => {
       }))
 
       expect(conversation).toMatchObject({
-        displayName: "未识别联系人 · Buyer Manufacturing",
+        displayName: "Buyer Manufacturing",
         companyName: "Buyer Manufacturing",
         customer: {
           company: "Buyer Manufacturing",
-          contact: { name: "未识别联系人 · Buyer Manufacturing" },
+          contact: { name: "Buyer Manufacturing" },
         },
       })
     },
@@ -233,12 +235,13 @@ describe("live Unibox data adapter", () => {
 
     expect(conversation.customer).toMatchObject({
       company: "szyqai.com",
-      country: "未知",
+      country: "",
       contact: { name: "Sender Display", title: "邮箱联系人" },
       scores: { credibility: null, maturity: null, priority: null },
       stage: "已回复",
     })
-    expect(conversation.city).toBe("未知")
+    // 国家/城市没探到就留空，由渲染层整段省略，不写「未知」。
+    expect(conversation.city).toBe("")
     expect(conversation.aiNote).toBe("")
     expect(conversation.dealProbability).toBeNull()
     expect(conversation.draft.paragraphs).toEqual([])
