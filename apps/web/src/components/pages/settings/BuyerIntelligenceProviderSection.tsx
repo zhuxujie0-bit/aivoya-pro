@@ -7,6 +7,7 @@ import {
 } from '@/lib/buyer-intelligence'
 import { publicProviderLabel } from '@/lib/user-facing-provider-labels'
 import { cn } from '@/lib/utils'
+import { isOutboundChannelEnabled } from '@/config/channel-flags'
 import { SettingsSection } from './Section'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import type { TranslationKey } from '@/i18n/types'
@@ -59,7 +60,7 @@ export function BuyerIntelligenceProviderSection() {
       description={t('settings.buyer.description')}
     >
       <div className="grid gap-3 md:grid-cols-2">
-        {providerStatus.map((provider, index) => {
+        {providerStatus.filter((provider) => provider.key === 'linkedin' ? isOutboundChannelEnabled('linkedin') : true).map((provider, index) => {
           const Icon = PROVIDER_ICONS[provider.key]
           const stateLookup = `${provider.key}:${provider.mode}`
           return (

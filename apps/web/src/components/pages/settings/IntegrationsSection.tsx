@@ -4,6 +4,7 @@ import { ArrowRight, PlugZap } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { INTEGRATIONS, type Integration } from './data'
+import { isOutboundChannelEnabled } from '@/config/channel-flags'
 import { SettingsSection } from './Section'
 import { cn } from '@/lib/utils'
 import { EmailConnectionDialog } from './EmailConnectionDialog'
@@ -185,10 +186,10 @@ export function IntegrationsSection() {
     <SettingsSection
       id="api"
       title={t('settings.integrations.title')}
-      description={t('settings.integrations.description')}
+      description={t('settings.integrations.description', { count: INTEGRATIONS.filter((item) => (item.id === 'linkedin' || item.id === 'whatsapp') ? isOutboundChannelEnabled(item.id) : true).length })}
     >
       <div className="grid gap-3 md:grid-cols-2">
-        {INTEGRATIONS.map((item, i) => {
+        {INTEGRATIONS.filter((item) => (item.id === 'linkedin' || item.id === 'whatsapp') ? isOutboundChannelEnabled(item.id) : true).map((item, i) => {
           const copy = Object.hasOwn(INTEGRATION_COPY, item.id) ? INTEGRATION_COPY[item.id] : null
           const name = copy ? t(copy.nameKey) : item.name
           const purpose = copy?.purposeKey ? t(copy.purposeKey) : item.purpose

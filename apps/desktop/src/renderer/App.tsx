@@ -57,6 +57,10 @@ export function App() {
   return <LocaleProvider locale={locale}><AppShell onLocaleChange={applyLocale} /></LocaleProvider>
 }
 
+// 渠道开关（演示期）：当前只做 Email，LinkedIn 暂不接入。false 隐藏左侧「领英」入口，
+// 页面代码原样保留；后续接入 LinkedIn 时改回 true 即可一键恢复，无需其他改动。
+const FEATURE_LINKEDIN = false
+
 function AppShell({ onLocaleChange }: { readonly onLocaleChange: (locale: Locale) => void }) {
   const t = useT()
   const [authState, setAuthState] = useState<DesktopAuthState | undefined>(() => {
@@ -186,7 +190,7 @@ function AppShell({ onLocaleChange }: { readonly onLocaleChange: (locale: Locale
         <button className={`rail-button ${view === 'search' ? 'active' : ''}`} title={t('nav.findCustomers')} onClick={() => { setSettingsOpen(false); setView('search') }}><Search /><span>{t('nav.findCustomers')}</span></button>
         <button className={`rail-button ${view === 'pool' ? 'active' : ''}`} title={t('nav.leadPool')} onClick={() => { setSettingsOpen(false); setView('pool') }}><Building2 /><span>{t('nav.leadPool')}</span></button>
         <button className={`rail-button ${view === 'tasks' ? 'active' : ''}`} title={t('nav.tasksTitle')} onClick={() => { setSettingsOpen(false); setView('tasks') }}><History /><span>{t('nav.tasks')}</span></button>
-        <button className={`rail-button ${view === 'linkedin' ? 'active' : ''}`} title={t('nav.linkedinTitle')} onClick={() => { setSettingsOpen(false); setView('linkedin') }}><Linkedin /><span>{t('nav.linkedin')}</span></button>
+        {FEATURE_LINKEDIN && <button className={`rail-button ${view === 'linkedin' ? 'active' : ''}`} title={t('nav.linkedinTitle')} onClick={() => { setSettingsOpen(false); setView('linkedin') }}><Linkedin /><span>{t('nav.linkedin')}</span></button>}
       </nav>
       <button className={`rail-button bottom ${settingsOpen ? 'active' : ''}`} title={t('nav.settings')} onClick={() => setSettingsOpen(true)}><Settings2 /><span>{t('nav.settings')}</span></button>
     </aside>
