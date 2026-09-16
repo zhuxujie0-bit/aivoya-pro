@@ -5,6 +5,9 @@ import {
   type SearchLeadsFetch,
   type SearchLeadsServerEnv,
 } from "./search-leads-api"
+import { createHash, randomUUID } from "node:crypto"
+import { ImportBatchStore } from "@aivoya/database"
+import { LeadImportCommitRequestSchema, LeadImportPreviewRequestSchema } from "@aivoya/contracts"
 import type { ImportYetiCompanyProfileRepositoryFactory } from "./importyeti-company-profile-repository"
 import { createPrismaImportYetiCompanyProfileRepositoryFactory } from "./importyeti-company-profile-prisma-repository"
 import { createPrismaSearchLeadsRepositoryFactory } from "./search-leads-prisma-repository"
@@ -53,9 +56,17 @@ export function createSearchLeadsRuntime(options: SearchLeadsRuntimeOptions = {}
   const importYetiProfileRepositoryFactory = options.importYetiProfileRepositoryFactory
     ?? createPrismaImportYetiCompanyProfileRepositoryFactory(prisma)
   const marketSearchStrategyRepository = options.marketSearchStrategyRepository ?? createMarketSearchStrategyRepository(prisma)
+  // 桌面「导入 Aivoya」的 preview/commit：这套 web 直连 DB 的运行时里 search-leads-api 没实现它们，
+  // 直接复用 packages/database 的 ImportBatchStore（与 NestJS apps/api 同一套逻辑）落库。
+  const importBatchStore = new ImportBatchStore()
 
   return {
     async handle(request) {
+      const url = new URL(request.url)
+      const path = url.pathname
+      if (request.method === "POST" && isLeadImportWritePath(path)) {
+        return handleLeadImportWrite(request, path, actorResolver, importBatchStore)
+      }
       try {
         const actor = await actorResolver.resolve(request)
         const repository = repositoryFactory.forTenant(actor.tenantId)
@@ -83,4 +94,84 @@ export function createSearchLeadsRuntime(options: SearchLeadsRuntimeOptions = {}
       }
     },
   }
+}
+
+const LEAD_IMPORT_COMMIT_RE = /^\/api\/v1\/leads\/imports\/([^/]+)\/commit$/
+
+function isLeadImportWritePath(path: string): boolean {
+  return path === "/api/v1/leads/imports/preview" || LEAD_IMPORT_COMMIT_RE.test(path)
+}
+
+// preview / commit：直连 DB（ImportBatchStore 内部走 withTenantTransaction，RLS 按租户隔离）。
+async function handleLeadImportWrite(
+  request: Request,
+  path: string,
+  actorResolver: ActorResolver,
+  store: ImportBatchStore,
+): Promise<Response> {
+  let actor: Awaited<ReturnType<ActorResolver["resolve"]>>
+  try {
+    actor = await actorResolver.resolve(request)
+  } catch {
+    return jsonResponse({ ok: false, error: { code: "unauthorized", message: "请先登录后再导入。" } }, 401)
+  }
+  const context = { tenantId: actor.tenantId, actorId: actor.userId, requestId: randomUUID() }
+  let body: unknown
+  try {
+    body = await request.json()
+  } catch {
+    return jsonResponse({ ok: false, error: { code: "validation_failed", message: "请求体不是合法 JSON。" } }, 400)
+  }
+  try {
+    if (path.endsWith("/preview")) {
+      const parsed = LeadImportPreviewRequestSchema.safeParse(body)
+      if (!parsed.success) return jsonResponse({ ok: false, error: { code: "validation_failed", message: "导入预览请求格式不正确。" } }, 400)
+      const result = await store.createPreview(context, { ...parsed.data, requestHash: canonicalHash(parsed.data) })
+      return jsonResponse(result, 201)
+    }
+    const batchId = LEAD_IMPORT_COMMIT_RE.exec(path)?.[1] ?? ""
+    const parsed = LeadImportCommitRequestSchema.safeParse(body)
+    if (!parsed.success) return jsonResponse({ ok: false, error: { code: "validation_failed", message: "导入提交请求格式不正确。" } }, 400)
+    const resolutions = parsed.data.resolutions.reduce<Record<string, Array<{ field: (typeof parsed.data.resolutions)[number]["field"]; resolution: (typeof parsed.data.resolutions)[number]["resolution"] }>>>(
+      (grouped, { candidateId, field, resolution }) => {
+        (grouped[candidateId] ??= []).push({ field, resolution })
+        return grouped
+      },
+      {},
+    )
+    const result = await store.commit(context, batchId, resolutions)
+    return jsonResponse(result, 201)
+  } catch (error) {
+    return mapLeadImportError(error)
+  }
+}
+
+function mapLeadImportError(error: unknown): Response {
+  const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : ""
+  if (code === "IMPORT_BATCH_NOT_FOUND" || code === "IMPORT_BATCH_EXPIRED") {
+    return jsonResponse({ ok: false, error: { code: "not_found", message: "导入批次不存在或已过期，请重新预览。" } }, 404)
+  }
+  if (code === "IMPORT_BATCH_PAYLOAD_MISMATCH") {
+    return jsonResponse({ ok: false, error: { code: "conflict", message: "该批次内容已变化，请重新预览。" } }, 409)
+  }
+  console.error("[lead-import] preview/commit failed:", error instanceof Error ? error.stack ?? error.message : error)
+  return jsonResponse({ ok: false, error: { code: "unavailable", message: "导入服务暂时不可用，请稍后重试。" } }, 500)
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  })
+}
+
+function canonicalHash(value: unknown): string {
+  return createHash("sha256").update(canonicalJson(value)).digest("hex")
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`
+  const record = value as Record<string, unknown>
+  return `{${Object.keys(record).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`
 }
