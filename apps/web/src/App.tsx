@@ -17,6 +17,7 @@ import Analytics from '@/pages/Analytics'
 import Agents from '@/pages/Agents'
 import Settings from '@/pages/Settings'
 import AdminBilling from '@/pages/AdminBilling'
+import AdminRevenue from '@/pages/AdminRevenue'
 import Pricing from '@/pages/Pricing'
 import Checkout from '@/pages/Checkout'
 import NotFound from '@/pages/NotFound'
@@ -33,6 +34,7 @@ export default function App() {
       <Route path="/admin" element={<AdminConsoleLayout />}>
         <Route index element={<Navigate to="/admin/billing" replace />} />
         <Route path="billing" element={<AdminBilling />} />
+        <Route path="revenue" element={<AdminRevenue />} />
       </Route>
       <Route element={<AppLayout />}>
         <Route index element={<Dashboard />} />

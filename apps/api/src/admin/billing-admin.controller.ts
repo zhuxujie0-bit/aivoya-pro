@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, Inject, Param, Patch, Post, Req, UseGuards } from '@nestjs/common'
+import { BadRequestException, Body, Controller, Delete, Get, Inject, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common'
 import { z } from 'zod'
 import { createInviteRequestSchema, createMemberRequestSchema, updateMemberRequestSchema } from '@aivoya/contracts'
 import type { Request } from 'express'
@@ -161,6 +161,19 @@ export class BillingAdminController {
   @Get('payments')
   async listPayments() {
     return { payments: await this.service.listPayments() }
+  }
+
+  /** Purchase orders in a window (default: last 30 days) for the revenue dashboard. */
+  @Get('revenue-summary')
+  async revenueSummary(@Query('from') from?: string, @Query('to') to?: string) {
+    const to_ = to ? new Date(to) : new Date()
+    const from_ = from ? new Date(from) : new Date(to_.getTime() - 30 * 24 * 60 * 60 * 1000)
+    if (Number.isNaN(from_.getTime()) || Number.isNaN(to_.getTime()) || from_ >= to_) {
+      throw new BadRequestException('invalid date range')
+    }
+    const fromIso = from_.toISOString()
+    const toIso = to_.toISOString()
+    return { from: fromIso, to: toIso, orders: await this.service.getRevenueOrders(fromIso, toIso) }
   }
 
   @Post('payments/:id/mark-paid')
