@@ -141,13 +141,18 @@ async function handleLeadImportWrite(
       {},
     )
     const result = await store.commit(context, batchId, resolutions)
-    // 导入即归属：把提交成功的线索直接认领进「我的客户」，用户不需再手动认领。
+    // 导入即归属：把提交成功的线索直接建 CLAIMED 关系进「我的客户」。
+    // 用 activateLeadRelation 而非 claimLead——后者要求 squareStatus="LISTED"，
+    // 而导入建的 lead 不设该字段，会抛 LeadNotListedError；这里直接建关系，无此前置。
     const now = new Date().toISOString()
     const repository = repositoryFactory.forTenant(context.tenantId)
     await Promise.all(
       result.items
         .flatMap((item) => (item.leadId ? [item.leadId] : []))
-        .map((leadId) => repository.claimLead(leadId, context.actorId, now).catch(() => null)),
+        .map((leadId) => repository.activateLeadRelation(leadId, context.actorId, "CLAIMED", now).catch((error) => {
+          console.warn(`[lead-import] 自动认领失败 lead=${leadId}:`, error instanceof Error ? error.message : error)
+          return null
+        })),
     )
     return jsonResponse(result, 201)
   } catch (error) {
