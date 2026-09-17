@@ -105,7 +105,10 @@ export function task3SearchResultToDisplayResult(value: unknown): Task3DisplayRe
     foundedYear: numberValue(company.foundedYear),
     tradeStats: tradeStatsValue(company.tradeStats),
     tradeCapturedAt: stringValue(company.tradeCapturedAt),
-    contact: stringValue(contact.fullName) || "待补全联系人",
+    // 知道具体是谁就写人名，只有公司邮箱就写邮箱地址——不写「待补全联系人」。
+    // 注意与 hasKnownContact 的分工：这里给的是「展示用的标识」，而那个函数问的是
+    // 「是否知道具体对接人」，只有邮箱时它仍应为 false，两者不能用同一个值判断。
+    contact: stringValue(contact.fullName) || stringValue(contact.email) || "",
     title: stringValue(contact.title) || "采购 / 负责人",
     email: stringValue(contact.email),
     emailVerificationStatus: stringValue(contact.verificationStatus),
@@ -556,8 +559,19 @@ function formatTask3DossierMarkdown(dossier: BuyerDossierViewModel, row: Task3Di
   ].join("\n")
 }
 
+/**
+ * 是否知道「具体对接人」——问的是有没有人名，不是有没有联系方式。
+ *
+ * row.contact 现在会降级成邮箱地址（只有公司邮箱时），所以不能再靠「非空」或
+ * 比对占位语来判断：那样只有 info@ 的客户会被误判成「已知联系人」，
+ * 而「先补全采购负责人再触达」这类建议对它依然成立。
+ * 同时兼容存量数据里被当成姓名写进库的占位语。
+ */
 function hasKnownContact(row: Task3DisplayResult): boolean {
-  return Boolean(row.contact && row.contact !== "待补全联系人")
+  const contact = row.contact?.trim()
+  if (!contact || contact === "待补全联系人") return false
+  // 降级成邮箱地址时不算「知道是谁」
+  return contact !== row.email?.trim()
 }
 
 function ensureChineseText(value: string, fallback: string): string {
