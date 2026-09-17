@@ -561,12 +561,25 @@ export default function AppLayout() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
 
   // 打开应用时用 /me 的真实权限刷新会话（管理员改了成员权限后，成员刷新页面即生效，
-  // 无需重新登录）。请求失败时保留本地会话，交由各 API 的服务端校验兜底。
+  // 无需重新登录）。
+  //
+  // 401 与「请求失败」必须分开处理，原来一律 `if (!response.ok) return` 放过：
+  //   401 是服务端明确判定「这个会话已失效」（令牌过期、被登出、服务端重启后会话不再认）。
+  //     此时留着本地会话，界面会照常渲染出完整框架，然后每个数据区各自撞 401，
+  //     用户看到的是一堆「加载失败 HTTP 401」和点了也没用的「重试」——真正该做的是退回登录。
+  //   其它失败（网络波动、5xx）才应沿用本地会话，交由各 API 的服务端校验兜底。
   useEffect(() => {
     let cancelled = false
     void (async () => {
       try {
         const response = await fetch('/api/v1/me', { credentials: 'include', headers: { Accept: 'application/json' } })
+        if (response.status === 401) {
+          if (!cancelled) {
+            clearSession()
+            navigate('/login', { replace: true })
+          }
+          return
+        }
         if (!response.ok) return
         const me = await response.json() as MeSnapshot
         if (!cancelled) setSession(sessionFromMe(me))
@@ -575,7 +588,39 @@ export default function AppLayout() {
       }
     })()
     return () => { cancelled = true }
-  }, [])
+  }, [navigate])
+
+  // 会话在使用中过期的兜底：任何接口返回 401 就统一退回登录。
+  //
+  // 上面那段只在挂载时校验一次；真实场景里会话常常是「进来时还有效、点到某个页面才失效」
+  // （令牌到期、被踢、服务端重启）。各 client 都是自己 fetch、没有统一出口，逐个改既易漏
+  // 又会散落重复逻辑，所以在这里包一层——只在登录后的布局内生效，登录页不受影响。
+  //
+  // 登录流程自身的接口必须豁免：密码错、验证码错也会回 401，
+  // 那是「这次尝试失败」而不是「会话失效」，误判会让用户刚输错一次密码就被踢出页面。
+  useEffect(() => {
+    const AUTH_ENDPOINTS = ['/api/v1/auth/login', '/api/v1/auth/login-intent', '/api/v1/auth/human-verification', '/api/v1/auth/logout']
+    const originalFetch = window.fetch
+    let handled = false
+    window.fetch = async (...args: Parameters<typeof window.fetch>) => {
+      const response = await originalFetch(...args)
+      try {
+        const input = args[0]
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        const isAuthFlow = AUTH_ENDPOINTS.some((path) => url.includes(path))
+        // handled 保证并发的多个 401 只触发一次跳转，不会连环 navigate
+        if (response.status === 401 && !isAuthFlow && !handled) {
+          handled = true
+          clearSession()
+          navigate('/login', { replace: true })
+        }
+      } catch {
+        // 解析 URL 失败不应影响请求本身的返回
+      }
+      return response
+    }
+    return () => { window.fetch = originalFetch }
+  }, [navigate])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
