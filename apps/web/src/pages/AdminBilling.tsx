@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { toast } from 'sonner'
 import {
@@ -87,6 +87,88 @@ function seatLimitLabel(limit: number | null): string {
   return String(limit)
 }
 
+// ---- 租户筛选（运营后台，纯前端；数据均已随 /admin/tenants 返回）----
+
+type PlanFilter = 'all' | PlanKey | 'none'
+type StatusFilter = 'all' | 'ACTIVE' | 'SUSPENDED' | 'CLOSED'
+/** 「需关注」动作队列的标记。 */
+type AttentionFlag = 'lowCredits' | 'expiringSoon' | 'seatsFull' | 'idle'
+const ATTENTION_FLAGS: readonly AttentionFlag[] = ['lowCredits', 'expiringSoon', 'seatsFull', 'idle']
+const ATTENTION_LABELS: Readonly<Record<AttentionFlag, string>> = {
+  lowCredits: originalText('额度不足'),
+  expiringSoon: originalText('即将到期'),
+  seatsFull: originalText('席位已满'),
+  idle: originalText('未激活'),
+}
+
+/** 付费套餐：有套餐且非免费。 */
+function isPaidPlan(t: Pick<TenantRow, 'planKey'>): boolean {
+  return t.planKey != null && t.planKey !== 'free'
+}
+
+/** 席位已满：有有效上限（非「不限」）且成员数已达上限。 */
+function seatsFull(t: TenantRow): boolean {
+  const limit = effectiveSeatLimit(t)
+  return limit != null && limit !== UNLIMITED && t.memberCount >= limit
+}
+
+/** 即将到期：订阅在未来 days 天内到期。 */
+function isExpiringSoon(t: TenantRow, days = 30): boolean {
+  if (!t.subscriptionEndsAt) return false
+  const ends = new Date(t.subscriptionEndsAt).getTime()
+  if (Number.isNaN(ends)) return false
+  const now = Date.now()
+  return ends >= now && ends <= now + days * 24 * 60 * 60 * 1000
+}
+
+/** 额度不足：任一当前周期额度剩余占比低于 pct。 */
+function lowCredits(t: TenantRow, pct = 0.15): boolean {
+  return t.buckets.some((b) => {
+    if (b.periodKey !== CURRENT_PERIOD) return false
+    const limit = Number(b.limit)
+    if (!(limit > 0)) return false
+    return (limit - Number(b.used)) / limit < pct
+  })
+}
+
+/** 未激活：付费套餐但当前周期额度完全未使用。 */
+function isIdle(t: TenantRow): boolean {
+  if (!isPaidPlan(t)) return false
+  const totalUsed = t.buckets
+    .filter((b) => b.periodKey === CURRENT_PERIOD)
+    .reduce((sum, b) => sum + Number(b.used), 0)
+  return totalUsed === 0
+}
+
+function matchesFlag(t: TenantRow, flag: AttentionFlag): boolean {
+  switch (flag) {
+    case 'lowCredits': return lowCredits(t)
+    case 'expiringSoon': return isExpiringSoon(t)
+    case 'seatsFull': return seatsFull(t)
+    case 'idle': return isIdle(t)
+  }
+}
+
+/** 可点选的筛选胶囊（沿用套餐按钮的选中态配色）。count=0 的「需关注」项传 disabled 置灰。 */
+function Chip({ active, onClick, disabled, children }: { active: boolean; onClick: () => void; disabled?: boolean; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`rounded-full border px-3 py-1 text-caption transition-colors ${
+        active
+          ? 'border-primary bg-primary font-medium text-primary-foreground'
+          : disabled
+            ? 'cursor-not-allowed border-sand-100 bg-white text-sand-300'
+            : 'border-sand-200 bg-white text-sand-600 hover:bg-sand-50'
+      }`}
+    >
+      {children}
+    </button>
+  )
+}
+
 /** Resolve local catalog labels for stable intent IDs while preserving source notes and names. */
 function intentLabel(intent: BillingIntentView, t: ReturnType<typeof useLanguage>['t']): string {
   if (intent.kind === 'topup') {
@@ -122,6 +204,9 @@ export default function AdminBilling() {
   const [membersFor, setMembersFor] = useState<TenantRow | null>(null)
   const [creating, setCreating] = useState(false)
   const [search, setSearch] = useState('')
+  const [planFilter, setPlanFilter] = useState<PlanFilter>('all')
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [flags, setFlags] = useState<Set<AttentionFlag>>(new Set())
   const [intents, setIntents] = useState<BillingIntentView[] | null>(null)
   const [busyIntent, setBusyIntent] = useState<string | null>(null)
   const [payments, setPayments] = useState<PaymentView[] | null>(null)
@@ -192,9 +277,40 @@ export default function AdminBilling() {
   }
 
   const q = search.trim().toLowerCase()
-  const filtered = tenants?.filter(
-    (tenant) => !q || tenant.name.toLowerCase().includes(q) || tenant.slug.toLowerCase().includes(q),
-  ) ?? null
+  const activeFlags = [...flags]
+  const filtered = tenants?.filter((tenant) => {
+    if (q && !tenant.name.toLowerCase().includes(q) && !tenant.slug.toLowerCase().includes(q)) return false
+    if (planFilter === 'none' ? tenant.planKey != null : planFilter !== 'all' && tenant.planKey !== planFilter) return false
+    if (statusFilter !== 'all' && tenant.status !== statusFilter) return false
+    // 「需关注」多选按 OR 合并：命中任一标记即显示（动作队列）。
+    if (activeFlags.length > 0 && !activeFlags.some((f) => matchesFlag(tenant, f))) return false
+    return true
+  }) ?? null
+
+  // 概览与每个「需关注」标记的计数（对全部租户统计，不受筛选影响）。
+  const all = tenants ?? []
+  const summary = {
+    total: all.length,
+    paying: all.filter(isPaidPlan).length,
+    trial: all.filter((tt) => !isPaidPlan(tt)).length,
+    expiring: all.filter((tt) => isExpiringSoon(tt)).length,
+    low: all.filter((tt) => lowCredits(tt)).length,
+  }
+  const flagCounts = {
+    lowCredits: all.filter((tt) => lowCredits(tt)).length,
+    expiringSoon: all.filter((tt) => isExpiringSoon(tt)).length,
+    seatsFull: all.filter(seatsFull).length,
+    idle: all.filter(isIdle).length,
+  } satisfies Record<AttentionFlag, number>
+
+  const anyFilterActive = planFilter !== 'all' || statusFilter !== 'all' || flags.size > 0 || q.length > 0
+  const toggleFlag = (f: AttentionFlag) => setFlags((cur) => {
+    const next = new Set(cur)
+    if (next.has(f)) next.delete(f)
+    else next.add(f)
+    return next
+  })
+  const clearFilters = () => { setPlanFilter('all'); setStatusFilter('all'); setFlags(new Set()); setSearch('') }
 
   return (
     <div className="flex flex-col gap-6">
@@ -290,12 +406,61 @@ export default function AdminBilling() {
       {!tenants && !error && <p className="text-body-sm text-sand-500">{t('admin.loadingTenants')}</p>}
 
       {tenants && tenants.length > 0 && (
-        <Input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={originalText('搜索公司名称或标识…')}
-          className="max-w-sm"
-        />
+        <div className="sticky top-4 z-10 flex flex-col gap-3 rounded-xl border border-sand-200 bg-white/95 p-4 shadow-card backdrop-blur">
+          {/* 主行：搜索 + 结果/概览 + 清除（主操作放最上） */}
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={originalText('搜索公司名称或标识…')}
+              className="w-full min-w-[200px] max-w-xs flex-1"
+            />
+            {anyFilterActive ? (
+              <>
+                <span className="text-caption font-medium text-sand-700">{originalText(`匹配 ${filtered?.length ?? 0} 家`)}</span>
+                <Button size="sm" variant="ghost" onClick={clearFilters}>{originalText('清除筛选')}</Button>
+              </>
+            ) : (
+              <span className="text-caption text-sand-500">
+                {originalText(`共 ${summary.total} 家`)}
+                <span className="mx-1.5 text-sand-300">·</span>{originalText(`付费 ${summary.paying}`)}
+                <span className="mx-1.5 text-sand-300">·</span>{originalText(`试用/免费 ${summary.trial}`)}
+              </span>
+            )}
+          </div>
+
+          {/* 需关注：动作队列（最常用，单独一行；count=0 置灰不可点） */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 w-12 shrink-0 text-caption text-sand-400">{originalText('需关注')}</span>
+            {ATTENTION_FLAGS.map((f) => (
+              <Chip key={f} active={flags.has(f)} disabled={flagCounts[f] === 0 && !flags.has(f)} onClick={() => toggleFlag(f)}>
+                {ATTENTION_LABELS[f]} {flagCounts[f]}
+              </Chip>
+            ))}
+          </div>
+
+          {/* 套餐 + 状态：并排一行，中间分隔 */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 w-12 shrink-0 text-caption text-sand-400">{originalText('套餐')}</span>
+              <Chip active={planFilter === 'all'} onClick={() => setPlanFilter('all')}>{originalText('全部')}</Chip>
+              {PLAN_KEYS.map((k) => (
+                <Chip key={k} active={planFilter === k} onClick={() => setPlanFilter(k)}>
+                  {pricingPlanName(k, t, PLANS[k].name)}
+                </Chip>
+              ))}
+              <Chip active={planFilter === 'none'} onClick={() => setPlanFilter('none')}>{originalText('无套餐')}</Chip>
+            </div>
+            <div className="hidden h-4 w-px bg-sand-200 sm:block" />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-caption text-sand-400">{originalText('状态')}</span>
+              <Chip active={statusFilter === 'all'} onClick={() => setStatusFilter('all')}>{originalText('全部')}</Chip>
+              <Chip active={statusFilter === 'ACTIVE'} onClick={() => setStatusFilter('ACTIVE')}>{t('admin.statusActive')}</Chip>
+              <Chip active={statusFilter === 'SUSPENDED'} onClick={() => setStatusFilter('SUSPENDED')}>{t('admin.statusSuspended')}</Chip>
+              <Chip active={statusFilter === 'CLOSED'} onClick={() => setStatusFilter('CLOSED')}>{t('admin.statusClosed')}</Chip>
+            </div>
+          </div>
+        </div>
       )}
       {filtered && filtered.length === 0 && (
         <p className="text-body-sm text-sand-500">{originalText('没有匹配的租户。')}</p>
