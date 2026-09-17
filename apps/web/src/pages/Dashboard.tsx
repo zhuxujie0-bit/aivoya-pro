@@ -209,7 +209,7 @@ export default function Dashboard() {
         {/* Section 1 — KPI 卡片行（4 张，合并原「6 张 KPI + 增长漏斗」，收敛改造 2026-09-14） */}
         <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
           {[
-            // 累计发现客户 —— 实时：线索池累计线索数（listTask3Leads）
+            // 客户库客户 —— 实时：取 /leads/page 的分页总数（只回一页，不拉整表）
             <KpiCard
               key="discovered"
               label={t('dashboard.leadPoolCustomers')}

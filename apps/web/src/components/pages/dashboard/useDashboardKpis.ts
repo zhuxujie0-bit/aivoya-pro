@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { listCampaigns, type CampaignDto } from '@/lib/campaigns/client'
-import { listTask3Leads } from '@/lib/search-leads/client'
+import { listTask3LeadPage } from '@/components/pages/leads/lead-page-client'
+import { buildLeadPageQuery } from '@/components/pages/leads/pagination'
 
 /**
  * 工作台头部 KPI 的实时数据。仅包含存在真实后端来源的指标：
- * - leadCount：线索池累计线索数（listTask3Leads）
+ * - leadCount：客户库累计客户数（取 /leads/page 的分页总数，只回一页）
  * - activeCampaigns：进行中的活动数（listCampaigns，status==='running'）
  * - totalSent：全部活动的触达发送总量（各活动 metrics.sent 求和）
  * - totalReplied：全部活动的回复总量（各活动 metrics.replied 求和）
@@ -65,31 +66,70 @@ export function useDashboardKpis(): DashboardKpiState {
     const controller = new AbortController()
     let cancelled = false
 
-    async function load() {
-      const [leadsResult, campaignsResult] = await Promise.all([
-        listTask3Leads({ signal: controller.signal }),
-        listCampaigns({ signal: controller.signal }),
-      ])
+    // 两个来源各自落地，谁先回来谁先出数：原来共用一个 loading，
+    // 四张卡必须等两个请求都完成才一起显示，慢的那个把快的一起拖住。
+    // 首屏 loading 只在「两边都还没回来」时为真。
+    let leadsSettled = false
+    let campaignsSettled = false
+    const settle = () => {
+      if (leadsSettled || campaignsSettled) {
+        setState((prev) => ({ ...prev, loading: false }))
+      }
+    }
+
+    async function loadLeadCount() {
+      // 只为拿一个总数，原来却把整个客户库列表拉回来再数 length——生产两万多条，
+      // 这是首屏最慢的一步。分页接口本身就返回 total（客户库页脚用的就是它），
+      // 取最小一页即可。
+      const result = await listTask3LeadPage(
+        buildLeadPageQuery({
+          page: 1,
+          pageSize: 20,
+          search: '',
+          tab: 'pool',
+          view: 'square',
+          countries: new Set<string>(),
+          stages: new Set<string>(),
+          sources: new Set<string>(),
+          verifReq: new Set<number>(),
+          scoreBand: 'all',
+          sort: 'recent',
+          dir: 'desc',
+        }),
+        { signal: controller.signal },
+      )
       if (cancelled || controller.signal.aborted) return
+      leadsSettled = true
+      const total = result.ok ? result.page?.total ?? null : null
+      setState((prev) => ({
+        ...prev,
+        leadsError: !result.ok,
+        kpis: { ...prev.kpis, leadCount: total },
+      }))
+      settle()
+    }
 
-      const leadsError = !leadsResult.ok
-      const campaignsError = !campaignsResult.ok
-
-      const leadCount = leadsResult.ok ? leadsResult.leads.length : null
+    async function loadCampaigns() {
+      const campaignsResult = await listCampaigns({ signal: controller.signal })
+      if (cancelled || controller.signal.aborted) return
+      campaignsSettled = true
       const agg = campaignsResult.ok ? aggregateCampaigns(campaignsResult.campaigns) : null
-
-      setState({
-        loading: false,
-        leadsError,
-        campaignsError,
+      setState((prev) => ({
+        ...prev,
+        campaignsError: !campaignsResult.ok,
         kpis: {
-          leadCount,
+          ...prev.kpis,
           activeCampaigns: agg ? agg.activeCampaigns : null,
           totalSent: agg ? agg.totalSent : null,
           totalReplied: agg ? agg.totalReplied : null,
           replyRate: agg ? agg.replyRate : null,
         },
-      })
+      }))
+      settle()
+    }
+
+    async function load() {
+      await Promise.all([loadLeadCount(), loadCampaigns()])
     }
 
     void load()
