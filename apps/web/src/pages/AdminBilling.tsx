@@ -205,10 +205,15 @@ export default function AdminBilling() {
 
       {error && <p className="rounded-md border border-danger/30 bg-danger/5 p-4 text-body-sm text-danger">{t(error)}</p>}
 
-      <div className="rounded-xl border border-sand-200 bg-white p-5 shadow-card">
-        <h2 className="text-body font-semibold text-sand-900">
-          {t('admin.intentInbox')} <span className="text-caption font-normal text-sand-500">{t('admin.intentsPending', { count: intents?.length ?? 0 })}</span>
-        </h2>
+      <details className="group rounded-xl border border-sand-200 bg-white p-5 shadow-card">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 [&::-webkit-details-marker]:hidden">
+          <h2 className="text-body font-semibold text-sand-900">
+            {t('admin.intentInbox')} <span className="text-caption font-normal text-sand-500">{t('admin.intentsPending', { count: intents?.length ?? 0 })}</span>
+          </h2>
+          <svg className="h-4 w-4 shrink-0 text-sand-400 transition-transform group-open:rotate-180" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.75" aria-hidden="true">
+            <path d="M6 8l4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </summary>
         {intents === null ? (
           <p className="mt-3 text-body-sm text-sand-500">{t('admin.loadingIntents')}</p>
         ) : intents.length === 0 ? (
@@ -236,7 +241,7 @@ export default function AdminBilling() {
             ))}
           </ul>
         )}
-      </div>
+      </details>
 
       {/* 支付记录 / Payments */}
       <div className="rounded-xl border border-sand-200 bg-white p-5 shadow-card">
