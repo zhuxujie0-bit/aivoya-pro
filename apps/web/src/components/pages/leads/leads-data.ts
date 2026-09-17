@@ -1,4 +1,5 @@
 import { getSavedBuyerLeads, type SavedBuyerLead } from '@/lib/buyer-intelligence'
+import { countryIso } from '@/lib/country-iso'
 import { originalText, type TranslationKey, type TranslationVars } from '@/i18n/types'
 
 export type LeadStageEx = '新发现' | '已验证' | '已触达' | '已回复' | '询盘中' | '成交' | '高风险'
@@ -116,7 +117,7 @@ export function buyerIntelligenceLeadToLead(saved: SavedBuyerLead): Lead {
     id: saved.leadId,
     company: buyer.name,
     country: buyer.location.country === 'United States' ? originalText('美国') : buyer.location.country,
-    countryIso: buyer.location.country === 'United States' ? 'US' : buyer.location.country.slice(0, 2).toUpperCase(),
+    countryIso: countryIso(buyer.location.country),
     role: buyerTypeLabel(buyer.buyerType),
     contact: { name: originalText('待匹配采购负责人'), title },
     verification: ['pending', 'pending', 'pass'],

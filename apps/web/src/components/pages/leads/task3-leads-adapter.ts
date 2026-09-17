@@ -1,3 +1,4 @@
+import { countryIso } from "@/lib/country-iso"
 import { isDisposableEmail, isEmailSyntaxValid } from "@/lib/email/email-syntax"
 import type { VerificationStatus } from "@/data/mock"
 import { originalText } from "@/i18n/types"
@@ -70,7 +71,7 @@ export function task3LeadToLead(value: unknown): Lead {
     id: stringValue(row.id) || `task3-${stringValue(company.name)}`,
     company: stringValue(company.name) || originalText("未命名公司"),
     country: country === "United States" ? originalText("美国") : country || "—",
-    countryIso: country === "United States" ? "US" : (country.slice(0, 2).toUpperCase() || "—"),
+    countryIso: countryIso(country),
     role: stringValue(company.category) || originalText("真实数据线索"),
     contact: {
       // 知道具体是谁就写人名，只有公司邮箱就写邮箱地址——两者都是「我们确实掌握的标识」。

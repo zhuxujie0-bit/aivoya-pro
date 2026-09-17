@@ -2,6 +2,7 @@ import { setTask3DossierEvidenceCopy, setTask3ProfileCopy, type ProfileText } fr
 import type { Task3LeadInput } from "@/lib/search-leads/client"
 import type { Customer } from "@/data/mock"
 import { publicProviderLabels, redactProviderNameList, redactProviderNames } from "@/lib/user-facing-provider-labels"
+import { COUNTRY_ISO_BY_NAME, countryIso } from "@/lib/country-iso"
 import type { ResultProfile, SearchStrategy } from "./data"
 import type { BuyerDossierQueryGroup, BuyerDossierViewModel } from "./buyer-workflow-adapter"
 
@@ -863,74 +864,6 @@ function countryLabel(value: string): string {
   return value || "待确认"
 }
 
-/**
- * 常见国家名 → ISO-3166 alpha-2 映射（英文 + 部分中文别名）。
- * 覆盖主要制造/出口市场，命中后才能被 result-map-geo 放置到点阵地图上。
- * 未知国家回退到原始输入首两位大写（尽量不误伤），仍无法识别则返回 "--"。
- */
-const COUNTRY_ISO_BY_NAME: Record<string, string> = {
-  // North America
-  "united states": "US", "united states of america": "US", "usa": "US", "us": "US", "u.s.": "US", "u.s.a.": "US", "america": "US", "美国": "US",
-  "canada": "CA", "加拿大": "CA",
-  "mexico": "MX", "墨西哥": "MX",
-  // Greater China / East Asia
-  "china": "CN", "people's republic of china": "CN", "prc": "CN", "mainland china": "CN", "中国": "CN", "中国大陆": "CN",
-  "hong kong": "HK", "香港": "HK",
-  "taiwan": "TW", "台湾": "TW", "chinese taipei": "TW",
-  "japan": "JP", "日本": "JP",
-  "south korea": "KR", "korea": "KR", "republic of korea": "KR", "韩国": "KR",
-  // Europe
-  "germany": "DE", "deutschland": "DE", "德国": "DE",
-  "united kingdom": "GB", "uk": "GB", "u.k.": "GB", "great britain": "GB", "britain": "GB", "england": "GB", "英国": "GB",
-  "france": "FR", "法国": "FR",
-  "italy": "IT", "意大利": "IT",
-  "spain": "ES", "西班牙": "ES",
-  "netherlands": "NL", "the netherlands": "NL", "holland": "NL", "荷兰": "NL",
-  "poland": "PL", "波兰": "PL",
-  "belgium": "BE", "比利时": "BE",
-  "switzerland": "CH", "瑞士": "CH",
-  "sweden": "SE", "瑞典": "SE",
-  "austria": "AT", "奥地利": "AT",
-  "czech republic": "CZ", "czechia": "CZ", "捷克": "CZ",
-  "portugal": "PT", "葡萄牙": "PT",
-  "greece": "GR", "希腊": "GR",
-  "russia": "RU", "russian federation": "RU", "俄罗斯": "RU",
-  "turkey": "TR", "türkiye": "TR", "turkiye": "TR", "土耳其": "TR",
-  // Middle East / Africa
-  "united arab emirates": "AE", "uae": "AE", "u.a.e.": "AE", "阿联酋": "AE",
-  "saudi arabia": "SA", "沙特": "SA", "沙特阿拉伯": "SA",
-  "egypt": "EG", "埃及": "EG",
-  "south africa": "ZA", "南非": "ZA",
-  "nigeria": "NG", "尼日利亚": "NG",
-  // South / Southeast Asia
-  "india": "IN", "印度": "IN",
-  "pakistan": "PK", "巴基斯坦": "PK",
-  "bangladesh": "BD", "孟加拉": "BD", "孟加拉国": "BD",
-  "vietnam": "VN", "viet nam": "VN", "越南": "VN",
-  "thailand": "TH", "泰国": "TH",
-  "indonesia": "ID", "印度尼西亚": "ID", "印尼": "ID",
-  "malaysia": "MY", "马来西亚": "MY",
-  "singapore": "SG", "新加坡": "SG",
-  "philippines": "PH", "the philippines": "PH", "菲律宾": "PH",
-  // Oceania
-  "australia": "AU", "澳大利亚": "AU", "澳洲": "AU",
-  "new zealand": "NZ", "新西兰": "NZ",
-  // South America
-  "brazil": "BR", "brasil": "BR", "巴西": "BR",
-  "argentina": "AR", "阿根廷": "AR",
-  "chile": "CL", "智利": "CL",
-  "colombia": "CO", "哥伦比亚": "CO",
-}
-
-function countryIso(value: string): string {
-  const normalized = value.trim().toLowerCase()
-  if (!normalized) return "--"
-  const mapped = COUNTRY_ISO_BY_NAME[normalized]
-  if (mapped) return mapped
-  // 输入本身已是 2 位 ISO 代码（如 "de"、"gb"）
-  if (/^[a-z]{2}$/.test(normalized)) return normalized.toUpperCase()
-  return normalized.slice(0, 2).toUpperCase() || "--"
-}
 
 /** ISO → 中文国家名（取 COUNTRY_ISO_BY_NAME 中的中文别名），用于推断出国家后回填展示标签。 */
 const ISO_ZH_LABEL: Record<string, string> = (() => {
