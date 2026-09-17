@@ -244,7 +244,7 @@ export async function syncDesktopLeadsForTenant(
     await repository.appendEvidence(evidence)
 
     const importerUserId = importerByLeadId.get(lead.id)
-    await repository.upsertLead({
+    const { lead: webLead } = await repository.upsertLead({
       companyId: company.id,
       contactId,
       stage: "new",
@@ -256,6 +256,13 @@ export async function syncDesktopLeadsForTenant(
       // 不写归属。upsertLead 只在既有归属为空时才补写，30 秒轮询的重同步不会覆盖手动改派。
       ownerMemberId: importerUserId ? memberIdByUserId.get(importerUserId) : undefined,
     })
+
+    // 导入者的线索同步后直接进其「我的客户」：列表的「我的/可认领」只认 userLeadRelation，
+    // 而 upsertLead 只写 ownerMemberId，所以这里补建 CLAIMED 关系。幂等（已存在则复用）。
+    if (importerUserId) {
+      await repository.activateLeadRelation(webLead.id, importerUserId, "CLAIMED", new Date().toISOString())
+        .catch((error) => console.warn(`[desktop-sync] 自动认领失败 lead=${webLead.id}:`, error instanceof Error ? error.message : error))
+    }
 
     if (duplicate) merged += 1
     else created += 1
