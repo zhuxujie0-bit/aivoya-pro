@@ -149,16 +149,19 @@ function matchesFlag(t: TenantRow, flag: AttentionFlag): boolean {
   }
 }
 
-/** 可点选的筛选胶囊（沿用套餐按钮的选中态配色）。 */
-function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
+/** 可点选的筛选胶囊（沿用套餐按钮的选中态配色）。count=0 的「需关注」项传 disabled 置灰。 */
+function Chip({ active, onClick, disabled, children }: { active: boolean; onClick: () => void; disabled?: boolean; children: ReactNode }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      disabled={disabled}
       className={`rounded-full border px-3 py-1 text-caption transition-colors ${
         active
-          ? 'border-pine-500 bg-pine-50 font-medium text-pine-700'
-          : 'border-sand-200 bg-white text-sand-600 hover:bg-sand-50'
+          ? 'border-primary bg-primary font-medium text-primary-foreground'
+          : disabled
+            ? 'cursor-not-allowed border-sand-100 bg-white text-sand-300'
+            : 'border-sand-200 bg-white text-sand-600 hover:bg-sand-50'
       }`}
     >
       {children}
@@ -403,61 +406,59 @@ export default function AdminBilling() {
       {!tenants && !error && <p className="text-body-sm text-sand-500">{t('admin.loadingTenants')}</p>}
 
       {tenants && tenants.length > 0 && (
-        <div className="flex flex-col gap-3 rounded-xl border border-sand-200 bg-white p-4 shadow-card">
-          {/* 概览 */}
-          <p className="text-caption text-sand-500">
-            {originalText(`共 ${summary.total} 家`)}
-            <span className="mx-1.5 text-sand-300">·</span>{originalText(`付费 ${summary.paying}`)}
-            <span className="mx-1.5 text-sand-300">·</span>{originalText(`试用/免费 ${summary.trial}`)}
-            <span className="mx-1.5 text-sand-300">·</span>{originalText(`即将到期 ${summary.expiring}`)}
-            <span className="mx-1.5 text-sand-300">·</span>{originalText(`额度不足 ${summary.low}`)}
-          </p>
-
-          {/* 套餐筛选 */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 text-caption text-sand-400">{originalText('套餐')}</span>
-            <Chip active={planFilter === 'all'} onClick={() => setPlanFilter('all')}>{originalText('全部')}</Chip>
-            {PLAN_KEYS.map((k) => (
-              <Chip key={k} active={planFilter === k} onClick={() => setPlanFilter(k)}>
-                {pricingPlanName(k, t, PLANS[k].name)}
-              </Chip>
-            ))}
-            <Chip active={planFilter === 'none'} onClick={() => setPlanFilter('none')}>{originalText('无套餐')}</Chip>
-          </div>
-
-          {/* 需关注（动作队列，可多选，命中任一即显示） */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 text-caption text-sand-400">{originalText('需关注')}</span>
-            {ATTENTION_FLAGS.map((f) => (
-              <Chip key={f} active={flags.has(f)} onClick={() => toggleFlag(f)}>
-                {ATTENTION_LABELS[f]} {flagCounts[f]}
-              </Chip>
-            ))}
-          </div>
-
-          {/* 状态筛选 */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 text-caption text-sand-400">{originalText('状态')}</span>
-            <Chip active={statusFilter === 'all'} onClick={() => setStatusFilter('all')}>{originalText('全部')}</Chip>
-            <Chip active={statusFilter === 'ACTIVE'} onClick={() => setStatusFilter('ACTIVE')}>{t('admin.statusActive')}</Chip>
-            <Chip active={statusFilter === 'SUSPENDED'} onClick={() => setStatusFilter('SUSPENDED')}>{t('admin.statusSuspended')}</Chip>
-            <Chip active={statusFilter === 'CLOSED'} onClick={() => setStatusFilter('CLOSED')}>{t('admin.statusClosed')}</Chip>
-          </div>
-
-          {/* 搜索 + 结果计数 + 清除 */}
+        <div className="sticky top-4 z-10 flex flex-col gap-3 rounded-xl border border-sand-200 bg-white/95 p-4 shadow-card backdrop-blur">
+          {/* 主行：搜索 + 结果/概览 + 清除（主操作放最上） */}
           <div className="flex flex-wrap items-center gap-2">
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={originalText('搜索公司名称或标识…')}
-              className="max-w-sm"
+              className="w-full min-w-[200px] max-w-xs flex-1"
             />
-            {anyFilterActive && (
+            {anyFilterActive ? (
               <>
-                <span className="text-caption text-sand-500">{originalText(`匹配 ${filtered?.length ?? 0} 家`)}</span>
+                <span className="text-caption font-medium text-sand-700">{originalText(`匹配 ${filtered?.length ?? 0} 家`)}</span>
                 <Button size="sm" variant="ghost" onClick={clearFilters}>{originalText('清除筛选')}</Button>
               </>
+            ) : (
+              <span className="text-caption text-sand-500">
+                {originalText(`共 ${summary.total} 家`)}
+                <span className="mx-1.5 text-sand-300">·</span>{originalText(`付费 ${summary.paying}`)}
+                <span className="mx-1.5 text-sand-300">·</span>{originalText(`试用/免费 ${summary.trial}`)}
+              </span>
             )}
+          </div>
+
+          {/* 需关注：动作队列（最常用，单独一行；count=0 置灰不可点） */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 w-12 shrink-0 text-caption text-sand-400">{originalText('需关注')}</span>
+            {ATTENTION_FLAGS.map((f) => (
+              <Chip key={f} active={flags.has(f)} disabled={flagCounts[f] === 0 && !flags.has(f)} onClick={() => toggleFlag(f)}>
+                {ATTENTION_LABELS[f]} {flagCounts[f]}
+              </Chip>
+            ))}
+          </div>
+
+          {/* 套餐 + 状态：并排一行，中间分隔 */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 w-12 shrink-0 text-caption text-sand-400">{originalText('套餐')}</span>
+              <Chip active={planFilter === 'all'} onClick={() => setPlanFilter('all')}>{originalText('全部')}</Chip>
+              {PLAN_KEYS.map((k) => (
+                <Chip key={k} active={planFilter === k} onClick={() => setPlanFilter(k)}>
+                  {pricingPlanName(k, t, PLANS[k].name)}
+                </Chip>
+              ))}
+              <Chip active={planFilter === 'none'} onClick={() => setPlanFilter('none')}>{originalText('无套餐')}</Chip>
+            </div>
+            <div className="hidden h-4 w-px bg-sand-200 sm:block" />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 text-caption text-sand-400">{originalText('状态')}</span>
+              <Chip active={statusFilter === 'all'} onClick={() => setStatusFilter('all')}>{originalText('全部')}</Chip>
+              <Chip active={statusFilter === 'ACTIVE'} onClick={() => setStatusFilter('ACTIVE')}>{t('admin.statusActive')}</Chip>
+              <Chip active={statusFilter === 'SUSPENDED'} onClick={() => setStatusFilter('SUSPENDED')}>{t('admin.statusSuspended')}</Chip>
+              <Chip active={statusFilter === 'CLOSED'} onClick={() => setStatusFilter('CLOSED')}>{t('admin.statusClosed')}</Chip>
+            </div>
           </div>
         </div>
       )}
