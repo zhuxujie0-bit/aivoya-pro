@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Link } from 'react-router'
 import { toast } from 'sonner'
 import {
   CREDIT_DISPLAY_ORDER,
@@ -200,7 +201,14 @@ export default function AdminBilling() {
       <PageHeader
         title={t('admin.consoleTitle')}
         description={t('admin.consoleDescription')}
-        actions={<Button size="sm" onClick={() => setCreating(true)}>{t('admin.createCompany')}</Button>}
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" asChild>
+              <Link to="/admin/revenue">{originalText('营收看板')}</Link>
+            </Button>
+            <Button size="sm" onClick={() => setCreating(true)}>{t('admin.createCompany')}</Button>
+          </div>
+        }
       />
 
       {error && <p className="rounded-md border border-danger/30 bg-danger/5 p-4 text-body-sm text-danger">{t(error)}</p>}
