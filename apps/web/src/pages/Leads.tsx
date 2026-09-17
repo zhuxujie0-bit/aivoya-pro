@@ -157,11 +157,13 @@ const SOURCE_LABEL_KEYS: Record<LeadSource, TranslationKey> = {
   [originalText('海外线索')]: 'leads.sourceOverseas',
 }
 
-const SCORE_BAND_LABEL_KEYS: Record<Exclude<ScoreBand, 'all'>, TranslationKey> = {
-  high: 'leads.priorityAtLeast80',
-  mid: 'leads.priorityChip60To79',
-  low: 'leads.priorityChipBelow60',
-}
+// 评分区间筛选的筛选条标签。随 scoreBand 一起停用——评分没有可信的评价机制之前不对外筛。
+// 文案键仍留在字典里，恢复时把这段和 scoreBand 的 useState 一并放回即可。
+// const SCORE_BAND_LABEL_KEYS: Record<Exclude<ScoreBand, 'all'>, TranslationKey> = {
+//   high: 'leads.priorityAtLeast80',
+//   mid: 'leads.priorityChip60To79',
+//   low: 'leads.priorityChipBelow60',
+// }
 
 const DRAWER_SOURCE_LABEL_KEYS = new Map<string, TranslationKey>([
   ['importyeti', 'search.sourceBuyerSignals'],
@@ -223,7 +225,10 @@ export default function Leads() {
   const [releaseTarget, setReleaseTarget] = useState<Lead | null>(null)
   const [search, setSearch] = useState('')
   const [verifReq, setVerifReq] = useState<ReadonlySet<number>>(new Set())
-  const [scoreBand, setScoreBand] = useState<ScoreBand>('all')
+  // 评分区间筛选（高 ≥80 / 中 60–79 / 低 <60）暂不开放：三维评分还没有可信的评价机制，
+  // 按一个说不清来源的分数筛客户没有意义。这里固定为 'all'，后端筛选能力保持原样，
+  // 等评分标准定下来，把它改回 useState 并在 FilterBar 里加一个下拉即可。
+  const scoreBand: ScoreBand = 'all'
   const [countries, setCountries] = useState<ReadonlySet<string>>(new Set())
   const [stages, setStages] = useState<ReadonlySet<string>>(new Set())
   const [sources, setSources] = useState<ReadonlySet<string>>(new Set())
@@ -324,7 +329,10 @@ export default function Leads() {
   // the "Add to group" dialog is opened — same "never fetch at mount" rule as the member roster.
   const loadGroups = useCallback(async () => {
     const result = await listCustomerGroups(leadApiConfig)
-    if (result.ok) setGroups(result.groups)
+    // 类型上 ok:true 就一定带 groups，但那是编译期的承诺，运行时拿到的是网络对面的 JSON。
+    // 少了这个字段就会 setGroups(undefined)，下面筛选器里的 groups.map() 直接抛错，
+    // 整个客户库白屏——一个分组列表的异常响应不该有这种杀伤力。
+    if (result.ok) setGroups(Array.isArray(result.groups) ? result.groups : [])
     setGroupsLoaded(true)
   }, [leadApiConfig])
   const ensureGroupsLoaded = useCallback(() => {
@@ -507,9 +515,6 @@ export default function Leads() {
         out.push({ key: `v${f.idx}`, label: t(f.labelKey), onRemove: () => setVerifReq((s) => toggleInSet(s, f.idx)) })
       }
     }
-    if (scoreBand !== 'all') {
-      out.push({ key: 'band', label: t(SCORE_BAND_LABEL_KEYS[scoreBand]), onRemove: () => setScoreBand('all') })
-    }
     for (const c of countries) out.push({ key: `c-${c}`, label: c, onRemove: () => setCountries((s) => toggleInSet(s, c)) })
     for (const s of stages) out.push({ key: `s-${s}`, label: displayStage(s, t), onRemove: () => setStages((prev) => toggleInSet(prev, s)) })
     for (const s of sources) out.push({ key: `src-${s}`, label: t('leads.sourceFilter', { source: displaySource(s, t) }), onRemove: () => setSources((prev) => toggleInSet(prev, s)) })
@@ -518,14 +523,13 @@ export default function Leads() {
       if (active) out.push({ key: `grp-${active.id}`, label: active.name, onRemove: () => setGroupFilter(undefined) })
     }
     return out
-  }, [verifReq, scoreBand, countries, stages, sources, groupFilter, groups, t])
+  }, [verifReq, countries, stages, sources, groupFilter, groups, t])
 
   const hasFilter = chips.length > 0 || search.trim() !== '' || scope !== 'all'
   const resetFilters = () => {
     setSearch('')
     setScope('all')
     setVerifReq(new Set())
-    setScoreBand('all')
     setCountries(new Set())
     setStages(new Set())
     setSources(new Set())
@@ -774,10 +778,14 @@ export default function Leads() {
     >
       <Toaster position="top-right" />
 
-      {/* Section 0 — PageHeader */}
+      {/*
+        Section 0 — PageHeader
+        副标题原本还带一个「平均优先级」。三维评分目前没有可信的评价机制，
+        对外给出平均分只会让人以为它有依据，所以先不展示；summary 仍照常返回。
+      */}
       <PageHeader
         title={t('leads.title')}
-        description={t('leads.headerSummary', { verified: fmtNum(summary.fullyVerifiedCount), total: fmtNum(summary.leadCount), priority: summary.averagePriority.toFixed(1) })}
+        description={t('leads.headerSummary', { verified: fmtNum(summary.fullyVerifiedCount), total: fmtNum(summary.leadCount) })}
         actions={
           <>
             <Button variant="outline" onClick={() => setManualCustomerOpen(true)}>
@@ -885,8 +893,12 @@ export default function Leads() {
         <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-2">
           <MiniStat label={t('leads.allThreePassed')} value={summary.fullyVerifiedRate} suffix="%" decimals={1} />
           <MiniStat label={t('leads.currentPassRate')} value={summary.verificationPassRate} suffix="%" decimals={1} />
-          <MiniStat label={t('leads.averageCredibility')} value={summary.averageCredibility} />
-          <MiniStat label={t('leads.highPriorityAtLeast80')} value={summary.highPriorityCount} suffix={t(summary.highPriorityCount === 1 ? 'leads.oneLeadUnit' : 'leads.leadUnit')} />
+          {/*
+            「平均线索可信度」与「高优先级（≥80）」暂不展示：三维评分还没有可信的评价机制。
+            后者另有一层问题——当前打分上限约 55 分，这个数永远到不了 80，于是恒显示「0 条」，
+            等于告诉用户一个好客户都没有。等评分标准定下来再把这两项放回来即可，
+            summary.averageCredibility / highPriorityCount 仍由服务端照常返回。
+          */}
         </div>
       </motion.div>
 
