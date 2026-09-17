@@ -73,7 +73,12 @@ export function task3LeadToLead(value: unknown): Lead {
     countryIso: country === "United States" ? "US" : (country.slice(0, 2).toUpperCase() || "—"),
     role: stringValue(company.category) || originalText("真实数据线索"),
     contact: {
-      name: stringValue(contact.fullName) || originalText("待补全联系人"),
+      // 知道具体是谁就写人名，只有公司邮箱就写邮箱地址——两者都是「我们确实掌握的标识」。
+      // 不写「待补全联系人」：收件人只留 info@ 这类公司邮箱是外贸常态，不是数据缺陷，
+      // 而且这行字会一路带进开发任务受众、会话标题等所有下游展示。
+      // 存量数据里桌面端同步曾把「待补全联系人」当姓名写进库，所以不能只判空——
+      // 这类占位语要和空值一样对待（项目其他模块已有同款哨兵判断）。
+      name: contactDisplayName(contact),
       title: stringValue(contact.title) || originalText("采购 / 负责人"),
     },
     verification: [phoneVerification, emailVerification, customsVerification],
@@ -144,7 +149,8 @@ export function task3LeadToLead(value: unknown): Lead {
     ...(!stringValue(company.name) ? { company: { key: 'leads.unnamedCompany' } } : {}),
     ...(country === "United States" ? { country: { key: 'leads.countryUnitedStates' } } : {}),
     ...(!stringValue(company.category) ? { role: { key: 'leads.realDataLead' } } : {}),
-    ...(!stringValue(contact.fullName) ? { contactName: { key: 'leads.contactPending' } } : {}),
+    // 没有人名时不再覆盖成「待补全联系人」——底层已降级为邮箱地址，直接显示它即可。
+    // 只有连邮箱都没有时才留空（由渲染层省略），而能进客户库的客户本就有邮箱。
     ...(!stringValue(contact.title) ? { contactTitle: { key: 'leads.procurementOrOwner' } } : {}),
     lastActivity: { key: fromOverseas ? 'leads.sourceOverseas' : manuallyAdded ? 'leads.manualCustomerJustNow' : fromDesktop ? 'leads.sourceDesktopImport' : 'leads.sourceSearch' },
     ...(lead.phone ? {
@@ -200,4 +206,11 @@ function stringValue(value: unknown): string {
 
 function numberValue(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0
+}
+
+/** 姓名 → 邮箱 → 空。把占位语「待补全联系人」视同没有姓名。 */
+function contactDisplayName(contact: Record<string, unknown>): string {
+  const name = stringValue(contact.fullName)
+  if (name && name !== "待补全联系人") return name
+  return stringValue(contact.email) || ""
 }
