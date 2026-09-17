@@ -51,6 +51,27 @@ export function removeLeadFromGroup(groupId: string, leadId: string, config: Gro
   )
 }
 
+export function renameCustomerGroup(groupId: string, name: string, config: GroupsClientConfig = {}) {
+  return request<{ group: CustomerGroupSummary }>(
+    `/api/v1/customer-groups/${encodeURIComponent(groupId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    },
+    config,
+  )
+}
+
+/** 删除分组本身；组内客户仍留在客户库，只是不再属于这个分组。 */
+export function deleteCustomerGroup(groupId: string, config: GroupsClientConfig = {}) {
+  return request<Record<string, never>>(
+    `/api/v1/customer-groups/${encodeURIComponent(groupId)}`,
+    { method: "DELETE" },
+    config,
+  )
+}
+
 async function request<T extends Record<string, unknown>>(
   path: string,
   init: RequestInit,

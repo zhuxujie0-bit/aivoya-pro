@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import {
-  ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Loader2, MailCheck, Megaphone, Phone, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus,
-} from 'lucide-react'
+  ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Loader2, MailCheck, Megaphone, Phone, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus, Settings2 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { toast } from 'sonner'
 import {
@@ -31,6 +30,7 @@ import { MultiSelect } from '@/components/pages/leads/MultiSelect'
 import { ImportCsvDialog } from '@/components/pages/leads/ImportCsvDialog'
 import { ManualCustomerDialog } from '@/components/pages/leads/ManualCustomerDialog'
 import { AddToGroupDialog } from '@/components/pages/leads/AddToGroupDialog'
+import { ManageGroupsDialog } from '@/components/pages/leads/ManageGroupsDialog'
 import {
   enrichTask3CompanySocials,
   fetchTask3CompanyTradeDetail,
@@ -217,6 +217,7 @@ export default function Leads() {
   const [groups, setGroups] = useState<CustomerGroupSummary[]>([])
   const [groupsLoaded, setGroupsLoaded] = useState(false)
   const [addToGroupTarget, setAddToGroupTarget] = useState<Lead[] | null>(null)
+  const [manageGroupsOpen, setManageGroupsOpen] = useState(false)
   const [claiming, setClaiming] = useState<ReadonlySet<string>>(new Set())
   /** 待确认的「取消认领」目标：反向切换必须先弹确认,正向不弹。 */
   const [releaseTarget, setReleaseTarget] = useState<Lead | null>(null)
@@ -330,9 +331,13 @@ export default function Leads() {
     if (!groupsLoaded) void loadGroups()
   }, [groupsLoaded, loadGroups])
   const addToGroupOpen = addToGroupTarget !== null
+  // 进页面即拉分组：筛选器和「管理分组」入口都要靠它才能显示。
+  // 原来只在打开「加入分组」弹窗时才加载，于是没走过那个弹窗的人
+  // 既看不到分组筛选项、也永远看不到管理入口。分组列表很小（每人自己的几个），
+  // 提前拉一次的代价可以忽略。
   useEffect(() => {
-    if (addToGroupOpen) ensureGroupsLoaded()
-  }, [addToGroupOpen, ensureGroupsLoaded])
+    ensureGroupsLoaded()
+  }, [ensureGroupsLoaded])
 
   const leadPageQuery = useMemo(() => buildLeadPageQuery({
     page,
@@ -1013,6 +1018,21 @@ export default function Leads() {
                     </SelectContent>
                   </Select>
                   {/*
+                    分组管理入口紧跟筛选器：用户是在这里看分组的，改名/删组/移出成员
+                    自然也从这里进。没有分组时不显示，免得给一个点开即空的按钮。
+                  */}
+                  {groups.length > 0 && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-9 text-sand-600"
+                      onClick={() => { ensureGroupsLoaded(); setManageGroupsOpen(true) }}
+                    >
+                      <Settings2 size={13} />
+                      {t('groups.manage')}
+                    </Button>
+                  )}
+                  {/*
                     「评分区间」与「来源」两个筛选器已下线：三维评分列上一轮就隐藏了,
                     按一个看不见的分数筛选没有意义;来源只有「搜索 / 导入 / 手动添加」
                     几种,列里已经写着,再给一个筛选器只是占位。
@@ -1277,6 +1297,20 @@ export default function Leads() {
             setAddToGroupTarget(null)
             setSelected(new Set())
             void loadGroups()
+          }}
+        />
+      )}
+
+      {manageGroupsOpen && (
+        <ManageGroupsDialog
+          open
+          onOpenChange={setManageGroupsOpen}
+          groups={groups}
+          apiBaseUrl={leadApiConfig.apiBaseUrl}
+          onChanged={() => {
+            // 分组改名/删除/移出成员后，分组列表与当前页都可能变，两边都重拉。
+            void loadGroups()
+            void refreshLeadPage()
           }}
         />
       )}

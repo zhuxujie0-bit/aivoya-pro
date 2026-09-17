@@ -208,8 +208,8 @@ function numberValue(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0
 }
 
-/** 姓名 → 邮箱 → 空。把占位语「待补全联系人」视同没有姓名。 */
-function contactDisplayName(contact: Record<string, unknown>): string {
+/** 姓名 → 邮箱 → 空。把占位语「待补全联系人」视同没有姓名。全站共用，勿在各处重写。 */
+export function contactDisplayName(contact: Record<string, unknown>): string {
   const name = stringValue(contact.fullName)
   if (name && name !== "待补全联系人") return name
   return stringValue(contact.email) || ""
