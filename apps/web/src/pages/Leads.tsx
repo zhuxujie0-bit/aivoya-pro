@@ -620,9 +620,11 @@ export default function Leads() {
 
   const exportLeads = (list: readonly Lead[], name: string) => {
     const header = t('leads.exportHeader')
+    // 导出不再带可信度 / 成熟度 / 优先级三列。导出的表格会被转发、会被拿去做判断，
+    // 页面上都已经不展示的分数，落到文件里反而更容易被当成结论——这个出口一并关掉。
+    // 分数照常算、照常存库，等评分体系立起来再把列加回来即可。
     const rows = list.map((l) =>
-      [l.company, l.country, l.role, l.contact.name, l.contact.title, l.stage,
-        l.scores.credibility, l.scores.maturity, l.scores.priority].join(','),
+      [l.company, l.country, l.role, l.contact.name, l.contact.title, l.stage].join(','),
     )
     const blob = new Blob([`\ufeff${header}\n${rows.join('\n')}\n`], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)

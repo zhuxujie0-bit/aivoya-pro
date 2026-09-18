@@ -1,6 +1,7 @@
 import { FileText, Handshake, Lightbulb, Send, UserRoundPlus } from 'lucide-react'
 import { motion } from 'framer-motion'
-import { EvidenceChip, ScoreTrio, VerificationBadge, type EvidenceItem } from '@/components/shared'
+// ScoreTrio 随三维评分仪表一起停用（见下方注释掉的那段），恢复时把它加回这行 import。
+import { EvidenceChip, VerificationBadge, type EvidenceItem } from '@/components/shared'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
@@ -81,9 +82,14 @@ export function LeadDrawer({ lead, open, onOpenChange, onAction }: LeadDrawerPro
                   </div>
                 </div>
               </div>
-              <div className="mt-4 rounded-lg border border-sand-200 bg-sand-50 py-3">
-                <ScoreTrio scores={lead.scores} variant="gauge" />
-              </div>
+              {/*
+                三维评分仪表（可信度 / 成熟度 / 优先级）暂不展示，理由同受众行的 P 角标：
+                评分体系还不够完善，用仪表盘画出来最像「有依据的结论」。
+                连外层卡片一起注释，避免留一个空边框盒子。
+                <div className="mt-4 rounded-lg border border-sand-200 bg-sand-50 py-3">
+                  <ScoreTrio scores={lead.scores} variant="gauge" />
+                </div>
+              */}
             </div>
 
             <div className="flex-1 px-6 py-5">

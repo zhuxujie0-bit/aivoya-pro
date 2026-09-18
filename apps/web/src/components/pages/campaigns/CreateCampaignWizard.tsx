@@ -734,9 +734,14 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                                       ) : (
                                         <span className="rounded-full bg-sand-100 px-2 py-0.5 text-micro font-medium text-sand-500">{t('campaigns.pendingVerification')}</span>
                                       )}
-                                      {l.priority > 0 && (
-                                        <span className="font-mono text-micro text-amber-600">P{l.priority}</span>
-                                      )}
+                                      {/*
+                                        优先级角标（P43 这种）暂不展示：优先级评分体系还不够完善，
+                                        摆在受众行上，用户会拿它当挑人的依据。
+                                        数据照常算、照常入库，只是前端这个出口先关掉。
+                                        {l.priority > 0 && (
+                                          <span className="font-mono text-micro text-amber-600">P{l.priority}</span>
+                                        )}
+                                      */}
                                     </div>
                                   </label>
                                 </li>
