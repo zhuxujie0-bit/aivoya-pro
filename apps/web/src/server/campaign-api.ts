@@ -13,10 +13,13 @@ import type {
   UpdateCampaignStepInput,
 } from "./campaign-prisma-repository"
 import { runCampaignTick } from "./campaign-scheduler"
+import { DEFAULT_CAMPAIGN_PACING, type CampaignPacingSettings } from "./campaign-email-queue"
 
-/** Legacy composition-root sender injection; review approval no longer calls it. */
+/** Composition-root sender injection; review approval calls it to send or queue emails. */
 export interface CampaignEmailSender {
   (input: {
+    actorId?: string
+    reviewMessageId?: string
     tenantId: string
     campaignId: string
     leadId: string | null
@@ -26,7 +29,7 @@ export interface CampaignEmailSender {
     subject: string
     body: string
     origin?: string
-  }): Promise<{ ok: true; duplicate: boolean } | { ok: false; reason: string }>
+  }): Promise<{ ok: true; duplicate: boolean; status?: "sent" | "queued"; nextAttemptAt?: string } | { ok: false; reason: string }>
 }
 
 export interface CampaignServerContext {
@@ -36,6 +39,9 @@ export interface CampaignServerContext {
 }
 
 export interface CampaignDto {
+  dailyLimit: number
+  minDelayMinutes: number
+  timezone: string
   id: string
   name: string
   channel: string
@@ -143,6 +149,9 @@ export function toCampaignMetrics(counts: CampaignMetricsCounts): CampaignDto["m
 
 export function toCampaignDto(campaign: CampaignRow, counts: CampaignMetricsCounts, pendingReviewCount = 0): CampaignDto {
   return {
+    dailyLimit: campaign.dailyLimit ?? 30,
+    minDelayMinutes: campaign.minDelayMinutes ?? 3,
+    timezone: campaign.timezone ?? "Asia/Shanghai",
     id: campaign.id,
     name: campaign.name,
     channel: campaign.channel,
@@ -360,6 +369,7 @@ export async function handleCampaignApiRequest(
 
   const campaignMatch = path.match(/^\/api\/v1\/campaigns\/([^/]+)$/)
   if (campaignMatch) {
+    if (request.method === "PATCH") return handleUpdatePacing(decodeURIComponent(campaignMatch[1]!), request, context)
     if (request.method !== "GET") return methodNotAllowed(["GET"])
     return handleGetCampaign(decodeURIComponent(campaignMatch[1]!), context)
   }
@@ -395,7 +405,10 @@ async function handleCreateCampaign(
   const leadIds = arrayValue(body.leadIds).map(cleanString).filter(Boolean)
   if (leadIds.length === 0) return validationFailed("活动至少需要选择 1 家目标客户。")
 
-  const input: CreateCampaignInput = { name, channel, steps, leadIds, createdByUserId: actor.userId }
+  const pacing = parsePacing(body)
+  if (!pacing) return validationFailed("请选择有效的每日上限、发送间隔和时区。")
+
+  const input: CreateCampaignInput = { name, channel, steps, leadIds, createdByUserId: actor.userId, ...pacing }
   let campaign: CampaignRow
   try {
     campaign = await repository.createCampaign(actor.tenantId, input)
@@ -441,6 +454,26 @@ async function handleGetCampaign(
     reviews: reviews.map(toReviewItemDto),
     sender,
   })
+}
+
+function parsePacing(body: Record<string, unknown>, defaults = DEFAULT_CAMPAIGN_PACING): CampaignPacingSettings | null {
+  const dailyLimit = body.dailyLimit ?? defaults.dailyLimit
+  const minDelayMinutes = body.minDelayMinutes ?? defaults.minDelayMinutes
+  const timezone = body.timezone ?? defaults.timezone
+  if (typeof dailyLimit !== "number" || !Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 10000 || typeof minDelayMinutes !== "number" || !Number.isInteger(minDelayMinutes) || minDelayMinutes < 1 || minDelayMinutes > 1440 || typeof timezone !== "string") return null
+  try { new Intl.DateTimeFormat("en", { timeZone: timezone }).format() } catch { return null }
+  return { dailyLimit, minDelayMinutes, timezone }
+}
+
+async function handleUpdatePacing(id: string, request: Request, context: CampaignServerContext): Promise<Response> {
+  const { actor, repository } = context
+  const current = await repository.findCampaign(actor.tenantId, id, campaignScope(actor))
+  if (!current || !repository.updateCampaignPacing) return notFound("活动不存在或暂不可编辑。")
+  const settings = parsePacing(recordValue(await readJsonBody(request)), { dailyLimit: current.dailyLimit ?? 30, minDelayMinutes: current.minDelayMinutes ?? 3, timezone: current.timezone ?? "Asia/Shanghai" })
+  if (!settings) return validationFailed("请选择有效的每日上限、发送间隔和时区。")
+  const campaign = await repository.updateCampaignPacing(actor.tenantId, id, settings, campaignScope(actor))
+  if (!campaign) return notFound("活动不存在或暂不可编辑。")
+  return jsonResponse({ ok: true, campaign: toCampaignDto(campaign, await repository.computeMetrics(actor.tenantId, id)) })
 }
 
 async function handleUpdateStatus(
@@ -590,10 +623,10 @@ async function handleMaterializeReviews(
  */
 async function handleApproveReview(
   messageId: string,
-  _request: Request,
+  request: Request,
   context: CampaignServerContext,
 ): Promise<Response> {
-  const { actor, repository } = context
+  const { actor, repository, emailSender } = context
   const tenantId = actor.tenantId
 
   // Ownership gate BEFORE the mutation: a member may only authorize reviews of
@@ -604,7 +637,45 @@ async function handleApproveReview(
 
   const ok = await repository.approveReview(tenantId, messageId)
   if (!ok) return notFound("待审批消息不存在或状态已变更。")
-  return jsonResponse({ ok: true, approved: true, sent: false })
+
+  // Approved. Now try to actually send it.
+  const send = typeof repository.getReviewSendContext === "function"
+    ? await repository.getReviewSendContext(tenantId, messageId)
+    : null
+  if (!emailSender) {
+    return jsonResponse({ ok: true, sent: false, reason: "邮件发送通道未启用。" })
+  }
+
+  if (!send) {
+    return jsonResponse({ ok: true, sent: false, reason: "无法解析发送收件人。" })
+  }
+  if (!send.email) {
+    return jsonResponse({ ok: true, sent: false, reason: "该线索没有可发送邮箱。" })
+  }
+
+  const result = await emailSender({
+    actorId: actor.userId,
+    reviewMessageId: messageId,
+    tenantId,
+    campaignId: send.campaignId,
+    leadId: send.leadId,
+    email: send.email,
+    fullName: send.fullName,
+    company: send.company,
+    subject: send.subject || "Re:",
+    body: send.body,
+    origin: new URL(request.url).origin,
+  })
+
+  if (!result.ok) {
+    // The durable queue owns terminal failure/cancellation state; never mark
+    // a definite non-delivery as sent. Unadmitted failures stay retryable.
+    return jsonResponse({ ok: true, sent: false, reason: result.reason })
+  }
+  if (result.status === "queued") return jsonResponse({ ok: true, sent: false, status: "queued", nextAttemptAt: result.nextAttemptAt }, 202)
+
+  if (typeof repository.markReviewSent === "function") await repository.markReviewSent(tenantId, messageId)
+  return jsonResponse({ ok: true, sent: true })
 }
 
 async function handleStartCampaign(id: string, context: CampaignServerContext): Promise<Response> {

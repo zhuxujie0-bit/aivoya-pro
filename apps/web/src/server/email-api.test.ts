@@ -33,6 +33,38 @@ function handleEmailApiRequest(
 }
 
 describe("email API runtime", () => {
+  it.each(["completed", "pending", "manual-review"] as const)("honors pre-queue %s batch journals with explicit and default keys", async state => {
+    for (const explicit of [true, false]) {
+      const repository = createInMemoryEmailRepository()
+      const sent: Array<{ to?: string }> = []
+      const context = createEmailServerContext({ repository, now: () => new Date("2026-09-10T01:00:00Z"), transportFactory: successTransportFactory(sent), env: { EMAIL_CREDENTIAL_KEY: "test-key" } })
+      await connectAccount(context)
+      const recipients = [{ email: "one@example.com", fullName: "One", company: "One" }, { email: "two@example.com", fullName: "Two", company: "Two" }]
+      const key = explicit ? "legacy-batch-123" : "campaign:legacy-campaign:one@example.com,two@example.com"
+      await repository.saveSendIdempotency("default", key, state, context.now())
+      const response = await handleEmailApiRequest(apiRequest("/api/v1/campaigns/legacy-campaign/send-now", { method: "POST", headers: { "Content-Type": "application/json", ...(explicit ? { "Idempotency-Key": key } : {}) }, body: JSON.stringify({ subject: "Approved", body: "Approved body", recipients }) }), context)
+      expect(await response.json()).toMatchObject(state === "completed" ? { ok: true, summary: { sent: 0, duplicate: true } } : { ok: false })
+      expect(sent).toEqual([])
+      expect(await context.campaignQueue.due(context.now(), 25)).toEqual([])
+    }
+  })
+  it("paces two authorized campaign recipients instead of bursting at one timestamp", async () => {
+    const repository = createInMemoryEmailRepository()
+    const sentAt: number[] = []
+    const context = createEmailServerContext({ repository, now: () => new Date("2026-09-10T01:00:00Z"),
+      transportFactory: () => ({ verify: async () => true, sendMail: async () => { sentAt.push(Date.parse("2026-09-10T01:00:00Z")); return {} } }),
+      env: { EMAIL_CREDENTIAL_KEY: "test-key" },
+    })
+    await connectAccount(context)
+    await handleEmailApiRequest(apiRequest("/api/v1/campaigns/campaign-1/send-now", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ subject: "Hello", body: "Approved", recipients: [
+        { email: "one@example.com", fullName: "One", company: "One" },
+        { email: "two@example.com", fullName: "Two", company: "Two" },
+      ] }),
+    }), context)
+    expect(sentAt).toEqual([Date.parse("2026-09-10T01:00:00Z")])
+  })
   it("matches only email account, campaign send, and conversation reply paths", () => {
     expect(isEmailApiPath("/api/v1/channel-accounts")).toBe(true)
     expect(isEmailApiPath("/api/v1/channel-accounts/test")).toBe(true)
@@ -365,7 +397,7 @@ describe("email API runtime", () => {
     expect(body).toMatchObject({
       ok: false,
       sent: false,
-      status: "failed",
+      status: "manual-review",
       error: { code: "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE" },
     })
     expect(account).toMatchObject({ status: "connected", lastError: null })

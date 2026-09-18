@@ -164,18 +164,24 @@ describe('CreateCampaignWizard 受众步骤', () => {
 })
 
 describe('CreateCampaignWizard 内容与提交准入', () => {
-  it('不提供未接线的活动级限额、收件人时区或授权控件', async () => {
+  it('节奏步提供已接线的发送节奏设置，且不提供授权控件', async () => {
     render(<CreateCampaignWizard open onOpenChange={noop} onCreated={noop} />)
     await reachRhythmStep()
 
-    // 节奏（末）步：没有每日上限 / 时区优化 / 授权范围等控件；执行限制说明与另存模板可见。
-    expect(screen.queryByLabelText('每日发送上限')).toBeNull()
-    expect(screen.queryByText('时区智能优化')).toBeNull()
+    /*
+     * 这条断言原本写的是「每日上限 / 时区优化都不该出现」，因为当时它们是没接后端的摆设。
+     * PR #2 (campaign pacing) 把它们接通了：createCampaign 带上 dailyLimit / minDelayMinutes /
+     * timezone，服务端 campaign-api 做范围校验，Campaign.dailyLimit 与 minDelayMinutes 落库，
+     * 另有 updateCampaignPacing 可改已建活动。前提没了，断言跟着反过来。
+     */
+    expect(screen.getByLabelText('每日发送上限')).toBeTruthy()
+    expect(screen.getByText('时区智能优化')).toBeTruthy()
     expect(screen.getByText('发送速率与频次沿用系统设置中已连接发件账号的限制。')).toBeTruthy()
+    expect(screen.getByText('另存为触达模板')).toBeTruthy()
+
+    // 授权步已由 f5a12008（email-only, no approval step）移除，这两条守卫原样保留。
     expect(screen.queryByText('授权范围')).toBeNull()
     expect(screen.queryByText(/等待人工授权/)).toBeNull()
-    expect(screen.getByText('另存为触达模板')).toBeTruthy()
-    expect(screen.queryByText(/每日上限|时区优化/)).toBeNull()
   })
 
   it('内容未成功生成所有预览时不能进入节奏步骤', async () => {

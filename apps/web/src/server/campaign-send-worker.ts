@@ -9,6 +9,7 @@ import { runCampaignTick } from "./campaign-scheduler"
  */
 export interface FollowupSender {
   (input: {
+    sendJobId?: string
     tenantId: string
     campaignId: string
     leadId: string
@@ -19,7 +20,7 @@ export interface FollowupSender {
     subject: string
     body: string
     origin?: string
-  }): Promise<{ ok: true; duplicate: boolean } | { ok: false; reason: string }>
+  }): Promise<{ ok: true; duplicate: boolean; status?: "sent" | "queued"; nextAttemptAt?: string; queueOwned?: boolean } | { ok: false; reason: string; status?: "manual-review"; queueOwned?: boolean }>
 }
 
 export interface CampaignFollowupContext {
@@ -93,7 +94,8 @@ export async function runCampaignFollowups(
       skipped += 1
       continue
     }
-    if (!isEmailAddress(job.email)) {
+    const queueOwned = await repository.hasQueuedEmailSend?.(tenantId, job.id) ?? false
+    if (!queueOwned && !isEmailAddress(job.email)) {
       await repository.markSendJobFailed(tenantId, job.id, {
         error: "no_recipient_email",
         now,
@@ -102,7 +104,7 @@ export async function runCampaignFollowups(
       skipped += 1
       continue
     }
-    if (!hasSendableContent(job)) {
+    if (!queueOwned && !hasSendableContent(job)) {
       await repository.markSendJobFailed(tenantId, job.id, {
         error: "empty_step_content",
         now,
@@ -115,6 +117,7 @@ export async function runCampaignFollowups(
     let result: Awaited<ReturnType<FollowupSender>>
     try {
       result = await send({
+        sendJobId: job.id,
         tenantId,
         campaignId: job.campaignId,
         leadId: job.leadId,
@@ -131,11 +134,13 @@ export async function runCampaignFollowups(
     }
 
     if (result.ok) {
+      if (result.status === "queued") continue
       await repository.markSendJobSent(tenantId, job.id, now)
       sent += 1
       continue
     }
 
+    if (queueOwned || result.queueOwned || result.status === "manual-review" || await repository.hasQueuedEmailSend?.(tenantId, job.id)) continue
     const attempt = job.attempts + 1
     const permanent = attempt >= maxAttempts
     await repository.markSendJobFailed(tenantId, job.id, {

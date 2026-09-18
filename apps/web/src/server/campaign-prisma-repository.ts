@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import type { PrismaClient } from "@prisma/client"
 import { evaluateCampaignEmailEligibility } from "../lib/campaign-eligibility"
+import type { CampaignPacingSettings } from "./campaign-email-queue"
 
 export type CampaignStatus = "draft" | "running" | "paused" | "done"
 
@@ -29,6 +30,9 @@ export interface CampaignScope {
 }
 
 export interface CampaignRow {
+  dailyLimit?: number
+  minDelayMinutes?: number
+  timezone?: string
   id: string
   tenantId: string
   name: string
@@ -139,6 +143,9 @@ export interface CampaignStepInput {
 }
 
 export interface CreateCampaignInput {
+  dailyLimit?: number
+  minDelayMinutes?: number
+  timezone?: string
   name: string
   channel?: string
   steps?: CampaignStepInput[]
@@ -267,8 +274,10 @@ export interface ReviewMaterializationOutcome {
 }
 
 export interface CampaignRepository {
+  hasQueuedEmailSend?(tenantId: string, sendJobId: string): Promise<boolean>
   listCampaigns(tenantId: string, scope?: CampaignScope | null): Promise<CampaignRow[]>
   createCampaign(tenantId: string, input: CreateCampaignInput): Promise<CampaignRow>
+  updateCampaignPacing?(tenantId: string, id: string, settings: CampaignPacingSettings, scope?: CampaignScope | null): Promise<CampaignRow | null>
   /** Lightweight scoped lookup (no steps/audience) for existence + ownership checks. */
   findCampaign(tenantId: string, id: string, scope?: CampaignScope | null): Promise<CampaignRow | null>
   getCampaign(tenantId: string, id: string, scope?: CampaignScope | null): Promise<
@@ -305,6 +314,7 @@ export interface CampaignRepository {
   findConnectedEmailSender(tenantId: string): Promise<{ id: string; email: string } | null>
   approveReview(tenantId: string, messageId: string): Promise<boolean>
   rejectReview(tenantId: string, messageId: string): Promise<boolean>
+  markReviewSent?(tenantId: string, messageId: string): Promise<boolean>
   /**
    * Resolves the recipient + content for scoped review access and readiness.
    */
@@ -376,6 +386,9 @@ function isEmailHandle(value: string): boolean {
 }
 
 function toCampaignRow(row: {
+  dailyLimit: number
+  minDelayMinutes: number
+  timezone: string
   id: string
   tenantId: string
   name: string
@@ -392,6 +405,9 @@ function toCampaignRow(row: {
   updatedAt: Date
 }): CampaignRow {
   return {
+    dailyLimit: row.dailyLimit,
+    minDelayMinutes: row.minDelayMinutes,
+    timezone: row.timezone,
     id: row.id,
     tenantId: row.tenantId,
     name: row.name,
@@ -416,6 +432,9 @@ function scopeWhere(scope: CampaignScope | null | undefined): { createdByUserId?
 
 export function createCampaignRepository(client: PrismaClient): CampaignRepository {
   return {
+    async hasQueuedEmailSend(tenantId, sendJobId) {
+      return Boolean(await client.jobRun.findFirst({ where: { tenantId, kind: "campaign-email-v1", payload: { path: ["sendJobId"], equals: sendJobId } }, select: { id: true } }))
+    },
     async listCampaigns(tenantId, scope) {
       const rows = await client.campaign.findMany({
         where: { tenantId, ...scopeWhere(scope) },
@@ -459,6 +478,9 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
             name: input.name,
             channel: input.channel && input.channel.trim() ? input.channel.trim() : "email",
             status: "draft",
+            dailyLimit: input.dailyLimit ?? 30,
+            minDelayMinutes: input.minDelayMinutes ?? 3,
+            timezone: input.timezone ?? "Asia/Shanghai",
             createdByUserId: input.createdByUserId ?? null,
           },
         })
@@ -570,6 +592,11 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       return toCampaignRow(updated)
     },
 
+    async updateCampaignPacing(tenantId, id, settings, scope) {
+      const where = { tenantId, id, ...(scope ? { createdByUserId: scope.userId } : {}), status: { not: "done" } }
+      const updated = await client.campaign.updateMany({ where, data: settings })
+      return updated.count ? client.campaign.findFirst({ where }) : null
+    },
     async updateCampaignSteps(tenantId, id, steps, scope) {
       const campaign = await client.campaign.findFirst({
         where: { tenantId, id, ...scopeWhere(scope) },
@@ -841,6 +868,14 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
       return result.count > 0
     },
 
+    async markReviewSent(tenantId, messageId) {
+      const result = await client.message.updateMany({
+        where: { tenantId, id: messageId, status: "approved" },
+        data: { status: "sent" },
+      })
+      return result.count > 0
+    },
+
     async getReviewSendContext(tenantId, messageId) {
       const message = await client.message.findFirst({
         where: { tenantId, id: messageId },
@@ -1094,17 +1129,18 @@ export function createCampaignRepository(client: PrismaClient): CampaignReposito
     },
 
     async listDueSendJobs(tenantId, now, limit) {
-      const jobs = await client.sendJob.findMany({
-        where: {
-          tenantId,
-          status: "pending",
-          scheduledAt: { lte: now },
-          OR: [{ retryScheduledAt: null }, { retryScheduledAt: { lte: now } }],
-        },
-        orderBy: { scheduledAt: "asc" },
-        take: Math.max(1, limit),
-        select: { id: true, campaignId: true, leadId: true, stepId: true, attempts: true },
-      })
+      // Durable admission transfers ownership to the queue worker. Exclude it
+      // before LIMIT so deferred/held work cannot starve later submissions.
+      const jobs = await client.$queryRaw<Array<{ id: string; campaignId: string; leadId: string; stepId: string; attempts: number }>>`
+        SELECT j.id, j."campaignId", j."leadId", j."stepId", j.attempts FROM "SendJob" j
+        WHERE j."tenantId" = ${tenantId} AND j.status = 'pending' AND j."scheduledAt" <= ${now}
+          AND (j."retryScheduledAt" IS NULL OR j."retryScheduledAt" <= ${now})
+          AND NOT EXISTS (
+            SELECT 1 FROM "JobRun" q WHERE q."tenantId" = j."tenantId"
+              AND q.kind = 'campaign-email-v1' AND q.payload->>'sendJobId' = j.id
+          )
+        ORDER BY j."scheduledAt" ASC, j.id ASC LIMIT ${Math.max(1, limit)}
+      `
       if (jobs.length === 0) return []
 
       // Step content is shared across leads, so cache each step lookup per tick.

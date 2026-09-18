@@ -491,6 +491,9 @@ model TemplateApproval {
 }
 
 model Campaign {
+  dailyLimit        Int       @default(30)
+  minDelayMinutes   Int       @default(3)
+  timezone          String    @default("Asia/Shanghai")
   id                String    @id @default(cuid())
   tenantId          String    @default("default")
   name              String
@@ -1112,6 +1115,7 @@ model JobRun {
   updatedAt  DateTime  @updatedAt
 
   @@unique([tenantId, kind, idempotencyKey])
+  @@index([tenantId, kind, lockedAt])
   @@index([status, runAt])
 }
 

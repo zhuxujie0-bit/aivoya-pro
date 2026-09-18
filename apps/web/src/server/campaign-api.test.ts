@@ -11,9 +11,40 @@ import {
   toCampaignMetricsDto,
   campaignExecutionReadiness,
 } from "./campaign-api"
-import type { CampaignMetricsCounts, CampaignRepository, CampaignRow } from "./campaign-prisma-repository"
+import type { CampaignMetricsCounts, CampaignRepository, CampaignRow, ReviewSendContext } from "./campaign-prisma-repository"
 import { CampaignAudienceValidationError, CampaignRecipientValidationError } from "./campaign-prisma-repository"
 import type { RequestActor } from "./request-actor"
+
+function fakeRepository(overrides: Partial<CampaignRepository> = {}): { repository: CampaignRepository } {
+  const base = {
+    createCampaign: async () => { throw new Error("not implemented") },
+    findCampaign: async () => null,
+    getCampaign: async () => null,
+    listCampaigns: async () => [],
+    computeMetrics: async () => ({ sent: 0, replied: 0, bounced: 0, unsubscribed: 0, opened: 0, audienceCount: 0 }),
+    computeDailyTrend: async () => [],
+    listPendingReviews: async () => [],
+    listCampaignReviews: async () => [],
+    countPendingReviews: async () => 0,
+    findConnectedEmailSender: async () => null,
+    approveReview: async () => true,
+    rejectReview: async () => true,
+    getReviewSendContext: async () => null,
+    startCampaign: async () => ({ kind: "not_found" as const }),
+    dueSendJobs: async () => [],
+    materializeCampaignJobs: async () => ({ created: 0, alreadyDone: 0 }),
+    listRunningCampaignTenantIds: async () => [],
+    listDueSendJobs: async () => [],
+    markSendJobSent: async () => {},
+    recordSendJobAttempt: async () => {},
+    materializeReviews: async () => ({ created: 0, alreadyDone: 0, skipped: 0 }),
+    recordReviewMaterialization: async () => {},
+    updateCampaignPacing: async () => null,
+    updateCampaignSteps: async () => null,
+    ...overrides,
+  } as unknown as CampaignRepository
+  return { repository: base }
+}
 
 describe("statusLabel", () => {
   it("maps each status to its zh label", () => {
@@ -131,12 +162,66 @@ describe("isCampaignApiPath", () => {
   })
 })
 
+describe("campaign pacing settings", () => {
+  const actor: RequestActor = { tenantId: "tenant-a", userId: "admin-a", role: "admin" }
+  it.each([{ dailyLimit: 0 }, { dailyLimit: 10001 }, { dailyLimit: 1.5 }, { minDelayMinutes: 1441 }, { minDelayMinutes: 2.5 }, { timezone: "invalid/place" }])("rejects invalid settings %j", async settings => {
+    const repository = { createCampaign: async () => { throw new Error("unexpected write") } } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(new Request("http://localhost/api/v1/campaigns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Export", ...settings }) }), { actor, repository })
+    expect(response.status).toBe(400)
+  })
+  it("updates saved settings without starting the campaign and preserves member scope", async () => {
+    const scopes: unknown[] = []; let written: unknown
+    const current = { id: "campaign-a", status: "draft", dailyLimit: 30, minDelayMinutes: 3, timezone: "Asia/Shanghai", createdAt: new Date() }
+    const repository = { findCampaign: async (_t: string, _id: string, scope: unknown) => { scopes.push(scope); return current }, updateCampaignPacing: async (_t: string, _id: string, settings: unknown, scope: unknown) => { written = settings; scopes.push(scope); return { ...current, ...(settings as object) } }, computeMetrics: async () => ({ sent: 0, replied: 0, bounced: 0, unsubscribed: 0, opened: 0, audienceCount: 0 }) } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(new Request("http://localhost/api/v1/campaigns/campaign-a", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ minDelayMinutes: 10, dailyLimit: 25 }) }), { actor: { ...actor, role: "sales", userId: "member-a" }, repository })
+    expect(written).toEqual({ minDelayMinutes: 10, dailyLimit: 25, timezone: "Asia/Shanghai" })
+    expect(scopes).toEqual([{ userId: "member-a" }, { userId: "member-a" }])
+    expect(await response.json()).toMatchObject({ campaign: { status: "draft", minDelayMinutes: 10, dailyLimit: 25 } })
+  })
+  it("persists explicit daily limit, interval and timezone on create", async () => {
+    let captured: unknown
+    const repository = { createCampaign: async (_: string, input: unknown) => { captured = input; return { id: "campaign-a", ...(input as object), status: "draft", createdAt: new Date() } }, computeMetrics: async () => ({ sent: 0, replied: 0, bounced: 0, unsubscribed: 0, opened: 0, audienceCount: 0 }) } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(new Request("http://localhost/api/v1/campaigns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Export", dailyLimit: 30, minDelayMinutes: 7, timezone: "Asia/Shanghai", steps: [{ position: 1, dayOffset: 0, subject: "Hello", body: "World" }], leadIds: ["lead-1"] }) }), { actor, repository })
+    expect(captured).toMatchObject({ dailyLimit: 30, minDelayMinutes: 7, timezone: "Asia/Shanghai" })
+    expect(await response.json()).toMatchObject({ campaign: { dailyLimit: 30, minDelayMinutes: 7, timezone: "Asia/Shanghai" } })
+  })
+  it("rejects invalid limits before creating a campaign", async () => {
+    let writes = 0
+    const repository = { createCampaign: async () => { writes++; throw new Error("must not write") } } as unknown as CampaignRepository
+    const response = await handleCampaignApiRequest(new Request("http://localhost/api/v1/campaigns", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Export", minDelayMinutes: 0 }) }), { actor, repository })
+    expect(response.status).toBe(400); expect(writes).toBe(0)
+  })
+})
+
+describe("handleApproveReview → promote campaign draft→running", () => {
+  const actor: RequestActor = { tenantId: "default" } as RequestActor
+  const sendContext: ReviewSendContext = {
+    messageId: "msg-1",
+    conversationId: "conv-1",
+    campaignId: "campaign-1",
+    leadId: "lead-1",
+    email: "", // no email → approve without send
+    fullName: "Stefan Wagner",
+    company: "Bayern GmbH",
+    subject: "Re:",
+    body: "hello",
+  }
+  it("reports approval as queued without marking the review sent", async () => {
+    let marked = 0
+    const { repository } = fakeRepository({ getReviewSendContext: async () => ({ ...sendContext, email: "buyer@example.com" }), markReviewSent: async () => { marked++; return true } })
+    const response = await handleCampaignApiRequest(new Request("http://localhost/api/v1/campaigns/reviews/msg-1/approve", { method: "POST" }), {
+      actor, repository, emailSender: async () => ({ ok: true, duplicate: false, status: "queued", nextAttemptAt: "2026-09-10T01:03:00Z" }),
+    })
+    expect(await response.json()).toMatchObject({ ok: true, sent: false, status: "queued", nextAttemptAt: "2026-09-10T01:03:00Z" })
+    expect(marked).toBe(0)
+  })
+})
+
 describe("campaignExecutionReadiness", () => {
   it("is executable only when every persisted step uses the available email transport", () => {
     expect(campaignExecutionReadiness([
       { id: "step-1", position: 0, dayOffset: 0, channel: "email", subject: "Hello", body: "Body" },
     ])).toEqual({ executable: true, blockers: [] })
-
     expect(campaignExecutionReadiness([
       { id: "step-1", position: 0, dayOffset: 0, channel: "email", subject: "Hello", body: "Body" },
       { id: "step-2", position: 1, dayOffset: 3, channel: "linkedin", subject: "", body: "Connect" },
@@ -157,7 +242,7 @@ describe("campaignExecutionReadiness", () => {
 
 describe("campaign approval and explicit start contract", () => {
   const actor: RequestActor = { tenantId: "default" } as RequestActor
-  it("approve is pure approval: it does not call transport or start the campaign", async () => {
+  it("approve sends email when sender is available; skips send when email is missing", async () => {
     const approveReview = vi.fn(async () => true)
     const emailSender = vi.fn()
     const repository = {
@@ -169,8 +254,9 @@ describe("campaign approval and explicit start contract", () => {
       new Request("http://localhost/api/v1/campaigns/reviews/msg-1/approve", { method: "POST" }),
       { actor, repository, emailSender },
     )
-    expect(await response.json()).toEqual({ ok: true, approved: true, sent: false })
+    expect(await response.json()).toMatchObject({ ok: true, sent: false, reason: expect.any(String) })
     expect(approveReview).toHaveBeenCalledOnce()
+    // emailSender is not called because send context has no email
     expect(emailSender).not.toHaveBeenCalled()
   })
 
@@ -181,7 +267,8 @@ describe("campaign approval and explicit start contract", () => {
       { actor, repository },
     )
     expect(response.status).toBe(200)
-    expect(await response.json()).toMatchObject({ approved: true, sent: false })
+    // No emailSender provided, so send is skipped
+    expect(await response.json()).toMatchObject({ ok: true, sent: false })
   })
 
   it("start returns readiness blockers without reporting success", async () => {

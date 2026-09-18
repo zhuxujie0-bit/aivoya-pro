@@ -8,6 +8,7 @@ import {
   type EmailTransportFactory,
 } from "./email-api"
 import type { RequestActor } from "./request-actor"
+import { createCampaignEmailQueueWorker } from "./campaign-email-queue-worker"
 
 const TENANT = "default"
 const ACTOR: RequestActor = { tenantId: TENANT, userId: "admin-default", role: "admin" }
@@ -68,8 +69,8 @@ function recipients(count: number) {
   }))
 }
 
-describe("rotated campaign send", () => {
-  it("fans recipients evenly across every connected mailbox", async () => {
+describe("campaign batch pacing and pinned mailbox selection", () => {
+  it("does not let a rotation hint bypass campaign spacing", async () => {
     const sent: Array<{ from?: string; to?: string }> = []
     const repository = createInMemoryEmailRepository()
     await seedMailbox(repository, "mb1@example.com", 40)
@@ -90,23 +91,15 @@ describe("rotated campaign send", () => {
       recipients: recipients(9),
     }), context)
 
-    const payload = await response.json() as { ok: boolean; summary: { sent: number; mailboxesUsed: number; deferred: number } }
-    expect(response.status).toBe(200)
+    const payload = await response.json() as { ok: boolean; summary: { sent: number; queued: number } }
+    expect(response.status).toBe(202)
     expect(payload.ok).toBe(true)
-    expect(payload.summary.sent).toBe(9)
-    expect(payload.summary.mailboxesUsed).toBe(3)
-    expect(payload.summary.deferred).toBe(0)
-
-    // Each mailbox delivered exactly three messages.
-    const perMailbox = sent.reduce<Record<string, number>>((counts, message) => {
-      const from = message.from ?? "unknown"
-      counts[from] = (counts[from] ?? 0) + 1
-      return counts
-    }, {})
-    expect(Object.values(perMailbox).sort()).toEqual([3, 3, 3])
+    expect(payload.summary.sent).toBe(1)
+    expect(payload.summary.queued).toBe(8)
+    expect(sent).toHaveLength(1)
   })
 
-  it("defers recipients beyond the combined daily capacity", async () => {
+  it("keeps queued work pinned instead of bypassing its mailbox cap", async () => {
     const sent: Array<{ from?: string; to?: string }> = []
     const repository = createInMemoryEmailRepository()
     await seedMailbox(repository, "mb1@example.com", 2)
@@ -126,11 +119,17 @@ describe("rotated campaign send", () => {
       recipients: recipients(10),
     }), context)
 
-    const payload = await response.json() as { ok: boolean; summary: { sent: number; deferred: number } }
+    const payload = await response.json() as { ok: boolean; summary: { sent: number; queued: number } }
     expect(payload.ok).toBe(true)
-    expect(payload.summary.sent).toBe(5)
-    expect(payload.summary.deferred).toBe(5)
-    expect(sent).toHaveLength(5)
+    expect(payload.summary.sent).toBe(1)
+    expect(payload.summary.queued).toBe(9)
+    const worker = createCampaignEmailQueueWorker(() => context)
+    context.now = () => new Date("2026-08-17T08:03:00Z")
+    expect(await worker.tick()).toBe(1)
+    context.now = () => new Date("2026-08-17T08:06:00Z")
+    expect(await worker.tick()).toBe(0)
+    expect(sent).toHaveLength(2)
+    expect(sent.every(message => message.from?.includes("mb1@example.com"))).toBe(true)
   })
 
   it("fails cleanly when no mailbox is connected", async () => {
@@ -150,9 +149,9 @@ describe("rotated campaign send", () => {
     }), context)
 
     const payload = await response.json() as { ok: boolean; error: { message: string } }
-    expect(response.status).toBe(400)
+    expect(response.status).toBe(503)
     expect(payload.ok).toBe(false)
-    expect(payload.error.message).toContain("发信邮箱")
+    expect(payload.error.message).toContain("邮箱")
   })
 
   it("still supports pinning a single mailbox (no rotation)", async () => {
@@ -191,10 +190,17 @@ describe("rotated campaign send", () => {
       recipients: recipients(4),
     }), context)
 
-    const payload = await response.json() as { ok: boolean; summary: { sent: number } }
+    const payload = await response.json() as { ok: boolean; summary: { sent: number; queued: number } }
     expect(payload.ok).toBe(true)
-    expect(payload.summary.sent).toBe(4)
-    // All four went from the pinned mailbox only.
+    expect(payload.summary.sent).toBe(1)
+    expect(payload.summary.queued).toBe(3)
+    const worker = createCampaignEmailQueueWorker(() => context)
+    for (const time of ["08:03", "08:06", "08:09"]) {
+      context.now = () => new Date(`2026-08-17T${time}:00Z`)
+      expect(await worker.tick()).toBe(1)
+    }
+    expect(sent).toHaveLength(4)
+    // Every later delivery still uses the account approved at submission.
     expect(new Set(sent.map((message) => message.from)).size).toBe(1)
     expect(sent[0]?.from).toContain("mb1@example.com")
   })
