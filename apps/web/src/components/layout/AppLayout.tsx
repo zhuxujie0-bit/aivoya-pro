@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Navigate, Outlet, useLocation, useNavigate } from 'react-router'
+import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router'
 import {
   Bell, Boxes, ChevronsUpDown, FolderOpen, Inbox, LayoutDashboard,
   Menu, PanelLeftClose, PanelLeftOpen, Receipt, Search, Send, Settings, ShieldCheck,
@@ -67,22 +67,56 @@ const NAV_GROUPS: readonly NavGroup[] = [
   ] },
 ] as const
 
-/** 顶栏标题 + 面包屑映射（返回 i18n key，渲染时按当前语言解析） */
-function pageMeta(pathname: string): { titleKey: TranslationKey; crumbKeys: TranslationKey[] } {
-  if (pathname === '/') return { titleKey: 'core.pageGrowthWorkspace', crumbKeys: ['core.navOverview', 'core.pageGrowthWorkspace'] }
-  if (pathname.startsWith('/products/')) return { titleKey: 'core.pageProductDetail', crumbKeys: ['core.navAssets', 'core.pageProductLibrary', 'core.pageProductDetail'] }
-  if (pathname.startsWith('/products')) return { titleKey: 'core.pageProductLibrary', crumbKeys: ['core.navAssets', 'core.pageProductLibrary'] }
-  if (pathname.startsWith('/content')) return { titleKey: 'core.pageContentAssets', crumbKeys: ['core.navAssets', 'core.pageContentAssets'] }
-  if (pathname.startsWith('/search')) return { titleKey: 'core.pageCustomerSearch', crumbKeys: ['core.navAcquire', 'core.pageCustomerSearch'] }
-  if (pathname.startsWith('/leads')) return { titleKey: 'core.pageLeadPool', crumbKeys: ['core.navAcquire', 'core.pageLeadPool'] }
-  if (pathname.startsWith('/campaigns/')) return { titleKey: 'core.pageCampaignDetail', crumbKeys: ['core.navEngage', 'core.pageCampaigns', 'core.pageCampaignDetail'] }
-  if (pathname.startsWith('/campaigns')) return { titleKey: 'core.pageCampaigns', crumbKeys: ['core.navEngage', 'core.pageCampaigns'] }
-  if (pathname.startsWith('/inbox')) return { titleKey: 'core.pageUnifiedInbox', crumbKeys: ['core.navEngage', 'core.pageUnifiedInbox'] }
-  if (pathname.startsWith('/analytics')) return { titleKey: 'core.pageAnalytics', crumbKeys: ['core.navInsight', 'core.pageAnalytics'] }
-  if (pathname.startsWith('/agents')) return { titleKey: 'core.pageAgentCenter', crumbKeys: ['core.navInsight', 'core.pageAgentCenter'] }
-  if (pathname.startsWith('/pricing')) return { titleKey: 'core.pagePricing', crumbKeys: ['core.navSystem', 'core.pagePricing'] }
-  if (pathname.startsWith('/settings')) return { titleKey: 'core.pageSettings', crumbKeys: ['core.navSystem', 'core.pageSettings'] }
-  return { titleKey: 'core.pageGrowthWorkspace', crumbKeys: ['core.navOverview'] }
+/** 面包屑的一节；带 to 的可点击回上级。 */
+interface CrumbNode {
+  readonly labelKey: TranslationKey
+  readonly to?: string
+}
+
+interface PageMeta {
+  /** 只在移动端顶栏显示：侧栏这时是收起的，页名是唯一的位置线索。 */
+  readonly titleKey: TranslationKey
+  /** 仅详情页有。一级页为 undefined —— 见下方说明。 */
+  readonly trail?: readonly CrumbNode[]
+}
+
+/**
+ * 顶栏左侧显示什么。
+ *
+ * 一级页什么都不显示。此前这里是「页标题 + 面包屑」两行，于是同一个词在一屏里出现四次：
+ * 侧栏高亮一次、顶栏标题一次、面包屑末节又一次、页面 H1 再一次——而顶栏那两行还是紧挨着的，
+ * 等于自己把自己重复了一遍。侧栏当前项已经回答「我在哪」，页面 H1 已经回答「这是什么」，
+ * 顶栏再说一遍没有新增任何信息。空出来之后，⌘K 搜索框的 mx-auto 也才真的居中。
+ *
+ * 详情页保留面包屑，因为它有真正的用途：点回上级列表。但不写末节（「产品详情」这类通用词），
+ * 页面 H1 显示的是对象本名（ProductDetail 用 productName、CampaignDetail 用 campaign.name），
+ * 两者各说各的，不重复。
+ */
+function pageMeta(pathname: string): PageMeta {
+  if (pathname === '/') return { titleKey: 'core.pageGrowthWorkspace' }
+  if (pathname.startsWith('/products/')) {
+    return {
+      titleKey: 'core.pageProductDetail',
+      trail: [{ labelKey: 'core.navAssets' }, { labelKey: 'core.pageProductLibrary', to: '/products' }],
+    }
+  }
+  if (pathname.startsWith('/products')) return { titleKey: 'core.pageProductLibrary' }
+  if (pathname.startsWith('/content')) return { titleKey: 'core.pageContentAssets' }
+  if (pathname.startsWith('/search')) return { titleKey: 'core.pageCustomerSearch' }
+  if (pathname.startsWith('/leads')) return { titleKey: 'core.pageLeadPool' }
+  if (pathname.startsWith('/campaigns/')) {
+    return {
+      titleKey: 'core.pageCampaignDetail',
+      trail: [{ labelKey: 'core.navEngage' }, { labelKey: 'core.pageCampaigns', to: '/campaigns' }],
+    }
+  }
+  if (pathname.startsWith('/campaigns')) return { titleKey: 'core.pageCampaigns' }
+  if (pathname.startsWith('/inbox')) return { titleKey: 'core.pageUnifiedInbox' }
+  if (pathname.startsWith('/analytics')) return { titleKey: 'core.pageAnalytics' }
+  if (pathname.startsWith('/agents')) return { titleKey: 'core.pageAgentCenter' }
+  if (pathname.startsWith('/pricing')) return { titleKey: 'core.pagePricing' }
+  if (pathname.startsWith('/settings')) return { titleKey: 'core.pageSettings' }
+  return { titleKey: 'core.pageGrowthWorkspace' }
 }
 
 function isItemActive(pathname: string, to: string): boolean {
@@ -381,11 +415,29 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
         </button>
       )}
 
-      {/* 左：页标题 + 面包屑 */}
-      <div className="flex min-w-0 flex-col">
-        <h1 className="truncate text-h3 text-sand-900">{t(meta.titleKey)}</h1>
-        <p className="truncate text-caption text-sand-500">{meta.crumbKeys.map((key) => t(key)).join(' / ')}</p>
-      </div>
+      {/*
+        左侧：移动端给页名（侧栏收起，这是唯一的位置线索）；桌面端只有详情页给一条可回溯的面包屑。
+        这里原本是 <h1>，而每个页面的 PageHeader 里还有一个 <h1>，等于每页两个 h1。
+        标题的主锚点是页面里的那个，这里改成普通文本节点。
+      */}
+      {isMobile ? (
+        <span className="min-w-0 truncate text-body font-medium text-sand-900">{t(meta.titleKey)}</span>
+      ) : meta.trail ? (
+        <nav aria-label={t('core.breadcrumbLabel')} className="flex min-w-0 items-center text-caption text-sand-500">
+          {meta.trail.map((node, index) => (
+            <span key={node.labelKey} className="flex min-w-0 items-center">
+              {index > 0 && <span className="px-1.5 text-sand-300">/</span>}
+              {node.to ? (
+                <Link to={node.to} className="truncate transition-colors duration-fast hover:text-sand-800">
+                  {t(node.labelKey)}
+                </Link>
+              ) : (
+                <span className="truncate">{t(node.labelKey)}</span>
+              )}
+            </span>
+          ))}
+        </nav>
+      ) : null}
 
       {/* 中：全局搜索（⌘K） */}
       <div className="mx-auto hidden lg:block">
