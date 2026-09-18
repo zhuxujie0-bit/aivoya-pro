@@ -142,7 +142,8 @@ describe("Leads", () => {
     const addCustomer = screen.getByRole("button", { name: "添加客户" })
     const importCsv = screen.getByRole("button", { name: "导入 CSV" })
     expect(addCustomer.compareDocumentPosition(importCsv) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.getByRole("heading", { name: "线索" })).toBeTruthy()
+    // 页名现在由顶栏渲染（PageHeader 把标题上报给 AppLayout），页面本身不再输出 heading。
+    // 「顶栏显示当前页上报的标题」由 AppLayout.test.tsx 覆盖。
     // 同一批数据不再被切成两个页面：没有 tab，只剩一组互斥的归属筛选，默认停在「全部」。
     expect(screen.queryAllByRole("tab")).toHaveLength(0)
     expect(screen.queryByText("线索广场")).toBeNull()

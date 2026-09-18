@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router'
+import { Navigate, Outlet, useLocation, useNavigate } from 'react-router'
 import {
   Bell, Boxes, ChevronsUpDown, FolderOpen, Inbox, LayoutDashboard,
   Menu, PanelLeftClose, PanelLeftOpen, Receipt, Search, Send, Settings, ShieldCheck,
@@ -24,6 +24,8 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { CommandPalette } from './CommandPalette'
 import { CreditBalanceBox } from './CreditBalanceBox'
 import { HelpDialog } from '@/components/shared/HelpDialog'
+import { PageHeadingProvider } from '@/components/shared/PageHeader'
+import { usePageHeading } from '@/components/shared/page-heading'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { LanguageToggle } from '@/i18n/LanguageToggle'
 import type { TranslationKey } from '@/i18n/types'
@@ -67,56 +69,30 @@ const NAV_GROUPS: readonly NavGroup[] = [
   ] },
 ] as const
 
-/** 面包屑的一节；带 to 的可点击回上级。 */
-interface CrumbNode {
-  readonly labelKey: TranslationKey
-  readonly to?: string
-}
-
-interface PageMeta {
-  /** 只在移动端顶栏显示：侧栏这时是收起的，页名是唯一的位置线索。 */
-  readonly titleKey: TranslationKey
-  /** 仅详情页有。一级页为 undefined —— 见下方说明。 */
-  readonly trail?: readonly CrumbNode[]
-}
-
 /**
- * 顶栏左侧显示什么。
+ * 按路由取的静态页名，作为顶栏标题的兜底。
  *
- * 一级页什么都不显示。此前这里是「页标题 + 面包屑」两行，于是同一个词在一屏里出现四次：
- * 侧栏高亮一次、顶栏标题一次、面包屑末节又一次、页面 H1 再一次——而顶栏那两行还是紧挨着的，
- * 等于自己把自己重复了一遍。侧栏当前项已经回答「我在哪」，页面 H1 已经回答「这是什么」，
- * 顶栏再说一遍没有新增任何信息。空出来之后，⌘K 搜索框的 mx-auto 也才真的居中。
+ * 正常情况下顶栏显示的是页面通过 PageHeader 上报的标题——那份带动态副标题
+ * （「共 8 份资产」这类）。少数页面没有 PageHeader，或切换路由的空档，就回退到这里。
  *
- * 详情页保留面包屑，因为它有真正的用途：点回上级列表。但不写末节（「产品详情」这类通用词），
- * 页面 H1 显示的是对象本名（ProductDetail 用 productName、CampaignDetail 用 campaign.name），
- * 两者各说各的，不重复。
+ * 面包屑已整体移除：侧栏当前项已经回答「我在哪」，顶栏标题回答「这是什么」，
+ * 再挂一条以同一个词结尾的路径没有新增信息，反而把同一个词在一屏里堆到四次。
  */
-function pageMeta(pathname: string): PageMeta {
-  if (pathname === '/') return { titleKey: 'core.pageGrowthWorkspace' }
-  if (pathname.startsWith('/products/')) {
-    return {
-      titleKey: 'core.pageProductDetail',
-      trail: [{ labelKey: 'core.navAssets' }, { labelKey: 'core.pageProductLibrary', to: '/products' }],
-    }
-  }
-  if (pathname.startsWith('/products')) return { titleKey: 'core.pageProductLibrary' }
-  if (pathname.startsWith('/content')) return { titleKey: 'core.pageContentAssets' }
-  if (pathname.startsWith('/search')) return { titleKey: 'core.pageCustomerSearch' }
-  if (pathname.startsWith('/leads')) return { titleKey: 'core.pageLeadPool' }
-  if (pathname.startsWith('/campaigns/')) {
-    return {
-      titleKey: 'core.pageCampaignDetail',
-      trail: [{ labelKey: 'core.navEngage' }, { labelKey: 'core.pageCampaigns', to: '/campaigns' }],
-    }
-  }
-  if (pathname.startsWith('/campaigns')) return { titleKey: 'core.pageCampaigns' }
-  if (pathname.startsWith('/inbox')) return { titleKey: 'core.pageUnifiedInbox' }
-  if (pathname.startsWith('/analytics')) return { titleKey: 'core.pageAnalytics' }
-  if (pathname.startsWith('/agents')) return { titleKey: 'core.pageAgentCenter' }
-  if (pathname.startsWith('/pricing')) return { titleKey: 'core.pagePricing' }
-  if (pathname.startsWith('/settings')) return { titleKey: 'core.pageSettings' }
-  return { titleKey: 'core.pageGrowthWorkspace' }
+function pageTitleKey(pathname: string): TranslationKey {
+  if (pathname === '/') return 'core.pageGrowthWorkspace'
+  if (pathname.startsWith('/products/')) return 'core.pageProductDetail'
+  if (pathname.startsWith('/products')) return 'core.pageProductLibrary'
+  if (pathname.startsWith('/content')) return 'core.pageContentAssets'
+  if (pathname.startsWith('/search')) return 'core.pageCustomerSearch'
+  if (pathname.startsWith('/leads')) return 'core.pageLeadPool'
+  if (pathname.startsWith('/campaigns/')) return 'core.pageCampaignDetail'
+  if (pathname.startsWith('/campaigns')) return 'core.pageCampaigns'
+  if (pathname.startsWith('/inbox')) return 'core.pageUnifiedInbox'
+  if (pathname.startsWith('/analytics')) return 'core.pageAnalytics'
+  if (pathname.startsWith('/agents')) return 'core.pageAgentCenter'
+  if (pathname.startsWith('/pricing')) return 'core.pagePricing'
+  if (pathname.startsWith('/settings')) return 'core.pageSettings'
+  return 'core.pageGrowthWorkspace'
 }
 
 function isItemActive(pathname: string, to: string): boolean {
@@ -366,7 +342,8 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const { t, locale } = useLanguage()
-  const meta = pageMeta(location.pathname)
+  const fallbackTitleKey = pageTitleKey(location.pathname)
+  const heading = usePageHeading()
   const [runningAgentCount, setRunningAgentCount] = useState<number | null>(null)
 
   // 顶栏与 Agent 中心统一读取 growth-run 的实时统计；请求失败时明确显示 —，不伪装成 0。
@@ -416,28 +393,16 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
       )}
 
       {/*
-        左侧：移动端给页名（侧栏收起，这是唯一的位置线索）；桌面端只有详情页给一条可回溯的面包屑。
-        这里原本是 <h1>，而每个页面的 PageHeader 里还有一个 <h1>，等于每页两个 h1。
-        标题的主锚点是页面里的那个，这里改成普通文本节点。
+        左侧：页名 + 它的副标题。两者由当前页面的 PageHeader 上报，正文里不再重复渲染一遍，
+        所以正文可以直接从内容开始。页面没上报时回退到按路由取的静态页名。
+        标题在这里是 h1——每页只此一个；原先正文 PageHeader 里还有一个，那时每页有两个 h1。
       */}
-      {isMobile ? (
-        <span className="min-w-0 truncate text-body font-medium text-sand-900">{t(meta.titleKey)}</span>
-      ) : meta.trail ? (
-        <nav aria-label={t('core.breadcrumbLabel')} className="flex min-w-0 items-center text-caption text-sand-500">
-          {meta.trail.map((node, index) => (
-            <span key={node.labelKey} className="flex min-w-0 items-center">
-              {index > 0 && <span className="px-1.5 text-sand-300">/</span>}
-              {node.to ? (
-                <Link to={node.to} className="truncate transition-colors duration-fast hover:text-sand-800">
-                  {t(node.labelKey)}
-                </Link>
-              ) : (
-                <span className="truncate">{t(node.labelKey)}</span>
-              )}
-            </span>
-          ))}
-        </nav>
-      ) : null}
+      <div className="flex min-w-0 flex-col justify-center">
+        <h1 className="truncate text-h3 leading-tight text-sand-900">{heading?.title ?? t(fallbackTitleKey)}</h1>
+        {heading?.description && (
+          <p className="truncate text-caption text-sand-500">{heading.description}</p>
+        )}
+      </div>
 
       {/* 中：全局搜索（⌘K） */}
       <div className="mx-auto hidden lg:block">
@@ -454,8 +419,20 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
         </button>
       </div>
 
+      {/*
+        页面级操作（上传资料、添加客户这类）。放在全局图标之前、用竖线隔开：
+        左边是「这一页能做什么」，右边是「整个工作台的状态」。
+        留在正文里的话，它会独占一行、左边空一大片，内容照样被往下推。
+      */}
+      {heading?.actions && (
+        <div className="ml-auto flex items-center gap-2 lg:ml-0">
+          <div className="flex items-center gap-2">{heading.actions}</div>
+          <span aria-hidden className="mx-1 hidden h-5 w-px bg-sand-200 md:block" />
+        </div>
+      )}
+
       {/* 右：AI 状态 / 审核 / 通知 / 帮助 / 头像 */}
-      <div className="ml-auto flex items-center gap-1.5 lg:ml-0">
+      <div className={cn('flex items-center gap-1.5', heading?.actions ? '' : 'ml-auto lg:ml-0')}>
         <button
           type="button"
           onClick={() => navigate('/agents')}
@@ -681,12 +658,18 @@ export default function AppLayout() {
           collapsed ? 'md:pl-[68px]' : 'md:pl-[232px]',
         )}
       >
-        <Topbar session={session} notifications={notifications} onLogout={() => void logout()} onOpenCommand={() => setCommandOpen(true)} onOpenMobileNav={() => setMobileNavOpen(true)} />
-        <main className="flex-1 px-4 py-6 md:px-6 min-[1440px]:px-8">
-          <div className="mx-auto w-full max-w-[1440px]">
-            <Outlet />
-          </div>
-        </main>
+        {/*
+          顶栏显示的是当前页 PageHeader 上报的标题与副标题，所以 Provider 要同时罩住 Topbar 和 Outlet。
+          它只传 context、不渲染 DOM，这里的 flex 子元素仍然是 Topbar 与 main，布局不受影响。
+        */}
+        <PageHeadingProvider>
+          <Topbar session={session} notifications={notifications} onLogout={() => void logout()} onOpenCommand={() => setCommandOpen(true)} onOpenMobileNav={() => setMobileNavOpen(true)} />
+          <main className="flex-1 px-4 py-6 md:px-6 min-[1440px]:px-8">
+            <div className="mx-auto w-full max-w-[1440px]">
+              <Outlet />
+            </div>
+          </main>
+        </PageHeadingProvider>
       </div>
 
       <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} />

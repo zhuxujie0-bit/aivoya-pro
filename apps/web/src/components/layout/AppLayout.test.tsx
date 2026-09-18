@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import AppLayout from './AppLayout'
+import { PageHeader } from '@/components/shared/PageHeader'
 import { useNotifications } from './useNotifications'
 import { getSession, setSession, type WorkspaceSession } from '@/lib/team/session'
 import { LanguageProvider } from '@/i18n/LanguageProvider'
@@ -121,6 +122,34 @@ describe('authenticated application shell', () => {
 
     expect(screen.getByText('Login destination')).toBeTruthy()
     expect(screen.queryByText('Settings body')).toBeNull()
+  })
+
+  it('顶栏显示当前页上报的标题与副标题，且整页只有这一个 heading', async () => {
+    setSession(WORKSPACE_ADMIN)
+    render(
+      <LanguageProvider>
+        <MemoryRouter initialEntries={['/settings']}>
+          <Routes>
+            <Route element={<AppLayout />}>
+              <Route path="settings" element={<PageHeader title="内容资产" description="共 8 份资产" />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </LanguageProvider>,
+    )
+
+    // 副标题是页面算出来的动态文案，只能由页面上报——这正是要有 PageHeadingProvider 的原因。
+    await waitFor(() => expect(screen.getByRole('heading', { name: '内容资产' })).toBeTruthy())
+    expect(screen.getByText('共 8 份资产')).toBeTruthy()
+    // 标题只在顶栏出现一次：正文里的那个 h1 已经去掉，此前每页有两个 h1。
+    expect(screen.getAllByRole('heading', { name: '内容资产' })).toHaveLength(1)
+  })
+
+  it('页面没有上报标题时，顶栏回退到按路由取的页名', () => {
+    setSession(WORKSPACE_ADMIN)
+    renderLayout()
+
+    expect(screen.getByRole('heading', { name: '系统设置' })).toBeTruthy()
   })
 
   it('shows the formal login identity instead of the demo user', async () => {
