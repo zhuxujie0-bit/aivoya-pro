@@ -190,7 +190,7 @@ export class BillingAdminController {
   @Post('billing-intents/:id/approve')
   async approveBillingIntent(@Req() req: AuthRequest, @Param('id') id: string) {
     if (!uuidSchema.safeParse(id).success) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
-    return this.service.approveBillingIntent(id, req.auth.actorId, req.requestId)
+    return this.service.approveBillingIntent(id, req.auth.actorId)
   }
 
   @Post('billing-intents/:id/reject')

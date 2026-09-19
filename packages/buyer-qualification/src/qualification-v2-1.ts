@@ -111,10 +111,10 @@ export function evaluateQualificationV21(rawInput: QualificationV21Input): Quali
     .map(({ id }) => id))
 
   const dimensions = {
-    buyerProductFit: scoreDimension('buyerProductFit', PRODUCT_COMPONENTS, input.signals.buyerProductFit, evidenceById, expiredIds),
-    purchaseTiming: scoreDimension('purchaseTiming', TIMING_COMPONENTS, input.signals.purchaseTiming, evidenceById, expiredIds),
+    buyerProductFit: scoreDimension(PRODUCT_COMPONENTS, input.signals.buyerProductFit, evidenceById, expiredIds),
+    purchaseTiming: scoreDimension(TIMING_COMPONENTS, input.signals.purchaseTiming, evidenceById, expiredIds),
     companyIdentity: scoreCompanyIdentityV21(input.signals.companyIdentity, evidenceById, expiredIds),
-    contactConfidence: scoreDimension('contactConfidence', CONTACT_COMPONENTS, input.signals.contactConfidence, evidenceById, expiredIds),
+    contactConfidence: scoreDimension(CONTACT_COMPONENTS, input.signals.contactConfidence, evidenceById, expiredIds),
   }
   const auxiliaryGaps = [
     ...PRODUCT_HARD_FACTS.flatMap(([criterion, property]) => gapForSignal('buyerProductFit', criterion, input.signals.buyerProductFit[property], evidenceById, expiredIds)),
@@ -182,7 +182,6 @@ export function canonicalizeQualificationV21Input(rawInput: QualificationV21Inpu
 }
 
 function scoreDimension<T extends Record<string, unknown>>(
-  pillar: Pillar,
   definitions: readonly ComponentDefinition[],
   signals: T,
   evidenceById: ReadonlyMap<string, QualificationV2Evidence>,

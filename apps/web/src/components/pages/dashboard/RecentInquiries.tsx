@@ -7,6 +7,7 @@ import { ChannelIcon } from '@/components/shared'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ChannelKey } from '@/data/mock'
 import { listLiveConversations, type LiveConversationDto } from '@/lib/email/inbox-client'
+import { formatRelativeTime } from '@/lib/notifications/build'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText, type TranslationKey, type TranslationVars } from '@/i18n/types'
@@ -67,24 +68,8 @@ export interface RecentInquiryRow {
   categoryClass: string
 }
 
-/** 相对时间：刚刚 / N 分钟前 / N 小时前 / N 天前，超过 7 天回落到日期。 */
-export function formatRelativeTime(iso: string, now: number = Date.now()): string {
-  const then = new Date(iso).getTime()
-  if (!Number.isFinite(then)) return ''
-  const diffMs = now - then
-  if (diffMs < 0) return originalText('刚刚')
-  const min = Math.floor(diffMs / 60000)
-  if (min < 1) return originalText('刚刚')
-  if (min < 60) return `${min} ${originalText('分钟前')}`
-  const hours = Math.floor(min / 60)
-  if (hours < 24) return `${hours} ${originalText('小时前')}`
-  const days = Math.floor(hours / 24)
-  if (days <= 7) return `${days} ${originalText('天前')}`
-  return new Date(then).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
-}
-
-/** 把真实会话映射为最近询盘行（纯函数，便于单测）。 */
-export function mapConversationToRow(dto: LiveConversationDto, now: number = Date.now()): RecentInquiryRow {
+/** 把真实会话映射为最近询盘行。相对时间复用通知中心同一套中文口径（lib/notifications/build）。 */
+function mapConversationToRow(dto: LiveConversationDto, now: number = Date.now()): RecentInquiryRow {
   const channel = (dto.channel ?? 'email') as ChannelKey
   const category = dto.salesCategory && Object.prototype.hasOwnProperty.call(CATEGORY_LABEL, dto.salesCategory)
     ? CATEGORY_LABEL[dto.salesCategory]

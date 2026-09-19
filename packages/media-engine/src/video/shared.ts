@@ -211,8 +211,8 @@ export const COMPLIANCE_RULE =
   "★合规:不编造认证编号/检测报告/品牌授权/销量/好评率/星级/奖项;价格、含量、面积、星级等任何具体" +
   "数字无真实数据就用氛围表达或留空,绝不编造;对比只用「市面普通款」不出现真实竞品名;食品不夸大功效。";
 
-/** 给定镜头数/时长,生成台词预算说明。 */
-export function pacingNote(durationS: number, language: string): string {
+/** 生成台词预算说明(按每镜秒数折算字数,与总时长无关)。 */
+export function pacingNote(language: string): string {
   const lang = !language || language === "中文" ? "中文" : language;
   return `台词/旁白语言${lang};每镜台词字数 ≤ 镜头秒数 × ${CHARS_PER_SECOND},口语偏慢有留白,不是每镜都说话。`;
 }

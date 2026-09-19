@@ -3,7 +3,7 @@ import { localErrorMessage } from '@/i18n/local-error'
  * 多渠道触达 · 活动列表（campaigns.md 视图 A）。
  * A0 PageHeader / A1 总览统计条 / A2 活动卡片列表 / B5 创建向导。
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
 import { Clock3, FileText, Gauge, LayoutTemplate, Linkedin, ListChecks, Loader2, MailOpen, Plus, Send, ShieldCheck, Sparkles, X } from 'lucide-react'
@@ -114,11 +114,17 @@ export default function Campaigns() {
   const { t } = useLanguage()
   const tRef = useRef(t)
   useLayoutEffect(() => { tRef.current = t }, [t])
-  const [wizardOpen, setWizardOpen] = useState(false)
+  // 线索页「发内容」经导航状态带入线索：自动打开向导并预选受众。这个页面每次从
+  // 线索页跳转过来都是全新挂载（不是同一实例复用），所以在挂载期间读一次
+  // location.state 作为初始值就够了，不需要 effect 里再 setState 响应它。
+  const initialNav = location.state as { openWizard?: boolean; preselectLeads?: AudienceLead[] } | null
+  const [wizardOpen, setWizardOpen] = useState(() => Boolean(initialNav?.openWizard))
   const [templatesOpen, setTemplatesOpen] = useState(false)
   const [templates, setTemplates] = useState<OutreachTemplate[]>([])
   const [preset, setPreset] = useState<OutreachTemplate | null>(null)
-  const [preselectLeads, setPreselectLeads] = useState<AudienceLead[]>([])
+  const [preselectLeads, setPreselectLeads] = useState<AudienceLead[]>(
+    () => (initialNav?.openWizard && Array.isArray(initialNav.preselectLeads) ? initialNav.preselectLeads : []),
+  )
   const [handoffs, setHandoffs] = useState<BuyerCampaignHandoff[]>(() => getBuyerCampaignHandoffs())
   const [campaigns, setCampaigns] = useState<CampaignDto[]>([])
   const [loading, setLoading] = useState(true)
@@ -127,36 +133,31 @@ export default function Campaigns() {
   const [analyticsLoading, setAnalyticsLoading] = useState(true)
   const [analyticsError, setAnalyticsError] = useState<string | null>(null)
 
-  // 线索页「发内容」经导航状态带入线索：自动打开向导并预选受众；随后清掉
-  // 历史状态，避免后退/刷新重复弹窗。
+  // 只负责清掉导航状态，避免后退/刷新重复弹窗；打开向导/预选受众已在初始化时读完。
   useEffect(() => {
     const state = location.state as { openWizard?: boolean; preselectLeads?: AudienceLead[] } | null
-    if (!state?.openWizard) return
-    setPreselectLeads(Array.isArray(state.preselectLeads) ? state.preselectLeads : [])
-    setWizardOpen(true)
-    navigate('.', { replace: true, state: null })
+    if (state?.openWizard) navigate('.', { replace: true, state: null })
   }, [location.state, navigate])
 
-  const loadCampaigns = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true)
-    const result = await listCampaigns(signal ? { signal } : {})
-    if (signal?.aborted) return
-    if (result.ok) {
-      setCampaigns(result.campaigns)
-    } else {
-      setCampaigns([])
-      toast.error(tRef.current('campaigns.listLoadFailed'), {
-        description: localErrorMessage(result.error, tRef.current) ?? tRef.current('campaigns.serviceUnavailable'),
-      })
-    }
-    setLoading(false)
-  }, [])
-
+  // 拉取活动列表：直接写在 effect 里（不再经一个独立的 loadCampaigns 回调转call），
+  // 因为 react-hooks 编译器规则无法确认「effect 调用一个外部函数、该函数里有
+  // setState」在 await 之后才执行是安全的，会连带报「effect 内同步 setState」。
   useEffect(() => {
     const controller = new AbortController()
-    void loadCampaigns(controller.signal)
+    void listCampaigns({ signal: controller.signal }).then((result) => {
+      if (controller.signal.aborted) return
+      if (result.ok) {
+        setCampaigns(result.campaigns)
+      } else {
+        setCampaigns([])
+        toast.error(tRef.current('campaigns.listLoadFailed'), {
+          description: localErrorMessage(result.error, tRef.current) ?? tRef.current('campaigns.serviceUnavailable'),
+        })
+      }
+      setLoading(false)
+    })
     return () => controller.abort()
-  }, [loadCampaigns])
+  }, [])
 
   // 拉取近 30 天增长趋势，用于统计条下方的趋势图。
   useEffect(() => {

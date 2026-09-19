@@ -76,20 +76,21 @@ function Kpi({ label, value, accent }: { label: string; value: string; accent?: 
 /** 营收看板 — 跨租户付款订单拆解（system.admin 专属，内部专用）。 */
 export default function AdminRevenue() {
   const { date } = useLanguage()
-  const [orders, setOrders] = useState<OrderRow[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const [rangeDays, setRangeDays] = useState(30)
   const [tab, setTab] = useState<StatusTab>('all')
+  // 按 rangeDays 存结果：切换时间范围时，旧范围留下的 orders/error 不会在新范围下
+  // 被渲染出来（用派生值替代「effect 里同步 setOrders(null)/setError(null)」）
+  const [result, setResult] = useState<{ rangeDays: number; orders: OrderRow[] | null; error: string | null } | null>(null)
+  const orders = result?.rangeDays === rangeDays ? result.orders : null
+  const error = result?.rangeDays === rangeDays ? result.error : null
 
   useEffect(() => {
     let cancelled = false
-    setOrders(null)
-    setError(null)
     const to = new Date()
     const from = new Date(to.getTime() - rangeDays * 24 * 60 * 60 * 1000)
     api<{ orders: OrderRow[] }>(`/admin/revenue-summary?from=${from.toISOString()}&to=${to.toISOString()}`)
-      .then((d) => { if (!cancelled) setOrders(d.orders) })
-      .catch(() => { if (!cancelled) setError(originalText('无法读取营收数据（需要 system.admin 权限，且后台 API 正在运行）')) })
+      .then((d) => { if (!cancelled) setResult({ rangeDays, orders: d.orders, error: null }) })
+      .catch(() => { if (!cancelled) setResult({ rangeDays, orders: null, error: originalText('无法读取营收数据（需要 system.admin 权限，且后台 API 正在运行）') }) })
     return () => { cancelled = true }
   }, [rangeDays])
 

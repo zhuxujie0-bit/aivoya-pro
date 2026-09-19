@@ -56,7 +56,6 @@ function canonicalClient(): DatabaseClient | null {
   cachedClient = url ? createDatabaseClient(url) : null
   if (!cachedClient && !warned) {
     warned = true
-    // eslint-disable-next-line no-console
     console.warn('[quota-gate] CANONICAL_DATABASE_URL 未配置 —— 额度强制执行已关闭（放行所有动作）。')
   }
   return cachedClient

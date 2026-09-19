@@ -23,7 +23,6 @@ export class PaymentsWebhookController {
     try {
       await this.service.handleWebhook(raw, headers)
     } catch (error) {
-      // eslint-disable-next-line no-console
       console.error('payment webhook error:', error)
     }
     return { ok: true }

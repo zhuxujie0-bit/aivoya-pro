@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { toast } from 'sonner'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { BillingSection } from './BillingSection'
@@ -88,10 +88,10 @@ describe('BillingSection', () => {
   })
 
   it('carries the chosen pack and quantity into the checkout address', async () => {
-    let seen = ''
+    // 把落地地址直接渲染出来再断言，不在组件渲染期改写外层变量。
     function CheckoutProbe() {
-      seen = `${useLocation().pathname}${useLocation().search}`
-      return <div data-testid="checkout" />
+      const location = useLocation()
+      return <div data-testid="checkout">{`${location.pathname}${location.search}`}</div>
     }
     render(
       <MemoryRouter initialEntries={['/settings']}>
@@ -103,8 +103,8 @@ describe('BillingSection', () => {
     )
 
     fireEvent.click(screen.getByRole('button', { name: '确认购买' }))
-    await screen.findByTestId('checkout')
-    expect(seen).toBe(`/checkout?kind=topup&pack=${PACKS[0].id}&qty=1`)
+    const probe = await screen.findByTestId('checkout')
+    expect(probe.textContent).toBe(`/checkout?kind=topup&pack=${PACKS[0].id}&qty=1`)
   })
 
   it('keeps billing summary and avatar quota content shrinkable', async () => {

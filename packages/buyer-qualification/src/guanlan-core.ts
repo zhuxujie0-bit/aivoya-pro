@@ -108,7 +108,7 @@ function research(
   }
   const contradiction = input.observations.find((item) => item.state === 'CONTRADICTED' && ['buyer_archetype', 'application', 'demand_pattern'].includes(item.kind))
   if (contradiction) return review(input.skillId, 'market_brief_review', ['material market observation is contradicted and requires adjudication'], evidenceRefs(evidence))
-  const draft = buildBriefDraft(input, profile, stale)
+  const draft = buildBriefDraft(input, stale)
   const brief = createMarketBrief({
     profile, evidence: [...evidence.values()], asOf: input.asOf,
     version: briefVersion, freshness: freshnessFor(input.asOf, evidence), draft,
@@ -266,7 +266,7 @@ function findComparableAssumption(strategy: BuyerSearchStrategy, signalStatement
   return undefined
 }
 
-function buildBriefDraft(input: Extract<InputPayload, { skillId: 'guanlan/research-target-market' }>, profile: ProductQualificationProfile, stale: Set<string>): MarketBriefDraft {
+function buildBriefDraft(input: Extract<InputPayload, { skillId: 'guanlan/research-target-market' }>, stale: Set<string>): MarketBriefDraft {
   const by = (kind: GuanlanResearchObservation['kind']) => input.observations.filter((item) => item.kind === kind).sort((left, right) => compareStable(left.id, right.id))
   const values = (kind: GuanlanResearchObservation['kind']) => [...new Set(by(kind).flatMap((item) => item.values))].sort(compareStable)
   const hypotheses = (kind: 'timing_hypothesis' | 'constraint') => by(kind).map((item) => ({ state: staleRefs(item, stale) ? 'STALE' as const : item.state, reason: item.reason, evidenceRefs: [...new Set(item.evidenceRefs)].sort(compareStable) }))

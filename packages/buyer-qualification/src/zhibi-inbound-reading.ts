@@ -141,7 +141,7 @@ function isSettledOrIncidentalMention(text: string, category: InboundRiskCategor
   const cueOffset = offset - clauseStart(text, offset)
   if (isInterrogative(clause) || hasRiskRequestStructure(clause, cueOffset, cueLength, category)) return false
 
-  if (/[㐀-鿿]/.test(clause)) return isDeclarativeChineseMention(clause, cueOffset, cueLength, category)
+  if (/[㐀-鿿]/.test(clause)) return isDeclarativeChineseMention(clause, cueOffset, category)
   return isDeclarativeEnglishMention(clause, cueOffset)
 }
 
@@ -174,7 +174,7 @@ function hasRiskRequestStructure(clause: string, cueOffset: number, cueLength: n
   return category === 'unsupported-pricing' && /(?:一点|一些|些|一下)\s*[,，;；.。!！]?\s*$/.test(after)
 }
 
-function isDeclarativeChineseMention(clause: string, cueOffset: number, cueLength: number, category: InboundRiskCategory): boolean {
+function isDeclarativeChineseMention(clause: string, cueOffset: number, category: InboundRiskCategory): boolean {
   const before = clause.slice(0, cueOffset)
   const after = clause.slice(cueOffset)
   const hasIntent = /(?:想|要|需|需要|希望|打算|安排|准备)(?:.{0,8})(?:提供|发送|发|寄|审查|审核|签|付|打款|开)/.test(clause)

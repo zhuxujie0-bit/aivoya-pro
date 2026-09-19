@@ -603,7 +603,7 @@ async function runSpecStage(
   execution: ContentAssetWorkflowExecution,
   locale: ContentAssetRegionalCopyLocale,
   spec: ContentAssetBrochureSpec,
-  copy: ContentAssetRegionalCopy,
+  _copy: ContentAssetRegionalCopy,
   image: ContentAssetWorkflowArtifact,
   additionalImages: readonly ContentAssetWorkflowArtifact[],
   angleImages: readonly ContentAssetWorkflowArtifact[],
@@ -707,7 +707,7 @@ async function runHtmlStage(
 
 async function runPdfStage(
   dependencies: ContentAssetPipelineDependencies,
-  input: ContentAssetPipelineInput,
+  _input: ContentAssetPipelineInput,
   execution: ContentAssetWorkflowExecution,
   locale: ContentAssetRegionalCopyLocale,
   htmlArtifact: ContentAssetWorkflowArtifact,

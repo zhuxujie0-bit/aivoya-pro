@@ -118,23 +118,26 @@ export function createSearchOrchestrationHttpBridge(input: SearchOrchestrationHt
       }
       if (request.method === 'GET') return response(404, { error: 'NOT_FOUND' })
 
-      let body: any
+      let parsed: unknown
       try {
-        body = JSON.parse(request.body)
+        parsed = JSON.parse(request.body)
       } catch {
         return response(400, { error: 'INVALID_JSON' })
       }
+      // 请求体来自网络，逐字段收窄后再用；不把整个 body 当 any 到处传。
+      const body = asRecord(parsed)
 
       try {
         if (request.path === '/v1/search-orchestration/shadow/run') {
-          if (!body?.run || typeof body.run !== 'object') return response(400, { error: 'INVALID_RUN' })
+          const run = asRecord(body.run)
+          if (!body.run || !run) return response(400, { error: 'INVALID_RUN' })
           const runner = input.dataMode === 'replay' ? (input.replayStore ?? input.orchestrator) : input.orchestrator
-          const result = await runner.run(body.run)
+          const result = await runner.run(run)
           const handle = result.handle?.trim() || randomUUID()
           const companyIds = new Set(result.companies.map((company) => company.id))
           handles.set(handle, {
-            tenantId: body.run.actor?.tenantId,
-            jobId: body.run.jobId,
+            tenantId: optionalString(asRecord(run.actor)?.tenantId),
+            jobId: optionalString(run.jobId),
             companyIds,
             diagnostics: {
               dataMode: input.dataMode,
@@ -142,7 +145,7 @@ export function createSearchOrchestrationHttpBridge(input: SearchOrchestrationHt
               providerCounts: result.diagnostics?.providerCounts ?? [],
               tierCounts: result.diagnostics?.tierCounts ?? {},
               warnings: result.diagnostics?.warnings ?? [],
-              summary: { legacyResultCount: body.run.legacyResults?.length ?? 0, v2ResultCount: companyIds.size },
+              summary: { legacyResultCount: Array.isArray(run.legacyResults) ? run.legacyResults.length : 0, v2ResultCount: companyIds.size },
               results: result.companies,
             },
           })
@@ -151,16 +154,18 @@ export function createSearchOrchestrationHttpBridge(input: SearchOrchestrationHt
 
         if (request.path === '/v1/search-orchestration/shadow/apollo-people') {
           const auth = authorizeHandle(body, handles)
-          if (!auth || !input.apolloPeople || !validCompany(body.company) || !auth.companyIds.has(body.company.id)) return response(403, { error: 'RUN_SCOPE_MISMATCH' })
-          return response(200, await input.apolloPeople.enrich(body.company, body.handle))
+          const company = body.company
+          if (!auth || !input.apolloPeople || !validCompany(company) || !auth.companyIds.has(company.id)) return response(403, { error: 'RUN_SCOPE_MISMATCH' })
+          return response(200, await input.apolloPeople.enrich(company, body.handle as string))
         }
 
         if (request.path === '/v1/search-orchestration/shadow/persist') {
           const auth = authorizeHandle(body, handles)
-          if (!auth || !input.shadowStore || !body.record?.run) return response(403, { error: 'RUN_SCOPE_MISMATCH' })
-          const recordTenantId = body.record.run.actor?.tenantId ?? body.record.run.tenantId
+          const recordRun = asRecord(asRecord(body.record)?.run)
+          if (!auth || !input.shadowStore || !recordRun) return response(403, { error: 'RUN_SCOPE_MISMATCH' })
+          const recordTenantId: unknown = asRecord(recordRun.actor)?.tenantId ?? recordRun.tenantId
           if (auth.tenantId && recordTenantId && auth.tenantId !== recordTenantId) return response(403, { error: 'RUN_SCOPE_MISMATCH' })
-          return response(200, await input.shadowStore.persist(body.record, body.handle))
+          return response(200, await input.shadowStore.persist(body.record, body.handle as string))
         }
 
         return response(404, { error: 'NOT_FOUND' })
@@ -177,13 +182,26 @@ function durablePhase(state: string): SearchOrchestrationHttpDiagnostics['phase'
   return state === 'completed' || state === 'failed' || state === 'partial' ? state : 'partial'
 }
 
-function authorizeHandle(body: any, handles: Map<string, RunAuthorization>): RunAuthorization | undefined {
-  if (typeof body?.handle !== 'string' || !body.handle.trim()) return undefined
-  return handles.get(body.handle)
+type JsonRecord = Record<string, unknown>
+
+/** 非对象（含 null / 数组）一律视为缺失，调用方按 undefined 处理。 */
+function asRecord(value: unknown): JsonRecord | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as JsonRecord) : undefined
 }
 
-function validCompany(value: any): value is { id: string; identityConfidence: number } {
-  return Boolean(value && typeof value.id === 'string' && value.id.trim() && typeof value.identityConfidence === 'number' && Number.isFinite(value.identityConfidence))
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined
+}
+
+function authorizeHandle(body: JsonRecord, handles: Map<string, RunAuthorization>): RunAuthorization | undefined {
+  const handle = body.handle
+  if (typeof handle !== 'string' || !handle.trim()) return undefined
+  return handles.get(handle)
+}
+
+function validCompany(value: unknown): value is { id: string; identityConfidence: number } {
+  const company = asRecord(value)
+  return Boolean(company && typeof company.id === 'string' && company.id.trim() && typeof company.identityConfidence === 'number' && Number.isFinite(company.identityConfidence))
 }
 
 function response(status: number, body: unknown): SearchOrchestrationHttpBridgeResponse {

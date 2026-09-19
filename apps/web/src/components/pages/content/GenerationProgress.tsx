@@ -145,13 +145,14 @@ function useElapsedLabel(
   const startedAtMs = useMemo(() => toEpochMs(startedAt), [startedAt])
   const finishedAtMs = useMemo(() => toEpochMs(finishedAt), [finishedAt])
 
-  const [, setTick] = useState(0)
+  // 当前时间存进 state，由下面的定时器刷新——渲染函数本身不再直接读 Date.now()（react-hooks/purity）。
+  const [tickMs, setTickMs] = useState(() => Date.now())
 
   useEffect(() => {
     // A finished run keeps its final elapsed value; ticking on would grow a meaningless number.
     if (startedAtMs === undefined || frozen) return
     const timer = window.setInterval(() => {
-      setTick((tick) => tick + 1)
+      setTickMs(Date.now())
     }, 1_000)
     return () => window.clearInterval(timer)
   }, [startedAtMs, frozen])
@@ -159,7 +160,7 @@ function useElapsedLabel(
   if (startedAtMs === undefined) return ''
   // Reopening a finished job must report how long the run took, not how long ago it was
   // queued — a 35-second manual was otherwise shown as "95:55" an hour and a half later.
-  const endMs = frozen && finishedAtMs !== undefined ? finishedAtMs : Date.now()
+  const endMs = frozen && finishedAtMs !== undefined ? finishedAtMs : tickMs
   return formatElapsed(computeElapsedSeconds(startedAtMs, endMs))
 }
 

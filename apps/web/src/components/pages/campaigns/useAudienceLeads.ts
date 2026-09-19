@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { listTask3Leads } from '@/lib/search-leads/client'
 import { listTask3LeadPage } from '@/components/pages/leads/lead-page-client'
 import { buildLeadPageQuery, LEADS_PAGE_SIZE_OPTIONS } from '@/components/pages/leads/pagination'
@@ -88,22 +88,24 @@ export function toAudienceLead(value: unknown): AudienceLead {
 
 /** 拉取真实线索池并映射为受众行；带加载态与错误降级。 */
 export function useAudienceLeads(enabled: boolean, groupId?: string): AudienceLeadsState {
-  const [state, setState] = useState<AudienceLeadsState>({
-    loading: enabled,
-    error: false,
-    leads: [],
-  })
+  // key 是这一轮请求的身份：未启用时为 null（不发请求），启用时用 groupId（无分组则为空串）。
+  // loading/error/leads 全部从「key 与最近一次落地的 result 是否对得上」派生，effect 里不再
+  // 提前 setState 置 loading——key 一变、result 还没追上新 key 之前，loading 自然为真。
+  const key = enabled ? (groupId ?? '') : null
+  const [result, setResult] = useState<{ key: string; error: boolean; leads: AudienceLead[] } | null>(null)
 
   useEffect(() => {
-    if (!enabled) return
+    if (key === null) return
+    // TS 的窄化过不了嵌套的 async 函数边界（load 是稍后才被调用的闭包），这里单独存一份
+    // 类型已确定为 string 的 requestKey，避免 setResult 里 key 又被当回 string | null。
+    const requestKey = key
     const controller = new AbortController()
     let cancelled = false
-    setState((prev) => ({ ...prev, loading: true, error: false }))
 
     async function load() {
       // 无分组：拉全部真实线索。选了客户分组：复用线索池的分组筛选
       // （GET /leads/page?group=…），只取该分组成员作为受众。
-      const result = groupId
+      const response = groupId
         ? await listTask3LeadPage(buildLeadPageQuery({
             page: 1,
             pageSize: LEADS_PAGE_SIZE_OPTIONS[LEADS_PAGE_SIZE_OPTIONS.length - 1],
@@ -121,15 +123,15 @@ export function useAudienceLeads(enabled: boolean, groupId?: string): AudienceLe
           }), { signal: controller.signal })
         : await listTask3Leads({ signal: controller.signal })
       if (cancelled || controller.signal.aborted) return
-      if (!result.ok) {
-        setState({ loading: false, error: true, leads: [] })
+      if (!response.ok) {
+        setResult({ key: requestKey, error: true, leads: [] })
         return
       }
       // 受众列表与客户库保持一致：客户库里有的，这里都要有。
       // 采集来的客户可能尚未补全联系人/邮箱，这类客户仍然要出现在列表里（可见、可搜索），
       // 由「仅邮箱已验证」筛选器与发送前的资格校验决定谁能真正收信——不在这里预先剔除。
-      const leads = (result.leads as unknown[]).map(toAudienceLead)
-      setState({ loading: false, error: false, leads })
+      const leads = (response.leads as unknown[]).map(toAudienceLead)
+      setResult({ key: requestKey, error: false, leads })
     }
 
     void load()
@@ -137,7 +139,15 @@ export function useAudienceLeads(enabled: boolean, groupId?: string): AudienceLe
       cancelled = true
       controller.abort()
     }
-  }, [enabled, groupId])
+  }, [key, groupId])
 
-  return state
+  return useMemo<AudienceLeadsState>(() => {
+    const loading = key !== null && result?.key !== key
+    return {
+      loading,
+      // 正在等新一轮结果时不展示上一轮的错误态；leads 沿用上一轮，直到新结果落地（同今天的 ...prev 效果）。
+      error: loading ? false : (result?.error ?? false),
+      leads: result?.leads ?? [],
+    }
+  }, [key, result])
 }

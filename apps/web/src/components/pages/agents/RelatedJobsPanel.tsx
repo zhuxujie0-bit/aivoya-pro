@@ -66,10 +66,15 @@ export function RelatedJobsPanel({ jobs, loading, error, stale }: {
   )
 }
 
+// Intl 格式化器构造开销不小，按语言各建一次复用，不在每行任务渲染时 new。
+const JOB_TIME_FORMAT: Intl.DateTimeFormatOptions = { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }
+const JOB_TIME_FORMATTERS = {
+  zh: new Intl.DateTimeFormat('zh-CN', JOB_TIME_FORMAT),
+  en: new Intl.DateTimeFormat('en-US', JOB_TIME_FORMAT),
+}
+
 function formatJobTime(value: string, locale: 'zh' | 'en'): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
-  }).format(date)
+  return JOB_TIME_FORMATTERS[locale].format(date)
 }

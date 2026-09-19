@@ -7,7 +7,7 @@
 // 两处危险动作都要确认，且把后果说清楚：
 //   删除分组 —— 只解除分组关系，客户仍在客户库（用户最怕的是「删组把客户删了」）
 //   移出客户 —— 同理，只是不再属于这个分组
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Loader2, Pencil, Trash2, UserRoundMinus } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -45,27 +45,41 @@ interface MemberRow {
 
 export function ManageGroupsDialog({ open, onOpenChange, groups, apiBaseUrl, onChanged }: ManageGroupsDialogProps) {
   const { t } = useLanguage()
-  const config = apiBaseUrl ? { apiBaseUrl } : {}
+  const config = useMemo(() => (apiBaseUrl ? { apiBaseUrl } : {}), [apiBaseUrl])
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draftName, setDraftName] = useState('')
   const [busyId, setBusyId] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<CustomerGroupSummary | null>(null)
   // 展开查看成员的分组；null = 都没展开
   const [expandedId, setExpandedId] = useState<string | null>(null)
-  const [members, setMembers] = useState<MemberRow[]>([])
-  const [membersLoading, setMembersLoading] = useState(false)
+  // 按分组 id 存成员结果：避免展开 A 后又快速切到 B，A 的慢响应回来把 B 的成员覆盖掉
+  const [membersState, setMembersState] = useState<{ groupId: string; rows: MemberRow[] } | null>(null)
+  const members = expandedId && membersState?.groupId === expandedId ? membersState.rows : []
+  const membersLoading = Boolean(expandedId) && membersState?.groupId !== expandedId
 
-  const loadMembers = useCallback(async (groupId: string) => {
-    setMembersLoading(true)
+  // 关闭时复位，下次打开是干净状态（渲染期间直接调整状态，替代原来响应 open 变化的 effect）
+  const [prevOpen, setPrevOpen] = useState(open)
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+    if (!open) {
+      setEditingId(null)
+      setExpandedId(null)
+      setDeleteTarget(null)
+    }
+  }
+
+  useEffect(() => {
+    if (!expandedId) return
+    let cancelled = false
     // 复用客户库分页的分组筛选，不另造接口
-    const result = await listTask3LeadPage(
+    void listTask3LeadPage(
       buildLeadPageQuery({
         page: 1,
         pageSize: 100,
         search: '',
         tab: 'pool',
         view: 'square',
-        group: groupId,
+        group: expandedId,
         countries: new Set<string>(),
         stages: new Set<string>(),
         sources: new Set<string>(),
@@ -75,39 +89,30 @@ export function ManageGroupsDialog({ open, onOpenChange, groups, apiBaseUrl, onC
         dir: 'desc',
       }),
       config,
-    )
-    if (result.ok) {
-      setMembers((result.leads ?? []).map((raw) => {
-        const row = (raw ?? {}) as Record<string, unknown>
-        const company = (row.company ?? {}) as Record<string, unknown>
-        const contact = (row.contact ?? {}) as Record<string, unknown>
-        return {
-          id: typeof row.id === 'string' ? row.id : '',
-          company: typeof company.name === 'string' ? company.name : '',
-          // 复用客户库适配器里的同一套降级（姓名 → 邮箱 → 空），
-          // 不在这里重写，也就不会再出现一份绕过字典的中文字面量。
-          contact: contactDisplayName(contact),
-        }
-      }).filter((m) => m.id))
-    } else {
-      setMembers([])
-    }
-    setMembersLoading(false)
-  }, [apiBaseUrl])
-
-  useEffect(() => {
-    if (expandedId) void loadMembers(expandedId)
-    else setMembers([])
-  }, [expandedId, loadMembers])
-
-  // 关闭时复位，下次打开是干净状态
-  useEffect(() => {
-    if (!open) {
-      setEditingId(null)
-      setExpandedId(null)
-      setDeleteTarget(null)
-    }
-  }, [open])
+    ).then((result) => {
+      if (cancelled) return
+      if (result.ok) {
+        setMembersState({
+          groupId: expandedId,
+          rows: (result.leads ?? []).map((raw) => {
+            const row = (raw ?? {}) as Record<string, unknown>
+            const company = (row.company ?? {}) as Record<string, unknown>
+            const contact = (row.contact ?? {}) as Record<string, unknown>
+            return {
+              id: typeof row.id === 'string' ? row.id : '',
+              company: typeof company.name === 'string' ? company.name : '',
+              // 复用客户库适配器里的同一套降级（姓名 → 邮箱 → 空），
+              // 不在这里重写，也就不会再出现一份绕过字典的中文字面量。
+              contact: contactDisplayName(contact),
+            }
+          }).filter((m) => m.id),
+        })
+      } else {
+        setMembersState({ groupId: expandedId, rows: [] })
+      }
+    })
+    return () => { cancelled = true }
+  }, [expandedId, config])
 
   const submitRename = async (group: CustomerGroupSummary) => {
     const name = draftName.trim()
@@ -151,7 +156,9 @@ export function ManageGroupsDialog({ open, onOpenChange, groups, apiBaseUrl, onC
     const result = await removeLeadFromGroup(groupId, leadId, config)
     setBusyId(null)
     if (result.ok) {
-      setMembers((prev) => prev.filter((m) => m.id !== leadId))
+      setMembersState((prev) => (prev && prev.groupId === groupId
+        ? { groupId: prev.groupId, rows: prev.rows.filter((m) => m.id !== leadId) }
+        : prev))
       toast.success(t('groups.memberRemoved'), { description: t('groups.deletedKeepsCustomers') })
       onChanged()
     } else {

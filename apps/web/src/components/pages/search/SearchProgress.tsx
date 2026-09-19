@@ -98,10 +98,11 @@ export function SearchProgress({ onComplete, onCancel, liveMode = false, statusM
   }, [liveMode, onComplete])
 
   /* The countdown is derived from the most recent server update, then ticks
-     locally until the next real update arrives. */
+     locally until the next real update arrives. 服务端更新到达后，倒计时不在
+     本次 effect 里同步刷新，而是等下一个 1s 的 interval tick 自然重新对齐
+     （最多延迟 1 秒），避免渲染期间同步 setState。 */
   useEffect(() => {
     if (!liveMode || !liveProgress) return undefined
-    setNow(new Date())
     const timer = window.setInterval(() => setNow(new Date()), 1000)
     return () => window.clearInterval(timer)
   }, [liveMode, liveProgress])

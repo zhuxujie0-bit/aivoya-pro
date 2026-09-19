@@ -162,7 +162,7 @@ export class BillingAdminService {
   }
 
   /** Approve a pending intent, then fulfill it (top-up credit or plan upgrade). */
-  async approveBillingIntent(id: string, actorId: string, _requestId: string): Promise<{ ok: true }> {
+  async approveBillingIntent(id: string, actorId: string): Promise<{ ok: true }> {
     const now = new Date().toISOString()
     let row
     try {

@@ -59,12 +59,17 @@ const STEP_STATUS_META: Record<GrowthRunStepStatus, { labelKey: TranslationKey; 
   failed: { labelKey: 'agents.statusFailed', className: 'bg-danger-bg text-danger', dotClassName: 'bg-danger' },
 }
 
+// Intl 格式化器构造开销不小，按语言各建一次复用，不在每次渲染里 new。
+const STARTED_AT_FORMAT: Intl.DateTimeFormatOptions = { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }
+const STARTED_AT_FORMATTERS = {
+  zh: new Intl.DateTimeFormat('zh-CN', STARTED_AT_FORMAT),
+  en: new Intl.DateTimeFormat('en-US', STARTED_AT_FORMAT),
+}
+
 function formatStartedAt(value: string, locale: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', {
-    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-  }).format(date)
+  return (locale === 'zh' ? STARTED_AT_FORMATTERS.zh : STARTED_AT_FORMATTERS.en).format(date)
 }
 
 function truncateRunId(id: string): string {

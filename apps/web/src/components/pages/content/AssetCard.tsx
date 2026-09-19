@@ -111,9 +111,6 @@ export function AssetCard({
   const TypeIcon = TYPE_ICON[asset.type]
   const [failedCover, setFailedCover] = useState<string | undefined>()
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
-  const [videoCoverUrl, setVideoCoverUrl] = useState<string | undefined>()
-  // 元数据到达前一律按 cover 渲染，避免闪烁；naturalWidth/videoWidth 就绪后才可能切到 contain-blur。
-  const [coverFit, setCoverFit] = useState<CoverFit>('cover')
   const coverBoxRef = useRef<HTMLDivElement>(null)
   const imageFailed = Boolean(asset.cover && failedCover === asset.cover)
   const canLightbox = LIGHTBOX_TYPES.has(asset.type)
@@ -123,6 +120,21 @@ export function AssetCard({
   // 让浏览器用首帧当封面——已归档资产不再签发下载地址，跳过请求。
   const needsVideoCover = !asset.cover
     && asset.mimeType === 'video/mp4' && asset.assetStatus !== 'ARCHIVED'
+
+  // 存「资产 id + 取到的地址」而不是直接存 url：needsVideoCover 变 false（比如切到了已有生成
+  // 封面的资产）时，videoCoverUrl 靠下面这行派生自动回落为 undefined，不用在 effect 里同步 setState。
+  const [fetchedVideoCover, setFetchedVideoCover] = useState<{ assetId: string; url: string } | undefined>()
+  const videoCoverUrl = needsVideoCover && fetchedVideoCover?.assetId === asset.id
+    ? fetchedVideoCover.url
+    : undefined
+
+  // 元数据到达前一律按 cover 渲染，避免闪烁；naturalWidth/videoWidth 就绪后才可能切到 contain-blur。
+  // 换了封面来源（新资产、封面重新生成）时要先退回 cover，等新媒体的元数据到达后再判定，不沿用
+  // 上一张封面留下的 contain-blur 状态：用 coverKey 给封面来源定版本，key 一变、还没写入新的
+  // fitState 之前，coverFit 就先落回 'cover'，不用专门的重置 effect。
+  const [fitState, setFitState] = useState<{ key: string; fit: CoverFit } | null>(null)
+  const coverKey = `${asset.cover ?? ''}|${videoCoverUrl ?? ''}`
+  const coverFit = fitState?.key === coverKey ? fitState.fit : 'cover'
 
   const handleDeleteClick = (event: MouseEvent<HTMLButtonElement>) => {
     // 卡片本体的 onClick 会打开预览抽屉，删除按钮的点击不能顺带把它带出来。
@@ -140,7 +152,7 @@ export function AssetCard({
     const box = coverBoxRef.current?.getBoundingClientRect()
     const boxWidth = box?.width || FALLBACK_BOX_WIDTH
     const boxHeight = box?.height || FALLBACK_BOX_HEIGHT
-    setCoverFit(resolveCoverFit(mediaWidth, mediaHeight, boxWidth, boxHeight))
+    setFitState({ key: coverKey, fit: resolveCoverFit(mediaWidth, mediaHeight, boxWidth, boxHeight) })
   }
 
   // 图片/视频封面的双层渲染：cover 模式只出前景层（宽度基准裁切）；contain-blur 模式先铺一层
@@ -201,18 +213,14 @@ export function AssetCard({
   }
 
   useEffect(() => {
-    if (!needsVideoCover) { setVideoCoverUrl(undefined); return }
+    if (!needsVideoCover) return
     const controller = new AbortController()
     let cancelled = false
     void assetClient.getAssetDownload(asset.id, controller.signal, 'inline')
-      .then((result) => { if (!cancelled) setVideoCoverUrl(result.url) })
+      .then((result) => { if (!cancelled) setFetchedVideoCover({ assetId: asset.id, url: result.url }) })
       .catch(() => { /* 取不到签名 URL 时维持现有占位，不打断卡片渲染 */ })
     return () => { cancelled = true; controller.abort() }
   }, [asset.id, assetClient, needsVideoCover])
-
-  // 换了封面来源（新资产、封面重新生成）时先退回 cover，等新媒体的元数据到达后再判定，
-  // 不沿用上一张封面留下的 contain-blur 状态。
-  useEffect(() => { setCoverFit('cover') }, [asset.cover, videoCoverUrl])
 
   // 演示资产只在本地存在（服务端无记录），不可拖拽改归类。
   // 注意：HTML5 拖拽挂在普通 div 上——framer-motion 会拦截 motion 组件的 onDragStart。

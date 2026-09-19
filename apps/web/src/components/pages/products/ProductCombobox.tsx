@@ -36,7 +36,6 @@ export function ProductCombobox({
   const { t } = useLanguage()
   const listboxId = useId()
   const [open, setOpen] = useState(false)
-  const [activeIndex, setActiveIndex] = useState(0)
   const rootRef = useRef<HTMLDivElement>(null)
 
   const matches = useMemo(() => {
@@ -45,8 +44,16 @@ export function ProductCombobox({
     return options.filter((option) => option.name.toLocaleLowerCase().includes(needle))
   }, [options, query])
 
-  // 候选变了就把高亮拉回第一项，否则会停在一个已经不存在的位置上。
-  useEffect(() => { setActiveIndex(0) }, [query])
+  // 候选变了就把高亮拉回第一项，否则会停在一个已经不存在的位置上：用 query 给 activeIndex
+  // 定版本，query 一变、还没写入新的 activeState 之前，activeIndex 就先落回 0，不用专门的重置 effect。
+  const [activeState, setActiveState] = useState<{ query: string; index: number }>({ query, index: 0 })
+  const activeIndex = activeState.query === query ? activeState.index : 0
+  const setActiveIndex = (update: number | ((previous: number) => number)) => {
+    setActiveState((prev) => {
+      const current = prev.query === query ? prev.index : 0
+      return { query, index: typeof update === 'function' ? update(current) : update }
+    })
+  }
 
   useEffect(() => {
     if (!open) return

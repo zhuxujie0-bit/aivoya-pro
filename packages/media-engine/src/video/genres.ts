@@ -126,7 +126,7 @@ const ecomSeeding: VideoGenre = {
       `${storyboardLanguageRule(ctx)}\n` +
       `${presenterDirective(ctx.presenter ?? "product", ctx)}` +
       `【结构】总时长${ctx.durationS}秒,拆约${ctx.targetShots ?? `${this.shotRange[0]}-${this.shotRange[1]}`}镜(每镜2-6秒,镜头数×每镜时长≈总时长,镜数越多每镜越短)。第1镜=强钩子(2秒内),末镜=CTA/品牌收口,中间起承转合。\n` +
-      `${CAMERA_METHODOLOGY} ${pacingNote(ctx.durationS, ctx.language)} caption简短;${REALISM_RULE} ${COMPLIANCE_RULE}\n` +
+      `${CAMERA_METHODOLOGY} ${pacingNote(ctx.language)} caption简短;${REALISM_RULE} ${COMPLIANCE_RULE}\n` +
       `【产品锁定】全程真实产品「${ctx.subject}」,以真实外观为准,绝不画成该品类刻板印象。${ctx.presenter && ctx.presenter !== "product" ? "有真人出镜时,产品仍是核心、真实外观锁定,真人自然展示/使用它。" : "每镜firstFramePrompt=首帧图提示(产品为绝对主体、还原真实外观、电商质感、贴合平台)。"}\n` +
       renderFewshotBlock(this.id) +
       renderHooksBlock(this.id) +
@@ -161,7 +161,7 @@ const brandFilm: VideoGenre = {
       `${storyboardLanguageRule(ctx)}\n` +
       `${presenterDirective(ctx.presenter ?? "product", ctx)}` +
       `【结构】总时长${ctx.durationS}秒,拆约${ctx.targetShots ?? `${this.shotRange[0]}-${this.shotRange[1]}`}镜(每镜3-6秒,镜头数×每镜时长≈总时长)。大气开场(地标/环境空镜)→空间与品质展示→服务与人文温度→情感升华→品牌收口(名/slogan/定格)。\n` +
-      `${CAMERA_METHODOLOGY} ${pacingNote(ctx.durationS, ctx.language)} 旁白为品牌文案调性(凝练有格调、可少可无、主动留白);caption一句品牌短句或空;${REALISM_RULE} ${COMPLIANCE_RULE}\n` +
+      `${CAMERA_METHODOLOGY} ${pacingNote(ctx.language)} 旁白为品牌文案调性(凝练有格调、可少可无、主动留白);caption一句品牌短句或空;${REALISM_RULE} ${COMPLIANCE_RULE}\n` +
       `【画面锁定】主体始终是「${ctx.subject}」的真实空间与体验(有上传素材就锚定它,绝不改成另一家/另一处)。每镜firstFramePrompt=电影级"升级"该真实空间的意图(打光/构图/氛围/画质,不改变空间本身)。\n` +
       renderFewshotBlock(this.id) +
       renderHooksBlock(this.id) +
@@ -213,7 +213,7 @@ const digitalHostFilm: VideoGenre = {
       `【host 镜(主播口播·Track B)】kind:"host";dialogue=讲价值的口播(口语、专业亲和、有钩子,每镜字数 ≤ 镜头秒数 × ${CHARS_PER_SECOND},偏慢留白);不要 anchorHint;firstFramePrompt=数字人主播出镜画面。\n` +
       `【space 镜(空镜 b-roll·静音·Track A)】kind:"space";dialogue 必须留空("");【anchorHint 必须【精确等于】用户提供的空间标签之一${ctx.assetLabels?.length ? `(只能从:${ctx.assetLabels.join("、")} 里挑)` : "(中文空间名,如 大堂/客房/餐厅)"},严禁写成上面参考表里的英文场景名(如 lobby_checkin)】;camera 用专业运镜词(缓慢推进/云台穿行/轨道横移/微距特写/环绕/俯拍揭示/上摇等);firstFramePrompt=电影级「升级」该真实空间的画面(打光/构图/氛围/画质,不改变空间本身)。\n` +
       `【真实·克制】只呈现素材/简报里真实存在的空间与卖点;严禁编造未提供的设施(如未提供就别出现"无边泳池/天台酒吧");除非用户明确提供,禁用"五星/最佳/第一/获奖/世界级"等无依据夸张词。若某个有用镜头缺对应照片但有助销售,可在 firstFramePrompt 注明「optional_generated_b_roll:…」泛化空镜,不要硬塞不相关照片。\n` +
-      `${CAMERA_METHODOLOGY} ${pacingNote(ctx.durationS, ctx.language)} caption一句品牌短句或空;${REALISM_RULE} ${COMPLIANCE_RULE}\n` +
+      `${CAMERA_METHODOLOGY} ${pacingNote(ctx.language)} caption一句品牌短句或空;${REALISM_RULE} ${COMPLIANCE_RULE}\n` +
       `【画面锁定】主体始终是「${ctx.subject}」的真实空间与体验(有上传素材就锚定它,绝不改成另一家/另一处)。\n` +
       renderFewshotBlock(this.id) +
       renderHooksBlock(this.id) +
@@ -273,7 +273,7 @@ const factoryTour: VideoGenre = {
       `【设备形态要对】写到检测设备时,画面描述必须符合该设备的真实形态。` +
       `例:三坐标测量机是探针接触式测量,画面里不该出现类似 X 光的透视投影屏;盐雾箱是密闭腔体;` +
       `拉力机有上下夹具与丝杠。写不准的设备就不要写进画面。\n` +
-      `${CAMERA_METHODOLOGY} ${pacingNote(ctx.durationS, ctx.language)} caption 用一句工序名或留空;${REALISM_RULE} ${COMPLIANCE_RULE}\n` +
+      `${CAMERA_METHODOLOGY} ${pacingNote(ctx.language)} caption 用一句工序名或留空;${REALISM_RULE} ${COMPLIANCE_RULE}\n` +
       `【素材锚定】${ctx.assetLabels?.length ? `可用的真实车间素材:${ctx.assetLabels.join("、")};每个尽量配一镜,anchorHint 精确写其中之一。` : "无用户素材时,firstFramePrompt 写通用工业实拍画面,不指认具体某家工厂。"}\n` +
       renderFewshotBlock(this.id) +
       renderHooksBlock(this.id) +

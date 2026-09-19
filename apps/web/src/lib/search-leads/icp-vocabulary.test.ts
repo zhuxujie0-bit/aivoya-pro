@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { apolloBuyerVocabulary } from '@/server/icp-provider-mapping'
-import { ICP_BUYER_ROLES, icpRoleFromDisplayRole, icpRoleLabelKey, isIcpBuyerRole } from './icp-vocabulary'
+import { ICP_BUYER_ROLES, icpRoleLabelKey, isIcpBuyerRole } from './icp-vocabulary'
 import { buildStrategy, buildTask3SearchInput } from '@/components/pages/search/data'
 
 describe('ICP 词表', () => {

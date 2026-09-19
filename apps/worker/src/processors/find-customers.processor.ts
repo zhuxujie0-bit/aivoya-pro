@@ -18,7 +18,6 @@ import { JobExecutionError } from './job-errors.js'
 import type { JobProcessor, JobProcessorResult, ProcessorContext } from './job-processor.js'
 import {
   runAgentStage,
-  safeStageError,
   stageArtifactId,
   stageHashReference,
   type AgentStageProfile,
