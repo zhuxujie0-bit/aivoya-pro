@@ -26,6 +26,7 @@ import { CreditBalanceBox } from './CreditBalanceBox'
 import { HelpDialog } from '@/components/shared/HelpDialog'
 import { PageHeadingProvider } from '@/components/shared/PageHeader'
 import { usePageHeading } from '@/components/shared/page-heading'
+import { UploadQueueProvider } from '@/components/pages/products/UploadQueueProvider'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { LanguageToggle } from '@/i18n/LanguageToggle'
 import type { TranslationKey } from '@/i18n/types'
@@ -662,14 +663,21 @@ export default function AppLayout() {
           顶栏显示的是当前页 PageHeader 上报的标题与副标题，所以 Provider 要同时罩住 Topbar 和 Outlet。
           它只传 context、不渲染 DOM，这里的 flex 子元素仍然是 Topbar 与 main，布局不受影响。
         */}
-        <PageHeadingProvider>
-          <Topbar session={session} notifications={notifications} onLogout={() => void logout()} onOpenCommand={() => setCommandOpen(true)} onOpenMobileNav={() => setMobileNavOpen(true)} />
-          <main className="flex-1 px-4 py-6 md:px-6 min-[1440px]:px-8">
-            <div className="mx-auto w-full max-w-[1440px]">
-              <Outlet />
-            </div>
-          </main>
-        </PageHeadingProvider>
+        {/*
+          上传/解析队列也挂在这一层。它必须活得比页面久：解析跑在后端，
+          切板块不会中断它，但队列 state 原先在 UploadPanel 里，一卸载进度就没了。
+          提上来之后轮询闭包还能继续写状态，回到产品资料库进度还在。
+        */}
+        <UploadQueueProvider>
+          <PageHeadingProvider>
+            <Topbar session={session} notifications={notifications} onLogout={() => void logout()} onOpenCommand={() => setCommandOpen(true)} onOpenMobileNav={() => setMobileNavOpen(true)} />
+            <main className="flex-1 px-4 py-6 md:px-6 min-[1440px]:px-8">
+              <div className="mx-auto w-full max-w-[1440px]">
+                <Outlet />
+              </div>
+            </main>
+          </PageHeadingProvider>
+        </UploadQueueProvider>
       </div>
 
       <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} />

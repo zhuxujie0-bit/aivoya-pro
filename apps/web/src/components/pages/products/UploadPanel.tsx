@@ -10,6 +10,7 @@ import { AgentAvatar, SectionCard } from '@/components/shared'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText } from '@/i18n/types'
 import { cn } from '@/lib/utils'
+import { useUploadQueueStore } from './upload-queue-store'
 import {
   archiveProduct,
   attachProductFile,
@@ -171,7 +172,16 @@ export function UploadPanel({
   const { t } = useLanguage()
   const tRef = useRef(t)
   useLayoutEffect(() => { tRef.current = t }, [t])
-  const [queue, setQueue] = useState<readonly QueueItem[]>([])
+  /*
+   * 队列优先放在应用级 store 里，这样切到别的板块再回来，进度还在。
+   * 解析本身跑在后端（ParseJob），人离开不影响它，丢的只是前端可见性——
+   * 而队列 state 和轮询守卫原先都在本组件内，一卸载就全没了。
+   * 没有 Provider 时（单页渲染、单元测试）退回组件内 state，行为与以前一致。
+   */
+  const queueStore = useUploadQueueStore<QueueItem>()
+  const [localQueue, setLocalQueue] = useState<readonly QueueItem[]>([])
+  const queue = queueStore ? queueStore.items : localQueue
+  const setQueue = queueStore ? queueStore.setItems : setLocalQueue
   const [busy, setBusy] = useState(false)
   const [pendingFiles, setPendingFiles] = useState<readonly File[] | null>(null)
   const [assignmentMode, setAssignmentMode] = useState<AssignmentMode>('new')
@@ -181,11 +191,17 @@ export function UploadPanel({
   const queueScrollRef = useLenisPreventWhenScrollable<HTMLUListElement>()
   const inputRef = useRef<HTMLInputElement>(null)
   const confirmationRef = useRef<HTMLElement>(null)
-  const mounted = useRef(true)
+  const localMounted = useRef(true)
+  /*
+   * 轮询的存活守卫。有应用级 store 时用它的 alive——只要工作台还开着就为 true，
+   * 于是切走板块后 setTimeout 里的轮询闭包还能继续把进度写回去，回来接着看。
+   * 这正是「一离开进度就没了」的根因：原先守的是本组件的 mounted，一卸载就全停。
+   */
+  const mounted = queueStore ? queueStore.alive : localMounted
   const growthRunLocks = useRef(new Set<string>())
 
   useEffect(() => {
-    mounted.current = true
+    localMounted.current = true
     if (openPickerRef) {
       openPickerRef.current = () => {
         const input = inputRef.current
@@ -194,7 +210,11 @@ export function UploadPanel({
         return true
       }
     }
-    return () => { mounted.current = false }
+    /*
+     * 只关掉组件自己的那个标记。应用级 alive 绝不能在这里置 false——
+     * 那样一切走板块就又把轮询停了，正是要修的问题。它跟着工作台走，不跟着页面走。
+     */
+    return () => { localMounted.current = false }
   }, [openPickerRef])
 
   /**
@@ -613,6 +633,12 @@ export function UploadPanel({
         />
       )}
 
+      {/*
+        没有任务时整块不渲染。此前即使一条都没有，也留着标题加一条「上传后在此展示进度」的
+        空框占掉一屏位置——那句话本身就是废话：没上传过的人不需要被告知，
+        上传过的人自然会看到进度。
+      */}
+      {queue.length > 0 && (
       <div className={cn(!compact && 'mt-5')}>
         <div className="mb-2 flex items-center justify-between text-caption text-sand-500">
           <span className="font-medium text-sand-600">{t('products.parseQueue')}</span>
@@ -624,12 +650,9 @@ export function UploadPanel({
             {t(doneCount === 1 ? 'products.completedSuffixOne' : 'products.completedSuffixMany')}
           </span>
         </div>
-        {queue.length === 0 ? (
-          <div className="flex min-h-[72px] items-center justify-center rounded-md border border-dashed border-sand-200 px-4 text-caption text-sand-400">{t('products.queueEmpty')}</div>
-        ) : (
-          <ul ref={queueScrollRef} className="flex max-h-[420px] flex-col gap-2 overflow-y-auto">{queue.map((item) => <QueueRow key={item.id} item={item} onLaunchGrowthRun={launchGrowthRun} />)}</ul>
-        )}
+        <ul ref={queueScrollRef} className="flex max-h-[420px] flex-col gap-2 overflow-y-auto">{queue.map((item) => <QueueRow key={item.id} item={item} onLaunchGrowthRun={launchGrowthRun} />)}</ul>
       </div>
+      )}
 
     </Shell>
   )

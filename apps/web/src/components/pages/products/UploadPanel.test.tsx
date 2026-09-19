@@ -37,6 +37,7 @@ vi.mock('@/lib/products/analyzed-store', () => ({
 vi.mock('@/lib/products/growth-run-store', () => ({ setGrowthRunRef: vi.fn() }))
 
 import { UploadPanel } from './UploadPanel'
+import { UploadQueueProvider } from './UploadQueueProvider'
 import { toast } from 'sonner'
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }))
 
@@ -856,6 +857,33 @@ describe('UploadPanel canonical material ingestion', () => {
     expect(inFlight).toBe(3)
     releases.splice(0).forEach((release) => release())
     await waitFor(() => expect(mocks.uploadProductMaterial).toHaveBeenCalledTimes(4))
+  })
+
+  it('切到别的板块再回来，解析进度还在', async () => {
+    // 用 Provider 包住，并让面板可以像换路由那样单独卸载——工作台还开着，只是页面换了。
+    function Workbench({ onProducts }: { onProducts: boolean }) {
+      return (
+        <UploadQueueProvider>
+          <LanguageProvider>{onProducts ? <UploadPanel /> : <div>别的板块</div>}</LanguageProvider>
+        </UploadQueueProvider>
+      )
+    }
+
+    const pending = Promise.withResolvers<unknown>()
+    mocks.getProductJob.mockReturnValue(pending.promise)
+    const view = render(<Workbench onProducts />)
+
+    const input = screen.getByLabelText('上传产品资料').querySelector('input[type="file"]') as HTMLInputElement
+    chooseFiles(input, [new File(['pdf'], '跨板块资料.pdf', { type: 'application/pdf' })])
+    await screen.findByText('跨板块资料.pdf')
+
+    // 离开产品资料库：面板卸载，但 Provider 还在——正如在工作台里点到「内容资产」。
+    view.rerender(<Workbench onProducts={false} />)
+    expect(screen.queryByText('跨板块资料.pdf')).toBeNull()
+
+    // 回来：队列必须还在。此前队列 state 和轮询守卫都在面板内部，这一步会是空的。
+    view.rerender(<Workbench onProducts />)
+    expect(await screen.findByText('跨板块资料.pdf')).toBeTruthy()
   })
 })
 
