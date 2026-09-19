@@ -44,6 +44,7 @@ import { reserveCredit, QuotaExceededError, type QuotaReservation } from "./quot
 import { getTenantEmailSignature } from "./brand-signature"
 import { stagedConversationReply } from "./conversation-reply-multipart"
 import { WhatsAppSendConflictError } from "./whatsapp-prisma-repository"
+import { campaignRequestHash, createInMemoryCampaignQueueRepository, type CampaignQueueRepository, type CampaignQueueItem } from "./campaign-email-queue"
 
 export interface EmailServerEnv {
   EMAIL_CREDENTIAL_KEY?: string
@@ -57,6 +58,7 @@ export interface EmailServerContext {
   repository: EmailRepository
   transportFactory: EmailTransportFactory
   conversationService?: ConversationService
+  campaignQueue: CampaignQueueRepository
 }
 
 export interface EmailTransporter {
@@ -81,6 +83,7 @@ export type EmailSendMailAttachment =
 export type EmailTransportFactory = (connection: ChannelAccountRecord, keyMaterial?: string) => EmailTransporter
 
 export interface EmailRepository {
+  campaignQueue?: CampaignQueueRepository
   /** ownerUserId scopes to a single member's accounts (non-admins); undefined returns all (admins). */
   listChannelAccounts(tenantId: string, ownerUserId?: string | null): Promise<ChannelAccountRecord[]>
   findChannelAccount(tenantId: string, email: string): Promise<ChannelAccountRecord | null>
@@ -146,6 +149,7 @@ export interface UpsertChannelAccountInput {
 }
 
 export interface RecordSendAttemptInput {
+  sendJobId?: string
   tenantId: string
   campaignId: string
   leadId: string
@@ -254,10 +258,13 @@ export function createEmailServerContext(input: {
   if (env.NODE_ENV === "production" || env.APP_ENV === "production") {
     resolveEmailCredentialKey(env.EMAIL_CREDENTIAL_KEY, env)
   }
+  const repository = input.repository ?? createInMemoryEmailRepository()
+  if ((env.NODE_ENV === "production" || env.APP_ENV === "production") && !repository.campaignQueue) throw new Error("Production email requires a durable campaign queue repository")
   const context: EmailServerContext = {
     env,
     now: input.now ?? (() => new Date()),
-    repository: input.repository ?? createInMemoryEmailRepository(),
+    repository,
+    campaignQueue: repository.campaignQueue ?? createInMemoryCampaignQueueRepository({ account: (tenantId, id) => repository.getConnectedChannelAccount(tenantId, id), suppressed: (tenantId, email) => repository.isSuppressed(tenantId, email) }),
     transportFactory: input.transportFactory ?? createNodemailerTransport,
   }
   if (input.conversationRepository) {
@@ -408,7 +415,7 @@ export function createInMemoryEmailRepository(): EmailRepository {
     async incrementSentToday(tenantId, accountId, sentAt, count) {
       const record = accounts.get(accountId)
       if (!record || record.tenantId !== tenantId) return
-      const day = todayKey(sentAt)
+      const day = todayKey(sentAt, record.timezone)
       accounts.set(accountId, {
         ...record,
         sentTodayDate: day,
@@ -592,21 +599,39 @@ async function handleCampaignSend(campaignId: string, request: Request, context:
   const parsed = await parseJsonBody(request)
   if (!parsed.ok) return parsed.response
   const body = normalizeSendRequest(parsed.body)
-  return sendResponse(await executeSend({
+  if (body.recipients.length === 0) return sendResponse({ ok: false, kind: "invalid", message: "请先选择至少一位收件人。" })
+  const legacyBatchKey = request.headers.get("Idempotency-Key") ?? `campaign:${campaignId}:${body.recipients.map(recipient => recipient.email).join(",")}`
+  const legacyBatch = await context.repository.getSendIdempotencyState(tenantId, legacyBatchKey)
+  if (legacyBatch) return sendResponse(await reconcileEmailSendReplay({ tenantId, idempotencyKey: legacyBatchKey,
+    requestHash: await emailSendRequestHash({ campaignId, subject: body.subject, body: body.body, recipients: body.recipients, channelAccountId: body.channelAccountId }),
+    record: legacyBatch, now: context.now(), repository: context.repository,
+  }))
+  const summary = { sent: 0, skipped: 0, failed: 0, queued: 0, duplicate: false }
+  let nextAttemptAt: string | undefined
+  for (const recipient of body.recipients) {
+    const result = await sendCampaignEmail(context, {
     tenantId,
     actorId,
     campaignId,
     subject: body.subject,
     body: body.body,
-    recipients: body.recipients,
+    recipient,
     channelAccountId: body.channelAccountId,
-    idempotencyKey: request.headers.get("Idempotency-Key") ?? `campaign:${campaignId}:${body.recipients.map((recipient) => recipient.email).join(",")}`,
+    idempotencyKey: `${request.headers.get("Idempotency-Key") ?? `campaign:${campaignId}`}:${recipient.email.toLowerCase()}`,
     origin: new URL(request.url).origin,
-    context,
-  }))
+    })
+    if (!result.ok) { if (!summary.sent && !summary.queued) return sendResponse({ ok: false, kind: result.kind ?? "failed", message: result.reason, code: result.code }); summary.failed++; continue }
+    summary.sent += result.sent; summary.skipped += result.skipped; summary.failed += result.failed
+    summary.duplicate ||= result.duplicate
+    if (result.status === "queued") { summary.queued++; nextAttemptAt = result.nextAttemptAt }
+  }
+  return json({ ok: true, status: summary.queued ? "queued" : "sent", summary, ...(nextAttemptAt ? { nextAttemptAt } : {}) }, summary.queued ? 202 : 200)
 }
 
 export interface CampaignReviewSendInput {
+  deliveryKind?: "initial" | "step"
+  sendJobId?: string
+  reviewMessageId?: string
   tenantId: string
   /**
    * Actor charged for the send in the quota gate (used for canonical RLS
@@ -632,8 +657,8 @@ export interface CampaignReviewSendInput {
 }
 
 export type CampaignReviewSendResult =
-  | { ok: true; sent: number; skipped: number; failed: number; duplicate: boolean }
-  | { ok: false; reason: string }
+  | { ok: true; sent: number; skipped: number; failed: number; duplicate: boolean; status?: "sent" | "queued"; nextAttemptAt?: string; queueOwned?: boolean }
+  | { ok: false; reason: string; kind?: "invalid" | "failed" | "manual-review"; status?: "manual-review"; code?: EmailErrorCode; queueOwned?: boolean }
 
 /**
  * Sends a single approved campaign review email through the SAME transport +
@@ -652,7 +677,49 @@ export async function sendCampaignEmail(
   context: EmailServerContext,
   input: CampaignReviewSendInput,
 ): Promise<CampaignReviewSendResult> {
-  const result = await executeSend({
+  const deliveryKey = input.deliveryKind === "step" ? input.idempotencyKey ?? `campaign-step:${input.sendJobId}` : `campaign-first:${input.campaignId}:${input.recipient.email.toLowerCase()}`
+  const existing = await context.campaignQueue.findByKey(input.tenantId, deliveryKey)
+  if (existing && input.deliveryKind === "step") {
+    // The queue owns the approved recipient/content and outcome after admission.
+    // Scheduler re-reads may reflect later edits or a disconnected mailbox.
+    try { return { ...await dispatchCampaignQueueItem(context, existing), queueOwned: true } }
+    catch { return { ok: false, queueOwned: true, status: "manual-review", kind: "manual-review", reason: "发送任务已排队，请稍后检查其发送状态。" } }
+  }
+  if (!isValidEmailAddress(input.recipient.email) || !input.subject.trim() || !input.body.trim()) return { ok: false, reason: "请检查收件人和邮件内容。" }
+  // Preserve replay protection for delivery journals created before the queue rollout.
+  const legacyKeys = [input.idempotencyKey, `campaign-review:${input.campaignId}:${input.recipient.email}`].filter((key): key is string => Boolean(key))
+  if (input.deliveryKind !== "step") for (const key of legacyKeys) {
+    const legacy = await context.repository.getSendIdempotencyState(input.tenantId, key)
+    if (legacy?.state === "completed") return { ok: true, status: "sent", sent: 0, skipped: 0, failed: 0, duplicate: true }
+    if (legacy && legacy.state !== "failed") return { ok: false, kind: "manual-review", status: "manual-review", reason: "发送结果待人工核对，请勿重复发送。" }
+  }
+  const account = await context.repository.getConnectedChannelAccount(input.tenantId, input.channelAccountId)
+  if (!account) return { ok: false, reason: emailErrorMessage("EMAIL_ACCOUNT_NOT_CONNECTED"), code: "EMAIL_ACCOUNT_NOT_CONNECTED" }
+  const signature = await getTenantEmailSignature(input.tenantId, input.actorId ?? "system:campaign-send")
+  const preview = buildEmailPreview({ subject: input.subject, body: signature ? `${input.body.trimEnd()}\n\n${signature}` : input.body, recipient: input.recipient })
+  try {
+    const item = await context.campaignQueue.enqueue({ version: 1, tenantId: input.tenantId, campaignId: input.campaignId,
+      actorId: input.actorId ?? "system:campaign-send", channelAccountId: account.id, recipient: input.recipient,
+      subject: preview.subject, body: preview.text, origin: input.origin,
+      idempotencyKey: deliveryKey,
+      reviewMessageId: input.reviewMessageId,
+      sendJobId: input.sendJobId,
+      requestHash: campaignRequestHash({ campaignId: input.campaignId, recipient: input.recipient, subject: input.subject, body: input.body, channelAccountId: input.channelAccountId }),
+    }, context.now())
+    return { ...await dispatchCampaignQueueItem(context, item), queueOwned: true }
+  } catch { return { ok: false, reason: "该发送请求与已审批内容冲突，或发送队列暂不可用。" } }
+}
+
+export async function dispatchCampaignQueueItem(context: EmailServerContext, item: CampaignQueueItem): Promise<CampaignReviewSendResult> {
+  const claim = await context.campaignQueue.claim(item, context.now)
+  if (claim.status === "queued") return { ok: true, status: "queued", nextAttemptAt: claim.nextAttemptAt.toISOString(), sent: 0, skipped: 0, failed: 0, duplicate: false }
+  if (claim.status === "sent") return { ok: true, status: "sent", sent: 0, skipped: 0, failed: 0, duplicate: true }
+  if (claim.status === "cancelled") return { ok: false, reason: "活动已结束或收件人已停止接收邮件。" }
+  if (claim.status === "held") return { ok: false, kind: "manual-review", status: "manual-review", reason: "发送结果待人工核对，请勿重复发送。" }
+  const input = claim.item.payload
+  let result: SendExecutionResult
+  try {
+  result = await executeSend({
     tenantId: input.tenantId,
     // The approve/worker paths have no interactive actor. Attribute the charge
     // to the supplied actor when present, else a stable system actor id — never
@@ -663,20 +730,31 @@ export async function sendCampaignEmail(
     body: input.body,
     recipients: [input.recipient],
     channelAccountId: input.channelAccountId,
-    idempotencyKey: input.idempotencyKey ?? `campaign-review:${input.campaignId}:${input.recipient.email}`,
+    idempotencyKey: (claim.item.attempts ?? 1) > 1 ? `${input.idempotencyKey}:attempt:${claim.item.attempts}` : input.idempotencyKey,
+    sendJobId: input.sendJobId,
+    precomposed: true,
     origin: input.origin,
     context,
   })
+  } catch { await context.campaignQueue.finish(item, "held", context.now()); return { ok: false, kind: "manual-review", status: "manual-review", reason: "发送结果待人工核对，请勿重复发送。" } }
+  if (!result.ok && (result.kind === "quota-exceeded" || ("safeToRetry" in result && result.safeToRetry)) && (claim.item.attempts ?? 1) < 5) {
+    const nextAttemptAt = new Date(context.now().getTime() + 5 * 60_000 * (claim.item.attempts ?? 1))
+    await context.campaignQueue.retry(claim.item, nextAttemptAt, context.now())
+    return { ok: true, status: "queued", nextAttemptAt: nextAttemptAt.toISOString(), sent: 0, skipped: 0, failed: 0, duplicate: false }
+  }
+  const definiteNonDelivery = !result.ok && ["failed", "invalid", "suppressed", "quota-exceeded"].includes(result.kind)
+  await context.campaignQueue.finish(item, result.ok && (result.summary.sent > 0 || result.summary.duplicate) ? "done" : definiteNonDelivery ? "cancelled" : "held", context.now(), !result.ok && (result.kind === "suppressed" || result.kind === "quota-exceeded") ? result.kind : undefined)
   if (result.ok) {
     return {
       ok: true,
+      status: "sent",
       sent: result.summary.sent,
       skipped: result.summary.skipped,
       failed: result.summary.failed,
       duplicate: result.summary.duplicate,
     }
   }
-  return { ok: false, reason: result.message }
+  return { ok: false, reason: result.message, kind: result.kind === "invalid" || result.kind === "suppressed" ? "invalid" : result.kind === "manual-review" ? "manual-review" : "failed", ...(result.kind === "manual-review" ? { status: "manual-review" as const } : {}), ...("code" in result ? { code: result.code } : {}) }
 }
 
 async function handleConversationReply(
@@ -785,12 +863,13 @@ type SendExecutionResult =
       ok: true
       summary: { sent: number; skipped: number; failed: number; duplicate: boolean }
     }
-  | { ok: false; kind: "invalid" | "manual-review" | "processing" | "failed"; message: string; code?: EmailErrorCode }
+  | { ok: false; kind: "invalid" | "suppressed" | "manual-review" | "processing" | "failed"; message: string; code?: EmailErrorCode; safeToRetry?: boolean; definiteNonDelivery?: boolean }
   | { ok: false; kind: "quota-exceeded"; message: string; entitlementKey: string }
 
 const EMAIL_PENDING_RECONCILE_AFTER_MS = 5 * 60_000
 
-async function executeSend(input: {
+interface ExecuteSendInput {
+  sendJobId?: string
   tenantId: string
   actorId: string
   campaignId: string
@@ -803,7 +882,30 @@ async function executeSend(input: {
   idempotencyKey: string
   origin?: string
   context: EmailServerContext
-}): Promise<SendExecutionResult> {
+  precomposed?: boolean
+}
+
+async function executeSend(input: ExecuteSendInput): Promise<SendExecutionResult> {
+  if (!input.conversationId) return executeUnpacedSend(input)
+  // Replies stay synchronous and their attachments/content never enter the campaign
+  // queue. A small durable reservation shares the mailbox lock with campaign sends.
+  const existing = await input.context.repository.getSendIdempotencyState(input.tenantId, input.idempotencyKey)
+  if (existing) return executeUnpacedSend(input)
+  const account = await input.context.repository.getConnectedChannelAccount(input.tenantId, input.channelAccountId)
+  if (!account || !input.recipients[0]) return executeUnpacedSend(input)
+  const claim = await input.context.campaignQueue.reserveReply({ version: 1, tenantId: input.tenantId, campaignId: input.campaignId,
+    actorId: input.actorId, channelAccountId: account.id, recipient: input.recipients[0], subject: "", body: "", idempotencyKey: input.idempotencyKey, requestHash: "reply-reservation", mode: "reply-reservation",
+  }, input.context.now)
+  if (claim.status !== "claimed") return { ok: false, kind: "processing", message: "邮箱发送间隔或每日上限尚未满足，请稍后重试。" }
+  try {
+    const result = await executeUnpacedSend({ ...input, channelAccountId: account.id })
+    const definitelyUnsent = !result.ok && (result.kind === "quota-exceeded" || result.kind === "invalid" || ("definiteNonDelivery" in result && result.definiteNonDelivery))
+    await input.context.campaignQueue.finish(claim.item, result.ok ? "done" : definitelyUnsent ? "cancelled" : "held", input.context.now())
+    return result
+  } catch (error) { await input.context.campaignQueue.finish(claim.item, "held", input.context.now()); throw error }
+}
+
+async function executeUnpacedSend(input: ExecuteSendInput): Promise<SendExecutionResult> {
   const tenantId = input.tenantId
   const now = input.context.now()
   const requestHash = await emailSendRequestHash(input)
@@ -828,7 +930,7 @@ async function executeSend(input: {
     selectedLeadCount: input.recipients.length,
     emailLeadCount: emailRecipients.length,
     sequenceStepCount: input.subject.trim() && (input.body.trim() || input.attachments?.length) ? 1 : 0,
-    sender: connection,
+    sender: connection && { ...connection, sentToday: connection.sentTodayDate === todayKey(now, connection.timezone) ? connection.sentToday : 0 },
   })
 
   if (!connection || !readiness.canSend) {
@@ -862,18 +964,24 @@ async function executeSend(input: {
   // the per-recipient content that gets fingerprinted + sent, so the signature is part of the
   // approved+delivered body (never a send-time mutation the SMTP content-binding gate would reject).
   // Fail-open: getTenantEmailSignature returns null on any error, so sends are never blocked.
-  const signature = await getTenantEmailSignature(tenantId, input.actorId)
+  const signature = input.precomposed ? null : await getTenantEmailSignature(tenantId, input.actorId)
   const composedBody = signature ? `${input.body.trimEnd()}\n\n${signature}` : input.body
   let sent = 0
   let skipped = input.recipients.length - emailRecipients.length
   let failed = 0
   let failureCode: EmailErrorCode | undefined
+  let safeToRetry = false
+  let definiteNonDelivery = false
   // Set when the quota gate blocks mid-loop. When nothing has sent yet we surface
   // this as a 402; once at least one message has sent we finish gracefully and
   // return the partial summary (already-sent credits stay committed).
   let quotaBlocked: { entitlementKey: string } | undefined
   for (const recipient of emailRecipients) {
     if (await input.context.repository.isSuppressed(tenantId, recipient.email)) {
+      if (input.precomposed) {
+        await input.context.repository.saveSendIdempotency(tenantId, input.idempotencyKey, "failed", now)
+        return { ok: false, kind: "suppressed", definiteNonDelivery: true, message: "收件人已停止接收邮件。" }
+      }
       skipped += 1
       continue
     }
@@ -898,7 +1006,7 @@ async function executeSend(input: {
       throw error
     }
 
-    const preview = buildEmailPreview({
+    const preview = input.precomposed ? { subject: input.subject, text: input.body } : buildEmailPreview({
       subject: input.subject,
       body: composedBody,
       recipient,
@@ -932,6 +1040,15 @@ async function executeSend(input: {
       providerMessageId = result.messageId ?? messageId
     } catch (error) {
       failed += 1
+      const smtp = error as { code?: string; responseCode?: number }
+      safeToRetry = smtp.code === "ECONNREFUSED" || smtp.code === "ENOTFOUND" || (typeof smtp.responseCode === "number" && smtp.responseCode >= 400 && smtp.responseCode < 500)
+      const definitelyRejected = safeToRetry || smtp.code === "EAUTH" || (typeof smtp.responseCode === "number" && smtp.responseCode >= 500 && smtp.responseCode < 600)
+      definiteNonDelivery = definitelyRejected
+      if (input.precomposed && !definitelyRejected) {
+        await reservation.commit().catch(() => undefined)
+        await input.context.repository.saveSendIdempotency(tenantId, input.idempotencyKey, "manual-review", input.context.now()).catch(() => undefined)
+        return { ok: false, kind: "manual-review", code: classifyEmailError(error) ?? "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE", message: "邮件发送结果不确定，请人工核对后再操作。" }
+      }
       // The send failed, so return the reserved credit.
       await reservation.release().catch(() => undefined)
       failureCode = classifyEmailError(error) ?? "EMAIL_CONNECTION_TEMPORARILY_UNAVAILABLE"
@@ -939,6 +1056,7 @@ async function executeSend(input: {
         await input.context.repository.markChannelAccountError(tenantId, connection.id, failureCode).catch(() => undefined)
       }
       await input.context.repository.recordSendAttempt({
+        sendJobId: input.sendJobId,
         tenantId,
         campaignId: input.campaignId,
         leadId: recipient.leadId ?? stableHash(recipient.email),
@@ -973,6 +1091,7 @@ async function executeSend(input: {
     }
     try {
       await input.context.repository.recordSendAttempt({
+        sendJobId: input.sendJobId,
         tenantId,
         campaignId: input.campaignId,
         leadId: recipient.leadId ?? stableHash(recipient.email),
@@ -1036,6 +1155,8 @@ async function executeSend(input: {
     return {
       ok: false,
       kind: "failed",
+      safeToRetry,
+      definiteNonDelivery,
       ...(failureCode ? { code: failureCode } : {}),
       message: failureCode ? emailErrorMessage(failureCode) : "邮件服务商未接受本次发送，请稍后重试。",
     }
@@ -1136,10 +1257,9 @@ function sendResponse(result: SendExecutionResult): Response {
   }
   return json({
     ok: false,
-    ...(result.kind === "failed" ? { sent: false } : {}),
-    ...(result.kind === "failed" ? { status: "failed" } : {}),
+    ...(["failed", "manual-review"].includes(result.kind) ? { sent: false, status: result.kind } : {}),
     error: { ...(result.code ? { code: result.code } : {}), message: result.message },
-  }, result.kind === "failed" ? 503 : 400)
+  }, ["failed", "manual-review"].includes(result.kind) ? 503 : 400)
 }
 
 function normalizeSendRequest(value: Record<string, unknown>): Required<Pick<SendRequestBody, "subject" | "body" | "recipients">> & Pick<SendRequestBody, "channelAccountId"> {

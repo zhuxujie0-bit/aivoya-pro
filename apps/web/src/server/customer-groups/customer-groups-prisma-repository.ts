@@ -78,6 +78,44 @@ export function createPrismaCustomerGroupRepository(client: PrismaClient): Custo
       await client.customerGroupMembership.deleteMany({ where: { tenantId, groupId, leadId } })
       return summarize(group)
     },
+
+    async renameGroup({ tenantId, userId, groupId, name }) {
+      // Ownership first: a group that isn't this user's simply doesn't exist to them, so we must
+      // answer `not_found` rather than leaking a duplicate-name signal about someone else's group.
+      await ownedGroup(tenantId, userId, groupId)
+      try {
+        // `updatedAt` is @updatedAt, so a rename also refreshes the group's position in the
+        // recency-ordered dropdown — same effect as addMembers' explicit touch.
+        const group = await client.customerGroup.update({
+          where: { id: groupId },
+          data: { name },
+          select: { id: true, name: true },
+        })
+        return summarize(group)
+      } catch (error) {
+        // @@unique([tenantId, userId, name]) — renaming onto one of the user's own group names.
+        // Renaming to the group's current name hits the same row and is therefore not a conflict.
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+          throw new CustomerGroupError("duplicate", "group name already exists")
+        }
+        throw error
+      }
+    },
+
+    async deleteGroup({ tenantId, userId, groupId }) {
+      await ownedGroup(tenantId, userId, groupId)
+      await client.$transaction(async (transaction) => {
+        // The groupId FK is ON DELETE CASCADE, so the database would clear these rows on its own.
+        // We still delete them explicitly: it keeps the intent readable, keeps the behaviour if the
+        // schema ever moves to Prisma-emulated referential integrity, and scopes the delete by
+        // tenantId. Only the join rows go — Lead is never deleted, so the customers stay in the
+        // library and can be regrouped elsewhere.
+        await transaction.customerGroupMembership.deleteMany({ where: { tenantId, groupId } })
+        // deleteMany (not delete) re-asserts ownership in the same statement and stays idempotent
+        // if a concurrent request already removed the group — no P2025 to translate.
+        await transaction.customerGroup.deleteMany({ where: { id: groupId, tenantId, userId } })
+      })
+    },
   }
 }
 

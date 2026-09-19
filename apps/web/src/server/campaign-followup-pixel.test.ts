@@ -65,6 +65,7 @@ async function sendFollowupStep(
   step: { campaignId: string; stepId: string; leadId: string; email: string; subject: string; body: string },
 ) {
   return sendCampaignEmail(context, {
+    deliveryKind: "step",
     tenantId: TENANT,
     campaignId: step.campaignId,
     recipient: { leadId: step.leadId, email: step.email, fullName: "Bao Buyer", company: "Acme" },
@@ -121,6 +122,7 @@ describe("follow-up open-tracking pixel", () => {
 
     // Step 2 then step 3 to the SAME lead — distinct keys, so both deliver.
     const first = await sendFollowupStep(context, step)
+    context.now = () => new Date("2026-09-07T08:03:00.000Z")
     const second = await sendFollowupStep(context, { ...step, stepId: "step-3", subject: "One more thought" })
     // Re-running step 2 (a retry tick) must NOT re-deliver — same key = deduped.
     const replay = await sendFollowupStep(context, step)

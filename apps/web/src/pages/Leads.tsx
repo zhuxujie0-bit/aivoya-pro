@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import {
-  ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Loader2, MailCheck, Megaphone, Phone, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus,
-} from 'lucide-react'
+  ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Loader2, MailCheck, Megaphone, Phone, Send, ShieldCheck, Ship, Sparkles, Target, Upload, UserPlus, Settings2 } from 'lucide-react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { toast } from 'sonner'
 import {
@@ -31,6 +30,7 @@ import { MultiSelect } from '@/components/pages/leads/MultiSelect'
 import { ImportCsvDialog } from '@/components/pages/leads/ImportCsvDialog'
 import { ManualCustomerDialog } from '@/components/pages/leads/ManualCustomerDialog'
 import { AddToGroupDialog } from '@/components/pages/leads/AddToGroupDialog'
+import { ManageGroupsDialog } from '@/components/pages/leads/ManageGroupsDialog'
 import {
   enrichTask3CompanySocials,
   fetchTask3CompanyTradeDetail,
@@ -157,11 +157,13 @@ const SOURCE_LABEL_KEYS: Record<LeadSource, TranslationKey> = {
   [originalText('海外线索')]: 'leads.sourceOverseas',
 }
 
-const SCORE_BAND_LABEL_KEYS: Record<Exclude<ScoreBand, 'all'>, TranslationKey> = {
-  high: 'leads.priorityAtLeast80',
-  mid: 'leads.priorityChip60To79',
-  low: 'leads.priorityChipBelow60',
-}
+// 评分区间筛选的筛选条标签。随 scoreBand 一起停用——评分没有可信的评价机制之前不对外筛。
+// 文案键仍留在字典里，恢复时把这段和 scoreBand 的 useState 一并放回即可。
+// const SCORE_BAND_LABEL_KEYS: Record<Exclude<ScoreBand, 'all'>, TranslationKey> = {
+//   high: 'leads.priorityAtLeast80',
+//   mid: 'leads.priorityChip60To79',
+//   low: 'leads.priorityChipBelow60',
+// }
 
 const DRAWER_SOURCE_LABEL_KEYS = new Map<string, TranslationKey>([
   ['importyeti', 'search.sourceBuyerSignals'],
@@ -217,12 +219,16 @@ export default function Leads() {
   const [groups, setGroups] = useState<CustomerGroupSummary[]>([])
   const [groupsLoaded, setGroupsLoaded] = useState(false)
   const [addToGroupTarget, setAddToGroupTarget] = useState<Lead[] | null>(null)
+  const [manageGroupsOpen, setManageGroupsOpen] = useState(false)
   const [claiming, setClaiming] = useState<ReadonlySet<string>>(new Set())
   /** 待确认的「取消认领」目标：反向切换必须先弹确认,正向不弹。 */
   const [releaseTarget, setReleaseTarget] = useState<Lead | null>(null)
   const [search, setSearch] = useState('')
   const [verifReq, setVerifReq] = useState<ReadonlySet<number>>(new Set())
-  const [scoreBand, setScoreBand] = useState<ScoreBand>('all')
+  // 评分区间筛选（高 ≥80 / 中 60–79 / 低 <60）暂不开放：三维评分还没有可信的评价机制，
+  // 按一个说不清来源的分数筛客户没有意义。这里固定为 'all'，后端筛选能力保持原样，
+  // 等评分标准定下来，把它改回 useState 并在 FilterBar 里加一个下拉即可。
+  const scoreBand: ScoreBand = 'all'
   const [countries, setCountries] = useState<ReadonlySet<string>>(new Set())
   const [stages, setStages] = useState<ReadonlySet<string>>(new Set())
   const [sources, setSources] = useState<ReadonlySet<string>>(new Set())
@@ -323,16 +329,23 @@ export default function Leads() {
   // the "Add to group" dialog is opened — same "never fetch at mount" rule as the member roster.
   const loadGroups = useCallback(async () => {
     const result = await listCustomerGroups(leadApiConfig)
-    if (result.ok) setGroups(result.groups)
+    // 类型上 ok:true 就一定带 groups，但那是编译期的承诺，运行时拿到的是网络对面的 JSON。
+    // 少了这个字段就会 setGroups(undefined)，下面筛选器里的 groups.map() 直接抛错，
+    // 整个客户库白屏——一个分组列表的异常响应不该有这种杀伤力。
+    if (result.ok) setGroups(Array.isArray(result.groups) ? result.groups : [])
     setGroupsLoaded(true)
   }, [leadApiConfig])
   const ensureGroupsLoaded = useCallback(() => {
     if (!groupsLoaded) void loadGroups()
   }, [groupsLoaded, loadGroups])
   const addToGroupOpen = addToGroupTarget !== null
+  // 进页面即拉分组：筛选器和「管理分组」入口都要靠它才能显示。
+  // 原来只在打开「加入分组」弹窗时才加载，于是没走过那个弹窗的人
+  // 既看不到分组筛选项、也永远看不到管理入口。分组列表很小（每人自己的几个），
+  // 提前拉一次的代价可以忽略。
   useEffect(() => {
-    if (addToGroupOpen) ensureGroupsLoaded()
-  }, [addToGroupOpen, ensureGroupsLoaded])
+    ensureGroupsLoaded()
+  }, [ensureGroupsLoaded])
 
   const leadPageQuery = useMemo(() => buildLeadPageQuery({
     page,
@@ -502,9 +515,6 @@ export default function Leads() {
         out.push({ key: `v${f.idx}`, label: t(f.labelKey), onRemove: () => setVerifReq((s) => toggleInSet(s, f.idx)) })
       }
     }
-    if (scoreBand !== 'all') {
-      out.push({ key: 'band', label: t(SCORE_BAND_LABEL_KEYS[scoreBand]), onRemove: () => setScoreBand('all') })
-    }
     for (const c of countries) out.push({ key: `c-${c}`, label: c, onRemove: () => setCountries((s) => toggleInSet(s, c)) })
     for (const s of stages) out.push({ key: `s-${s}`, label: displayStage(s, t), onRemove: () => setStages((prev) => toggleInSet(prev, s)) })
     for (const s of sources) out.push({ key: `src-${s}`, label: t('leads.sourceFilter', { source: displaySource(s, t) }), onRemove: () => setSources((prev) => toggleInSet(prev, s)) })
@@ -513,14 +523,13 @@ export default function Leads() {
       if (active) out.push({ key: `grp-${active.id}`, label: active.name, onRemove: () => setGroupFilter(undefined) })
     }
     return out
-  }, [verifReq, scoreBand, countries, stages, sources, groupFilter, groups, t])
+  }, [verifReq, countries, stages, sources, groupFilter, groups, t])
 
   const hasFilter = chips.length > 0 || search.trim() !== '' || scope !== 'all'
   const resetFilters = () => {
     setSearch('')
     setScope('all')
     setVerifReq(new Set())
-    setScoreBand('all')
     setCountries(new Set())
     setStages(new Set())
     setSources(new Set())
@@ -611,9 +620,11 @@ export default function Leads() {
 
   const exportLeads = (list: readonly Lead[], name: string) => {
     const header = t('leads.exportHeader')
+    // 导出不再带可信度 / 成熟度 / 优先级三列。导出的表格会被转发、会被拿去做判断，
+    // 页面上都已经不展示的分数，落到文件里反而更容易被当成结论——这个出口一并关掉。
+    // 分数照常算、照常存库，等评分体系立起来再把列加回来即可。
     const rows = list.map((l) =>
-      [l.company, l.country, l.role, l.contact.name, l.contact.title, l.stage,
-        l.scores.credibility, l.scores.maturity, l.scores.priority].join(','),
+      [l.company, l.country, l.role, l.contact.name, l.contact.title, l.stage].join(','),
     )
     const blob = new Blob([`\ufeff${header}\n${rows.join('\n')}\n`], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
@@ -769,10 +780,14 @@ export default function Leads() {
     >
       <Toaster position="top-right" />
 
-      {/* Section 0 — PageHeader */}
+      {/*
+        Section 0 — PageHeader
+        副标题原本还带一个「平均优先级」。三维评分目前没有可信的评价机制，
+        对外给出平均分只会让人以为它有依据，所以先不展示；summary 仍照常返回。
+      */}
       <PageHeader
         title={t('leads.title')}
-        description={t('leads.headerSummary', { verified: fmtNum(summary.fullyVerifiedCount), total: fmtNum(summary.leadCount), priority: summary.averagePriority.toFixed(1) })}
+        description={t('leads.headerSummary', { verified: fmtNum(summary.fullyVerifiedCount), total: fmtNum(summary.leadCount) })}
         actions={
           <>
             <Button variant="outline" onClick={() => setManualCustomerOpen(true)}>
@@ -880,8 +895,12 @@ export default function Leads() {
         <div className="mt-3 flex flex-wrap items-center gap-x-8 gap-y-2">
           <MiniStat label={t('leads.allThreePassed')} value={summary.fullyVerifiedRate} suffix="%" decimals={1} />
           <MiniStat label={t('leads.currentPassRate')} value={summary.verificationPassRate} suffix="%" decimals={1} />
-          <MiniStat label={t('leads.averageCredibility')} value={summary.averageCredibility} />
-          <MiniStat label={t('leads.highPriorityAtLeast80')} value={summary.highPriorityCount} suffix={t(summary.highPriorityCount === 1 ? 'leads.oneLeadUnit' : 'leads.leadUnit')} />
+          {/*
+            「平均线索可信度」与「高优先级（≥80）」暂不展示：三维评分还没有可信的评价机制。
+            后者另有一层问题——当前打分上限约 55 分，这个数永远到不了 80，于是恒显示「0 条」，
+            等于告诉用户一个好客户都没有。等评分标准定下来再把这两项放回来即可，
+            summary.averageCredibility / highPriorityCount 仍由服务端照常返回。
+          */}
         </div>
       </motion.div>
 
@@ -1012,6 +1031,21 @@ export default function Leads() {
                       ))}
                     </SelectContent>
                   </Select>
+                  {/*
+                    分组管理入口紧跟筛选器：用户是在这里看分组的，改名/删组/移出成员
+                    自然也从这里进。没有分组时不显示，免得给一个点开即空的按钮。
+                  */}
+                  {groups.length > 0 && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-9 text-sand-600"
+                      onClick={() => { ensureGroupsLoaded(); setManageGroupsOpen(true) }}
+                    >
+                      <Settings2 size={13} />
+                      {t('groups.manage')}
+                    </Button>
+                  )}
                   {/*
                     「评分区间」与「来源」两个筛选器已下线：三维评分列上一轮就隐藏了,
                     按一个看不见的分数筛选没有意义;来源只有「搜索 / 导入 / 手动添加」
@@ -1277,6 +1311,20 @@ export default function Leads() {
             setAddToGroupTarget(null)
             setSelected(new Set())
             void loadGroups()
+          }}
+        />
+      )}
+
+      {manageGroupsOpen && (
+        <ManageGroupsDialog
+          open
+          onOpenChange={setManageGroupsOpen}
+          groups={groups}
+          apiBaseUrl={leadApiConfig.apiBaseUrl}
+          onChanged={() => {
+            // 分组改名/删除/移出成员后，分组列表与当前页都可能变，两边都重拉。
+            void loadGroups()
+            void refreshLeadPage()
           }}
         />
       )}

@@ -10,12 +10,14 @@ import type {
 import { todayKey, type ChannelAccountRecord } from "./email-service"
 import type { EmailErrorCode } from "./email-service"
 import { AccountProviderConflictError } from "./linkedin-api"
+import { createPrismaCampaignQueueRepository } from "./campaign-email-queue"
 
 const IMMEDIATE_STEP_ID = "immediate-email"
 const LINKEDIN_PROVIDER_ID = "linkedin"
 
 export function createPrismaEmailRepository(client: PrismaClient = prisma): EmailRepository {
   return {
+    campaignQueue: createPrismaCampaignQueueRepository(client),
     async listChannelAccounts(tenantId, ownerUserId) {
       try {
         const rows = await client.channelAccount.findMany({
@@ -132,7 +134,7 @@ export function createPrismaEmailRepository(client: PrismaClient = prisma): Emai
     async incrementSentToday(tenantId, accountId, sentAt, count) {
       const account = await client.channelAccount.findFirst({ where: { tenantId, id: accountId } })
       if (!account) return
-      const day = todayKey(sentAt)
+      const day = todayKey(sentAt, account.timezone)
       await client.channelAccount.update({
         where: { id: account.id },
         data: {
@@ -436,6 +438,11 @@ function isUniqueConstraintError(error: unknown): boolean {
 }
 
 async function upsertSendJob(client: PrismaClient, input: RecordSendAttemptInput) {
+  if (input.sendJobId) {
+    const job = await client.sendJob.findFirstOrThrow({ where: { id: input.sendJobId, tenantId: input.tenantId, campaignId: input.campaignId, leadId: input.leadId } })
+    // The queue owns final status and retries for approved scheduled work.
+    return job
+  }
   return client.sendJob.upsert({
     where: {
       campaignId_leadId_stepId: {

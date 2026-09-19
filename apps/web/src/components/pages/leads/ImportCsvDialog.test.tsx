@@ -35,7 +35,7 @@ describe("ImportCsvDialog", () => {
 
     await waitFor(() => expect(importTask3LeadsCsv).toHaveBeenCalledWith(csv, { apiBaseUrl: "" }))
     expect(onImported).toHaveBeenCalledWith({ imported: 1, skipped: 1, errors: [] })
-    expect(toast.success).toHaveBeenCalledWith("导入 1 条，跳过 1 条")
+    expect(toast.success).toHaveBeenCalledWith("导入 1 家，跳过 1 家")
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 

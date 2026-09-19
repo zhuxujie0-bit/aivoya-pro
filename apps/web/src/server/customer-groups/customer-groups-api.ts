@@ -38,6 +38,18 @@ export interface CustomerGroupRepository {
     groupId: string
     leadId: string
   }): Promise<CustomerGroupSummary>
+  /** Rename one of the user's groups. Throws `duplicate` when the new name is taken, `not_found` if not theirs. */
+  renameGroup(input: {
+    tenantId: string
+    userId: string
+    groupId: string
+    name: string
+  }): Promise<CustomerGroupSummary>
+  /**
+   * Delete one of the user's groups along with its membership rows.
+   * Only the grouping is removed — the leads themselves stay in the customer library.
+   */
+  deleteGroup(input: { tenantId: string; userId: string; groupId: string }): Promise<void>
 }
 
 export interface CustomerGroupsApiContext {
@@ -48,11 +60,13 @@ export interface CustomerGroupsApiContext {
 
 const GROUPS_PATH = "/api/v1/customer-groups"
 const MEMBERS_PATH = /^\/api\/v1\/customer-groups\/([^/]+)\/members(?:\/([^/]+))?$/
+/** 单个分组：PATCH 改名、DELETE 删组。此前只有集合路径与成员路径，改名/删除无处可去。 */
+const GROUP_PATH = /^\/api\/v1\/customer-groups\/([^/]+)$/
 const MAX_NAME_LENGTH = 120
 const MAX_LEADS_PER_CALL = 1000
 
 export function isCustomerGroupsApiPath(pathname: string): boolean {
-  return pathname === GROUPS_PATH || MEMBERS_PATH.test(pathname)
+  return pathname === GROUPS_PATH || GROUP_PATH.test(pathname) || MEMBERS_PATH.test(pathname)
 }
 
 export async function handleCustomerGroupsApiRequest(
@@ -72,6 +86,33 @@ export async function handleCustomerGroupsApiRequest(
           ok: true,
           group: await context.repository.createGroup({ tenantId: context.tenantId, userId: context.userId, name }),
         }, 201)
+      }
+      return methodNotAllowed()
+    }
+
+    const single = singleGroupRoute(pathname)
+    if (single) {
+      if (request.method === "PATCH") {
+        const name = await groupName(request)
+        if (!name) return invalidRequest()
+        return json({
+          ok: true,
+          group: await context.repository.renameGroup({
+            tenantId: context.tenantId,
+            userId: context.userId,
+            groupId: single.groupId,
+            name,
+          }),
+        })
+      }
+      if (request.method === "DELETE") {
+        // 只解除分组关系，线索本身留在客户库——所以这里不叫「删除客户」。
+        await context.repository.deleteGroup({
+          tenantId: context.tenantId,
+          userId: context.userId,
+          groupId: single.groupId,
+        })
+        return json({ ok: true })
       }
       return methodNotAllowed()
     }
@@ -135,6 +176,18 @@ async function leadIdList(request: Request): Promise<string[] | null> {
   }
   if (seen.size === 0 || seen.size > MAX_LEADS_PER_CALL) return null
   return [...seen]
+}
+
+function singleGroupRoute(pathname: string): { groupId: string } | null {
+  const match = GROUP_PATH.exec(pathname)
+  if (!match) return null
+  try {
+    const groupId = decodeURIComponent(match[1]).trim()
+    if (!groupId || groupId.length > 256) return null
+    return { groupId }
+  } catch {
+    return null
+  }
 }
 
 function membersRoute(pathname: string): { groupId: string; leadId?: string } | null {

@@ -216,7 +216,10 @@ export async function syncDesktopLeadsForTenant(
     if (email || linkedin) {
       const { contact } = await repository.upsertContact({
         companyId: company.id,
-        fullName: "待补全联系人",
+        // 不把「待补全联系人」当姓名写进库：它是占位语、不是这个人的名字，一旦落库就会被
+        // 下游当成真实姓名显示（受众行、客户库、会话标题都会印出来），展示层的降级逻辑
+        // 也因为「有值」而永远走不到「显示邮箱」那一支。留空，由展示层决定怎么呈现。
+        fullName: "",
         email,
         phone,
         linkedinUrl: linkedin,

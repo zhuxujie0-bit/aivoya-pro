@@ -15,7 +15,7 @@ const templates = {
   zh: {
     header: '公司,官网,国家,国家ISO,角色,联系人,职位,邮箱,来源',
     example: 'Nordwind Automotive GmbH,nordwind.example,德国,DE,座椅系统制造商,Jan Becker,采购经理,jan@nordwind.example,导入',
-    filename: 'aivoya-线索导入模板.csv',
+    filename: 'aivoya-客户导入模板.csv',
     download: '下载模板',
     country: '德国',
     title: '采购经理',
@@ -24,7 +24,7 @@ const templates = {
   en: {
     header: 'Company,Website,Country,Country ISO,Role,Contact,Title,Email,Source',
     example: 'Nordwind Automotive GmbH,nordwind.example,Germany,DE,Seating system manufacturer,Jan Becker,Procurement Manager,jan@nordwind.example,Import',
-    filename: 'aivoya-lead-import-template.csv',
+    filename: 'aivoya-customer-import-template.csv',
     download: 'Download template',
     country: 'Germany',
     title: 'Procurement Manager',
