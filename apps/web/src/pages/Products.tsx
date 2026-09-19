@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Plus, Upload } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { Toaster, toast } from 'sonner'
 import { PageHeader } from '@/components/shared'
 import { Button } from '@/components/ui/button'
@@ -92,17 +92,17 @@ export default function Products() {
             : canonical.error
               ? t('products.productsUnavailable')
               : t(canonical.products.length === 1 ? 'products.knowledgeProfileCountOne' : 'products.knowledgeProfileCountMany', { count: canonical.products.length })}
+          /*
+           * 这里原本并排两个按钮：「批量导入」和「上传资料」。它们的 onClick 是同一个
+           * triggerUpload，而 triggerUpload 打开的又正是下方拖拽框的那个文件选择器——
+           * 三个入口调用同一段代码，「批量导入」没有任何独立的批量或 CSV 逻辑，
+           * 只是换了个名字的上传按钮。留一个即可；拖拽框本身可点可拖，已经覆盖上传。
+           */
           actions={
-            <>
-              <Button variant="outline" className="border-sand-300 text-sand-700 hover:bg-sand-100" onClick={triggerUpload}>
-                <Upload size={15} />
-                {t('products.bulkImport')}
-              </Button>
-              <Button className="bg-pine-800 text-white hover:bg-pine-700" onClick={triggerUpload}>
-                <Plus size={15} />
-                {t('products.uploadMaterials')}
-              </Button>
-            </>
+            <Button className="bg-pine-800 text-white hover:bg-pine-700" onClick={triggerUpload}>
+              <Plus size={15} />
+              {t('products.uploadMaterials')}
+            </Button>
           }
         />
       </motion.div>

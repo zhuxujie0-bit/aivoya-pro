@@ -44,6 +44,22 @@ import { notifyProductProfileImagesStarted } from './profile-image-state'
 const ACCEPTED_EXTENSIONS = ['doc', 'docx', 'xls', 'xlsx', 'pdf', 'png', 'jpg', 'jpeg', 'webp', 'zip'] as const
 const FILE_ACCEPT = ACCEPTED_EXTENSIONS.map((extension) => `.${extension}`).join(',')
 
+/** 同名 + 同大小 + 同修改时间视作同一个文件：跨文件夹分批选时，重复挑中的不会进两次。 */
+const pendingFileKey = (file: File) => `${file.name}:${file.size}:${file.lastModified}`
+
+/** 把新选的一批并入已选列表，保持原有顺序，重复的丢掉。 */
+function mergePendingFiles(prev: readonly File[] | null, next: readonly File[]): readonly File[] {
+  const merged = [...(prev ?? [])]
+  const seen = new Set(merged.map(pendingFileKey))
+  for (const file of next) {
+    const key = pendingFileKey(file)
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(file)
+  }
+  return merged
+}
+
 /**
  * 文件之间并行，分片仍然串行。上限取 3 是因为再往上只是把排队从这一层挪到浏览器
  * 对同一 host 的连接数限制里，进度反而更难读；而分片没有片级的失败重传恢复，
@@ -498,7 +514,16 @@ export function UploadPanel({
     if (accepted.length === 0) return
     // 两个入口都要停在确认这一步：选完文件绝不自动开传。
     // 产品详情页进来时归属已经定死（当前产品），所以不给选项，只让人确认一下。
-    setPendingFiles(accepted)
+    const firstBatch = pendingFiles === null
+    /*
+     * 累积而不是覆盖。浏览器的 <input type="file" multiple> 一次只能选中同一个文件夹里的
+     * 文件，跨文件夹必须分几次选；此前这里直接覆盖，于是换个文件夹再选，上一批就没了。
+     * Google Drive / Dropbox / Notion / WeTransfer 的做法一致：选完进入待传列表，
+     * 可以继续添加、可以逐个移除，确认前不开传。同名同大小同修改时间的按同一个文件去重。
+     */
+    setPendingFiles((prev) => mergePendingFiles(prev, accepted))
+    // 第二批之后不要再动归属：产品名可能已经被人改过，重置会把输入冲掉。
+    if (!firstBatch) return
     if (targetProductId) {
       setAssignmentMode('append')
       setAppendProductId(targetProductId)
@@ -563,6 +588,15 @@ export function UploadPanel({
         <AssignmentConfirmation
           containerRef={confirmationRef}
           files={pendingFiles}
+          // 跨文件夹要分几次选，所以确认阶段得能继续添加，也得能把选错的单独撤掉。
+          onAddMore={() => { const input = inputRef.current; if (input && !input.disabled) input.click() }}
+          onRemoveFile={(target) => {
+            setPendingFiles((prev) => {
+              const rest = (prev ?? []).filter((file) => pendingFileKey(file) !== pendingFileKey(target))
+              // 一个不剩就退出确认态，回到干净的上传框，而不是留一张空卡片。
+              return rest.length > 0 ? rest : null
+            })
+          }}
           mode={assignmentMode}
           productName={pendingProductName}
           onModeChange={(mode) => setAssignmentMode(mode)}
@@ -624,11 +658,15 @@ function Shell({ bare, compact, children }: { bare: boolean; compact: boolean; c
 
 function AssignmentConfirmation({
   containerRef, files, mode, productName, onModeChange, onProductNameChange, search, onSearchChange,
-  products, selectedProductId, onProductSelect, onConfirm, onCancel, busy, lockedTo,
+  products, selectedProductId, onProductSelect, onConfirm, onCancel, onAddMore, onRemoveFile, busy, lockedTo,
 }: {
   /** 面板出现时由父组件用它把确认条滚进视线。 */
   containerRef?: RefObject<HTMLElement | null>
   files: readonly File[]
+  /** 再开一次文件选择器，把另一个文件夹里的文件并进来。 */
+  onAddMore: () => void
+  /** 移除其中一份，选错了不必整批重来。 */
+  onRemoveFile: (file: File) => void
   mode: AssignmentMode
   productName: string
   onModeChange: (mode: AssignmentMode) => void
@@ -691,6 +729,30 @@ function AssignmentConfirmation({
           {!single && t('products.sameProductUploadHint')}
         </p>
       </div>
+
+      {/*
+        已选清单。跨文件夹的文件是分几次选进来的，看不到清单就不知道到底攒了哪些；
+        选错一份也不该整批重来，所以每份都能单独撤掉。
+      */}
+      <ul className="mt-3 flex flex-wrap gap-1.5">
+        {files.map((file) => (
+          <li
+            key={pendingFileKey(file)}
+            className="flex max-w-[260px] items-center gap-1 rounded-md border border-sand-200 bg-white py-1 pl-2 pr-1 text-caption text-sand-700"
+          >
+            <span className="truncate">{file.name}</span>
+            <button
+              type="button"
+              onClick={() => onRemoveFile(file)}
+              disabled={busy}
+              aria-label={t('products.removeSelectedMaterial', { file: file.name })}
+              className="shrink-0 cursor-pointer rounded p-0.5 text-sand-400 transition-colors hover:text-sand-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <X size={12} />
+            </button>
+          </li>
+        ))}
+      </ul>
       <div className="mt-4 grid gap-2 md:grid-cols-2">
         <AssignmentOption
           checked={mode === 'new'}
@@ -740,6 +802,15 @@ function AssignmentConfirmation({
           ? t('products.willAddTo', { product: products.find(({ id }) => id === selectedProductId)?.name ?? t('products.selectedProduct') })
           : t('products.progressAfterAssignment')}</p>
         <div className="flex shrink-0 items-center gap-2">
+          {/* 跨文件夹得分几次选，所以确认阶段必须能接着添加，而不是取消重来。 */}
+          <button
+            type="button"
+            onClick={onAddMore}
+            disabled={busy}
+            className="cursor-pointer rounded-md border border-sand-300 bg-white px-3 py-2 text-body-sm text-sand-700 transition-colors hover:border-sand-400 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {t('products.addMoreMaterials')}
+          </button>
           <button
             type="button"
             onClick={onCancel}
