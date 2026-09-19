@@ -4,8 +4,8 @@ export default defineMessages({
   zh: {
     "leads.priorityChip60To79": "60–79",
     "leads.priorityChipBelow60": "<60",
-    "leads.title": "线索",
-    "leads.headerSummary": "{verified} 条三级验证全通过 · 共 {total} 条线索 · 平均优先级 {priority}",
+    "leads.title": "客户库",
+    "leads.headerSummary": "{verified} 家三级验证全通过 · 共 {total} 家客户 · 平均优先级 {priority}",
     "leads.addCustomer": "添加客户",
     "leads.importCsv": "导入 CSV",
     "leads.syncRealData": "同步真实数据",
@@ -359,8 +359,8 @@ export default defineMessages({
   en: {
     "leads.priorityChip60To79": "60–79",
     "leads.priorityChipBelow60": "<60",
-    "leads.title": "Leads",
-    "leads.headerSummary": "Passed all three checks: {verified} · Total leads: {total} · Average priority {priority}",
+    "leads.title": "Customer Library",
+    "leads.headerSummary": "Passed all three checks: {verified} · Total customers: {total} · Average priority {priority}",
     "leads.addCustomer": "Add customer",
     "leads.importCsv": "Import CSV",
     "leads.syncRealData": "Sync live data",
