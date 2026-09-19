@@ -24,6 +24,8 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { CommandPalette } from './CommandPalette'
 import { CreditBalanceBox } from './CreditBalanceBox'
 import { HelpDialog } from '@/components/shared/HelpDialog'
+import { PageHeadingProvider } from '@/components/shared/PageHeader'
+import { usePageHeading } from '@/components/shared/page-heading'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { LanguageToggle } from '@/i18n/LanguageToggle'
 import type { TranslationKey } from '@/i18n/types'
@@ -67,22 +69,30 @@ const NAV_GROUPS: readonly NavGroup[] = [
   ] },
 ] as const
 
-/** 顶栏标题 + 面包屑映射（返回 i18n key，渲染时按当前语言解析） */
-function pageMeta(pathname: string): { titleKey: TranslationKey; crumbKeys: TranslationKey[] } {
-  if (pathname === '/') return { titleKey: 'core.pageGrowthWorkspace', crumbKeys: ['core.navOverview', 'core.pageGrowthWorkspace'] }
-  if (pathname.startsWith('/products/')) return { titleKey: 'core.pageProductDetail', crumbKeys: ['core.navAssets', 'core.pageProductLibrary', 'core.pageProductDetail'] }
-  if (pathname.startsWith('/products')) return { titleKey: 'core.pageProductLibrary', crumbKeys: ['core.navAssets', 'core.pageProductLibrary'] }
-  if (pathname.startsWith('/content')) return { titleKey: 'core.pageContentAssets', crumbKeys: ['core.navAssets', 'core.pageContentAssets'] }
-  if (pathname.startsWith('/search')) return { titleKey: 'core.pageCustomerSearch', crumbKeys: ['core.navAcquire', 'core.pageCustomerSearch'] }
-  if (pathname.startsWith('/leads')) return { titleKey: 'core.pageLeadPool', crumbKeys: ['core.navAcquire', 'core.pageLeadPool'] }
-  if (pathname.startsWith('/campaigns/')) return { titleKey: 'core.pageCampaignDetail', crumbKeys: ['core.navEngage', 'core.pageCampaigns', 'core.pageCampaignDetail'] }
-  if (pathname.startsWith('/campaigns')) return { titleKey: 'core.pageCampaigns', crumbKeys: ['core.navEngage', 'core.pageCampaigns'] }
-  if (pathname.startsWith('/inbox')) return { titleKey: 'core.pageUnifiedInbox', crumbKeys: ['core.navEngage', 'core.pageUnifiedInbox'] }
-  if (pathname.startsWith('/analytics')) return { titleKey: 'core.pageAnalytics', crumbKeys: ['core.navInsight', 'core.pageAnalytics'] }
-  if (pathname.startsWith('/agents')) return { titleKey: 'core.pageAgentCenter', crumbKeys: ['core.navInsight', 'core.pageAgentCenter'] }
-  if (pathname.startsWith('/pricing')) return { titleKey: 'core.pagePricing', crumbKeys: ['core.navSystem', 'core.pagePricing'] }
-  if (pathname.startsWith('/settings')) return { titleKey: 'core.pageSettings', crumbKeys: ['core.navSystem', 'core.pageSettings'] }
-  return { titleKey: 'core.pageGrowthWorkspace', crumbKeys: ['core.navOverview'] }
+/**
+ * 按路由取的静态页名，作为顶栏标题的兜底。
+ *
+ * 正常情况下顶栏显示的是页面通过 PageHeader 上报的标题——那份带动态副标题
+ * （「共 8 份资产」这类）。少数页面没有 PageHeader，或切换路由的空档，就回退到这里。
+ *
+ * 面包屑已整体移除：侧栏当前项已经回答「我在哪」，顶栏标题回答「这是什么」，
+ * 再挂一条以同一个词结尾的路径没有新增信息，反而把同一个词在一屏里堆到四次。
+ */
+function pageTitleKey(pathname: string): TranslationKey {
+  if (pathname === '/') return 'core.pageGrowthWorkspace'
+  if (pathname.startsWith('/products/')) return 'core.pageProductDetail'
+  if (pathname.startsWith('/products')) return 'core.pageProductLibrary'
+  if (pathname.startsWith('/content')) return 'core.pageContentAssets'
+  if (pathname.startsWith('/search')) return 'core.pageCustomerSearch'
+  if (pathname.startsWith('/leads')) return 'core.pageLeadPool'
+  if (pathname.startsWith('/campaigns/')) return 'core.pageCampaignDetail'
+  if (pathname.startsWith('/campaigns')) return 'core.pageCampaigns'
+  if (pathname.startsWith('/inbox')) return 'core.pageUnifiedInbox'
+  if (pathname.startsWith('/analytics')) return 'core.pageAnalytics'
+  if (pathname.startsWith('/agents')) return 'core.pageAgentCenter'
+  if (pathname.startsWith('/pricing')) return 'core.pagePricing'
+  if (pathname.startsWith('/settings')) return 'core.pageSettings'
+  return 'core.pageGrowthWorkspace'
 }
 
 function isItemActive(pathname: string, to: string): boolean {
@@ -332,7 +342,8 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   const { t, locale } = useLanguage()
-  const meta = pageMeta(location.pathname)
+  const fallbackTitleKey = pageTitleKey(location.pathname)
+  const heading = usePageHeading()
   const [runningAgentCount, setRunningAgentCount] = useState<number | null>(null)
 
   // 顶栏与 Agent 中心统一读取 growth-run 的实时统计；请求失败时明确显示 —，不伪装成 0。
@@ -381,10 +392,16 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
         </button>
       )}
 
-      {/* 左：页标题 + 面包屑 */}
-      <div className="flex min-w-0 flex-col">
-        <h1 className="truncate text-h3 text-sand-900">{t(meta.titleKey)}</h1>
-        <p className="truncate text-caption text-sand-500">{meta.crumbKeys.map((key) => t(key)).join(' / ')}</p>
+      {/*
+        左侧：页名 + 它的副标题。两者由当前页面的 PageHeader 上报，正文里不再重复渲染一遍，
+        所以正文可以直接从内容开始。页面没上报时回退到按路由取的静态页名。
+        标题在这里是 h1——每页只此一个；原先正文 PageHeader 里还有一个，那时每页有两个 h1。
+      */}
+      <div className="flex min-w-0 flex-col justify-center">
+        <h1 className="truncate text-h3 leading-tight text-sand-900">{heading?.title ?? t(fallbackTitleKey)}</h1>
+        {heading?.description && (
+          <p className="truncate text-caption text-sand-500">{heading.description}</p>
+        )}
       </div>
 
       {/* 中：全局搜索（⌘K） */}
@@ -402,8 +419,20 @@ function Topbar({ session, notifications, onLogout, onOpenCommand, onOpenMobileN
         </button>
       </div>
 
+      {/*
+        页面级操作（上传资料、添加客户这类）。放在全局图标之前、用竖线隔开：
+        左边是「这一页能做什么」，右边是「整个工作台的状态」。
+        留在正文里的话，它会独占一行、左边空一大片，内容照样被往下推。
+      */}
+      {heading?.actions && (
+        <div className="ml-auto flex items-center gap-2 lg:ml-0">
+          <div className="flex items-center gap-2">{heading.actions}</div>
+          <span aria-hidden className="mx-1 hidden h-5 w-px bg-sand-200 md:block" />
+        </div>
+      )}
+
       {/* 右：AI 状态 / 审核 / 通知 / 帮助 / 头像 */}
-      <div className="ml-auto flex items-center gap-1.5 lg:ml-0">
+      <div className={cn('flex items-center gap-1.5', heading?.actions ? '' : 'ml-auto lg:ml-0')}>
         <button
           type="button"
           onClick={() => navigate('/agents')}
@@ -674,12 +703,18 @@ export default function AppLayout() {
           collapsed ? 'md:pl-[68px]' : 'md:pl-[232px]',
         )}
       >
-        <Topbar session={session} notifications={notifications} onLogout={() => void logout()} onOpenCommand={() => setCommandOpen(true)} onOpenMobileNav={() => setMobileNavOpen(true)} />
-        <main className="flex-1 px-4 py-6 md:px-6 min-[1440px]:px-8">
-          <div className="mx-auto w-full max-w-[1440px]">
-            <Outlet />
-          </div>
-        </main>
+        {/*
+          顶栏显示的是当前页 PageHeader 上报的标题与副标题，所以 Provider 要同时罩住 Topbar 和 Outlet。
+          它只传 context、不渲染 DOM，这里的 flex 子元素仍然是 Topbar 与 main，布局不受影响。
+        */}
+        <PageHeadingProvider>
+          <Topbar session={session} notifications={notifications} onLogout={() => void logout()} onOpenCommand={() => setCommandOpen(true)} onOpenMobileNav={() => setMobileNavOpen(true)} />
+          <main className="flex-1 px-4 py-6 md:px-6 min-[1440px]:px-8">
+            <div className="mx-auto w-full max-w-[1440px]">
+              <Outlet />
+            </div>
+          </main>
+        </PageHeadingProvider>
       </div>
 
       <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} />
