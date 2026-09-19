@@ -583,7 +583,22 @@ export function UploadPanel({
   const filteredProducts = products.filter((product) => product.name.toLocaleLowerCase().includes(appendSearch.trim().toLocaleLowerCase()))
 
   return (
-    <Shell bare={bare} compact={compact}>
+    <Shell
+      bare={bare}
+      compact={compact}
+      actions={
+        // 与下方拖拽框是同一个文件选择器：框可点可拖，这个按钮给习惯先找按钮的人。
+        <button
+          type="button"
+          onClick={() => { const input = inputRef.current; if (input && !input.disabled) input.click() }}
+          disabled={busy}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-pine-800 px-3 py-2 text-body-sm font-medium text-white transition-colors hover:bg-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <CloudUpload size={15} />
+          {t('products.uploadMaterials')}
+        </button>
+      }
+    >
       {!compact && (
         <motion.div
           role="button" tabIndex={busy ? -1 : 0} aria-label={t('products.uploadProductMaterialsAria')} aria-disabled={busy}
@@ -665,13 +680,16 @@ export function UploadPanel({
  * 「产品名称」输入框就换一个 DOM 节点，焦点随之丢失——真机上表现为「碰一下键盘就锁掉」。
  * 顺带受害的还有上传队列：1500ms 一次的轮询同样会把整个列表重建一遍。
  */
-function Shell({ bare, compact, children }: { bare: boolean; compact: boolean; children: ReactNode }) {
+function Shell({ bare, compact, actions, children }: { bare: boolean; compact: boolean; actions?: ReactNode; children: ReactNode }) {
   const { t } = useLanguage()
   if (bare) return <div className="space-y-0">{children}</div>
   return (
     <SectionCard
       title={compact ? t('products.addMaterials') : t('products.uploadAndParse')}
       description={compact ? t('products.compactUploadDescription') : t('products.uploadDescription')}
+      // 「上传资料」按钮放在这张卡的标题行右侧，而不是页面顶栏：
+      // 它针对的就是这块「上传与解析」，放远了反而要让人先找一遍。
+      actions={actions}
       contentClassName="p-5"
     >
       {children}
