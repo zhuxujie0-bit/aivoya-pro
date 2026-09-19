@@ -4,6 +4,7 @@ import {
   assignPlanToTenant,
   BillingIntentError,
   createTenantWithRoles,
+  getPaymentOrders,
   listBillingIntents,
   listPayments,
   listTenantsWithBilling,
@@ -12,6 +13,7 @@ import {
   TenantProvisionError,
   type AdjustCreditResult,
   type AssignPlanResult,
+  type PaymentOrderRow,
   type PaymentView,
   type TenantBillingView,
 } from '@aivoya/database'
@@ -123,6 +125,11 @@ export class BillingAdminService {
   /** Cross-tenant payments (operator visibility). */
   listPayments(): Promise<PaymentView[]> {
     return listPayments(this.databaseUrl, {})
+  }
+
+  /** Cross-tenant purchase orders in a window, for the revenue dashboard. */
+  getRevenueOrders(from: string, to: string): Promise<PaymentOrderRow[]> {
+    return getPaymentOrders(this.databaseUrl, { from, to })
   }
 
   /** Manually mark a pending payment paid (mock/interim fallback) and provision it. */

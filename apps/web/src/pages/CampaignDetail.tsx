@@ -584,11 +584,12 @@ export default function CampaignDetail() {
                   />
                   <label className="mb-1 block text-caption text-sand-600">{t('campaigns.body')}</label>
                   <textarea
+                    data-lenis-prevent
                     value={step.body}
                     onChange={(e) => patchDraft(i, { body: e.target.value })}
                     rows={4}
                     placeholder={t('campaigns.bodyPlaceholder')}
-                    className="w-full cursor-text resize-y rounded-md border border-sand-200 bg-white px-3 py-2 text-body-sm text-sand-900 outline-none focus:border-pine-400"
+                    className="w-full cursor-text resize-y overflow-y-auto rounded-md border border-sand-200 bg-white px-3 py-2 text-body-sm text-sand-900 outline-none focus:border-pine-400"
                   />
                 </div>
               ))}

@@ -145,7 +145,7 @@ describe("Leads", () => {
 
     render(<MemoryRouter initialEntries={["/leads?leadId=foreign-or-deleted"]}><Leads /></MemoryRouter>)
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("该会话尚未关联线索或线索不可见"))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("该会话尚未关联客户或客户不可见"))
     expect(toast.error).toHaveBeenCalledTimes(1)
   })
 
@@ -157,7 +157,8 @@ describe("Leads", () => {
     const addCustomer = screen.getByRole("button", { name: "添加客户" })
     const importCsv = screen.getByRole("button", { name: "导入 CSV" })
     expect(addCustomer.compareDocumentPosition(importCsv) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(screen.getByRole("heading", { name: "线索" })).toBeTruthy()
+    // 页面大标题必须与侧栏导航、面包屑同名：全站只有「客户库」一个叫法。
+    expect(screen.getByRole("heading", { name: "客户库" })).toBeTruthy()
     // 同一批数据不再被切成两个页面：没有 tab，只剩一组互斥的归属筛选，默认停在「全部」。
     expect(screen.queryAllByRole("tab")).toHaveLength(0)
     expect(screen.queryByText("线索广场")).toBeNull()
@@ -401,7 +402,7 @@ describe("Leads", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "取消认领" }))
     // 反向切换要先过确认，确认框不出现就不能发请求。
-    expect(await screen.findByRole("alertdialog", { name: "取消认领这条客户？" })).toBeTruthy()
+    expect(await screen.findByRole("alertdialog", { name: "取消认领这家客户？" })).toBeTruthy()
     expect(released).toBe(false)
 
     fireEvent.click(screen.getByRole("button", { name: "取消" }))
@@ -470,7 +471,7 @@ describe("Leads", () => {
 
     render(<MemoryRouter><Leads /></MemoryRouter>)
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("真实数据线索加载失败", {
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("真实数据客户加载失败", {
       description: "线索服务暂时不可用",
     }))
   })
@@ -498,7 +499,7 @@ describe("Leads", () => {
     render(<MemoryRouter><Leads /></MemoryRouter>)
     fireEvent.click(await screen.findByRole("button", { name: "认领" }))
 
-    await waitFor(() => expect(toast.info).toHaveBeenCalledWith("该线索已被认领"))
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith("该客户已被认领"))
     expect(await screen.findByRole("button", { name: "已被其他成员认领" })).toBeTruthy()
     expect(screen.getByText("已认领")).toBeTruthy()
   })

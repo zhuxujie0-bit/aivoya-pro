@@ -209,6 +209,68 @@ export async function adjustTenantCredit(
   })
 }
 
+// ---- revenue / orders (operator revenue dashboard) ----
+
+/** One purchase order row for the revenue dashboard. Amounts are whole RMB. */
+export type PaymentOrderRow = Readonly<{
+  id: string
+  tenantName: string
+  tenantSlug: string
+  /** 'plan' (subscription) | 'topup' (credit pack). */
+  kind: string
+  planKey: string | null
+  /** 'monthly' | 'yearly' for plan orders. */
+  cycle: string | null
+  packId: string | null
+  quantity: number
+  /** 'alipay' | 'wechat'. */
+  method: string
+  amountRmb: number
+  /** 'pending' | 'paid' | 'failed' | 'expired'. */
+  status: string
+  createdAt: string
+  paidAt: string | null
+}>
+
+/** Cross-tenant purchase orders in the half-open window [from, to). Newest first. */
+export async function getPaymentOrders(
+  databaseUrl: string,
+  input: Readonly<{ from: string; to: string }>,
+): Promise<PaymentOrderRow[]> {
+  return withOwner(databaseUrl, async (client) => {
+    const res = await client.query<{
+      id: string; tenant_name: string; tenant_slug: string
+      kind: string; plan_key: string | null; cycle: string | null; pack_id: string | null
+      quantity: number; method: string; amount_rmb: number; status: string
+      created_at: Date; paid_at: Date | null
+    }>(
+      `SELECT p.id, t.name AS tenant_name, t.slug AS tenant_slug,
+              p.kind, p.plan_key, p.cycle, p.pack_id, p.quantity,
+              p.method, p.amount_rmb, p.status, p.created_at, p.paid_at
+         FROM public.payments p
+         JOIN public.tenants t ON t.id = p.tenant_id
+        WHERE p.created_at >= $1::timestamptz AND p.created_at < $2::timestamptz
+        ORDER BY p.created_at DESC`,
+      [input.from, input.to],
+    )
+    return res.rows.map((r) => ({
+      id: r.id,
+      tenantName: r.tenant_name,
+      tenantSlug: r.tenant_slug,
+      kind: r.kind,
+      planKey: r.plan_key,
+      cycle: r.cycle,
+      packId: r.pack_id,
+      quantity: Number(r.quantity),
+      method: r.method,
+      amountRmb: Number(r.amount_rmb),
+      status: r.status,
+      createdAt: r.created_at.toISOString(),
+      paidAt: r.paid_at ? r.paid_at.toISOString() : null,
+    }))
+  })
+}
+
 // ---- shared owner-transaction wrapper ----
 
 async function withOwner<T>(databaseUrl: string, fn: (client: Client) => Promise<T>): Promise<T> {

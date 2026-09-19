@@ -71,8 +71,10 @@ export function task3LeadToLead(value: unknown): Lead {
     id: stringValue(row.id) || `task3-${stringValue(company.name)}`,
     company: stringValue(company.name) || originalText("未命名公司"),
     country: country === "United States" ? originalText("美国") : country || "—",
+    // 合并取舍：countryIso 用 #17 的映射表（旧的 slice 会把 Poland 截成 PO、Germany 截成 GE），
+    // role 文案用 #9 的「客户」口径。两个 PR 改的是相邻两行的不同东西，各取其一。
     countryIso: countryIso(country),
-    role: stringValue(company.category) || originalText("真实数据线索"),
+    role: stringValue(company.category) || originalText("真实数据客户"),
     contact: {
       // 知道具体是谁就写人名，只有公司邮箱就写邮箱地址——两者都是「我们确实掌握的标识」。
       // 不写「待补全联系人」：收件人只留 info@ 这类公司邮箱是外贸常态，不是数据缺陷，
@@ -142,7 +144,7 @@ export function task3LeadToLead(value: unknown): Lead {
     ],
     aiInsight: evidence[0]
       ? `${originalText("建议先复核联系人，再基于证据切入：")}${stringValue(evidence[0].claim)}`
-      : originalText("真实数据线索已入池，建议先运行三级验证再进入触达序列。"),
+      : originalText("真实数据客户已入库，建议先运行三级验证再进入触达序列。"),
     dealProbability: Math.min(45, Math.max(6, Math.round(numberValue(scores.priority) * 0.35))),
   }
 
