@@ -39,7 +39,7 @@ export async function listTask3LeadPage(
     ok: false,
     error: {
       category: 'malformed_provider_response',
-      message: originalText('分页线索接口返回了非 JSON 响应。'),
+      message: originalText('分页客户接口返回了非 JSON 响应。'),
       [LOCAL_ERROR]: 'leads.malformedLeadPageResponse',
     } satisfies LocalLeadPageError,
   }))

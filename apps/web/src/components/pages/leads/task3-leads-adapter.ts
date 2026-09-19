@@ -71,7 +71,7 @@ export function task3LeadToLead(value: unknown): Lead {
     company: stringValue(company.name) || originalText("未命名公司"),
     country: country === "United States" ? originalText("美国") : country || "—",
     countryIso: country === "United States" ? "US" : (country.slice(0, 2).toUpperCase() || "—"),
-    role: stringValue(company.category) || originalText("真实数据线索"),
+    role: stringValue(company.category) || originalText("真实数据客户"),
     contact: {
       name: stringValue(contact.fullName) || originalText("待补全联系人"),
       title: stringValue(contact.title) || originalText("采购 / 负责人"),
@@ -136,7 +136,7 @@ export function task3LeadToLead(value: unknown): Lead {
     ],
     aiInsight: evidence[0]
       ? `${originalText("建议先复核联系人，再基于证据切入：")}${stringValue(evidence[0].claim)}`
-      : originalText("真实数据线索已入池，建议先运行三级验证再进入触达序列。"),
+      : originalText("真实数据客户已入库，建议先运行三级验证再进入触达序列。"),
     dealProbability: Math.min(45, Math.max(6, Math.round(numberValue(scores.priority) * 0.35))),
   }
 
