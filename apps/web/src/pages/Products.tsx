@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Plus, Upload } from 'lucide-react'
-import { Toaster, toast } from 'sonner'
+import { Toaster } from 'sonner'
 import { PageHeader } from '@/components/shared'
-import { Button } from '@/components/ui/button'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
 import { CanonicalProductCard } from '@/components/pages/products/CanonicalProductCard'
 import { listProducts, type ProductView } from '@/lib/products/client'
@@ -74,12 +72,7 @@ export default function Products() {
   const { t } = useLanguage()
   const canonical = useCanonicalProducts()
   const uploadRef = useRef<HTMLDivElement>(null)
-  const openPicker = useRef<() => boolean>(() => false)
-  const triggerUpload = () => {
-    uploadRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    // 打不开就说为什么，别让人点了以为自己没点中。
-    if (!openPicker.current()) toast.info(t('products.addMaterialsUnavailable'))
-  }
+  // 上传入口已经移到「上传与解析」卡自己的标题行上，页面这边不再需要代为唤起文件选择器。
 
   return (
     <motion.div variants={container} initial="hidden" animate="show">
@@ -92,24 +85,19 @@ export default function Products() {
             : canonical.error
               ? t('products.productsUnavailable')
               : t(canonical.products.length === 1 ? 'products.knowledgeProfileCountOne' : 'products.knowledgeProfileCountMany', { count: canonical.products.length })}
-          actions={
-            <>
-              <Button variant="outline" className="border-sand-300 text-sand-700 hover:bg-sand-100" onClick={triggerUpload}>
-                <Upload size={15} />
-                {t('products.bulkImport')}
-              </Button>
-              <Button className="bg-pine-800 text-white hover:bg-pine-700" onClick={triggerUpload}>
-                <Plus size={15} />
-                {t('products.uploadMaterials')}
-              </Button>
-            </>
-          }
+          /*
+           * 顶栏不放上传按钮。这里原本并排两个：「批量导入」和「上传资料」，
+           * 两者 onClick 都是同一个 triggerUpload，而它打开的又正是下方拖拽框的文件选择器——
+           * 三个入口调用同一段代码，「批量导入」没有任何独立的批量或 CSV 逻辑。
+           * 现在只留一个「上传资料」，并且挪到「上传与解析」那张卡的标题行右侧：
+           * 它针对的就是那一块，跟着它走比留在页面顶端更好找。
+           */
         />
       </motion.div>
 
       {/* Section A1 — 上传与解析状态区 */}
       <motion.div variants={section} ref={uploadRef}>
-        <UploadPanel openPickerRef={openPicker} products={canonical.products} />
+        <UploadPanel products={canonical.products} />
       </motion.div>
 
       {/* Section A2 — tenant-scoped canonical products */}

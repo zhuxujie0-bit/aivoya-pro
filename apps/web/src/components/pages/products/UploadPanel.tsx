@@ -10,6 +10,7 @@ import { AgentAvatar, SectionCard } from '@/components/shared'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText } from '@/i18n/types'
 import { cn } from '@/lib/utils'
+import { useUploadQueueStore } from './upload-queue-store'
 import {
   archiveProduct,
   attachProductFile,
@@ -43,6 +44,22 @@ import { notifyProductProfileImagesStarted } from './profile-image-state'
 
 const ACCEPTED_EXTENSIONS = ['doc', 'docx', 'xls', 'xlsx', 'pdf', 'png', 'jpg', 'jpeg', 'webp', 'zip'] as const
 const FILE_ACCEPT = ACCEPTED_EXTENSIONS.map((extension) => `.${extension}`).join(',')
+
+/** 同名 + 同大小 + 同修改时间视作同一个文件：跨文件夹分批选时，重复挑中的不会进两次。 */
+const pendingFileKey = (file: File) => `${file.name}:${file.size}:${file.lastModified}`
+
+/** 把新选的一批并入已选列表，保持原有顺序，重复的丢掉。 */
+function mergePendingFiles(prev: readonly File[] | null, next: readonly File[]): readonly File[] {
+  const merged = [...(prev ?? [])]
+  const seen = new Set(merged.map(pendingFileKey))
+  for (const file of next) {
+    const key = pendingFileKey(file)
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(file)
+  }
+  return merged
+}
 
 /**
  * 文件之间并行，分片仍然串行。上限取 3 是因为再往上只是把排队从这一层挪到浏览器
@@ -155,7 +172,16 @@ export function UploadPanel({
   const { t } = useLanguage()
   const tRef = useRef(t)
   useLayoutEffect(() => { tRef.current = t }, [t])
-  const [queue, setQueue] = useState<readonly QueueItem[]>([])
+  /*
+   * 队列优先放在应用级 store 里，这样切到别的板块再回来，进度还在。
+   * 解析本身跑在后端（ParseJob），人离开不影响它，丢的只是前端可见性——
+   * 而队列 state 和轮询守卫原先都在本组件内，一卸载就全没了。
+   * 没有 Provider 时（单页渲染、单元测试）退回组件内 state，行为与以前一致。
+   */
+  const queueStore = useUploadQueueStore<QueueItem>()
+  const [localQueue, setLocalQueue] = useState<readonly QueueItem[]>([])
+  const queue = queueStore ? queueStore.items : localQueue
+  const setQueue = queueStore ? queueStore.setItems : setLocalQueue
   const [busy, setBusy] = useState(false)
   const [pendingFiles, setPendingFiles] = useState<readonly File[] | null>(null)
   const [assignmentMode, setAssignmentMode] = useState<AssignmentMode>('new')
@@ -165,11 +191,17 @@ export function UploadPanel({
   const queueScrollRef = useLenisPreventWhenScrollable<HTMLUListElement>()
   const inputRef = useRef<HTMLInputElement>(null)
   const confirmationRef = useRef<HTMLElement>(null)
-  const mounted = useRef(true)
+  const localMounted = useRef(true)
+  /*
+   * 轮询的存活守卫。有应用级 store 时用它的 alive——只要工作台还开着就为 true，
+   * 于是切走板块后 setTimeout 里的轮询闭包还能继续把进度写回去，回来接着看。
+   * 这正是「一离开进度就没了」的根因：原先守的是本组件的 mounted，一卸载就全停。
+   */
+  const mounted = queueStore ? queueStore.alive : localMounted
   const growthRunLocks = useRef(new Set<string>())
 
   useEffect(() => {
-    mounted.current = true
+    localMounted.current = true
     if (openPickerRef) {
       openPickerRef.current = () => {
         const input = inputRef.current
@@ -178,7 +210,11 @@ export function UploadPanel({
         return true
       }
     }
-    return () => { mounted.current = false }
+    /*
+     * 只关掉组件自己的那个标记。应用级 alive 绝不能在这里置 false——
+     * 那样一切走板块就又把轮询停了，正是要修的问题。它跟着工作台走，不跟着页面走。
+     */
+    return () => { localMounted.current = false }
   }, [openPickerRef])
 
   /**
@@ -498,7 +534,16 @@ export function UploadPanel({
     if (accepted.length === 0) return
     // 两个入口都要停在确认这一步：选完文件绝不自动开传。
     // 产品详情页进来时归属已经定死（当前产品），所以不给选项，只让人确认一下。
-    setPendingFiles(accepted)
+    const firstBatch = pendingFiles === null
+    /*
+     * 累积而不是覆盖。浏览器的 <input type="file" multiple> 一次只能选中同一个文件夹里的
+     * 文件，跨文件夹必须分几次选；此前这里直接覆盖，于是换个文件夹再选，上一批就没了。
+     * Google Drive / Dropbox / Notion / WeTransfer 的做法一致：选完进入待传列表，
+     * 可以继续添加、可以逐个移除，确认前不开传。同名同大小同修改时间的按同一个文件去重。
+     */
+    setPendingFiles((prev) => mergePendingFiles(prev, accepted))
+    // 第二批之后不要再动归属：产品名可能已经被人改过，重置会把输入冲掉。
+    if (!firstBatch) return
     if (targetProductId) {
       setAssignmentMode('append')
       setAppendProductId(targetProductId)
@@ -538,7 +583,22 @@ export function UploadPanel({
   const filteredProducts = products.filter((product) => product.name.toLocaleLowerCase().includes(appendSearch.trim().toLocaleLowerCase()))
 
   return (
-    <Shell bare={bare} compact={compact}>
+    <Shell
+      bare={bare}
+      compact={compact}
+      actions={
+        // 与下方拖拽框是同一个文件选择器：框可点可拖，这个按钮给习惯先找按钮的人。
+        <button
+          type="button"
+          onClick={() => { const input = inputRef.current; if (input && !input.disabled) input.click() }}
+          disabled={busy}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-pine-800 px-3 py-2 text-body-sm font-medium text-white transition-colors hover:bg-pine-700 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <CloudUpload size={15} />
+          {t('products.uploadMaterials')}
+        </button>
+      }
+    >
       {!compact && (
         <motion.div
           role="button" tabIndex={busy ? -1 : 0} aria-label={t('products.uploadProductMaterialsAria')} aria-disabled={busy}
@@ -563,6 +623,15 @@ export function UploadPanel({
         <AssignmentConfirmation
           containerRef={confirmationRef}
           files={pendingFiles}
+          // 跨文件夹要分几次选，所以确认阶段得能继续添加，也得能把选错的单独撤掉。
+          onAddMore={() => { const input = inputRef.current; if (input && !input.disabled) input.click() }}
+          onRemoveFile={(target) => {
+            setPendingFiles((prev) => {
+              const rest = (prev ?? []).filter((file) => pendingFileKey(file) !== pendingFileKey(target))
+              // 一个不剩就退出确认态，回到干净的上传框，而不是留一张空卡片。
+              return rest.length > 0 ? rest : null
+            })
+          }}
           mode={assignmentMode}
           productName={pendingProductName}
           onModeChange={(mode) => setAssignmentMode(mode)}
@@ -579,6 +648,12 @@ export function UploadPanel({
         />
       )}
 
+      {/*
+        没有任务时整块不渲染。此前即使一条都没有，也留着标题加一条「上传后在此展示进度」的
+        空框占掉一屏位置——那句话本身就是废话：没上传过的人不需要被告知，
+        上传过的人自然会看到进度。
+      */}
+      {queue.length > 0 && (
       <div className={cn(!compact && 'mt-5')}>
         <div className="mb-2 flex items-center justify-between text-caption text-sand-500">
           <span className="font-medium text-sand-600">{t('products.parseQueue')}</span>
@@ -590,12 +665,9 @@ export function UploadPanel({
             {t(doneCount === 1 ? 'products.completedSuffixOne' : 'products.completedSuffixMany')}
           </span>
         </div>
-        {queue.length === 0 ? (
-          <div className="flex min-h-[72px] items-center justify-center rounded-md border border-dashed border-sand-200 px-4 text-caption text-sand-400">{t('products.queueEmpty')}</div>
-        ) : (
-          <ul ref={queueScrollRef} className="flex max-h-[420px] flex-col gap-2 overflow-y-auto">{queue.map((item) => <QueueRow key={item.id} item={item} onLaunchGrowthRun={launchGrowthRun} />)}</ul>
-        )}
+        <ul ref={queueScrollRef} className="flex max-h-[420px] flex-col gap-2 overflow-y-auto">{queue.map((item) => <QueueRow key={item.id} item={item} onLaunchGrowthRun={launchGrowthRun} />)}</ul>
       </div>
+      )}
 
     </Shell>
   )
@@ -608,13 +680,16 @@ export function UploadPanel({
  * 「产品名称」输入框就换一个 DOM 节点，焦点随之丢失——真机上表现为「碰一下键盘就锁掉」。
  * 顺带受害的还有上传队列：1500ms 一次的轮询同样会把整个列表重建一遍。
  */
-function Shell({ bare, compact, children }: { bare: boolean; compact: boolean; children: ReactNode }) {
+function Shell({ bare, compact, actions, children }: { bare: boolean; compact: boolean; actions?: ReactNode; children: ReactNode }) {
   const { t } = useLanguage()
   if (bare) return <div className="space-y-0">{children}</div>
   return (
     <SectionCard
       title={compact ? t('products.addMaterials') : t('products.uploadAndParse')}
       description={compact ? t('products.compactUploadDescription') : t('products.uploadDescription')}
+      // 「上传资料」按钮放在这张卡的标题行右侧，而不是页面顶栏：
+      // 它针对的就是这块「上传与解析」，放远了反而要让人先找一遍。
+      actions={actions}
       contentClassName="p-5"
     >
       {children}
@@ -624,11 +699,15 @@ function Shell({ bare, compact, children }: { bare: boolean; compact: boolean; c
 
 function AssignmentConfirmation({
   containerRef, files, mode, productName, onModeChange, onProductNameChange, search, onSearchChange,
-  products, selectedProductId, onProductSelect, onConfirm, onCancel, busy, lockedTo,
+  products, selectedProductId, onProductSelect, onConfirm, onCancel, onAddMore, onRemoveFile, busy, lockedTo,
 }: {
   /** 面板出现时由父组件用它把确认条滚进视线。 */
   containerRef?: RefObject<HTMLElement | null>
   files: readonly File[]
+  /** 再开一次文件选择器，把另一个文件夹里的文件并进来。 */
+  onAddMore: () => void
+  /** 移除其中一份，选错了不必整批重来。 */
+  onRemoveFile: (file: File) => void
   mode: AssignmentMode
   productName: string
   onModeChange: (mode: AssignmentMode) => void
@@ -691,6 +770,30 @@ function AssignmentConfirmation({
           {!single && t('products.sameProductUploadHint')}
         </p>
       </div>
+
+      {/*
+        已选清单。跨文件夹的文件是分几次选进来的，看不到清单就不知道到底攒了哪些；
+        选错一份也不该整批重来，所以每份都能单独撤掉。
+      */}
+      <ul className="mt-3 flex flex-wrap gap-1.5">
+        {files.map((file) => (
+          <li
+            key={pendingFileKey(file)}
+            className="flex max-w-[260px] items-center gap-1 rounded-md border border-sand-200 bg-white py-1 pl-2 pr-1 text-caption text-sand-700"
+          >
+            <span className="truncate">{file.name}</span>
+            <button
+              type="button"
+              onClick={() => onRemoveFile(file)}
+              disabled={busy}
+              aria-label={t('products.removeSelectedMaterial', { file: file.name })}
+              className="shrink-0 cursor-pointer rounded p-0.5 text-sand-400 transition-colors hover:text-sand-700 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <X size={12} />
+            </button>
+          </li>
+        ))}
+      </ul>
       <div className="mt-4 grid gap-2 md:grid-cols-2">
         <AssignmentOption
           checked={mode === 'new'}
@@ -740,6 +843,15 @@ function AssignmentConfirmation({
           ? t('products.willAddTo', { product: products.find(({ id }) => id === selectedProductId)?.name ?? t('products.selectedProduct') })
           : t('products.progressAfterAssignment')}</p>
         <div className="flex shrink-0 items-center gap-2">
+          {/* 跨文件夹得分几次选，所以确认阶段必须能接着添加，而不是取消重来。 */}
+          <button
+            type="button"
+            onClick={onAddMore}
+            disabled={busy}
+            className="cursor-pointer rounded-md border border-sand-300 bg-white px-3 py-2 text-body-sm text-sand-700 transition-colors hover:border-sand-400 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {t('products.addMoreMaterials')}
+          </button>
           <button
             type="button"
             onClick={onCancel}
