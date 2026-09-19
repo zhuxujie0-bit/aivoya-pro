@@ -708,9 +708,19 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                                     />
                                     <div className="min-w-0 flex-1">
                                       <p className="truncate text-body-sm font-medium text-sand-900">{hasMissingAudienceCompany(l) ? t('campaigns.unnamedCompany') : l.company}</p>
-                                      <p className="truncate text-caption text-sand-500">
-                                        {[l.contactName, l.contactTitle].filter(Boolean).join(' · ') || t('campaigns.contactIncomplete')}
-                                      </p>
+                                      {/*
+                                        联系人这一行永远给出「我们确实掌握的那个标识」：
+                                        知道具体是谁就写人名（带职位就一并写），只有公司邮箱就写邮箱地址。
+                                        能被选进受众的客户必有邮箱，所以实际上不会落空；
+                                        绝不写「待补全联系人」——收件人只留公司邮箱是外贸常态，
+                                        那句话把常态说成了缺陷。
+                                      */}
+                                      {(() => {
+                                        const identity = [l.contactName, l.contactTitle].filter(Boolean).join(' · ') || l.email
+                                        return identity ? (
+                                          <p className="truncate text-caption text-sand-500">{identity}</p>
+                                        ) : null
+                                      })()}
                                     </div>
                                     <div className="flex shrink-0 items-center gap-1.5">
                                       {l.country && (
@@ -724,9 +734,14 @@ export function CreateCampaignWizard({ open, onOpenChange, onCreated, preset, pr
                                       ) : (
                                         <span className="rounded-full bg-sand-100 px-2 py-0.5 text-micro font-medium text-sand-500">{t('campaigns.pendingVerification')}</span>
                                       )}
-                                      {l.priority > 0 && (
-                                        <span className="font-mono text-micro text-amber-600">P{l.priority}</span>
-                                      )}
+                                      {/*
+                                        优先级角标（P43 这种）暂不展示：优先级评分体系还不够完善，
+                                        摆在受众行上，用户会拿它当挑人的依据。
+                                        数据照常算、照常入库，只是前端这个出口先关掉。
+                                        {l.priority > 0 && (
+                                          <span className="font-mono text-micro text-amber-600">P{l.priority}</span>
+                                        )}
+                                      */}
                                     </div>
                                   </label>
                                 </li>

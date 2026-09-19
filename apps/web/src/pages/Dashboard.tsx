@@ -22,6 +22,7 @@ import { KpiCard } from '@/components/pages/dashboard/KpiCard'
 // import { TaskOverview } from '@/components/pages/dashboard/TaskOverview'
 // import { AiSuggestions } from '@/components/pages/dashboard/AiSuggestions'
 import { RecentInquiries } from '@/components/pages/dashboard/RecentInquiries'
+import { renderWeeklyReportHtml } from '@/components/pages/dashboard/weekly-report-template'
 import { InfoTip } from '@/components/pages/dashboard/InfoTip'
 import { useDashboardKpis } from '@/components/pages/dashboard/useDashboardKpis'
 import { useDashboardAnalytics } from '@/components/pages/dashboard/useDashboardAnalytics'
@@ -109,7 +110,6 @@ export default function Dashboard() {
       const noData = t('dashboard.reportNoData')
       const reportFileName = t('dashboard.reportFileName', { date: dateStr })
       const reportRange = t(RANGE_LABEL_KEYS[range] ?? 'dashboard.range90Days')
-      const tenantSuffix = session?.tenantName ? t('dashboard.reportTenantSuffix', { tenant: session.tenantName }) : ''
       const reportVerified = `${reportNumber(dashboardAnalytics.error ? null : verifiedStage?.value, noData)}${verifiedStage?.rateFromPrev !== null && verifiedStage?.rateFromPrev !== undefined ? t('dashboard.reportPassRateSuffix', { rate: reportPercent(verifiedStage.rateFromPrev, noData) }) : ''}`
       const reportInquiries = `${reportNumber(dashboardAnalytics.error ? null : inquiryStage?.value, noData)}${analytics ? t('dashboard.reportPreviousComparison', { value: signedCount(analytics.summary.inquiries.delta) }) : ''}`
       const dealComparison = deals?.deltaPct === null || deals?.deltaPct === undefined
@@ -125,43 +125,56 @@ export default function Dashboard() {
       const reportMarkets = analytics && !dashboardAnalytics.error
         ? t(analytics.markets.length === 1 ? 'dashboard.reportOneMarket' : 'dashboard.reportMarketCount', { count: reportNumber(analytics.markets.length, noData) })
         : noData
-      const html = `<!DOCTYPE html><html lang="${locale === 'zh' ? 'zh-CN' : 'en'}"><head><meta charset="utf-8"><title>${t('dashboard.reportDocumentTitle', { date: dateStr })}</title>
-<style>body{font-family:-apple-system,"PingFang SC",sans-serif;max-width:720px;margin:40px auto;padding:0 24px;color:#1a1a1a;line-height:1.8}h1{font-size:22px;border-bottom:2px solid #265947;padding-bottom:10px}h2{font-size:16px;color:#265947;margin-top:28px}table{border-collapse:collapse;width:100%;font-size:14px}td{border:1px solid #ddd;padding:8px 10px}td:first-child{background:#f6f9f7;font-weight:600;width:40%}.meta{color:#888;font-size:12px}</style></head><body>
-<h1>${t('dashboard.reportTitle')}</h1>
-<p class="meta">${t('dashboard.reportMeta', { generatedAt: now.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US'), range: reportRange, tenant: tenantSuffix })}</p>
-<h2>${t('dashboard.reportCoreMetrics')}</h2>
-<table>
-<tr><td>${t('dashboard.reportCustomersDiscovered')}</td><td>${reportNumber(leadsError ? null : kpis.leadCount, noData)}</td></tr>
-<tr><td>${t('dashboard.verifiedLeads')}</td><td>${reportVerified}</td></tr>
-<tr><td>${t('dashboard.reportOutreachThisMonth')}</td><td>${reportNumber(campaignsError ? null : kpis.totalSent, noData)}</td></tr>
-<tr><td>${t('dashboard.reportOpenRate')}</td><td>${noData}</td></tr>
-<tr><td>${t('dashboard.overallReplyRate')}</td><td>${reportPercent(campaignsError ? null : kpis.replyRate, noData)}</td></tr>
-<tr><td>${t('dashboard.activeInquiries')}</td><td>${reportInquiries}</td></tr>
-<tr><td>${t('dashboard.dealsThisMonth')}</td><td>${reportDeals}</td></tr>
-<tr><td>${t('dashboard.reportMarketsCovered')}</td><td>${reportMarkets}</td></tr>
-</table>
-<h2>${t('dashboard.reportAgentExecution')}</h2>
-<table>
-<tr><td>${t('dashboard.tasksExecutedToday')}</td><td>—</td></tr>
-<tr><td>${t('dashboard.taskSuccessRate')}</td><td>—</td></tr>
-<tr><td>${t('dashboard.reportAverageDuration')}</td><td>—</td></tr>
-<tr><td>${t('dashboard.pendingManualReview')}</td><td>—</td></tr>
-</table>
-<h2>${t('dashboard.reportContentAssets')}</h2>
-<table>
-<tr><td>${t('dashboard.reportTotal')}</td><td>${noData}</td></tr>
-</table>
-<p class="meta">${t('dashboard.reportGeneratedBy')}</p>
-</body></html>`
-      const blob = new Blob([html], { type: 'text/html;charset=utf-8' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = reportFileName
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      URL.revokeObjectURL(url)
+      // 固定模板 + 浏览器打印引擎出 PDF：文字矢量可选可搜，且顺带给了直接打印这条路。
+      // 没有真实来源的指标传 null，模板会整段丢掉——不印一排「—」充数。
+      const html = renderWeeklyReportHtml({
+        documentTitle: t('dashboard.reportDocumentTitle', { date: dateStr }),
+        printTitle: t('dashboard.reportDocumentTitle', { date: dateStr }),
+        title: t('dashboard.reportTitle'),
+        tenantName: session?.tenantName,
+        rangeLabel: reportRange,
+        generatedAt: now.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US'),
+        locale: locale === 'zh' ? 'zh' : 'en',
+        footnote: t('dashboard.reportGeneratedBy'),
+        sections: [
+          {
+            title: t('dashboard.reportCoreMetrics'),
+            metrics: [
+              { label: t('dashboard.reportCustomersDiscovered'), value: leadsError ? null : reportNumber(kpis.leadCount, noData) },
+              { label: t('dashboard.verifiedLeads'), value: dashboardAnalytics.error ? null : reportVerified },
+              { label: t('dashboard.reportOutreachThisMonth'), value: campaignsError ? null : reportNumber(kpis.totalSent, noData) },
+              { label: t('dashboard.overallReplyRate'), value: campaignsError ? null : reportPercent(kpis.replyRate, noData) },
+              { label: t('dashboard.activeInquiries'), value: dashboardAnalytics.error ? null : reportInquiries },
+              { label: t('dashboard.dealsThisMonth'), value: deals ? reportDeals : null },
+              { label: t('dashboard.reportMarketsCovered'), value: analytics && !dashboardAnalytics.error ? reportMarkets : null },
+            ],
+          },
+        ],
+      })
+
+      // 用隐藏 iframe 打印：不新开标签页、不打断当前页面状态，打完即回收。
+      const frame = document.createElement('iframe')
+      frame.setAttribute('aria-hidden', 'true')
+      frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;'
+      document.body.appendChild(frame)
+      const doc = frame.contentDocument
+      if (!doc) {
+        document.body.removeChild(frame)
+        toast.error(t('dashboard.reportDownloaded'), { description: reportFileName })
+        return
+      }
+      doc.open()
+      doc.write(html)
+      doc.close()
+      const printAndCleanup = () => {
+        frame.contentWindow?.focus()
+        frame.contentWindow?.print()
+        // 打印对话框是同步阻塞的，关闭后再回收；留一拍避免个别浏览器提前销毁文档
+        window.setTimeout(() => { if (frame.parentNode) document.body.removeChild(frame) }, 1000)
+      }
+      if (frame.contentWindow?.document.readyState === 'complete') printAndCleanup()
+      else frame.addEventListener('load', printAndCleanup, { once: true })
+
       toast.success(t('dashboard.reportDownloaded'), { description: reportFileName })
     } finally {
       setExporting(false)
@@ -209,7 +222,7 @@ export default function Dashboard() {
         {/* Section 1 — KPI 卡片行（4 张，合并原「6 张 KPI + 增长漏斗」，收敛改造 2026-09-14） */}
         <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
           {[
-            // 累计发现客户 —— 实时：线索池累计线索数（listTask3Leads）
+            // 客户库客户 —— 实时：取 /leads/page 的分页总数（只回一页，不拉整表）
             <KpiCard
               key="discovered"
               label={t('dashboard.leadPoolCustomers')}

@@ -49,6 +49,19 @@ afterEach(() => {
 /** 合并后的归属筛选：一行两个互斥项，默认停在「全部」。「我导入的」是 relation 的切片，不是归属维度。 */
 const SCOPE_FILTERS = ["全部", "我的客户"] as const
 
+type FetchMock = { readonly mock: { readonly calls: readonly unknown[][] } }
+
+/**
+ * 按接口数调用次数，不要用 fetch 的总次数。
+ * 客户库挂载时除了分页还会拉一次分组列表（分组要能在「全部分组」里被看到），
+ * 拿总次数断言等于把「这个页面一共发几个请求」也写进了契约，任何新增请求都会假失败。
+ */
+const callsTo = (fetchMock: FetchMock, prefix: string) =>
+  fetchMock.mock.calls.filter((call) => String(call[0]).startsWith(prefix))
+const leadPageCalls = (fetchMock: FetchMock) => callsTo(fetchMock, "/api/v1/leads/page")
+/** 挂载时的分组列表请求，测试里给个空列表即可。 */
+const GROUPS_PATH = "/api/v1/customer-groups"
+
 describe("Leads", () => {
   it("keeps the selected customer when starting outreach from details", async () => {
     const target = persistedManualLead({ id: "lead-detail-outreach", contact: { fullName: "Buyer", email: "buyer@example.com" } })
@@ -86,17 +99,19 @@ describe("Leads", () => {
     const target = persistedManualLead({ claimState: "AVAILABLE" })
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).startsWith("/api/v1/leads/page?")) return json(pageResponse([target]))
+      if (String(input).startsWith(GROUPS_PATH)) return json({ ok: true, groups: [] })
       return pending
     })
     vi.stubGlobal("fetch", fetcher)
     render(<LanguageProvider><LocaleSwitch /><MemoryRouter><Leads /></MemoryRouter></LanguageProvider>)
     await screen.findByText("Nordwind Automotive GmbH")
     fireEvent.click(screen.getByRole("button", { name: button }))
-    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+    // 只盯认领这一个请求：切换语言不该让它重发，这才是本例要守的行为。
+    await waitFor(() => expect(callsTo(fetcher, "/api/v1/leads/persisted-manual-1/claim").length).toBe(1))
     fireEvent.click(screen.getByRole("button", { name: "Switch to English" }))
     await act(async () => { resolve(json({ ok: false })) })
     expect(toast.error).toHaveBeenCalledWith(title, { description })
-    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(callsTo(fetcher, "/api/v1/leads/persisted-manual-1/claim").length).toBe(1)
   })
 
   it("opens and highlights the tenant-visible lead from a refreshable leadId deep link", async () => {
@@ -172,8 +187,8 @@ describe("Leads", () => {
 
     render(<MemoryRouter><Leads /></MemoryRouter>)
 
-    await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
-    const query = new URL(String(fetch.mock.calls[0][0]), "http://aivoya.test").searchParams
+    await waitFor(() => expect(leadPageCalls(fetch).length).toBe(1))
+    const query = new URL(String(leadPageCalls(fetch)[0][0]), "http://aivoya.test").searchParams
     expect(query.get("sort")).toBe("recent")
     expect(query.get("dir")).toBe("desc")
   })
@@ -199,6 +214,7 @@ describe("Leads", () => {
 
   it("loads the persisted server page on mount and refetches a debounced search", async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).startsWith(GROUPS_PATH)) return json({ ok: true, groups: [] })
       expect(String(input)).toMatch(/^\/api\/v1\/leads\/page\?/)
       expect(init?.method).toBe("GET")
       return json(pageResponse([persistedManualLead()]))
@@ -207,12 +223,12 @@ describe("Leads", () => {
 
     render(<MemoryRouter><Leads /></MemoryRouter>)
 
-    await waitFor(() => expect(fetch).toHaveBeenCalledOnce())
-    expect(String(fetch.mock.calls[0][0])).toContain("view=square")
+    await waitFor(() => expect(leadPageCalls(fetch).length).toBe(1))
+    expect(String(leadPageCalls(fetch)[0][0])).toContain("view=square")
     await screen.findByText("Nordwind Automotive GmbH")
     fireEvent.change(screen.getByPlaceholderText("搜索公司 / 联系人"), { target: { value: "Nordwind" } })
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
-    expect(String(fetch.mock.calls[1][0])).toContain("q=Nordwind")
+    await waitFor(() => expect(leadPageCalls(fetch).length).toBe(2))
+    expect(String(leadPageCalls(fetch)[1][0])).toContain("q=Nordwind")
   })
 
   it("keeps imported leads without email visible and labels the missing address", async () => {

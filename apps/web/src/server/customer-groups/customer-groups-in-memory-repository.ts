@@ -82,5 +82,34 @@ export function createInMemoryCustomerGroupRepository(options: {
       group.updatedAt = sequence
       return summarize(group)
     },
+
+    async renameGroup({ tenantId, userId, groupId, name }) {
+      // Ownership before name checks, so another user's group reads as `not_found` instead of
+      // leaking a `duplicate` signal about names they cannot see.
+      const group = ownedGroup(tenantId, userId, groupId)
+      const duplicate = [...groups.values()].some(
+        (other) =>
+          other.id !== group.id &&
+          other.tenantId === tenantId &&
+          other.userId === userId &&
+          other.name === name,
+      )
+      // Excluding the group itself mirrors Prisma: renaming to its own current name is a no-op,
+      // not a conflict, because the unique index sees the same row.
+      if (duplicate) throw new CustomerGroupError("duplicate", "group name already exists")
+      group.name = name
+      sequence += 1
+      group.updatedAt = sequence
+      return summarize(group)
+    },
+
+    async deleteGroup({ tenantId, userId, groupId }) {
+      const group = ownedGroup(tenantId, userId, groupId)
+      // Drop the grouping and its membership set only. `knownLeadIds` is the stand-in for the lead
+      // library here and is deliberately left untouched, matching the Prisma repo where Lead rows
+      // are never deleted.
+      group.members.clear()
+      groups.delete(group.id)
+    },
   }
 }

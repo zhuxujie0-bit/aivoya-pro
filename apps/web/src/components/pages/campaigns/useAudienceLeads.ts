@@ -57,15 +57,24 @@ export function toAudienceLead(value: unknown): AudienceLead {
   const company = recordValue(row.company)
   const contact = recordValue(row.contact)
   const scores = recordValue(row.scores)
-  // 「仅邮箱已验证」问的是邮箱能不能投递，那是联系人身上的状态；lead 顶层的
-  // verificationStatus 是三级验证的整体结论（常年是 unknown）。先读 lead 会让 `||`
-  // 永远短路在 unknown 上，筛选器恒为 0——与联系人是否真的验证过无关。
-  const verificationStatus = stringValue(contact.verificationStatus) || stringValue(row.verificationStatus)
+  // 「邮箱已验证」问的是邮箱能不能投递。同一个客户有三处可能记着这件事，且两条取数
+  // 路径给的形状不同（无分组走 /leads，选了分组走 /leads/page，后者的 verification
+  // 由服务端用验证记录表覆盖），所以必须逐个回落，任一处判定为通过即算通过：
+  //   1) verification.email —— 分页接口带的验证记录，最权威
+  //   2) contact.verificationStatus —— 联系人自己的邮箱验证状态
+  //   3) row.verificationStatus —— lead 顶层的三级验证整体结论（常年 unknown，仅兜底）
+  // 只认其中一处，就会出现「客户库显示已验证 1/3、分组受众却显示待验证」这种自相矛盾。
+  const verification = recordValue(row.verification)
+  const verificationStatus = stringValue(verification.email)
+    || stringValue(contact.verificationStatus)
+    || stringValue(row.verificationStatus)
   const missingCompany = !stringValue(company.name)
   const lead: AudienceLead = {
     id: stringValue(row.id) || `lead-${stringValue(company.name)}`,
     company: stringValue(company.name) || originalText('未命名公司'),
-    contactName: stringValue(contact.fullName),
+    // 桌面端同步曾把「待补全联系人」当姓名写进库，这类占位语要视同没有姓名，
+    // 否则受众行会把它当人名印出来，降级到邮箱的分支也永远走不到。
+    contactName: stringValue(contact.fullName) === "待补全联系人" ? "" : stringValue(contact.fullName),
     contactTitle: stringValue(contact.title),
     country: stringValue(company.country),
     website: stringValue(company.website) || stringValue(company.domain),

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react"
 import { listLiveConversations } from "@/lib/email/inbox-client"
 import { CAMPAIGN_REVIEWS_CHANGED_EVENT, listCampaigns } from "@/lib/campaigns/client"
-import { listTask3Leads } from "@/lib/search-leads/client"
+import { listTask3LeadPage } from "@/components/pages/leads/lead-page-client"
+import { buildLeadPageQuery } from "@/components/pages/leads/pagination"
 import { buildNotifications, type NotificationItem } from "@/lib/notifications/build"
 
 /**
@@ -47,9 +48,28 @@ export function useNotifications(): NotificationsState {
           (r) => (r.ok ? { data: r.campaigns, ok: true } : { data: [], ok: false }),
           () => ({ data: [], ok: false }),
         ),
-        listTask3Leads().then(
-          (r) => (r.ok ? { data: r.leads, ok: true } : { data: [], ok: false }),
-          () => ({ data: [], ok: false }),
+        // 通知只展示最近 3 条新增客户（buildNotifications 里 sort 后 slice），
+        // 原来为此把整个客户库拉到浏览器再前端排序——生产两万多条，而这个 hook 挂在
+        // 布局层、每个页面都会跑一次，是全站最重的一次无谓请求。
+        // 分页接口本身支持「按最近排序取一页」，取 20 条足够喂满通知。
+        listTask3LeadPage(
+          buildLeadPageQuery({
+            page: 1,
+            pageSize: 20,
+            search: '',
+            tab: 'pool',
+            view: 'square',
+            countries: new Set<string>(),
+            stages: new Set<string>(),
+            sources: new Set<string>(),
+            verifReq: new Set<number>(),
+            scoreBand: 'all',
+            sort: 'recent',
+            dir: 'desc',
+          }),
+        ).then(
+          (r) => (r.ok ? { data: (r.leads ?? []) as unknown[], ok: true } : { data: [] as unknown[], ok: false }),
+          () => ({ data: [] as unknown[], ok: false }),
         ),
       ])
       if (!mountedRef.current) return
