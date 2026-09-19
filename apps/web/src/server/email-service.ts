@@ -441,8 +441,8 @@ export function emailCampaignReadiness(input: EmailReadinessInput) {
   }
 }
 
-export function todayKey(date: Date): string {
-  return date.toISOString().slice(0, 10)
+export function todayKey(date: Date, timezone = "UTC"): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(date)
 }
 
 export function htmlFromPlainText(text: string): string {
