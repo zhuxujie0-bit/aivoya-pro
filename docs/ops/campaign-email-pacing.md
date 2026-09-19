@@ -13,7 +13,7 @@ Deploy the additive Web migration `20260910180000_campaign_email_pacing` before
 starting the new Web runtime. Use the Web migrator URL, scoped to the child process:
 
 ```sh
-DATABASE_URL="$WEB_DATABASE_DIRECT_URL" scripts/use-node24 npm run db:deploy:web
+DATABASE_URL="$WEB_DATABASE_DIRECT_URL" scripts/use-node26 npm run db:deploy:web
 ```
 
 The canonical database is not involved. Do not derive the Web target by rewriting

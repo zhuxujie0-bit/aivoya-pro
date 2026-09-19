@@ -1,3 +1,0 @@
-#!/bin/sh
-# Compatibility entry for historical instructions. All execution now uses Node 26.
-exec "$(dirname "$0")/use-node26" "$@"

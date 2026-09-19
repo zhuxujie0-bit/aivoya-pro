@@ -24,11 +24,3 @@ test('package engines and version-manager selection agree on Node 26', () => {
   assert.equal(pkg.engines.node, '>=26 <27')
   assert.match(readFileSync(new URL('../.nvmrc', import.meta.url), 'utf8').trim(), /^26(?:\.|$)/)
 })
-
-test('historical use-node24 commands forward to Node 26', () => {
-  const result = spawnSync('sh', [fileURLToPath(new URL('./use-node24', import.meta.url)), 'node', '--version'], {
-    encoding: 'utf8', env: process.env,
-  })
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /^v26\./)
-})

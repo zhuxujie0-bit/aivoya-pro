@@ -4,7 +4,7 @@
 
 项目运行时从 Node24 改为 Node26，`.nvmrc` 为 26.8.1，npm 继续11。同步 engines、安装前校验、阶段验收脚本、本地启动入口、三个 CI workflow、部署/worker 版本检查、Node 类型定义和两份锁文件。
 
-`use-node26` 优先使用当前 PATH；旧 `use-node24` 转发到26。历史文档保留当时结果并标明当前运行时，避免误导续接。Electron 自带的 Node24 类型依赖保留其上游要求，项目直接依赖的类型已为26.5.0。
+`use-node26` 优先使用当前 PATH；旧 `use-node24` 入口已于 2026-09-19 移除。历史文档保留当时结果并标明当前运行时，避免误导续接。Electron 自带的 Node24 类型依赖保留其上游要求，项目直接依赖的类型已为26.5.0。
 
 类型升级暴露一处 Worker 图片 FormData 兼容问题：`BlobPart` 不接受可能由 SharedArrayBuffer 支撑的 Uint8Array。显式复制上传字节到普通 Uint8Array，保持内容/MIME不变；对应22项 provider 测试通过。
 

@@ -8,7 +8,7 @@ Aivoya 统一使用 **Node.js 26 + npm 11**。`.nvmrc` 记录本次验证的补�
 
 已有正确 PATH 时可直接使用 `npm run dev`、`npm test` 和 `npm run build`。自动化可用 `scripts/use-node26 <command>`；它优先当前 PATH 的 Node26，必要时查找 Homebrew，支持 `AIVOYA_NODE26_BIN` 显式指定目录，不改系统默认版本。
 
-旧 `scripts/use-node24` 仅为历史操作记录保留，转发到26，不再选择24。历史报告里的 Node24 是当时的测试环境，不是当前执行要求。不要照旧报告再次给 PATH 注入 node@24。
+旧 `scripts/use-node24` 兼容入口已于 2026-09-19 移除；历史文档里的该命令一律改用 `scripts/use-node26`。历史报告里的 Node24 是当时的测试环境，不是当前执行要求。不要照旧报告再次给 PATH 注入 node@24。
 
 Windows 用户使用原生 `node`/`npm` 与版本管理器；仓库 shell wrapper 可以在 Git Bash/WSL 中使用。CI 的 macOS/Windows/Linux job 通过 `.nvmrc` 或同版本配置选择26。
 

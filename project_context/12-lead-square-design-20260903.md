@@ -1,6 +1,6 @@
 # Aivoya 线索广场与我的线索设计（2026-09-03）
 
-> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已转发到26，不要按旧 PATH 强制切回24。
+> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已于 2026-09-19 移除，不要按旧 PATH 强制切回24。
 
 > 状态：侦察与设计稿，不含业务代码。代码基线 `be23780c4b5dfb1ae5f618c24e5a1827ce0be76b`。本轮未联网、未连接或写入数据库；“现有 985 条线索”采用铭哥给定的迁移基线，实施前仍须用只读盘点复核。
 
@@ -621,11 +621,11 @@ CTA 状态：
 机器验收：
 
 ```bash
-scripts/use-node24 npm run db:generate
-scripts/use-node24 npm run db:validate
-scripts/use-node24 npm run test:integration --workspace @aivoya/database -- lead-square-store.integration.test.ts lead-store.integration.test.ts tenant-rls.integration.test.ts
-scripts/use-node24 npm run typecheck --workspace @aivoya/database
-scripts/use-node24 npm run lint --workspace @aivoya/database
+scripts/use-node26 npm run db:generate
+scripts/use-node26 npm run db:validate
+scripts/use-node26 npm run test:integration --workspace @aivoya/database -- lead-square-store.integration.test.ts lead-store.integration.test.ts tenant-rls.integration.test.ts
+scripts/use-node26 npm run typecheck --workspace @aivoya/database
+scripts/use-node26 npm run lint --workspace @aivoya/database
 git diff --check
 ```
 
@@ -659,12 +659,12 @@ git diff --check
 机器验收：
 
 ```bash
-scripts/use-node24 npm test --workspace @aivoya/contracts -- lead-square.test.ts lead-import.test.ts
-scripts/use-node24 npm run typecheck --workspace @aivoya/contracts
-scripts/use-node24 npm run lint --workspace @aivoya/contracts
-scripts/use-node24 npm run test:integration --workspace @aivoya/api -- leads.e2e.test.ts
-scripts/use-node24 npm run typecheck --workspace @aivoya/api
-scripts/use-node24 npm run lint --workspace @aivoya/api
+scripts/use-node26 npm test --workspace @aivoya/contracts -- lead-square.test.ts lead-import.test.ts
+scripts/use-node26 npm run typecheck --workspace @aivoya/contracts
+scripts/use-node26 npm run lint --workspace @aivoya/contracts
+scripts/use-node26 npm run test:integration --workspace @aivoya/api -- leads.e2e.test.ts
+scripts/use-node26 npm run typecheck --workspace @aivoya/api
+scripts/use-node26 npm run lint --workspace @aivoya/api
 git diff --check
 ```
 
@@ -692,9 +692,9 @@ git diff --check
 机器验收：
 
 ```bash
-scripts/use-node24 npm test --workspace @aivoya/web -- Leads.test.tsx LeadSquareCard.test.tsx result-list-actions.test.ts
-scripts/use-node24 npm run typecheck --workspace @aivoya/web
-scripts/use-node24 npm run lint --workspace @aivoya/web
+scripts/use-node26 npm test --workspace @aivoya/web -- Leads.test.tsx LeadSquareCard.test.tsx result-list-actions.test.ts
+scripts/use-node26 npm run typecheck --workspace @aivoya/web
+scripts/use-node26 npm run lint --workspace @aivoya/web
 git diff --check
 ```
 
@@ -705,10 +705,10 @@ git diff --check
 三包完成后再跑：
 
 ```bash
-scripts/use-node24 npm run lint
-scripts/use-node24 npm run typecheck
-scripts/use-node24 npm test
-scripts/use-node24 npm run build
+scripts/use-node26 npm run lint
+scripts/use-node26 npm run typecheck
+scripts/use-node26 npm test
+scripts/use-node26 npm run build
 git diff --check
 ```
 

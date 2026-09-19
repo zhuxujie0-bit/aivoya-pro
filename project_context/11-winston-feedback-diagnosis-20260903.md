@@ -1,6 +1,6 @@
 # Winston 反馈诊断汇总（2026-09-03）
 
-> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已转发到26，不要按旧 PATH 强制切回24。
+> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已于 2026-09-19 移除，不要按旧 PATH 强制切回24。
 
 本文汇总 P-01～P-13 的 13 份 Codex Luna 只读诊断日志。每份日志均取 `tokens used` 之后最后一份完整输出，并在当前 checkout 重新抽查其 `path:line`。日志诊断基于提交 `593779d…`，本次复核基于提交 `be23780…`；下文引用均已换成当前提交的 repo 相对路径与当前行号。除读取日志、源码和配置键的脱敏状态外，未连接外部服务、未调用 provider、未读写数据库、未运行测试，也未复制任何凭据或敏感配置值。
 
@@ -276,7 +276,7 @@ P-01 只校验 S3 endpoint 是合法 URL，不校验浏览器可达；P-13 prese
 - **依赖顺序**：先明确对象存储公网 endpoint 与 quota/worker readiness → 加启动期/健康检查 → 区分上传、complete、quota、worker 错误 → 最后补 UI 文案和浏览器 E2E。
 - **建议执行者**：Sol 主责（配置、对象存储、quota、worker 数据流与安全）；Luna 接手已经写死的错误合同和测试 fixture；Sonnet 只做最终 UI 失败态。
 - **与其他包关系**：可与 B、E、F 并行；不依赖 Unibox。
-- **验收命令**：`scripts/use-node24 npm run test --workspace @aivoya/api -- src/uploads`；`scripts/use-node24 npm run test:integration --workspace @aivoya/api -- src/uploads/uploads.e2e.test.ts`；`scripts/use-node24 npm run test --workspace @aivoya/web -- src/lib/products/client.test.ts src/components/pages/products/UploadPanel.test.tsx`；`scripts/use-node24 npm run test --workspace @aivoya/worker -- src/extractors`；`scripts/use-node24 npm run typecheck --workspace @aivoya/api`；`scripts/use-node24 npm run typecheck --workspace @aivoya/web`；`git diff --check`。
+- **验收命令**：`scripts/use-node26 npm run test --workspace @aivoya/api -- src/uploads`；`scripts/use-node26 npm run test:integration --workspace @aivoya/api -- src/uploads/uploads.e2e.test.ts`；`scripts/use-node26 npm run test --workspace @aivoya/web -- src/lib/products/client.test.ts src/components/pages/products/UploadPanel.test.tsx`；`scripts/use-node26 npm run test --workspace @aivoya/worker -- src/extractors`；`scripts/use-node26 npm run typecheck --workspace @aivoya/api`；`scripts/use-node26 npm run typecheck --workspace @aivoya/web`；`git diff --check`。
 - **人工验收**：用受控 JPG/PDF 各跑一次，Network 依次看到 create/parts/PUT/complete/attach/parse，Job 到 `SUCCEEDED`；再分别模拟公网 S3 不可达、quota 缺失、worker 停止，确认页面给出不同可行动错误且不泄露内部值。
 
 ### 4.2 工作包 B：Lead 导入、网址与 ImportYeti 数据一致性（P-02/P-03/P-05/P-12）
@@ -285,7 +285,7 @@ P-01 只校验 S3 endpoint 是合法 URL，不校验浏览器可达；P-13 prese
 - **依赖顺序**：先决定 canonical import 与 Yeti 事实源 → 固定 CSV/URL/Company profile 合同 → migration/store/projection → Web client/Dialog/刷新 → Drawer cache/来源时间 → 最后做 CTA disabled 可访问性。`search-leads-api.ts`、repository、schema 的改动必须串行；SearchHero 样式可在合同确定后独立完成。
 - **建议执行者**：Sol 主责合同选择、数据迁移、租户隔离和 cache；Luna 实现已确定的 parser/preview/commit/投影合同与测试；Sonnet 实现 Dialog、Drawer 状态和 SearchHero 样式。
 - **与其他包关系**：可与 A、E、F 并行；若 Leads deep-link 也改 `Leads.tsx`，须与工作包 C 的目标页改动排队合并。
-- **验收命令**：`scripts/use-node24 npm run test --workspace @aivoya/api -- src/leads`；`scripts/use-node24 npm run test:integration --workspace @aivoya/api -- src/leads/leads.e2e.test.ts`；`scripts/use-node24 npm run test --workspace @aivoya/web -- src/components/pages/leads src/pages/Leads.test.tsx src/server/search-leads-api.test.ts src/server/search-leads-prisma-repository.test.ts src/components/pages/search/task3-real-data-workflow.test.ts`；`scripts/use-node24 npm run typecheck --workspace @aivoya/web`；`scripts/use-node24 npm run lint --workspace @aivoya/web`；`git diff --check`。
+- **验收命令**：`scripts/use-node26 npm run test --workspace @aivoya/api -- src/leads`；`scripts/use-node26 npm run test:integration --workspace @aivoya/api -- src/leads/leads.e2e.test.ts`；`scripts/use-node26 npm run test --workspace @aivoya/web -- src/components/pages/leads src/pages/Leads.test.tsx src/server/search-leads-api.test.ts src/server/search-leads-prisma-repository.test.ts src/components/pages/search/task3-real-data-workflow.test.ts`；`scripts/use-node26 npm run typecheck --workspace @aivoya/web`；`scripts/use-node26 npm run lint --workspace @aivoya/web`；`git diff --check`。
 - **人工验收**：导入含引号逗号、重复行、缺邮箱和无效行的 CSV，确认 preview→commit→刷新可重读；裸域按决策归一化且危险协议拒绝；ImportYeti 搜索结果入池后重启 Web、切换租户再开客户 360，数据仍正确且显示来源/时间；空 query、searching、compact、320px/桌面 CTA 均可读。
 
 ### 4.3 工作包 C：Unibox 身份合同与客户 360 联动（P-07/P-08/P-09）
@@ -294,7 +294,7 @@ P-01 只校验 S3 endpoint 是合法 URL，不校验浏览器可达；P-13 prese
 - **依赖顺序**：先定义 `conversationId/leadId/customerHandle/displayName/companyName` 合同与哨兵规则 → repository/API/DTO → adapter → Header/列表/右栏 → `/leads?leadId=` deep link 与无关联行为。`live-data.ts`、`Inbox.tsx`、`Leads.tsx` 必须单线串行。
 - **建议执行者**：Sol 先定 identity/tenant 数据合同并补服务端测试；Sonnet 完成字段展示、fallback、deep link 和空态；Luna 补确定性的 adapter/route contract 测试。
 - **与其他包关系**：必须先于 D；与 B 同改 `Leads.tsx` 时必须串行合并。
-- **验收命令**：`scripts/use-node24 npm run test --workspace @aivoya/web -- src/server/inbound-email-prisma-repository.test.ts src/server/inbound-email-api.test.ts src/components/pages/inbox/live-data.test.ts src/pages/Inbox.test.tsx src/pages/Leads.test.tsx`；`scripts/use-node24 npm run typecheck --workspace @aivoya/web`；`scripts/use-node24 npm run lint --workspace @aivoya/web`；`git diff --check`。
+- **验收命令**：`scripts/use-node26 npm run test --workspace @aivoya/web -- src/server/inbound-email-prisma-repository.test.ts src/server/inbound-email-api.test.ts src/components/pages/inbox/live-data.test.ts src/pages/Inbox.test.tsx src/pages/Leads.test.tsx`；`scripts/use-node26 npm run typecheck --workspace @aivoya/web`；`scripts/use-node26 npm run lint --workspace @aivoya/web`；`git diff --check`。
 - **人工验收**：分别打开 Email/LinkedIn/WhatsApp 会话；确认 handle 按渠道显示、空姓名按决策回退且哨兵不冒充真人；两个“查看客户 360”均打开同一 Lead；无 Lead、跨租户或已删除 Lead 显示明确反馈且不泄露存在性。
 
 ### 4.4 工作包 D：Unibox 发送、翻译与星标业务状态（P-06/P-10/P-11）
@@ -303,7 +303,7 @@ P-01 只校验 S3 endpoint 是合法 URL，不校验浏览器可达；P-13 prese
 - **依赖顺序**：C 先完成 ID/recipient 权威合同 → 星标数据模型（建议用户-会话关系）与 migration/API → 翻译 provider/缓存/DTO → UI state/反馈 → 发信 recipient 与 lead tracking 校验 → 角色/租户/重放/失败 E2E。由于核心文件高度重叠，三题不要并行改。
 - **建议执行者**：Sol 主责 schema、租户、recipient 权威、translation provider 与发送安全；Luna 实现固定的 API/DTO/idempotency 合同；Sonnet 最后实现逐会话交互、loading/error/highlight/无障碍。
 - **与其他包关系**：代码依赖 C；P-06 的真实 SMTP 人工验收还依赖 F。
-- **验收命令**：`scripts/use-node24 npm run test --workspace @aivoya/web -- src/pages/Inbox.test.tsx src/components/pages/inbox/live-data.test.ts src/lib/email/client.test.ts src/lib/email/inbox-client.test.ts src/server/conversation-service.test.ts src/server/email-api.test.ts src/server/inbound-email-api.test.ts src/server/inbound-email-prisma-repository.test.ts`；`scripts/use-node24 npm run typecheck --workspace @aivoya/web`；`scripts/use-node24 npm run lint --workspace @aivoya/web`；`git diff --check`。
+- **验收命令**：`scripts/use-node26 npm run test --workspace @aivoya/web -- src/pages/Inbox.test.tsx src/components/pages/inbox/live-data.test.ts src/lib/email/client.test.ts src/lib/email/inbox-client.test.ts src/server/conversation-service.test.ts src/server/email-api.test.ts src/server/inbound-email-api.test.ts src/server/inbound-email-prisma-repository.test.ts`；`scripts/use-node26 npm run typecheck --workspace @aivoya/web`；`scripts/use-node26 npm run lint --workspace @aivoya/web`；`git diff --check`。
 - **人工验收**：A/B 两会话分别星标，轮询、刷新、重新登录后仍按用户语义保存；逐会话翻译成功/失败/重试不串状态，缺译文不报成功；无邮箱不发请求，合法邮箱实际发送，服务端从持久化会话确认 recipient，发送记录中的 leadId 不再是 conversation ID。
 
 ### 4.5 工作包 E：Analytics 与 Agents 去 Mock 化（P-04）
@@ -312,7 +312,7 @@ P-01 只校验 S3 endpoint 是合法 URL，不校验浏览器可达；P-13 prese
 - **依赖顺序**：先定义指标、时间窗、空值、刷新与 Agent 状态合同 → Sol 实现 tenant-scoped read APIs → Luna 实现稳定 adapter/aggregates → Sonnet 替换 mock、添加 loading/empty/stale/source 标识。未接通项先隐藏或明确“演示”，不能继续标“LIVE”。
 - **建议执行者**：Sol 主责真实查询、权限、性能和租户；Luna 主责固定合同、聚合和 deterministic tests；Sonnet 主责时间范围、空态、来源标签和交互。
 - **与其他包关系**：可与 A、B、C、F 并行。
-- **验收命令**：`scripts/use-node24 npm run test --workspace @aivoya/api -- src/agent-runs`；`scripts/use-node24 npm run test --workspace @aivoya/web -- src/components/pages/analytics src/components/pages/agents src/pages/Analytics.test.tsx src/pages/Agents.test.tsx`；`scripts/use-node24 npm run typecheck --workspace @aivoya/api`；`scripts/use-node24 npm run typecheck --workspace @aivoya/web`；`scripts/use-node24 npm run lint --workspace @aivoya/web`；`git diff --check`。
+- **验收命令**：`scripts/use-node26 npm run test --workspace @aivoya/api -- src/agent-runs`；`scripts/use-node26 npm run test --workspace @aivoya/web -- src/components/pages/analytics src/components/pages/agents src/pages/Analytics.test.tsx src/pages/Agents.test.tsx`；`scripts/use-node26 npm run typecheck --workspace @aivoya/api`；`scripts/use-node26 npm run typecheck --workspace @aivoya/web`；`scripts/use-node26 npm run lint --workspace @aivoya/web`；`git diff --check`。
 - **人工验收**：空租户不出现演示数字；切 7/30/90 天时 Network query 与数值同步变化；新建/推进真实 AgentRun 后状态卡和任务流出现真实事件；审核成功后队列与统计一致，断网时显示 stale/error 而不是 mock。
 
 ### 4.6 工作包 F：企业邮箱连接矩阵与生产硬化（P-13，支撑 P-06）
@@ -321,7 +321,7 @@ P-01 只校验 S3 endpoint 是合法 URL，不校验浏览器可达；P-13 prese
 - **依赖顺序**：先决策密码 SMTP 与 Gmail/Microsoft OAuth 范围 → actor tenant 绑定与 credential key fail-closed → provider capability 单一事实源 → TLS/IMAP/custom host 安全策略 → OAuth/token 生命周期 → 六类受控真实验收。安全边界完成前不做生产开放。
 - **建议执行者**：Sol 单主责（认证、加密、SSRF、租户、SMTP/IMAP/OAuth）；Sonnet 只在合同锁定后做 capability-aware 表单；Luna 可补固定 provider matrix 与 fake transport tests。
 - **与其他包关系**：可与 A、B、C、E 并行；D 的真实发信验收依赖本包。
-- **验收命令**：`scripts/use-node24 npm run test --workspace @aivoya/web -- src/server/email-service.test.ts src/server/email-api.test.ts src/server/email-runtime.test.ts src/server/email-prisma-repository.test.ts src/server/inbound-email-imap.test.ts src/components/pages/settings/IntegrationsSection.test.tsx`；`scripts/use-node24 npm run typecheck --workspace @aivoya/web`；`scripts/use-node24 npm run lint --workspace @aivoya/web`；`git diff --check`。
+- **验收命令**：`scripts/use-node26 npm run test --workspace @aivoya/web -- src/server/email-service.test.ts src/server/email-api.test.ts src/server/email-runtime.test.ts src/server/email-prisma-repository.test.ts src/server/inbound-email-imap.test.ts src/components/pages/settings/IntegrationsSection.test.tsx`；`scripts/use-node26 npm run typecheck --workspace @aivoya/web`；`scripts/use-node26 npm run lint --workspace @aivoya/web`；`git diff --check`。
 - **人工验收**：用六类受控测试账号逐一执行“测试连接→保存→发一封→收到→IMAP 回流”；记录 DNS/TCP/TLS/AUTH 分层结果；验证 custom 465 SSL 与 587 STARTTLS；不同租户管理员互不可见/不可发；无生产 credential key、内网/loopback host、禁用 SMTP AUTH 时均 fail closed 且错误脱敏。
 
 **建议并行拓扑**：A、B、E、F 可同时启动；C 与 B 的 `Leads.tsx` 变更协调后执行；D 必须在 C 之后，且其 SMTP 实验收等待 F。任何同时修改 `live-data.ts`、`Inbox.tsx`、`Leads.tsx`、`search-leads-api.ts` 或 `apps/web/prisma/schema.prisma` 的工作都应排队，不做并行写入。

@@ -1,103 +1,47 @@
-# React + TypeScript + Vite
+# Aivoya Pro
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+B2B 外贸获客与销售触达平台：客户搜索与买家情报、产品资料库与内容资产、Email 触达活动、统一回复、效果分析。
 
-Currently, two official plugins are available:
+- 工程约定、命令与目录说明见 [`AGENTS.md`](AGENTS.md)。
+- 当前待办见 [`docs/OPEN-WORK.md`](docs/OPEN-WORK.md)，现状与决策记录见 `docs/handoff/`（以最新一份为准）。
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+## 运行要求
 
-## React Compiler
+- Node.js 26、npm 11（`.nvmrc` 指定补丁版本；仓库命令统一经 `scripts/use-node26` 执行）
+- Docker（本地 PostgreSQL / Redis / MinIO / Mailpit 由 `docker-compose.yml` 提供）
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## 快速开始
 
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+nvm use                                  # 读取 .nvmrc
+scripts/use-node26 npm ci
+cp .env.example .env                     # 按需填写；缺省即演示数据
+scripts/use-node26 npm run infra:up      # 起容器并初始化数据库角色
+scripts/use-node26 npm run db:deploy:canonical
+DATABASE_URL="$WEB_DATABASE_DIRECT_URL" scripts/use-node26 npm run db:deploy:web
+scripts/use-node26 npm run dev:all       # web 3344 / api 3355 / worker
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+启动前须把根 `.env` 注入进程环境；web 进程要以 `WEB_DATABASE_URL` 作为它的 `DATABASE_URL`，并设 `VITE_API_BASE_URL=""`。已知坑位见 `docs/handoff/2026-09-19-current-state.md` §5。
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+## 验证
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+scripts/use-node26 npm run check        # runtime + contract + lint + build + typecheck + test
 ```
+
+`apps/web` 的测试有一份已知失败基线，判断回归时与最新的 `docs/handoff/*-current-state.md` 对照。
 
 ## Phase 1 backend verification
 
 The backend acceptance gate requires Node 26 and npm 11 plus a running Docker daemon. Testcontainers pulls PostgreSQL 16, Redis 7, and MinIO images as needed.
 
-Local Compose uses one `pgvector/pgvector:pg16` PostgreSQL service with two isolated databases: `aivoya` for canonical business data and `hindsight` for Agent Memory. Start the memory profile with `docker compose --profile memory up -d`; a fresh PostgreSQL volume creates the Hindsight role, database, and `vector` extension automatically. Initialization files run only when the PostgreSQL data directory is first created. If an existing `hindsight-postgres-data` volume contains memory data, export it with `pg_dump` and restore it into the shared `hindsight` database before removing the old volume.
-
 ```bash
-nvm install  # reads .nvmrc; alternatively select Node 26 in your version manager
-nvm use
 scripts/use-node26 npm run verify:runtime
 scripts/use-node26 npm run verify:phase-one
 ```
 
-`verify:phase-one` runs all backend gates serially and stops at the first failure.
-`verify:phase-one:production` runs immediately after a successful `build`, so
-it always consumes fresh compiled subjects; use the one-command gate instead
-of invoking the production check first.
-
-The final clean-diff gate is read-only. It rejects tracked, staged, and
-untracked non-ignored changes, while leaving ignored `dist`, generated Prisma,
-and TypeScript build artifacts alone. For final handoff, separately confirm a
-clean worktree:
-
-```bash
-git status --short
-```
+`verify:phase-one` runs all backend gates serially and stops at the first failure. `verify:phase-one:production` runs immediately after a successful `build`, so it always consumes fresh compiled subjects; use the one-command gate instead of invoking the production check first. The final clean-diff gate is read-only; for handoff, separately confirm a clean worktree with `git status --short`.
 
 For focused debugging of the slow Docker-backed boundaries, run:
 
@@ -108,24 +52,11 @@ npm run test:integration --workspace @aivoya/worker
 npm run test:integration --workspace @aivoya/provider-sdk -- --run src/storage/s3-object-storage-provider.integration.test.ts
 ```
 
-## LinkedIn 集成
+## 外部服务
 
-- `LINKEDIN_PROVIDER=live` — without this the platform serves demo data
-- `LINKEDIN_SIDECAR_URL=http://127.0.0.1:8100`
-- `LINKEDIN_SYNC_INTERVAL_SECONDS=300` — Unibox sync interval
-- `DATABASE_URL` — required for account persistence and Unibox sync
+- **AIVO 媒体**：canonical worker 的 `FACTORY_TOUR` 经 AIVO public media API 的 `storyboard` video job 生成，需要服务端持有的 `AIVO_API_BASE_URL`、`AIVO_SERVICE_TOKEN`、公网 `S3_PUBLIC_ENDPOINT` 与输入/输出 host allowlist；配置缺失或校验失败一律 fail closed，不回退到 fixture。`DIGITAL_HUMAN` 仍只回放 accepted build-v2 fixture。
+- **LinkedIn / WhatsApp**：现阶段不做，相关代码保留、默认走演示数据。LinkedIn sidecar 说明见 [`linkedin-sidecar/README.md`](linkedin-sidecar/README.md)。
 
-See [linkedin-sidecar/README.md](linkedin-sidecar/README.md) for sidecar setup and warnings.
+## 仓库
 
-## AIVO 媒体集成
-
-Canonical worker 的 `FACTORY_TOUR` 通过 AIVO public media API 的 `storyboard` video job 生成；legacy Web 的海报/图片 adapter 仍由 `AIVO_MEDIA_PROVIDER` 控制，两者不是同一执行路径。
-
-- `AIVO_MEDIA_PROVIDER=mock`（默认）— 仅控制 legacy Web 海报/图片 adapter
-- `AIVO_API_BASE_URL=https://aivo.szyqai.com` — AIVO 服务地址
-- `AIVO_SERVICE_TOKEN=` — AIVO 服务令牌，仅服务端持有，绝不暴露给浏览器
-- `S3_PUBLIC_ENDPOINT=https://media.example.com` — Aivo 可访问的对象存储 public HTTPS endpoint
-- `AIVO_PUBLIC_MEDIA_INPUT_HOSTS=media.example.com` — Aivoya 对签名源图 URL 的 host allowlist；Aivo 服务端必须配置相同 host
-- `AIVO_PUBLIC_MEDIA_OUTPUT_HOSTS=fal.media` — Aivoya 下载结果时采用精确 host allowlist，并在 DNS 校验后固定连接地址
-
-`FACTORY_TOUR` 缺少 URL/token/public storage/allowlist、输入不是两张受支持图片、provider 失败或 MP4 校验失败时均 fail closed，不回退到 fixture。`DIGITAL_HUMAN` 仍只回放 accepted build-v2 fixture。
+单一 `main` 分支；云端 `origin`、本地 Forgejo `forge` 与本机检出保持同一提交。回退锚点 tag `snapshot/20260919-before-slim`，完整历史快照的位置与恢复方法见 `docs/handoff/2026-09-19-slim-down.md`。

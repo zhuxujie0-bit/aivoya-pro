@@ -49,13 +49,13 @@ node_modules [0-9][0-9]
 # 人工验收留下的界面截图。是验收凭证不是源码，留在本地即可。
 item_fille/
 
-# pk_handoff.py 落盘的转发副本。事实源在别处，这里只是本机的一份拷贝。
-# 注意不要写成 reports/ —— reports/feedback.jsonl 是要进 git 的维护数据。
-reports/handoff/
+# 本机验收报告与交接转发副本。事实源在别处，这里只是本机的一份拷贝。
+reports/
 
-# 开发过程产物：工作流台账、诊断、计划、真机手册。
+# 开发过程产物：SDD 台账、工作流记录、诊断、真机手册。
 # 这些是个人开发过程，不进云端仓库；本地或 local forge 上留存即可。
 # 之前只靠 .git/info/exclude 挡着，那是本机独有的文件，换一个 checkout 就会被
 # `git add -A` 一把扫进来——所以放到这里，让忽略规则跟着仓库走。
+.superpowers/
 .project-knowledge/
 .aivoya-agent-dev

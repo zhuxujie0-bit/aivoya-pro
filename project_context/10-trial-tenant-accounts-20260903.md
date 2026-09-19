@@ -1,6 +1,6 @@
 # 客户体验租户账号清单（2026-09-03）
 
-> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已转发到26，不要按旧 PATH 强制切回24。
+> 运行时更新（2026-09-08）：项目现用 Node 26，执行以根 AGENTS.md、.nvmrc 和 docs/node-runtime.md 为准。下文 Node24 为历史记录；旧 use-node24 入口已于 2026-09-19 移除，不要按旧 PATH 强制切回24。
 
 10 个相互隔离、且与 szyq 主环境隔离的体验租户。每个租户预置一个 `tenant_admin`
 管理员，交给一家体验客户；客户 admin 在「成员管理」里自行创建本公司子账号
@@ -42,7 +42,7 @@
 本清单目前只在本地库生效。要在生产环境开通同一批账号：
 
 1. 在生产机以 `DATABASE_DIRECT_URL`（提权 DSN，只用于此脚本）执行：
-   `DATABASE_URL="$DATABASE_DIRECT_URL" scripts/use-node24 npx tsx scripts/provision-trial-tenants.mts`
+   `DATABASE_URL="$DATABASE_DIRECT_URL" scripts/use-node26 npx tsx scripts/provision-trial-tenants.mts`
 2. 抽验任一 admin 登录 + 产品列表为空
 3. 客户开始使用后，提醒其 admin 修改默认密码
 

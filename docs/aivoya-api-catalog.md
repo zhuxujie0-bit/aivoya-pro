@@ -262,8 +262,6 @@ POST /api/v1/media/jobs
 | AIVOYA Worker 下载结果并创建 `ContentAsset` | 未实现 |
 | MCP Server | 未实现，且应在 REST API 稳定后再做 |
 
-相关实施计划见：[AIVO Media API 与 MCP Gateway 计划](./superpowers/plans/2026-07-24-aivo-media-api-mcp.md)。
-
 ## 7. 给 AIVOYA 开发者的最低接入规则
 
 1. AIVOYA 只从自己的服务端/Worker 调用 AIVO，不允许 Vite 前端直接请求 AIVO。
