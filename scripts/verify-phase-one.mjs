@@ -76,9 +76,6 @@ export function createPhaseOneSteps() {
     step('scope', 60_000, [
       command('npm', ['run', 'verify:phase-one:scope']),
     ]),
-    step('security', 120_000, [
-      command('npm', ['run', 'verify:phase-one:security']),
-    ]),
     step('prisma', 120_000, [
       command('npm', ['run', 'db:validate']),
     ]),

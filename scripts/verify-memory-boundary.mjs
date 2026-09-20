@@ -34,14 +34,21 @@ export async function verifyMemoryBoundary(root = process.cwd()) {
   return { checkedFileCount: files.length }
 }
 
+// 2026-09-20 放宽：允许名单从写死的 3 个文件改为「目录级」——任何应用的组合根
+// （src/main.ts 或 src/bootstrap|wiring|composition/ 目录）都可以直接接内存引擎，
+// 移动装配代码不必再来改这里。业务代码（agents/、processors/ 等）仍必须经 MemoryGateway。
+// 这条 lint 只是结构提醒，不是安全边界（准入策略在 MemoryGateway 里）；其他开发者
+// 觉得碍事可以直接删除脚本并从 npm run check 里摘掉。
+const COMPOSITION_ROOT = /^apps\/[^/]+\/src\/(?:main\.[cm]?[jt]s|(?:bootstrap|wiring|composition)\/)/u
+
 function hindsightAdapterAllowed(filePath) {
-  return filePath.startsWith('packages/memory/src/') || filePath === 'apps/worker/src/main.ts'
+  return filePath.startsWith('packages/memory/src/') || COMPOSITION_ROOT.test(filePath)
 }
 
 function memoryDatabaseAdapterAllowed(filePath) {
   return filePath.startsWith('packages/memory/src/')
     || filePath.startsWith('packages/database/src/')
-    || filePath === 'apps/worker/src/main.ts'
+    || COMPOSITION_ROOT.test(filePath)
 }
 
 async function sourceFiles(root) {

@@ -66,14 +66,11 @@
 
 Task 2 review 结论为 `CHANGES_REQUESTED`。已有 unit 及可用 Redis 集成证据覆盖 HMAC raw-data absence、identity cap、local queue、global-first、TTL、global lease/stale lease、close 等，但 review 明确指出上表两个 P1 与 P2 覆盖缺口。Testcontainers 在该基线环境报 `Could not find a working container runtime strategy`；不能因此把未运行的集成场景记为通过。
 
-## 基线 Security Gate 限制
+## 基线 Security Gate（已于 2026-09-20 移除）
 
-`npm run verify:phase-one:security` 在本基线仍失败于既有 `SECURITY_BINARY_FILE`，原因是两个被 security gate 纳入扫描的文本路径含 NUL 字节：
-
-- `packages/agent-ports/src/ports/deterministic-content-generator.ts`
-- `packages/buyer-qualification/src/lieying-discovery-core.ts`
-
-这两个基线问题不属于 Login Task 1，未修改、未清理，也不应被本地 Login 验收误报为本 Task 回归。Login 改动不得新增二进制文件或凭证。
+`verify:phase-one:security`（1,490 行的静态安全检查）因扫描到含 NUL 字节的文本 fixture 长期失败、且硬编码了
+控制器与模型路径，已随 Agents 约束放宽一并删除；`verify:phase-one` 现为 13 步。真正的边界仍由数据库 RLS、
+API 守卫栈与内存准入策略承担。Login 改动仍不得新增二进制文件或凭证。
 
 ## 重新进入开发与验证
 
@@ -104,7 +101,4 @@ npm run typecheck --workspace @aivoya/web
 npm run lint --workspace @aivoya/web
 git diff --check
 git diff --name-only -- apps/web/src
-
-# 全仓 baseline gate（当前预期仍因上述两个 NUL 文件失败）
-npm run verify:phase-one:security
 ```

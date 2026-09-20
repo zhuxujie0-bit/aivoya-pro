@@ -146,22 +146,17 @@ function assertJournalPayload(kind: string, payload: Readonly<Record<string, unk
   }
 }
 
-const REFERENCE_KINDS: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
-  RUN_STARTED: new Set<string>(),
-  INPUT_REFERENCED: new Set(['product-file', 'product', 'knowledge-evidence', 'controlled-artifact']),
-  CONTEXT_PREPARED: new Set(['context-manifest']),
-  TOOL_CALL_STARTED: new Set<string>(),
-  TOOL_RESULT_REFERENCED: new Set(['knowledge-evidence', 'controlled-artifact']),
-  EVENT_LINKED: new Set(['system-event']),
-  OUTPUT_REFERENCED: new Set(['product', 'knowledge-version', 'controlled-artifact']),
-  OUTCOME_RECORDED: new Set(['system-event', 'audit-event', 'knowledge-version']),
-  PHASE_COMPLETED: new Set(['system-event', 'audit-event']),
-  RUN_TERMINATED: new Set(['system-event', 'product']),
-})
+// 2026-09-20 放宽：不再按「事件种类 → 允许的引用种类」白名单限制引用（原来加一种工件就得改这里）。
+// 仍然要求：事件种类必须是已知的 Journal 事件、引用 id 必须是 UUID（挡住把 prompt / 原始输出
+// 伪装成引用塞进日志的情况）；工具结果引用仍必须带 sha256（见 assertToolResultReferences）。
+// 这条白名单已无运行时依赖，其他开发者可按需进一步放宽或删除。
+const JOURNAL_EVENT_KINDS: ReadonlySet<string> = new Set([
+  'RUN_STARTED', 'INPUT_REFERENCED', 'CONTEXT_PREPARED', 'TOOL_CALL_STARTED', 'TOOL_RESULT_REFERENCED',
+  'EVENT_LINKED', 'OUTPUT_REFERENCED', 'OUTCOME_RECORDED', 'PHASE_COMPLETED', 'RUN_TERMINATED',
+])
 
 function assertJournalReferenceKinds(kind: string, refs: readonly AgentRunReference[]): void {
-  const allowed = REFERENCE_KINDS[kind]
-  if (!allowed || refs.some((reference) => !allowed.has(reference.kind) || !isUuid(reference.id))) {
+  if (!JOURNAL_EVENT_KINDS.has(kind) || refs.some((reference) => !isUuid(reference.id))) {
     throw new TypeError('UNSAFE_AGENT_RUN_JOURNAL_REFERENCE_KIND')
   }
 }
@@ -200,9 +195,10 @@ function assertToolResultReferences(
   refs: readonly AgentRunReference[],
 ): void {
   if (kind !== 'TOOL_RESULT_REFERENCED') return
+  // 2026-09-20 放宽：工具结果引用不再限定为 knowledge-evidence / controlled-artifact 两种，
+  // 但每条都必须带 sha256 内容哈希——这是审计链的完整性锚点，请保留。
   if (refs.length === 0 || refs.some((reference) => (
-    (reference.kind !== 'knowledge-evidence' && reference.kind !== 'controlled-artifact')
-    || !/^[a-f0-9]{64}$/u.test(reference.contentHash ?? '')
+    !/^[a-f0-9]{64}$/u.test(reference.contentHash ?? '')
     || Number.isNaN(Date.parse(reference.capturedAt))
   ))) {
     throw new TypeError('UNCONTROLLED_TOOL_RESULT_REFERENCE')

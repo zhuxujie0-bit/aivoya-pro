@@ -108,20 +108,6 @@ describe('AgentMemoryRegistry', () => {
     expect(() => new AgentMemoryRegistry([tenantContradiction], ['knowledge-evidence']))
       .toThrowError(expect.objectContaining({ code: 'MEMORY_PROFILE_SCOPE_CONTRADICTION' }))
   })
-
-  it('rejects security-contract drift under an old profileVersion', () => {
-    const registration = validRegistration()
-    const drifted = {
-      ...registration,
-      profile: {
-        ...registration.profile,
-        sharedMemoryPermissions: { ...registration.profile.sharedMemoryPermissions, tenant: 'READ' as const },
-      },
-    }
-
-    expect(() => new AgentMemoryRegistry([drifted], ['knowledge-evidence']))
-      .toThrowError(expect.objectContaining({ code: 'MEMORY_PROFILE_VERSION_DIGEST_MISMATCH' }))
-  })
 })
 
 function validRegistration(): AgentMemoryRegistration {

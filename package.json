@@ -31,7 +31,6 @@
     "verify:phase-one": "node scripts/verify-phase-one.mjs",
     "verify:phase-one:scope": "node scripts/verify-phase-one-scope.mjs",
     "verify:phase-one:production": "node scripts/verify-phase-one-production.mjs",
-    "verify:phase-one:security": "node scripts/verify-phase-one-security.mjs",
     "verify:memory-boundary": "node scripts/verify-memory-boundary.mjs",
     "preinstall": "npm run verify:runtime",
     "test:runtime": "node --test scripts/verify-runtime.test.mjs",

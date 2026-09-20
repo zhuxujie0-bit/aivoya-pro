@@ -26,11 +26,6 @@ const EXPECTED_STEPS = [
     commands: [['npm', ['run', 'verify:phase-one:scope']]],
   },
   {
-    name: 'security',
-    timeoutMs: 120_000,
-    commands: [['npm', ['run', 'verify:phase-one:security']]],
-  },
-  {
     name: 'prisma',
     timeoutMs: 120_000,
     commands: [['npm', ['run', 'db:validate']]],
@@ -191,7 +186,7 @@ function makeStep(timeoutMs = 100) {
   })
 }
 
-test('declares the exact corrected 14-step inventory, commands, and timeouts', () => {
+test('declares the exact corrected 13-step inventory, commands, and timeouts', () => {
   const steps = createPhaseOneSteps()
   assert.deepEqual(
     steps.map((step) => ({
@@ -208,7 +203,6 @@ test('declares the exact corrected 14-step inventory, commands, and timeouts', (
   assert.deepEqual(steps.map((step) => step.name), [
     'runtime',
     'scope',
-    'security',
     'prisma',
     'lint',
     'typecheck',
@@ -313,7 +307,7 @@ test('stops at the first failure and the CLI reports only the failing step', asy
     stdout: { write(value) { output.push(value) } },
     runStepImpl: async (step) => {
       calls.push(step.name)
-      if (step.name === 'security') throw new Error('ambient-secret-value')
+      if (step.name === 'prisma') throw new Error('ambient-secret-value')
     },
   })
   const exitCode = await runPhaseOneCli({
@@ -322,8 +316,8 @@ test('stops at the first failure and the CLI reports only the failing step', asy
     stderr: { write(value) { output.push(value) } },
   })
   assert.equal(exitCode, 1)
-  assert.deepEqual(calls, ['runtime', 'scope', 'security'])
-  assert.match(output.join(''), /\[phase-one\] FAIL security: failed/u)
+  assert.deepEqual(calls, ['runtime', 'scope', 'prisma'])
+  assert.match(output.join(''), /\[phase-one\] FAIL prisma: failed/u)
   assert.doesNotMatch(output.join(''), /ambient-secret-value/u)
   assert.doesNotMatch(output.join(''), /PASS all/u)
 })

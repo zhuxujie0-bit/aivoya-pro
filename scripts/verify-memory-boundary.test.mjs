@@ -40,5 +40,9 @@ test('accepts MemoryGateway consumers and the explicit infrastructure adapters',
       path: 'apps/worker/src/main.ts',
       content: "import { HindsightMemoryEngine } from '@aivoya/memory'\nimport { AgentMemoryOwnerCatalog } from '@aivoya/database'\n",
     },
+    {
+      path: 'apps/worker/src/bootstrap/memory.ts',
+      content: "import { HindsightMemoryEngine } from '@aivoya/memory'\n",
+    },
   ]), [])
 })

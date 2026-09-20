@@ -67,9 +67,10 @@ export class AgentRunPipeline {
 
   async start(input: Readonly<Record<string, unknown>> & RunHandle): Promise<RunHandle> {
     const persisted = await this.dependencies.persistence.start(input)
-    if (persisted.tenantId !== input.tenantId || persisted.agentId !== input.agentId
-      || persisted.profileVersion !== input.profileVersion
-      || persisted.tuningVersion !== input.tuningVersion) {
+    // 2026-09-20 放宽：溯源只比对租户与 Agent 身份（跨租户 / 跨 Agent 写入仍然拒绝）。
+    // profileVersion / tuningVersion 是记账字段，落库时被规范化就会触发误报，不再参与比对。
+    // 如果这条校验再挡路，其他开发者可以直接删除——租户隔离由数据库 RLS 兜底。
+    if (persisted.tenantId !== input.tenantId || persisted.agentId !== input.agentId) {
       throw new Error('AGENT_RUN_PROVENANCE_MISMATCH')
     }
     const run = Object.freeze({

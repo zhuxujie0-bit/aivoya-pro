@@ -83,7 +83,6 @@ export type AgentMemoryProfileRegistrationErrorCode =
   | 'MEMORY_PROFILE_AUTHORITY_NOT_ALLOWED'
   | 'MEMORY_PROFILE_SCOPE_CONTRADICTION'
   | 'MEMORY_PROFILE_ENTITY_CONTRADICTION'
-  | 'MEMORY_PROFILE_VERSION_DIGEST_MISMATCH'
 
 export class AgentMemoryProfileRegistrationError extends Error {
   constructor(readonly code: AgentMemoryProfileRegistrationErrorCode) {
@@ -151,10 +150,11 @@ function validateRegistration(
     fail('MEMORY_PROFILE_SCHEMA_INVALID')
   }
   const profile = profileResult.data as AgentMemoryProfile
+  // 2026-09-20 放宽：不再要求 profileVersion 尾缀等于安全合同的 sha256 摘要
+  // （原 MEMORY_PROFILE_VERSION_DIGEST_MISMATCH）。摘要仍照常计算并随档案落库，
+  // 用于事后比对；但改一个 Agent 的内存档案不必再手算尾缀。
+  // 这条校验已经没有运行时依赖，其他开发者若觉得连摘要计算都碍事，可以直接删除。
   const digest = profileDigestFor(profile)
-  if (!profile.profileVersion.endsWith(`+sha256.${digest.slice(0, 12)}`)) {
-    fail('MEMORY_PROFILE_VERSION_DIGEST_MISMATCH')
-  }
   unique(input.eventAdapters.map(({ adapterId }) => adapterId), 'MEMORY_PROFILE_DUPLICATE_ADAPTER')
   unique(
     input.eventAdapters.map(({ selector }) => `${selector.eventName}\u0000${selector.aggregateType}`),

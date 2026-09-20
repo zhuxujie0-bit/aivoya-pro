@@ -105,15 +105,14 @@ describe('AgentRunJournalStore', () => {
     expect(archived).toMatchObject({ archiveState: 'ARCHIVED', archiveBytes: 7n })
   })
 
-  it('rejects consequential Tool Results unless backed by a controlled Artifact or Evidence', async () => {
+  it('rejects Tool Results that carry no sha256 content hash', async () => {
     const created = await transaction(tenantA, 'xiwei', (tx) => store.createRun(
       tx, runInput(tenantA, 'xiwei', randomUUID()),
     ))
     await expect(transaction(tenantA, 'xiwei', (tx) => store.append(tx, {
       id: randomUUID(), tenantId: tenantA, runId: created.run.id,
       kind: 'TOOL_RESULT_REFERENCED', dedupeKey: 'tool-result',
-      refs: [{ kind: 'tool-result', id: 'hash-only', contentHash: 'a'.repeat(64),
-        capturedAt: new Date().toISOString() }],
+      refs: [{ kind: 'tool-result', id: randomUUID(), capturedAt: new Date().toISOString() }],
       safePayload: { tool: 'web' }, occurredAt: new Date(),
     }))).rejects.toThrowError('UNCONTROLLED_TOOL_RESULT_REFERENCE')
   })
