@@ -26,8 +26,8 @@ function main() {
   const root = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
   for (const workspace of sharedWorkspaces(root)) {
-    // `--if-present` because a package may legitimately ship types without a build step;
-    // `packages/agent-contracts` is one, and a missing script must not read as a failure.
+    // `--if-present` because a package may legitimately ship types without a build step,
+    // and a missing script must not read as a failure.
     const built = spawnSync('npm', ['run', 'build', '--workspace', workspace, '--if-present'], {
       stdio: 'inherit',
       shell: false,

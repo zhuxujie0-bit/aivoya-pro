@@ -1,8 +1,0 @@
-{
-  "status": "stopped",
-  "skill_id": "lieying/discover-buyers",
-  "data": {"reason_code": "provider_challenge_or_rate_limit", "summary": "Normalized buyer search stopped without side effects.", "evidence_ids": []},
-  "evidence_refs": [],
-  "telemetry": {"duration_ms": 0, "tool_calls": 0, "model_version": "lieying-discover-enrich-deterministic/1", "prompt_version": "none/1"},
-  "next_handoffs": []
-}

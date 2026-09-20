@@ -914,38 +914,4 @@ describe('fupan attribute-outcomes public manifest parity', () => {
     expect(restored.data).toEqual(requestValue as unknown as OutcomeAttributionRequest)
   })
 
-  it('exports manifests accepted by the Fupan AJV skill schemas', async () => {
-    const { default: Ajv2020 } = await import('../../agent-contracts/node_modules/ajv/dist/2020.js')
-    const ajv = new Ajv2020({ allErrors: true, strict: true })
-    ajv.addFormat('date-time', true)
-    ajv.addFormat('uuid', true)
-    const contractsRoot = new URL('../../agent-contracts/contracts/', import.meta.url)
-    const sharedSchemaNames = [
-      'evidence.schema.json', 'run-context.schema.json', 'skill-input.schema.json',
-      'skill-result.schema.json', 'tool-error.schema.json',
-      'fupan-outcome-attribution.schema.json', 'fupan-outcome-attribution-request.schema.json',
-    ]
-    for (const name of sharedSchemaNames) {
-      const schema = await import(new URL(name, contractsRoot), { with: { type: 'json' } })
-      ajv.addSchema(schema.default)
-    }
-    const skillRoot = new URL('../../agent-contracts/agents/fupan/skills/attribute-outcomes/', import.meta.url)
-    const outputSchema = await import(new URL('output.schema.json', skillRoot), { with: { type: 'json' } })
-    const inputSchema = await import(new URL('input.schema.json', skillRoot), { with: { type: 'json' } })
-    const validateOutput = ajv.compile(outputSchema.default)
-    const validateInput = ajv.compile(inputSchema.default)
-
-    for (const result of [run(), run({ policy: policy({ minimumConfirmedSample: 3 }) }),
-      run({ policy: policy({ minimumConfirmedSample: 10 }) }), attributeFupanOutcomes(context(), 'malformed', [])]) {
-      const manifest = toFupanAttributeOutcomesResultManifest(result)
-      expect(validateOutput(manifest), JSON.stringify(validateOutput.errors)).toBe(true)
-    }
-    const requestValue = request()
-    const inputManifest = toFupanAttributeOutcomesInputManifest({
-      context: context(),
-      data: requestValue,
-      evidenceRefs: envelopeRefs(requestValue),
-    })
-    expect(validateInput(inputManifest), JSON.stringify(validateInput.errors)).toBe(true)
-  })
 })

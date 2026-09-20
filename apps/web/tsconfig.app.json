@@ -33,10 +33,6 @@
   "include": ["src"],
   "exclude": [
     "**/*.test.ts",
-    "**/*.test.tsx",
-    "src/lib/search-leads/buyer-cohort-planner.ts",
-    "src/lib/search-leads/v2-shadow-diagnostics.ts",
-    "src/server/search-orchestration-local-bridge.ts",
-    "src/server/search-orchestration-shadow-service.ts"
+    "**/*.test.tsx"
   ]
 }

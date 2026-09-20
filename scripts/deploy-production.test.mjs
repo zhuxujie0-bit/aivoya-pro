@@ -321,7 +321,7 @@ test('successful deployment migrates before stopping and switches both releases'
   const calls = fixture.calls()
   const callLines = calls.trim().split('\n')
   assert.ok(
-    callLines.indexOf('npm run build --workspace @aivoya/agent-portable-runtime')
+    callLines.indexOf('npm run build --workspace @aivoya/contracts')
       < callLines.indexOf('npm run build --workspace @aivoya/buyer-qualification'),
   )
   assert.ok(

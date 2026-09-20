@@ -171,7 +171,6 @@ STAGE=build
   run_build npm run verify:web
   run_build npm run verify:memory-boundary
   run_build npm run build --workspace @aivoya/contracts
-  run_build npm run build --workspace @aivoya/agent-portable-runtime
   run_build npm run build --workspace @aivoya/outreach-execution-core
   run_build npm run build --workspace @aivoya/buyer-qualification
   run_build npm run db:validate

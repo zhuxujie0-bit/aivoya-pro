@@ -108,7 +108,6 @@ test('validation completes before the exact commit is uploaded and deployed', ()
     'npm run verify:web',
     'npm run verify:memory-boundary',
     'npm run build --workspace @aivoya/contracts',
-    'npm run build --workspace @aivoya/agent-portable-runtime',
     'npm run build --workspace @aivoya/outreach-execution-core',
     'npm run build --workspace @aivoya/buyer-qualification',
     'npm run db:validate',

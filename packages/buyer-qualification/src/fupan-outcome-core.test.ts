@@ -449,23 +449,4 @@ describe('fupan classify-outcome strict public manifest adapters', () => {
     expect(() => fromFupanClassifyOutcomeInputManifest(crossTenant)).toThrow()
   })
 
-  it('exports a public manifest that is accepted by the Fupan AJV output schema', async () => {
-    const { default: Ajv2020 } = await import('../../agent-contracts/node_modules/ajv/dist/2020.js')
-    const ajv = new Ajv2020({ allErrors: true, strict: true })
-    ajv.addFormat('date-time', true)
-    ajv.addFormat('uuid', true)
-    const contractsRoot = new URL('../../agent-contracts/contracts/', import.meta.url)
-    const sharedSchemaNames = [
-      'evidence.schema.json', 'run-context.schema.json', 'skill-input.schema.json',
-      'skill-result.schema.json', 'tool-error.schema.json',
-    ]
-    for (const name of sharedSchemaNames) {
-      const schema = await import(new URL(name, contractsRoot), { with: { type: 'json' } })
-      ajv.addSchema(schema.default)
-    }
-    const outputSchema = await import(new URL('../../agent-contracts/agents/fupan/skills/classify-outcome/output.schema.json', import.meta.url), { with: { type: 'json' } })
-    const validate = ajv.compile(outputSchema.default)
-    const manifest = toFupanClassifyOutcomeResultManifest(run())
-    expect(validate(manifest), JSON.stringify(validate.errors)).toBe(true)
-  })
 })

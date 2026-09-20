@@ -17,7 +17,7 @@ import type {
   GrowthAgentKey,
   GrowthProduct,
   RunStatus,
-} from "./growth-run-api"
+} from "./growth-run/types"
 import {
   enqueueFindCustomersRun,
   pollFindCustomersRun,

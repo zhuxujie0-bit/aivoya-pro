@@ -1,7 +1,0 @@
-{
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "feishu/monitor-channel-risk output",
-  "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-result.schema.json" }
-  ]
-}

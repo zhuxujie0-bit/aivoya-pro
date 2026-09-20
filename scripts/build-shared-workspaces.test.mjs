@@ -23,11 +23,9 @@ test('derives every shared package of this repository, including build-less ones
   const root = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const derived = sharedWorkspaces(root)
 
-  // The hardcoded list this replaces silently omitted `packages/agent-contracts`, which has no
-  // build script. Deriving from the root declaration is what keeps the gate honest as packages
-  // are added -- `apps/worker` on PR #83 imports a package that did not exist when the list was
-  // written, and a stale list fails typecheck in a way that looks like the PR's fault.
-  assert.ok(derived.includes('packages/agent-contracts'))
+  // Deriving from the root declaration is what keeps the gate honest as packages are added --
+  // a hardcoded list once omitted a package `apps/worker` imported, and the stale list failed
+  // typecheck in a way that looked like the PR's fault.
   assert.ok(derived.includes('packages/contracts'))
   assert.ok(derived.includes('packages/provider-sdk'))
   assert.equal(derived.some((ws) => ws.startsWith('apps/')), false)

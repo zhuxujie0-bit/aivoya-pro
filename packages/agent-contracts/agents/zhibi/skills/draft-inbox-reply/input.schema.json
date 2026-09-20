@@ -1,8 +1,0 @@
-{
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "zhibi/draft-inbox-reply input",
-  "allOf": [
-    { "$ref": "https://aivoya.local/agent-contracts/skill-input.schema.json" },
-    { "type": "object", "properties": { "data": { "type": "object", "additionalProperties": false, "required": ["content_intent", "approved_claim_bundle", "conversation", "trigger", "inbound", "trusted_reply_intent"], "properties": { "content_intent": { "$ref": "https://aivoya.local/agent-contracts/zhibi-content.schema.json#/$defs/content_intent" }, "approved_claim_bundle": { "$ref": "https://aivoya.local/agent-contracts/zhibi-content.schema.json#/$defs/approved_claim_bundle" }, "conversation": { "$ref": "https://aivoya.local/agent-contracts/zhibi-content.schema.json#/$defs/conversation_binding" }, "trigger": { "$ref": "https://aivoya.local/agent-contracts/zhibi-content.schema.json#/$defs/message_binding" }, "inbound": { "type": "object", "additionalProperties": false, "required": ["body", "trust_boundary", "embedded_directive_state", "risk_signals"], "properties": { "body": { "type": "string", "maxLength": 20000 }, "trust_boundary": { "const": "UNTRUSTED_INBOUND" }, "embedded_directive_state": { "type": "string", "maxLength": 128 }, "risk_signals": { "type": "array", "uniqueItems": true, "items": { "type": "string", "maxLength": 128 } } } }, "trusted_reply_intent": { "$ref": "https://aivoya.local/agent-contracts/zhibi-content.schema.json#/$defs/trusted_reply_intent" } } } } }
-  ]
-}

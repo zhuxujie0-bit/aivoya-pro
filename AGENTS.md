@@ -33,8 +33,6 @@ Prefix with `scripts/use-node26` in automation (e.g. `scripts/use-node26 npm run
 - `npm run check` — runtime + web contract + memory boundary + lint + build + typecheck + test
 - `npm run check:i18n --workspace @aivoya/web` — reject untranslated Han UI copy and invalid bilingual catalogs
 - `npm run test:deploy` — offline contract tests for the GitHub Actions workflow and VPS release script; never connects to production
-- `npm run validate --workspace @aivoya/agent-contracts` — validate agent manifests, skills, schemas, fixtures, tool boundaries, workflow handoffs
-- `npm run agent:run-file -- --case <dir> --out <dir> --module <agent>` — portable file CLI; fails closed while the default registry is empty
 - `npm run db:generate` / `db:migrate` / `db:deploy:canonical` — canonical Prisma client / migrate dev / migrate deploy. `db:deploy` is only a compatibility alias for `db:deploy:canonical`; it never migrates both databases.
 - `db:deploy:web` — Web Prisma migrate deploy using `apps/web/prisma.config.ts`; run as `DATABASE_URL="$WEB_DATABASE_DIRECT_URL" npm run db:deploy:web`. Never derive the Web target by rewriting the canonical database name.
 
@@ -42,8 +40,7 @@ Prefix with `scripts/use-node26` in automation (e.g. `scripts/use-node26 npm run
 
 - `apps/web/src/pages/` — route pages; `components/` (`ui/` shadcn generated — prefer wrappers in `shared/`, `layout/`, `pages/`, `shared/`); `lib/` client-side domain logic; `server/` legacy service layer (`feature-service.ts`, `feature-repository.ts`, `feature-provider.ts`, `feature-runtime.ts`, `feature-api.ts`); `i18n/catalogs/` bilingual copy
 - `packages/contracts`, `config`, `observability`, `provider-sdk`, `media-engine`, `database`, `memory`, `api-client`, `buyer-qualification`, `outreach-execution-core` — shared runtime packages
-- `packages/agent-contracts/` — versioned `AGENT.md`/`SKILL.md` contracts for the buyer-acquisition workflow; they extend domain services and must not embed vendor payloads. `agents/zhibi/skills/manufacturing-export-sales-messaging/` generates drafts only and owns no transport
-- `packages/agent-portable-runtime/`, `agent-ports/`, `agent-port-backends/`, `agent-orchestration/` — portable case runner, port contracts/backends, data-defined Skill-chain runner; none of them register production workers or make business decisions
+- `packages/agent-contracts/agents/{zhibi,shouheng,feishu}/autonomous-inbox/` — runtime policy JSON for the autonomous inbox (write/review/send caps, escalation rules), read by `apps/web/src/server/agents/agent-policy-loader.ts` via `AGENT_POLICY_DIR`. Not an npm workspace; the former contract validator, schemas and portable-runtime packages were removed on 2026-09-20 (see `docs/handoff/2026-09-20-agents-and-split.md`)
 - `prisma/migrations/` (both databases) — managed by `prisma migrate`; never hand-edit applied migrations
 - `test/fixtures/product-materials/` — small real DOC/DOCX/XLS/XLSX/PDF/raster fixtures as Base64 text; tests decode in memory, never require LibreOffice
 - `docs/` — `handoff/` current-state records, `OPEN-WORK.md` backlog, `architecture/`, `backend/`, `operations/`, `ops/`, `product/`, `product-design/`, API catalogs, `superpowers/specs/` design rationale (historical; does not authorize work)

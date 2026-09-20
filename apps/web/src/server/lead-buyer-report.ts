@@ -3,7 +3,7 @@ import { buyerAnalysisInstructions, buyerAnalysisResponseFormat, buyerEvidenceCo
 import { reserveCredit } from './quota-gate'
 import type { BuyerReportAnalysis, BuyerReportCapability, BuyerReportFact, BuyerReportFactLabel, BuyerReportProgress, BuyerReportSourceStatus, LeadBuyerReport } from '../lib/search-leads/buyer-report'
 import type { CompanyTradeDetail } from './importyeti-company-profile'
-import type { SearchLeadsServerContext, SearchLeadResult, ContactRecord } from './search-leads-api'
+import type { SearchLeadsServerContext, SearchLeadResult, ContactRecord } from './search-leads/contracts'
 
 type Lead = NonNullable<Awaited<ReturnType<SearchLeadsServerContext['repository']['getLead']>>>
 export interface BuyerReportResult extends SearchLeadResult { contacts: ContactRecord[]; buyerReport?: LeadBuyerReport }

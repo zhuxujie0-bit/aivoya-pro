@@ -104,9 +104,6 @@ jobs:
       - name: Build shared contracts
         run: npm run build --workspace @aivoya/contracts
 
-      - name: Build portable agent runtime
-        run: npm run build --workspace @aivoya/agent-portable-runtime
-
       - name: Build outreach execution core
         run: npm run build --workspace @aivoya/outreach-execution-core
 
