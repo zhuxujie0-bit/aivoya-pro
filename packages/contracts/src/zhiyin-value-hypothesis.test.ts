@@ -26,7 +26,7 @@ function toSnakeCaseDeep(value: unknown): unknown {
 describe('Zhiyin value-hypothesis contracts', () => {
   it('accepts the persisted completed public fixture through the strict adapter', () => {
     const fixture = JSON.parse(readFileSync(
-      new URL('../../agent-contracts/agents/zhiyin/skills/form-value-hypothesis/fixtures/success.json', import.meta.url),
+      new URL('../test/fixtures/zhiyin-value-hypothesis/success.json', import.meta.url),
       'utf8',
     ))
     const result = fromZhiyinValueHypothesisResultManifest(fixture)
@@ -36,7 +36,7 @@ describe('Zhiyin value-hypothesis contracts', () => {
 
   it('rejects any value result handoff or secondary terminal artifact', () => {
     const fixture = JSON.parse(readFileSync(
-      new URL('../../agent-contracts/agents/zhiyin/skills/form-value-hypothesis/fixtures/success.json', import.meta.url),
+      new URL('../test/fixtures/zhiyin-value-hypothesis/success.json', import.meta.url),
       'utf8',
     ))
     const result = fromZhiyinValueHypothesisResultManifest(fixture)

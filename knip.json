@@ -1,0 +1,51 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "ignoreWorkspaces": [
+    "apps/desktop",
+    "website"
+  ],
+  "ignore": [
+    "scripts/**",
+    "**/generated/**",
+    "**/dist/**"
+  ],
+  "ignoreDependencies": [
+    "@aivoya/*"
+  ],
+  "workspaces": {
+    "apps/web": {
+      "entry": [
+        "src/main.tsx",
+        "vite.config.ts",
+        "vite.config.test.ts",
+        "src/server/whatsapp-worker-entry.ts"
+      ],
+      "vite": false,
+      "paths": {
+        "@/*": [
+          "src/*"
+        ]
+      },
+      "project": [
+        "src/**/*.{ts,tsx}",
+        "vite.config*.ts"
+      ]
+    },
+    "apps/api": {
+      "entry": [
+        "src/main.ts"
+      ]
+    },
+    "apps/worker": {
+      "entry": [
+        "src/main.ts"
+      ]
+    },
+    "packages/*": {
+      "entry": [
+        "src/index.ts",
+        "src/**/*-cli.ts"
+      ]
+    }
+  }
+}

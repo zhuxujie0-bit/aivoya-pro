@@ -54,7 +54,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test:scripts && npm run test --workspaces --if-present",
     "test:integration": "npm run test:integration --workspaces --if-present",
-    "check": "npm run verify:runtime && npm run verify:web && npm run verify:memory-boundary && npm run lint && npm run build && npm run typecheck && npm run test",
+    "check": "npm run verify:runtime && npm run verify:web && npm run verify:memory-boundary && npm run check:dead-exports && npm run lint && npm run build && npm run typecheck && npm run test",
     "db:generate": "npm run db:generate --workspace @aivoya/database --if-present",
     "db:migrate": "npm run db:migrate --workspace @aivoya/database --if-present",
     "db:deploy:canonical": "npm run db:deploy --workspace @aivoya/database",
@@ -67,7 +67,8 @@
     "db:migrate-legacy-roles": "npm run db:migrate-legacy-roles --workspace @aivoya/database",
     "infra:up": "docker compose up -d --wait && npm run db:bootstrap-roles",
     "infra:down": "docker compose down",
-    "infra:wait": "node scripts/wait-for-infra.mjs"
+    "infra:wait": "node scripts/wait-for-infra.mjs",
+    "check:dead-exports": "node scripts/check-dead-exports.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
@@ -78,6 +79,7 @@
     "eslint-plugin-react-hooks": "^7.0.1",
     "eslint-plugin-react-refresh": "^0.4.24",
     "globals": "^16.5.0",
+    "knip": "^5.88.1",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.46.4",
     "vitest": "^4.0.18"
