@@ -64,8 +64,54 @@ worker 把上传的原始字节直接塞进 multipart，没有做任何色彩空
 相关 146 通过、1 失败（`ui-error-boundaries.test.tsx`，基线既有）；typecheck、eslint、
 `check:i18n`（3,786 键）全部通过。
 
-## 未做
+## 补充验证（铭哥独立复测）
 
-- 只改了 `images/edits` 这一条路径。产品解析、封面生成等其他用到参考图的链路是否有同样缺口，
-  未逐一排查（铭哥要求先不扩大范围）。
-- 未推送任何远端；本机 `main` 与云端保持同一提交。
+09-21 13:09:36 铭哥用**另一个产品「无锡小笼包」**（同样是 iPhone 拍的 Display P3 照片）
+在界面上点生成，13:11:17 成功出海报，耗时 1 分 41 秒。与本文档里用提拉米苏做的验证
+（11:58:03 → 11:59:47，1 分 43 秒）互为独立证据。
+
+修复前后同一条链路的对照（北京时间）：
+
+| 任务 | 时间 | 结果 |
+|---|---|---|
+| `88fdb63d` | 11:17:58 | DEAD，5 秒（400 立即返回） |
+| `41c70ae9` 提拉米苏 | 11:58:03 → 11:59:47 | SUCCEEDED |
+| `3d4821e3` 小笼包 | 13:09:36 → 13:11:17 | SUCCEEDED |
+
+### 一个被澄清的误解
+
+一度怀疑「costco超市 / 无锡小笼包之前能生成、现在不行，是不是周末瘦身导致的回归」。
+查证结论：**不是回归**。
+
+- `content_assets` 表显示这两个产品**从未生成过任何内容资产**；铭哥随后确认，他当时只上传了
+  资料、看了自动生成的**产品档案封面图**（`ProductProfileImage`，09-15 05:46 / 05:56 READY），
+  那是另一条链路，与内容资产海报无关。
+- 周末三个瘦身提交（`f72a71dd` / `50556da7` / `48585763`）对
+  `apps/worker/src/content-assets`、`product-profile-images.ts`、`aivo-media-api.ts`、
+  `packages/media-engine` 的改动行数均为 **0**。
+- costco超市那张图本身也是 Display P3 —— 也就是说它只要走内容资产生成，一样会挂。
+
+这属于**潜伏缺陷（latent defect）首次暴露**：这条路径此前从未被执行过，缺陷一直在，
+只是没有输入触碰到它。把它归因到时间上相邻的瘦身，是**后此谬误（post hoc ergo propter hoc）**。
+
+## 未做 / 已知缺口
+
+**其余两条 `images/edits` 路径未改**，理由是收益与扰动不匹配，留给批量优化时决定：
+
+- `apps/web/src/server/aivo-media-api.ts:506` —— legacy Web 的海报/图片 adapter，由
+  `AIVO_MEDIA_PROVIDER` 控制且**默认 mock**；锚点图来自浏览器传来的 base64。修它需要给
+  `apps/web` 新增 `sharp`（带原生二进制）依赖。
+- `packages/media-engine/src/image-port.ts:131` —— 全仓**没有任何消费者**，且该包无 sharp 依赖。
+
+**两个独立的稳定性缺陷（本次只记录，未修）：**
+
+1. **僵死任务无回收**：`job-runner.ts` 每次执行都写 `heartbeatAt`，但全仓**没有任何地方读它**
+   ——没有 stale/lease/reclaim 逻辑。worker 崩溃或重启时正在 RUNNING 的任务会永远停在 RUNNING。
+   真机现象：任务 `87da4797` 在 worker 重启那一刻正在执行，此后 75 分钟心跳无更新、界面一直
+   转圈显示「正在生成产品图 30%，已耗时 68:21」。已手工置为
+   `DEAD / WORKER_RESTARTED` 让界面恢复，但机制缺口仍在。
+2. **没有取消能力**：`CANCELLED` 这个状态在 `products.service.ts` / `content-assets.service.ts`
+   / `job-runner.ts` 里都会被**读取**，却**没有任何写入方**——没有取消接口，前端也没有取消
+   按钮。用户关掉弹窗后任务仍在后台跑，无法叫停。
+
+未推送任何远端；本机 `main` 与云端保持同一提交。
