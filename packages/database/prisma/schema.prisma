@@ -1778,6 +1778,12 @@ model ContentAssetWorkflowCheckpoint {
   @@unique([tenantId, providerId, providerRequestKeyHash], map: "cawc_provider_request_key")
   @@unique([tenantId, providerId, providerOperationId], map: "cawc_provider_operation_key")
   @@index([tenantId, workflowRunId, status, updatedAt], map: "cawc_run_status_idx")
+  // 跨任务复用的查找索引。复用的判据是「同一批输入 + 同一个 provider 身份 + 这一步已经成功」，
+  // 不是「谁持有 cawc_provider_request_key 那个唯一键」——唯一键只负责防止并发重复提交，
+  // 而它的持有者一旦终态失败（含用户取消）就再也不会成功，却仍然永久占着那个键，
+  // 于是后续任务只能各自写让位哨兵、各自付费，谁也复用不了谁。inputFingerprint 本身已经
+  // 包含 provider 身份（见 pipeline.ts 的 stageInputFingerprint），所以它相同即代表请求等价。
+  @@index([tenantId, providerId, step, inputFingerprint, status], map: "cawc_reusable_idx")
   @@map("content_asset_workflow_checkpoints")
 }
 

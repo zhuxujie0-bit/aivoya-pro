@@ -336,7 +336,10 @@ describe('Content canonical asset library', () => {
     expect(api.calls).toContainEqual(expect.objectContaining({
       path: `/api/v1/assets/${assetIds.poster}`, method: 'DELETE', body: { version: 1 },
     }))
-    expect(toast.success).toHaveBeenCalledWith('已删除「海报资产」')
+    // 删除是软删除（服务端 DELETE /assets/:id 走的就是 archive），所以提示必须带撤销入口。
+    expect(toast.success).toHaveBeenCalledWith('已删除「海报资产」', expect.objectContaining({
+      action: expect.objectContaining({ label: '撤销' }),
+    }))
     confirmSpy.mockRestore()
   })
 
@@ -360,7 +363,9 @@ describe('Content canonical asset library', () => {
     expect(screen.getByText('删除中…')).toBeTruthy()
 
     await waitFor(() => expect(screen.queryByText('海报资产')).toBeNull())
-    expect(toast.success).toHaveBeenCalledWith('已删除「海报资产」')
+    expect(toast.success).toHaveBeenCalledWith('已删除「海报资产」', expect.objectContaining({
+      action: expect.objectContaining({ label: '撤销' }),
+    }))
   })
 
   it('keeps an asset when deletion confirmation is cancelled', async () => {

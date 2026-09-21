@@ -409,26 +409,42 @@ export class ContentAssetWorkflowStore {
    * RUNNING/RESUMED/RESTARTED checkpoint whose providerId is set but providerRequestKeyHash is
    * null — see startCheckpoint). Never mutates state, so it is safe to call again on every retry.
    */
+  /**
+   * 找一条可以复用其已验证产物的成功 checkpoint。
+   *
+   * 判据是**内容**：同一批输入（inputFingerprint）+ 同一个 provider + 同一个 step + 已 SUCCEEDED。
+   * 这里原本按 cawc_provider_request_key 唯一键找持有者，那个判据是错的——唯一键的职责是防止
+   * 并发重复提交（互斥锁），而不是"谁有成果"。一旦某个持有者终态失败（供应商抖动失败，或者
+   * 用户取消生成），它再也不会成功，却仍然永久占着那个键；后续同输入的任务只能各自写让位哨兵、
+   * 各自全额付费，谁也复用不了谁。真机实测：用户取消一次之后，同一批图连跑两次，两次都在对着
+   * 那条失败记录让位，两次都独立付了全额的 7 次调用。
+   *
+   * inputFingerprint 本身已经包含 provider 身份（见 pipeline.ts 的 stageInputFingerprint），
+   * 所以它相同就意味着这是同一个付费请求；这里仍然带上 providerId 与 step，是为了走
+   * cawc_reusable_idx 并让查询意图自解释。取最早成功的那一条，结果稳定、可重复。
+   */
   async findReusableProviderRequest(
     tx: Prisma.TransactionClient,
     input: {
       tenantId: string
       providerId: string
-      providerRequestKeyHash: string
+      inputFingerprint: string
       step: ContentAssetWorkflowCheckpointStep
     },
   ): Promise<Readonly<{ jobId: string }> | undefined> {
-    validateHash(input.providerRequestKeyHash)
-    const holder = await tx.contentAssetWorkflowCheckpoint.findUnique({
-      where: { tenantId_providerId_providerRequestKeyHash: {
+    validateHash(input.inputFingerprint)
+    const holder = await tx.contentAssetWorkflowCheckpoint.findFirst({
+      where: {
         tenantId: input.tenantId,
         providerId: bounded(input.providerId, 128),
-        providerRequestKeyHash: input.providerRequestKeyHash,
-      } },
+        step: input.step,
+        inputFingerprint: input.inputFingerprint,
+        status: 'SUCCEEDED',
+      },
+      orderBy: { finishedAt: 'asc' },
       include: { workflowRun: { select: { backgroundJobId: true } } },
     })
-    if (!holder || holder.status !== 'SUCCEEDED' || holder.step !== input.step) return undefined
-    return { jobId: holder.workflowRun.backgroundJobId }
+    return holder ? { jobId: holder.workflowRun.backgroundJobId } : undefined
   }
 
   async getArtifact(

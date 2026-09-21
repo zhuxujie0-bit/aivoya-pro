@@ -201,3 +201,62 @@ REGIONAL_COPY 2、BROCHURE_SPEC 2、HTML 2、PDF 2、MANIFEST 1）。3.1 的角�
 | 两个测试文件 | 新增两条回归用例；reuse 哨兵改为按 store 的真实算法计算 |
 
 云端 `origin` 未改动，仍停在 `48585763`。
+
+---
+
+## 八、2026-09-21 傍晚补记：铭哥实测暴露的取消死锁，以及复用判据的根本性修正
+
+上面第六节写的"已知限制"（失败行永久持有真 key，那批输入不再命中复用）低估了严重性。
+铭哥当天下午的全流程体验直接撞上了它的一个更糟的形态。
+
+### 8.1 取消一次，那批图就永久生成不了（我引入的回归）
+
+现象：连续三次生成全部 DEAD 在 `CONTENT_ASSET_PROVIDER_RECOVERY_REQUIRED`。
+
+因果链（实测）：09:03:13 取消了任务 `41d2c6b7` → 它的 EVIDENCE checkpoint 永远停在 RUNNING
+并持有那次付费请求的 requestKeyHash → 09:03:26 / 09:05:10 / 09:05:50 三次同输入的生成全部撞上
+它，被 `startCheckpoint` 判成"被弃用任务持有的在飞请求"直接失败，而错误信息给的出路是
+"重试那个任务来安全地解决它"——可那个任务已被取消，永远不会重试。死锁。
+
+取消只改 `background_job` 的状态，worker 靠 runningFence 失配自行退出，checkpoint 就留在原地。
+**在付费请求指纹还混着 per-run artifactId 的时候这撞不上**（两次算不出同一个 key），
+是跨任务复用生效之后才暴露的，所以这是本次改动引入的回归。
+
+修复（`ProductionContentAssetWorkflow.abandonCancelledCheckpoints`）：取消是用户主动、有序的
+操作而非进程崩溃，有条件给它一个明确终态，于是把该 run 里 RUNNING/WAITING_PROVIDER 的
+checkpoint 收进 FAILED（`CONTENT_ASSET_CANCELLED_BY_USER`）。PENDING 不必动（没开工、不持有
+key，触发器也只允许它转 RUNNING）；SUBMISSION_UNKNOWN 不能动（触发器规定必须先转
+WAITING_PROVIDER 做供应商侧恢复）。
+
+实测：取消时 IMAGE_GENERATION 正在 RUNNING → 被收进 FAILED；随后同一批图重新生成
+**SUCCEEDED（117s）**，修复前此处必 DEAD。
+
+### 8.2 复用判据从"谁持有唯一键"改为"同输入同 provider 已成功"
+
+8.1 修好之后立刻暴露出第二层问题：取消产生的 FAILED holder 同样永久占着真 key，于是
+**用户每取消一次，那批图就永久退化成每次全额付费**——复用形同虚设。实测确认：同一批图连跑
+两次，两次都在对着那条失败记录写让位哨兵（逐字节验算 `deriveSupersededRequestKeyHash`
+匹配），两次都独立付了全额。
+
+根因是判据本身错了：`cawc_provider_request_key` 唯一键的职责是**防止并发重复提交**（互斥锁），
+不是"谁有成果"。持有者一旦终态失败就再也不会成功，却仍然永久占位。
+
+修复：`findReusableProviderRequest` 改为按**内容**查——
+`(tenantId, providerId, step, inputFingerprint, status='SUCCEEDED')`，取最早成功的一条；
+新增索引 `cawc_reusable_idx`（migration `20260921180000_cawc_reusable_idx`）。
+`inputFingerprint` 本身已含 provider 身份，所以它相同即代表请求等价。
+worker 侧：让位哨兵的情况下也先查一次，找到就复用，找不到才自己提交
+（`reuseProviderRequest` 现在如实返回 undefined，由两个调用点各自决定处置——reuse 哨兵视为
+竞态并抛可重试，让位哨兵回落到正常提交）。
+
+实测（那批被失败记录污染的图）：第三次生成 EVIDENCE **0.1s**（复用命中），
+IMAGE_GENERATION 仍 80.8s——因为复用的是最早那条 vision 结果，它与中间那次自己调用出的
+结果不同（LLM 输出不确定），下游指纹链式失配；**第四次生成 5s，四个付费阶段全部 0.0–0.1s**，
+完全复用。机制收敛。
+
+### 8.3 顺带修的两处体验问题
+
+- **删除提示没有撤销**：`DELETE /assets/:id` 服务端实现就是 `service.archive`（软删除，旁边就有
+  restore 端点），归档路径一直有撤销按钮，删除路径漏了。补上，并把停留时间放到 10 秒。
+- **提示太淡**：`<Toaster>` 用的是 sonner 默认样式，成功/失败几乎无色。加 `richColors`
+  （语义化底色）与 `closeButton`（可手动关闭）。

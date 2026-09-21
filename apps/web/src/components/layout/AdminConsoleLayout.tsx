@@ -97,7 +97,10 @@ export default function AdminConsoleLayout() {
       </main>
       {/* Operator console runs in its own shell (no customer AppLayout), so it needs its own
           toast renderer — without it every 创建/调额度/改套餐 success + validation message is silent. */}
-      <Toaster position="top-right" duration={4000} />
+      {/* richColors：sonner 默认的成功/失败提示是近乎无色的浅灰，在这套浅色后台里几乎看不见
+          ——铭哥实测反馈「删除失败或是成功右上角的提示太淡了」。richColors 给 success/error
+          各自明确的语义底色与描边，closeButton 则让提示可以手动关掉而不必干等它消失。 */}
+      <Toaster position="top-right" duration={4000} richColors closeButton />
     </div>
   )
 }

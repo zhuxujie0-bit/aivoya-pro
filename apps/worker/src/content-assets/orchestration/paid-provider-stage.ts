@@ -145,7 +145,17 @@ export async function runPaidProviderStage<Request, Persisted, Value>(input: Rea
     if (persisted !== undefined) return await completePersisted(input, started.checkpoint, persisted)
   }
   if (isReuseInProgress(started.checkpoint, input.requestKeyHash)) {
-    return await reuseProviderRequest(input, started.checkpoint)
+    const reused = await reuseProviderRequest(input, started.checkpoint)
+    if (reused) return reused
+    // store 明确说了有一个 SUCCEEDED 的持有者，这里却查不到，只能是它在这之后变了状态（竞态）。
+    // 抛可重试信号让下一次尝试重新判定，而不是在这里自作主张去重复付费。
+    throw new ContentAssetPipelineExecutionError('CONTENT_ASSET_PROVIDER_REQUEST_IN_PROGRESS', true)
+  }
+  if (isSupersededClaim(started.checkpoint, input.requestKeyHash)) {
+    const reused = await reuseProviderRequest(input, started.checkpoint)
+    if (reused) return reused
+    // 本行是对一个已失败的键持有者让位，store 从没承诺过有成果可读；查不到就是真的没人为这批
+    // 输入成功过，照常自己提交，下面的正常路径接手。
   }
   if (started.disposition === 'WAITING_PROVIDER') {
     return await continueOperation(input, requiredOperationId(started.checkpoint))
@@ -219,30 +229,39 @@ function isReuseInProgress(checkpoint: ContentAssetWorkflowCheckpoint, requestKe
     && checkpoint.providerRequestKeyHash === deriveReuseRequestKeyHash(checkpoint.checkpointId, requestKeyHash)
 }
 
+/**
+ * 真 key 被一个已终态失败（含用户取消）的 checkpoint 永久占着，本行写了让位哨兵。
+ * store 只知道"那个持有者没成果"，不知道**别的**任务有没有为同一批输入成功过——那是按内容查的事。
+ * 所以这里仍然要试一次复用查找：找到就读别人的成果，找不到才自己付费提交。
+ * 少了这一步，用户只要取消过一次，那批输入就永久退化成每次全额付费。
+ */
+function isSupersededClaim(checkpoint: ContentAssetWorkflowCheckpoint, requestKeyHash: string): boolean {
+  return checkpoint.providerId !== null
+    && checkpoint.providerRequestKeyHash === deriveSupersededRequestKeyHash(checkpoint.checkpointId, requestKeyHash)
+}
+
 async function reuseProviderRequest<Request, Persisted, Value>(
   input: Parameters<typeof runPaidProviderStage<Request, Persisted, Value>>[0],
   checkpoint: ContentAssetWorkflowCheckpoint,
-): Promise<PaidProviderStageResult<Value>> {
+): Promise<PaidProviderStageResult<Value> | undefined> {
   const providerId = checkpoint.providerId
   if (!providerId) throw new Error('CONTENT_ASSET_REUSABLE_PROVIDER_ID_MISSING')
 
   let source: Readonly<{ jobId: string }> | undefined
   try {
+    // 按**内容**查（inputFingerprint），不是按"谁持有那个唯一 key"——见 store 端同名方法的说明。
     source = await input.persistence.findReusableProviderRequest({
       tenantId: input.execution.tenantId,
       providerId,
-      providerRequestKeyHash: input.requestKeyHash,
+      inputFingerprint: input.inputFingerprint,
       step: input.step,
     })
   } catch {
     throw new ContentAssetPipelineExecutionError('CONTENT_ASSET_REUSABLE_LOOKUP_FAILED', true)
   }
-  if (source === undefined) {
-    // The equivalent request resolved to something other than SUCCEEDED since this checkpoint
-    // entered reuse mode (still in flight, or it failed permanently elsewhere). Surface a
-    // transient signal so the caller re-derives fresh state on retry instead of stalling here.
-    throw new ContentAssetPipelineExecutionError('CONTENT_ASSET_PROVIDER_REQUEST_IN_PROGRESS', true)
-  }
+  // 没有任何一次为这批输入成功过。两个调用点对此的处置不同（reuse 哨兵视为竞态并重试，
+  // 让位哨兵则回落到自己提交），所以这里只如实返回，不替它们决定。
+  if (source === undefined) return undefined
 
   let raw: Persisted | undefined
   try {

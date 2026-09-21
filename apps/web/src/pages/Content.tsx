@@ -229,12 +229,28 @@ export default function Content() {
     const shownAt = Date.now()
     void (async () => {
       try {
-        await assetClient.deleteAsset(asset.id, asset.assetVersion!, crypto.randomUUID())
+        // 「删除」走的是 DELETE /assets/:id，服务端实现就是 archive（软删除，见 assets.controller.ts
+        // 把它转发给 service.archive，旁边还有配套的 restore 端点）。既然可恢复，就必须给撤销入口
+        // ——上面的 archiveAsset 一直有，这条路径此前漏了，用户删错只能自己去回收站找。
+        // 留的时间也比普通提示长：4 秒不够看清删了什么再决定要不要撤回。
+        const archived = await assetClient.deleteAsset(asset.id, asset.assetVersion!, crypto.randomUUID())
         await holdUntilVisible(shownAt)
         setAssets((previous) => previous.filter(({ id }) => id !== asset.id))
         setSelectedIds((previous) => previous.filter((id) => id !== asset.id))
         if (preview?.id === asset.id) setPreview(null)
-        toast.success(tRef.current('content.deletedAsset', { title: asset.title }))
+        toast.success(tRef.current('content.deletedAsset', { title: asset.title }), {
+          duration: 10_000,
+          action: {
+            label: tRef.current('content.undo'),
+            onClick: () => {
+              void assetClient.restoreAsset(asset.id, archived.version, crypto.randomUUID())
+                .then(loadAssets)
+                .catch((error: unknown) => toast.error(tRef.current('content.restoreFailed'), {
+                  description: assetErrorMessage(error, 'restore', tRef.current),
+                }))
+            },
+          },
+        })
         setDeleteTarget(null)
       } catch (error: unknown) {
         await holdUntilVisible(shownAt)
@@ -243,7 +259,7 @@ export default function Content() {
         setDeleting(false)
       }
     })()
-  }, [assetClient, preview])
+  }, [assetClient, loadAssets, preview])
 
   /** 批量归档(真实):移出主列表,4 秒内可撤销恢复 */
   const archiveSelected = useCallback(() => {

@@ -54,7 +54,7 @@ class MemoryPaidPersistence implements ContentAssetPaidStagePersistencePort {
   // collision-detection in startCheckpoint) instead of a normal fresh claim, and
   // findReusableProviderRequest resolves to this job id.
   reuseSourceJobId: string | undefined
-  findReusableProviderRequestCalls: Array<{ providerRequestKeyHash: string }> = []
+  findReusableProviderRequestCalls: Array<{ inputFingerprint: string }> = []
 
   async getCheckpoint() {
     if (this.failGetOnce) {
@@ -80,8 +80,8 @@ class MemoryPaidPersistence implements ContentAssetPaidStagePersistencePort {
     return { disposition, checkpoint: structuredClone(this.checkpoint) }
   }
 
-  async findReusableProviderRequest(input: { providerRequestKeyHash: string }) {
-    this.findReusableProviderRequestCalls.push({ providerRequestKeyHash: input.providerRequestKeyHash })
+  async findReusableProviderRequest(input: { inputFingerprint: string }) {
+    this.findReusableProviderRequestCalls.push({ inputFingerprint: input.inputFingerprint })
     return this.reuseSourceJobId === undefined ? undefined : { jobId: this.reuseSourceJobId }
   }
 
@@ -390,10 +390,11 @@ describe('runPaidProviderStage', () => {
     await expect(runPaidProviderStage(request(persistence, provider, persisted, { loadReusableOutput })))
       .resolves.toEqual({ status: 'SUCCEEDED', value: 'persisted:provider-output' })
 
-    // 照常走完整的付费提交路径，而不是去读别人的成果。
-    expect(provider.submit).toHaveBeenCalledOnce()
+    // 仍然先按内容找一次有没有别人为同一批输入成功过（store 只知道"那个键的持有者没成果"，
+    // 不知道别的任务有没有成功）；这次确实没有，于是照常走完整的付费提交路径。
+    expect(persistence.findReusableProviderRequestCalls).toEqual([{ inputFingerprint }])
     expect(loadReusableOutput).not.toHaveBeenCalled()
-    expect(persistence.findReusableProviderRequestCalls).toEqual([])
+    expect(provider.submit).toHaveBeenCalledOnce()
     expect(persistence.checkpoint.status).toBe('SUCCEEDED')
   })
 
@@ -412,9 +413,9 @@ describe('runPaidProviderStage', () => {
     expect(provider.recover).not.toHaveBeenCalled()
     expect(provider.poll).not.toHaveBeenCalled()
     expect(provider.persist).not.toHaveBeenCalled()
-    // The lookup that discovers which run to reuse from is keyed by the real request-key hash this
-    // stage computed, not by whatever sentinel the store happened to persist.
-    expect(persistence.findReusableProviderRequestCalls).toEqual([{ providerRequestKeyHash: requestKeyHash }])
+    // 查找按**内容**（inputFingerprint）走，不是按 store 恰好持久化了哪个哨兵、
+    // 也不是按那个唯一请求键——见 store 端 findReusableProviderRequest 的说明。
+    expect(persistence.findReusableProviderRequestCalls).toEqual([{ inputFingerprint }])
     expect(loadReusableOutput).toHaveBeenCalledWith({ jobId: 'other-workflow-run' })
     // The reused raw value still goes through persistOutput (the same schema/fingerprint validation
     // and object-storage write the normal submit path uses) rather than being trusted verbatim.

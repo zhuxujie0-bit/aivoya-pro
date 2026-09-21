@@ -630,6 +630,47 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
    * idempotent `updateMany` fence — and then re-read through whichever store owns that job type's
    * richer view, exactly mirroring getJob's own branch/error handling.
    */
+  /**
+   * 把被取消任务里"半开"的 checkpoint 收进终态。
+   *
+   * 取消只改 background_job 的状态，worker 那边靠 runningFence 失配自行退出，checkpoint 就
+   * 永远停在它当时的样子——最常见的是 EVIDENCE 卡在 RUNNING。而 RUNNING/WAITING_PROVIDER 的
+   * checkpoint 一直持有那次付费请求的 requestKeyHash，于是**同一批输入的后续任何任务**都会撞上
+   * 它，被 startCheckpoint 判成"被弃用任务持有的在飞请求"直接 DEAD
+   * （CONTENT_ASSET_PROVIDER_RECOVERY_REQUIRED），而它给出的出路是"重试那个任务来安全地解决它"
+   * ——可那个任务已经被取消，永远不会被重试，于是死锁。
+   * 真机实测：用户取消一次生成之后，那批图再也生成不出任何东西（取消 09:03，之后三次生成
+   * 09:03/09:05/09:05 全部 DEAD 在同一个错误码上）。
+   *
+   * 这个死锁在付费请求指纹还混着 per-run artifactId 的时候撞不上（两次算不出同一个 key），
+   * 是跨任务复用生效之后才暴露出来的——见 docs/handoff/2026-09-21-cross-job-paid-reuse.md。
+   *
+   * 取消是用户主动、有序的操作而不是进程崩溃，所以这里有条件给它一个明确的终态：收进 FAILED，
+   * 后续任务撞上它时就会走 store 里那条"终态失败 → 写让位哨兵、自己提交"的分支。
+   * 只动 RUNNING 与 WAITING_PROVIDER：PENDING 没开工也不持有 key（而且触发器只允许它转 RUNNING），
+   * SUBMISSION_UNKNOWN 按触发器规定必须先转 WAITING_PROVIDER 做供应商侧恢复，不能在这里跳过。
+   */
+  private async abandonCancelledCheckpoints(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    jobId: string,
+  ): Promise<void> {
+    const run = await tx.contentAssetWorkflowRun.findFirst({
+      where: { tenantId, backgroundJobId: jobId },
+      select: { id: true },
+    })
+    if (!run) return
+    await tx.contentAssetWorkflowCheckpoint.updateMany({
+      where: { tenantId, workflowRunId: run.id, status: { in: ['RUNNING', 'WAITING_PROVIDER'] } },
+      data: {
+        status: 'FAILED',
+        failureCode: 'CONTENT_ASSET_CANCELLED_BY_USER',
+        finishedAt: new Date(),
+        resourceVersion: { increment: 1 },
+      },
+    })
+  }
+
   async cancelJob(
     context: ContentAssetWorkflowContext,
     jobId: string,
@@ -655,6 +696,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
             operationKey: keys.release,
             reserveOperationKey: keys.reserve,
           })
+          await this.abandonCancelledCheckpoints(tx, context.tenantId, jobId)
         }
         if (job.type === FIXED_CONTENT_ASSET_JOB_TYPE) {
           const fixed = await tx.backgroundJob.findFirst({
