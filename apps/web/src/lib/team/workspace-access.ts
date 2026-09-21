@@ -33,6 +33,7 @@ export const WORKSPACE_FUNCTIONS: readonly WorkspaceFunction[] = [
   { id: "discovery", label: "客户发现", description: "运行买家搜索与发现", adminOnly: false },
   { id: "campaigns", label: "触达活动", description: "创建与发送触达活动", adminOnly: false },
   { id: "inbox", label: "统一回复", description: "处理统一收件箱会话", adminOnly: false },
+  { id: "products", label: "产品资料库", description: "上传产品资料并维护产品知识档案", adminOnly: false },
   { id: "content", label: "内容生成", description: "生成邮件与素材内容", adminOnly: false },
   { id: "analytics", label: "数据分析", description: "查看增长与效果分析", adminOnly: false },
   { id: "integrations", label: "集成配置", description: "管理 API 与渠道集成", adminOnly: true },

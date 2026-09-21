@@ -23,8 +23,8 @@ function memberSession(functions: WorkspaceSession["functions"]): WorkspaceSessi
 describe("function access policy", () => {
   it("maps each gated path prefix to its function and leaves shared pages open", () => {
     expect(requiredFunctionForPath("/content")).toBe("content")
-    expect(requiredFunctionForPath("/products")).toBe("content")
-    expect(requiredFunctionForPath("/products/p-1")).toBe("content")
+    expect(requiredFunctionForPath("/products")).toBe("products")
+    expect(requiredFunctionForPath("/products/p-1")).toBe("products")
     expect(requiredFunctionForPath("/search")).toBe("discovery")
     expect(requiredFunctionForPath("/leads")).toBe("leads")
     expect(requiredFunctionForPath("/campaigns/c-1")).toBe("campaigns")

@@ -265,6 +265,8 @@ export default defineMessages({
     "products.parseMimeMismatchCompact": "文件内容与声明格式不一致。",
 
     "products.uploadFailure": "这份资料没有读取成功，换一份再试",
+    "products.errorProductManageDenied": "当前账号没有产品资料库的管理权限，无法上传。请让管理员在「系统设置 → 团队与权限」里勾选「产品资料库」。",
+    "products.errorAuthRequired": "登录状态已失效，请重新登录后再上传。",
     "products.materialRead": "资料已读取",
     "products.statusReadRetrying": "状态读取暂时失败，正在自动重试…",
     "products.growthWorkflowStartFailed": "增长工作流启动失败",
@@ -614,6 +616,8 @@ export default defineMessages({
     "products.parseMimeMismatchCompact": "The file content does not match its declared format.",
 
     "products.uploadFailure": "This material could not be read. Try another file.",
+    "products.errorProductManageDenied": "This account cannot manage the product library, so uploads are blocked. Ask an admin to tick “Product Library” under Settings → Team & Permissions.",
+    "products.errorAuthRequired": "Your session has expired. Sign in again before uploading.",
     "products.materialRead": "Material read",
     "products.statusReadRetrying": "Could not read the status temporarily. Retrying automatically…",
     "products.growthWorkflowStartFailed": "Could not start the growth workflow",

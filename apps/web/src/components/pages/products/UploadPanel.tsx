@@ -1147,6 +1147,10 @@ function friendlyError(value: unknown, phase: UploadPhase = 'parse'): UiMessage 
     PARSE_DOCUMENT_ENCRYPTED: 'products.errorDocumentEncrypted',
     PARSE_INVALID_DOCUMENT: 'products.errorInvalidDocument',
     PARSE_MIME_MISMATCH: 'products.errorMimeMismatch',
+    // 权限不足是账号问题，不是文件问题。以前它落到兜底的「这份资料没有读取成功，换一份再试」，
+    // 把责任推给文件，还指挥用户去做唯一不管用的事——换多少份都一样 403。
+    PERMISSION_DENIED: 'products.errorProductManageDenied',
+    AUTH_REQUIRED: 'products.errorAuthRequired',
   }
   // 未收录的内部码不透传到界面，统一回落为通用文案。
   if (phase === 'attach' && value instanceof ProductsApiError && value.status >= 500) {

@@ -54,6 +54,17 @@ describe('identity contracts', () => {
     expect(SYSTEM_ROLE_KEYS).toEqual(['tenant_admin', 'sales', 'reviewer'])
   })
 
+  it('grants the product library function the write access its uploads require', () => {
+    // 回归：此前十个功能的权限并集里没有 product.manage，管理员无从授予，成员上传必 403。
+    expect(FUNCTION_PERMISSIONS.products).toEqual(['product.read', 'product.manage'])
+    expect(permissionsForFunctions(['products'])).toEqual([
+      'tenant.read',
+      'product.read',
+      'product.manage',
+    ])
+    expect(new Set(Object.values(FUNCTION_PERMISSIONS).flat())).toContain('product.manage')
+  })
+
   it('grants content members the read access required by the generation workflow', () => {
     expect(FUNCTION_PERMISSIONS.content).toEqual(['product.read', 'content.read', 'content.manage'])
     expect(permissionsForFunctions(['content'])).toEqual([

@@ -17,6 +17,7 @@ export const WORKSPACE_FUNCTION_IDS = [
   'discovery',
   'campaigns',
   'inbox',
+  'products',
   'content',
   'analytics',
   'integrations',
@@ -45,6 +46,12 @@ export const FUNCTION_PERMISSIONS: Record<WorkspaceFunctionId, readonly Permissi
   discovery: ['job.create', 'job.read', 'lead.manage'],
   campaigns: ['campaign.read', 'campaign.manage'],
   inbox: ['inbox.read', 'inbox.manage'],
+  // 产品资料库：上传资料、建产品档案、触发解析、改知识点，全部要 product.manage。
+  // 它必须是独立的可勾选功能——在此之前十个功能的权限并集里根本没有 product.manage，
+  // 管理员无论怎么勾，成员进了产品资料库也只能看不能传（真机现象：上传 0% 报「资料没有
+  // 读取成功」，实为 403 PERMISSION_DENIED）。content 只给 product.read，那是生成内容时
+  // 读产品档案用的，不含写入。
+  products: ['product.read', 'product.manage'],
   content: ['product.read', 'content.read', 'content.manage'],
   analytics: ['usage.read', 'campaign.read'],
   integrations: ['integration.read', 'integration.manage'],

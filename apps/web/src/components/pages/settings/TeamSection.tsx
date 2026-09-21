@@ -31,6 +31,7 @@ const FUNCTION_COPY: Record<string, { labelKey: TranslationKey; descriptionKey: 
   discovery: { labelKey: 'settings.team.function.discovery.label', descriptionKey: 'settings.team.function.discovery.description' },
   campaigns: { labelKey: 'settings.team.function.campaigns.label', descriptionKey: 'settings.team.function.campaigns.description' },
   inbox: { labelKey: 'settings.team.function.inbox.label', descriptionKey: 'settings.team.function.inbox.description' },
+  products: { labelKey: 'settings.team.function.products.label', descriptionKey: 'settings.team.function.products.description' },
   content: { labelKey: 'settings.team.function.content.label', descriptionKey: 'settings.team.function.content.description' },
   analytics: { labelKey: 'settings.team.function.analytics.label', descriptionKey: 'settings.team.function.analytics.description' },
   integrations: { labelKey: 'settings.team.function.integrations.label', descriptionKey: 'settings.team.function.integrations.description' },

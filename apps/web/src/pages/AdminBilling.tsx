@@ -65,6 +65,7 @@ const FUNCTION_LABELS: Record<WorkspaceFunctionId, string> = {
   discovery: originalText('客户发现'),
   campaigns: originalText('触达活动'),
   inbox: originalText('统一收件箱'),
+  products: originalText('产品资料库'),
   content: originalText('内容创作'),
   analytics: originalText('数据分析'),
   integrations: originalText('集成'),

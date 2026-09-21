@@ -18,7 +18,9 @@ import { allFunctionIds, sanitizeGrantedFunctions } from "./workspace-access"
 
 /** First path segment → required function. Absent = always accessible. */
 const PATH_FUNCTIONS: readonly { prefix: string; fn: WorkspaceFunctionId }[] = [
-  { prefix: "/products", fn: "content" },
+  // 产品资料库与内容资产是两个模块，分别授权：进产品资料库要 products 功能（含写入），
+  // 内容资产要 content 功能（只读产品档案）。
+  { prefix: "/products", fn: "products" },
   { prefix: "/content", fn: "content" },
   { prefix: "/search", fn: "discovery" },
   { prefix: "/leads", fn: "leads" },
