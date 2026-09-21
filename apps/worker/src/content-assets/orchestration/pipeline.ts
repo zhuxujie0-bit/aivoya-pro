@@ -342,9 +342,16 @@ async function runEvidenceStage(
     bytes: await readObject(dependencies, artifact, signal),
   })))
   const request = { sources: uploads.map(({ source }) => source), imageBytes }
+  // 指纹只能由"这次付费请求在语义上是什么"构成，不能掺 per-run 的存储别名。
+  // 这里原本还有 `artifactId: artifact.artifactId`——那是本次 run 为同一个上传重新登记的
+  // INPUT_IMAGE 行 id（artifact 表按 workflow_run_id 隔离，同一张图每跑一次就换一个 id）。
+  // 它对"请求内容是否相同"零贡献，却让两次语义完全相同的请求永远算出不同的 requestKeyHash，
+  // 于是 cawc_provider_request_key 这道跨 run 唯一索引永远撞不上，
+  // runPaidProviderStage 里那整套跨任务复用（见 paid-provider-stage.ts 的 reuseProviderRequest）
+  // 从来没有被触发过——用户先生成海报再生成手册，同一批图会被原样重新付费识别一遍。
+  // sourceId（= file_uploads.id）与 sha256 才是跨 run 稳定的内容标识，留它们就够了。
   const stageInputFingerprint = hashCanonical({
-    sources: uploads.map(({ source, artifact }) => ({
-      artifactId: artifact.artifactId,
+    sources: uploads.map(({ source }) => ({
       sourceId: source.sourceId,
       sha256: source.sha256,
       width: source.width,
@@ -476,12 +483,14 @@ async function runImageStage(
     ...dependencies.imageGeneration.identity,
     promptFingerprint: sha256Hex(input.imageGeneration.prompt),
   }
+  // 同 runEvidenceStage 的说明：references 里原本也带 `artifactId`，那是 per-run 的存储别名，
+  // 会让跨任务复用永远撞不上。mimeType + sha256 已经唯一确定了送进模型的参考图内容。
   const stageInputFingerprint = hashCanonical({
     inputMode: input.inputMode,
     sourceProfileFingerprint: review.semanticOutputFingerprint,
     promptFingerprint: sha256Hex(input.imageGeneration.prompt),
     promptProfileVersion: input.imageGeneration.promptProfileVersion,
-    references: references.map(({ artifactId, mimeType, sha256 }) => ({ artifactId, mimeType, sha256 })),
+    references: references.map(({ mimeType, sha256 }) => ({ mimeType, sha256 })),
     angles,
     provider: imageIdentity,
   })
@@ -502,7 +511,25 @@ async function runImageStage(
     loadReusableOutput: async (source) => {
       const found = await findReusableArtifact(dependencies, execution, source.jobId, 'generated-image')
       if (!found || found.mimeType !== 'image/png') return undefined
-      return { bytes: await readObject(dependencies, found, signal), mimeType: 'image/png' as const }
+      // 角度图必须跟主图一起取回。persistOutput 下面会把 extraImages 逐张落成
+      // generated-image:<angleKey>，所以这里少返回一张，复用出来的那次生成就会比原生成
+      // 少掉对应的角度图，手册的 PRODUCT_OVERVIEW 页跟着少图——两次生成的产物不再等价。
+      // 这个坑此前一直存在但从未暴露，因为复用路径根本没被触发过（见上面 stageInputFingerprint
+      // 的说明）。角度键是 GENERATED_ANGLE_SPECS 里的固定枚举，所以这是确定性查找；
+      // 与原始路径一致，缺某个角度不算失败（单张角度图失败时本来就是跳过的）。
+      const extraImages: { angleKey: string, bytes: Uint8Array, mimeType: 'image/png' }[] = []
+      for (const { key } of input.inputMode === 'VISUAL_REFERENCE' ? GENERATED_ANGLE_SPECS : []) {
+        const angle = await findReusableArtifact(
+          dependencies, execution, source.jobId, generatedAngleArtifactKey(key),
+        )
+        if (!angle || angle.mimeType !== 'image/png') continue
+        extraImages.push({
+          angleKey: key,
+          bytes: await readObject(dependencies, angle, signal),
+          mimeType: 'image/png',
+        })
+      }
+      return { bytes: await readObject(dependencies, found, signal), mimeType: 'image/png' as const, extraImages }
     },
     persistOutput: async (image: PersistedGeneratedImage) => {
       const profile = required(

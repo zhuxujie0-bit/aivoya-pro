@@ -161,8 +161,14 @@ function assertCheckpointIdentity<Request, Persisted, Value>(
   checkpoint: ContentAssetWorkflowCheckpoint,
 ): void {
   const provider = input.providerIdentity
+  // 真 key、reuse 哨兵、让位哨兵三者都是这一行的合法 key：后两者是 store 为了避开
+  // (tenant, provider, requestKeyHash) 唯一索引而写的，不代表身份不符。
   const requestKeyHashMatches = checkpoint.providerRequestKeyHash === provider.providerRequestKeyHash
     || checkpoint.providerRequestKeyHash === deriveReuseRequestKeyHash(
+      checkpoint.checkpointId,
+      provider.providerRequestKeyHash,
+    )
+    || checkpoint.providerRequestKeyHash === deriveSupersededRequestKeyHash(
       checkpoint.checkpointId,
       provider.providerRequestKeyHash,
     )
@@ -185,16 +191,32 @@ function deriveReuseRequestKeyHash(checkpointId: string, realProviderRequestKeyH
 }
 
 /**
+ * 让位哨兵——与 reuse 哨兵含义相反的那一种，见 content-asset-workflow-store.ts 里同名函数的说明：
+ * 真 key 被一个已终态失败的 checkpoint 占着，没有任何成果可复用，本行必须自己提交付费请求。
+ * 两个 domain separator 必须保持与 store 端逐字一致。
+ */
+function deriveSupersededRequestKeyHash(checkpointId: string, realProviderRequestKeyHash: string): string {
+  return createHash('sha256')
+    .update(`content-asset-workflow-superseded/1:${checkpointId}:${realProviderRequestKeyHash}`, 'utf8')
+    .digest('hex')
+}
+
+/**
  * The store writes a derived, checkpoint-row-scoped sentinel in place of the real request-key hash
  * when this checkpoint is reusing another workflow run's already-succeeded provider request instead
  * of submitting its own (see startCheckpoint in content-asset-workflow-store.ts — a plain null hash
  * cannot mark this, because a DB check constraint forbids writing providerId with a null hash). The
  * store has already validated everything else about the checkpoint's identity by the time it returns
- * successfully, so from here the only thing distinguishing reuse mode from a normal submission is
- * that the stored hash does not equal the real hash this stage itself computed and asked to claim.
+ * successfully.
+ *
+ * 这里必须精确匹配 reuse 哨兵，不能只判"≠ 真 hash"：store 还会写另一种含义相反的哨兵
+ * （deriveSupersededRequestKeyHash——真 key 被一个已终态失败的 checkpoint 占着，没有成果可复用，
+ * 本行要自己去付费提交）。两种哨兵都 ≠ 真 hash，旧的宽松判据会把"让位"误读成"去读别人的成果"，
+ * 于是 reuseProviderRequest 找不到来源、抛可重试错误、一路重试到耗尽——任务照样死。
  */
 function isReuseInProgress(checkpoint: ContentAssetWorkflowCheckpoint, requestKeyHash: string): boolean {
-  return checkpoint.providerId !== null && checkpoint.providerRequestKeyHash !== requestKeyHash
+  return checkpoint.providerId !== null
+    && checkpoint.providerRequestKeyHash === deriveReuseRequestKeyHash(checkpoint.checkpointId, requestKeyHash)
 }
 
 async function reuseProviderRequest<Request, Persisted, Value>(

@@ -200,8 +200,9 @@ function setup(options: {
   failGeneratedImageWriteOnce?: boolean
   failCheckpointReadStepOnce?: ContentAssetWorkflowCheckpointStep
   failGeneratedImageReadOnce?: boolean
+  run?: SecondRunIdentity
 } = {}) {
-  const input = pipelineInput(options.uploadCount ?? 5)
+  const input = pipelineInput(options.uploadCount ?? 5, options.run)
   const objects = new MemoryObjects()
   objects.failGetOnce = options.failObjectReadOnce ?? false
   if (options.failGeneratedImageWriteOnce) objects.failPutArtifactKeyOnce = 'generated-image'
@@ -453,6 +454,43 @@ describe('canonical content asset pipeline', () => {
     }
   })
 
+  test('同一批上传的第二次生成算出同一组付费请求键，跨任务复用才能命中', async () => {
+    // 用户先生成海报、后生成手册（或反过来）时的真实形态：同一个产品、同一批上传文件，
+    // 但那是两条独立的 workflow run。流水线看不到 generationType，两次跑的付费阶段完全相同，
+    // 所以第二次本就不该再付一次费——跨任务复用靠的是 cawc_provider_request_key 这道
+    // (tenant, provider, requestKeyHash) 唯一索引撞键，撞上了 runPaidProviderStage 才会转去
+    // 读第一次的已验证产物（见 paid-provider-stage.ts 的 reuseProviderRequest）。
+    // 撞键的前提是两次算出同一个 requestKeyHash，而这正是本用例锁的东西：
+    // 指纹里一旦混进 per-run 的 artifactId，两次永远算不出同一个键，复用永远不触发。
+    const first = setup()
+    const second = setup({ run: { jobId: randomUUID() } })
+
+    const firstResult = await createContentAssetPipeline(first.dependencies).run(first.input)
+    const secondResult = await createContentAssetPipeline(second.dependencies).run(second.input)
+
+    expect(firstResult.status).toBe('SUCCEEDED')
+    expect(secondResult.status).toBe('SUCCEEDED')
+    // 先确认这两次确实是不同的 run，否则下面的相等断言毫无意义。
+    expect(second.input.jobId).not.toBe(first.input.jobId)
+    expect(second.input.uploads[0]!.inputArtifact.artifactId)
+      .not.toBe(first.input.uploads[0]!.inputArtifact.artifactId)
+    // 而上传本身一个字节都没变。
+    expect(second.input.uploads.map(({ upload }) => upload.id))
+      .toEqual(first.input.uploads.map(({ upload }) => upload.id))
+
+    const requestKey = (
+      fixture: typeof first,
+      step: ContentAssetWorkflowCheckpointStep,
+    ) => fixture.persistence.checkpoints.get(step)!.providerRequestKeyHash
+    for (const step of [
+      'EVIDENCE', 'IMAGE_GENERATION', 'REGIONAL_COPY_ZH_CN', 'REGIONAL_COPY_EN_US',
+    ] as const) {
+      expect(requestKey(second, step), `${step} 的付费请求键必须跨 run 稳定`)
+        .toBe(requestKey(first, step))
+      expect(requestKey(first, step)).toMatch(/^[a-f0-9]{64}$/u)
+    }
+  })
+
   test('uses one canonical upload order for fingerprinted image references and generated-image HTML closure', async () => {
     const fixture = setup()
     const result = await createContentAssetPipeline(fixture.dependencies).run(fixture.input)
@@ -513,11 +551,16 @@ function paidProvider<Request, Persisted>(
   }
 }
 
-function pipelineInput(uploadCount = 5): ContentAssetPipelineInput {
+function pipelineInput(uploadCount = 5, run?: SecondRunIdentity): ContentAssetPipelineInput {
   const letters = ['8', '3', '6', '1', '7', '2', '5', '4', '9'].slice(0, uploadCount)
+  const runJobId = run?.jobId ?? jobId
   const ordered = letters.map((letter) => {
     const uploadId = `00000000-0000-4000-8000-${letter.repeat(12)}`
-    const artifact = inputArtifact(uploadId, letter)
+    const artifact = inputArtifact(
+      uploadId,
+      letter,
+      run ? { jobId: runJobId, artifactId: randomUUID() } : undefined,
+    )
     return {
       upload: upload(uploadId, letter),
       width: 1200,
@@ -530,8 +573,8 @@ function pipelineInput(uploadCount = 5): ContentAssetPipelineInput {
     schemaVersion: 'content-asset-workflow-runtime-input/2',
     inputMode: 'VISUAL_REFERENCE',
     tenantId,
-    jobId,
-    workflowRunId: jobId,
+    jobId: runJobId,
+    workflowRunId: runJobId,
     jobGeneration: 0,
     attemptNumber: 1,
     workflowVersion: 'content-asset-workflow/1',
@@ -602,10 +645,21 @@ function setupTextGrounded() {
   return { input, dependencies, persistence, objects, calls, imageRequests }
 }
 
-function inputArtifact(uploadId: string, letter: string): ContentAssetWorkflowArtifact {
+/**
+ * 同一批上传的"第二次生成"身份：uploadId 与 sha256 一个字节都不变（用户选的还是那几张图），
+ * 但这是一条新的 workflow run —— 新的 jobId，而且 artifact 表按 workflow_run_id 隔离，
+ * 所以每个 INPUT_IMAGE 都是一条新行、新 artifactId。付费请求键必须对这两者免疫。
+ */
+type SecondRunIdentity = Readonly<{ jobId: string }>
+
+function inputArtifact(
+  uploadId: string,
+  letter: string,
+  override?: Readonly<{ jobId: string, artifactId: string }>,
+): ContentAssetWorkflowArtifact {
   return {
-    artifactId: uploadId,
-    jobId,
+    artifactId: override?.artifactId ?? uploadId,
+    jobId: override?.jobId ?? jobId,
     artifactKey: `input-image:${uploadId}`,
     kind: 'INPUT_IMAGE',
     locale: null,

@@ -567,9 +567,29 @@ export class ContentAssetWorkflowStore {
             failAbandonedProviderRequestHolder(holder.workflowRun.backgroundJobId, holder.id, holder.step, holder.status)
           }
           fail('CONTENT_ASSET_PROVIDER_REQUEST_IN_PROGRESS')
+        } else if (holder.status === 'FAILED') {
+          // 终态失败。它同时意味着两件事：没有可复用的已验证产物，也没有任何在飞的付费请求
+          // ——这恰恰是最安全的状态，本行可以放心提交自己的请求，不存在重复付费的风险。
+          //
+          // 这里原本直接 fail('CONTENT_ASSET_PROVIDER_REQUEST_KEY_CONFLICT')，理由写的是
+          // "同样的确定性请求会再次失败，所以不可重试"。那个前提是错的：失败绝大多数来自上游
+          // 瞬时状况（限流、超时、网络抖动、供应商 5xx），与请求内容无关。实测反例——一次
+          // CONTENT_ASSET_VISION_CALL_FAILED 之后立刻探测出网完全正常，而同一批上传的下一次
+          // 生成却被这一行判成永久冲突、直接 DEAD 且不可重试。效果等于：用户第一次生成失败后，
+          // 那批图就被永久拉黑，换任何内容类型、隔多久重试都再也生成不出来。
+          //
+          // 不能把 key 从 holder 身上挪走：guard_content_asset_workflow_checkpoint_update 明确
+          // 禁止修改已开工行的 provider_request_key_hash（它是"我们为这个请求付过费"的审计事实，
+          // 有意做成不可变）。所以改为让本行写一个"让位哨兵"避开唯一索引，然后照常自己提交。
+          // 它与 reuse 哨兵必须是两个可区分的值：reuse 哨兵告诉调用方"去读别人的成果"，
+          // 而这里要表达的恰恰相反——"没有别人的成果可读，自己去付费"。两者都不等于真 key，
+          // 单凭"不等于真 key"无法区分，所以各用各的 domain separator。
+          writeProvider = {
+            ...provider,
+            providerRequestKeyHash: deriveSupersededRequestKeyHash(row.id, provider.providerRequestKeyHash),
+          }
         } else {
-          // The equivalent request already failed permanently elsewhere; the same deterministic
-          // request would fail again, so this is not retryable.
+          // 保守兜底：出现了上面每一支都没有列举的状态，不猜它到底有没有付过费。
           fail('CONTENT_ASSET_PROVIDER_REQUEST_KEY_CONFLICT')
         }
       }
@@ -1263,6 +1283,19 @@ function isNewerExecution(input: ContentAssetWorkflowExecution, row: CheckpointR
  */
 function deriveReuseRequestKeyHash(checkpointRowId: string, realProviderRequestKeyHash: string): string {
   return sha256(`content-asset-workflow-reuse/1:${checkpointRowId}:${realProviderRequestKeyHash}`)
+}
+
+/**
+ * 让位哨兵：真 key 被一个**已终态失败**的 checkpoint 占着，那一行既没有可复用的产物、也没有
+ * 在飞的请求，但它的 key 按 guard_content_asset_workflow_checkpoint_update 的规定不可更改。
+ * 本行于是写这个哨兵避开唯一索引，然后照常自己提交付费请求。
+ *
+ * 与 deriveReuseRequestKeyHash 是两个独立的 domain separator，因为调用方要凭值区分两种含义
+ * 相反的情形："去读别人已验证的成果"（reuse）与"没有成果可读，自己去付费"（本函数）。
+ * 同样是行 id 与真 key 的确定性函数，所以不会撞上真 key、撞上别的行、或在本行重试时撞上自己。
+ */
+function deriveSupersededRequestKeyHash(checkpointRowId: string, realProviderRequestKeyHash: string): string {
+  return sha256(`content-asset-workflow-superseded/1:${checkpointRowId}:${realProviderRequestKeyHash}`)
 }
 
 /**

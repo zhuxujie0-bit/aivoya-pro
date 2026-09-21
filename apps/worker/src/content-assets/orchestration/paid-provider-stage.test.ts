@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import type { ContentAssetWorkflowCheckpoint } from '@aivoya/contracts'
 import { describe, expect, test, vi } from 'vitest'
@@ -20,11 +20,18 @@ const execution = {
 const requestKeyHash = '1'.repeat(64)
 const inputFingerprint = '2'.repeat(64)
 const outputFingerprint = '3'.repeat(64)
-// Stands in for the derived, checkpoint-row-scoped sentinel the real store writes in place of the
-// real request-key hash when a checkpoint enters provider-request reuse mode (see
-// content-asset-workflow-store.ts#deriveReuseRequestKeyHash). Any value distinct from requestKeyHash
-// is sufficient for these fakes: runPaidProviderStage only ever compares it against requestKeyHash.
-const reuseSentinelHash = '9'.repeat(64)
+// The derived, checkpoint-row-scoped sentinel the real store writes in place of the real
+// request-key hash when a checkpoint enters provider-request reuse mode (see
+// content-asset-workflow-store.ts#deriveReuseRequestKeyHash). It must be computed exactly the way
+// the store computes it — an arbitrary "just not requestKeyHash" value is no longer sufficient,
+// because the stage now distinguishes this sentinel from the *superseded* one (whose meaning is the
+// opposite: no reusable output exists, submit your own request), and a value matching neither is
+// simply a normal claim.
+function reuseSentinelFor(checkpointId: string): string {
+  return createHash('sha256')
+    .update(`content-asset-workflow-reuse/1:${checkpointId}:${requestKeyHash}`, 'utf8')
+    .digest('hex')
+}
 
 function providerIdentity() {
   return {
@@ -66,10 +73,10 @@ class MemoryPaidPersistence implements ContentAssetPaidStagePersistencePort {
     }
     if (this.checkpoint.status === 'SUBMISSION_UNKNOWN') throw new Error('CONTENT_ASSET_PROVIDER_RECOVERY_REQUIRED')
     const disposition = this.checkpoint.status === 'RUNNING' ? 'RESUMED' as const : 'STARTED' as const
-    this.checkpoint = checkpoint('RUNNING', {
-      resourceVersion: this.checkpoint.resourceVersion + 1,
-      ...(this.reuseSourceJobId !== undefined ? { providerRequestKeyHash: reuseSentinelHash } : {}),
-    })
+    const next = checkpoint('RUNNING', { resourceVersion: this.checkpoint.resourceVersion + 1 })
+    this.checkpoint = this.reuseSourceJobId === undefined
+      ? next
+      : { ...next, providerRequestKeyHash: reuseSentinelFor(next.checkpointId) }
     return { disposition, checkpoint: structuredClone(this.checkpoint) }
   }
 
@@ -351,6 +358,45 @@ describe('runPaidProviderStage', () => {
     expect(persistence.checkpoint.status).toBe('SUBMISSION_UNKNOWN')
   })
 
+  test('让位哨兵表示"没有成果可复用"，本阶段必须照常自己提交，而不是当成复用', async () => {
+    // 真 key 被另一条 run 里一个**已终态失败**的 checkpoint 占着。那一行既没有可复用的产物、
+    // 也没有在飞的请求，而它的 key 按数据库触发器规定不可更改，于是 store 给本行写一个
+    // 让位哨兵来避开唯一索引（见 content-asset-workflow-store.ts#deriveSupersededRequestKeyHash）。
+    // 它和 reuse 哨兵一样都 ≠ 真 key，所以早先那套"≠ 真 key 即复用"的判据会把它误读成复用，
+    // 结果是找不到可复用来源 → 抛可重试错误 → 一路重试到耗尽，任务照样死。
+    // 真实后果：用户第一次生成失败后，同一批图再也生成不出任何东西。
+    const persistence = new MemoryPaidPersistence()
+    persistence.reuseSourceJobId = undefined
+    const provider = asyncProvider()
+    const persisted: { value?: string } = {}
+    const loadReusableOutput = vi.fn(async () => 'must-not-be-read')
+    const originalStart = persistence.startCheckpoint.bind(persistence)
+    persistence.startCheckpoint = async () => {
+      const result = await originalStart()
+      return {
+        ...result,
+        checkpoint: {
+          ...result.checkpoint,
+          providerRequestKeyHash: createHash('sha256')
+            .update(
+              `content-asset-workflow-superseded/1:${result.checkpoint.checkpointId}:${requestKeyHash}`,
+              'utf8',
+            )
+            .digest('hex'),
+        },
+      }
+    }
+
+    await expect(runPaidProviderStage(request(persistence, provider, persisted, { loadReusableOutput })))
+      .resolves.toEqual({ status: 'SUCCEEDED', value: 'persisted:provider-output' })
+
+    // 照常走完整的付费提交路径，而不是去读别人的成果。
+    expect(provider.submit).toHaveBeenCalledOnce()
+    expect(loadReusableOutput).not.toHaveBeenCalled()
+    expect(persistence.findReusableProviderRequestCalls).toEqual([])
+    expect(persistence.checkpoint.status).toBe('SUCCEEDED')
+  })
+
   test('reuses another run\'s verified output instead of submitting when the store detects a collision', async () => {
     const persistence = new MemoryPaidPersistence()
     persistence.reuseSourceJobId = 'other-workflow-run'
@@ -387,7 +433,13 @@ describe('runPaidProviderStage', () => {
     const originalStart = persistence.startCheckpoint.bind(persistence)
     persistence.startCheckpoint = async () => {
       const result = await originalStart()
-      return { ...result, checkpoint: { ...result.checkpoint, providerRequestKeyHash: reuseSentinelHash } }
+      return {
+        ...result,
+        checkpoint: {
+          ...result.checkpoint,
+          providerRequestKeyHash: reuseSentinelFor(result.checkpoint.checkpointId),
+        },
+      }
     }
 
     await expect(runPaidProviderStage(request(persistence, provider, persisted)))
