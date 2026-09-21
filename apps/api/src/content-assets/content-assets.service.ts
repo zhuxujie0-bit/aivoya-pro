@@ -62,6 +62,15 @@ export class ContentAssetsService {
     }
   }
 
+  async cancelJob(auth: AuthContext, requestId: string, jobId: string, signal: AbortSignal) {
+    if (!uuidPattern.test(jobId)) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
+    try {
+      return publicJobView(await this.workflow.cancelJob(this.context(auth, requestId), jobId, signal))
+    } catch (error) {
+      rethrowWorkflowError(error)
+    }
+  }
+
   async getArtifact(auth: AuthContext, requestId: string, artifactId: string, signal: AbortSignal) {
     if (!uuidPattern.test(artifactId)) throw new BadRequestException({ code: 'VALIDATION_FAILED' })
     try {

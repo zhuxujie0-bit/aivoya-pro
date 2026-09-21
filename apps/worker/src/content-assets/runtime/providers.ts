@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { fetch as proxiedFetch, FormData as ProxiedFormData, ProxyAgent, type Dispatcher } from 'undici'
+import sharp from 'sharp'
 import { deflateSync } from 'node:zlib'
 
 import {
@@ -198,6 +199,32 @@ const IMAGE_EDIT_EXTENSION_BY_MIME_TYPE: Readonly<Record<string, string>> = {
   'image/webp': 'webp',
 }
 
+/**
+ * 把参考图重编码成不带 ICC 描述的 sRGB JPEG。
+ *
+ * 手机拍的照片默认带 Display P3（iPhone）之类的广色域 ICC profile，OpenAI 的 images/edits
+ * 对这类输入直接回 400 `Invalid image file or mode`，整条海报/手册生成就挂在 IMAGE_GENERATION
+ * 那一步，用户只看到一个 CONTENT_ASSET_IMAGE_GENERATION_CALL_FAILED。实测同一张图：带 P3
+ * profile → 400；经这里归一化（丢掉 ICC、像素转 sRGB）→ 200 正常出图。
+ *
+ * 只改色彩描述与容器，不裁剪、不缩放、不改朝向，所以"产品锁定"的前提（送进去的仍是用户那
+ * 张真实产品照）不受影响。转换失败时保留原字节交给上游，让 API 自己给出判断，不在这里吞错。
+ */
+async function toSrgbReferenceBytes(
+  reference: Readonly<{ mimeType: string; bytes: Uint8Array }>,
+): Promise<Readonly<{ mimeType: string; bytes: Uint8Array }>> {
+  try {
+    const normalized = await sharp(Buffer.from(reference.bytes))
+      .toColorspace('srgb')
+      .jpeg({ quality: 92 })
+      .toBuffer()
+    return { mimeType: 'image/jpeg', bytes: new Uint8Array(normalized) }
+  } catch {
+    logContentAssetRuntime('IMAGE_INPUT', 'IMAGE_COLORSPACE_NORMALIZE_FAILED')
+    return reference
+  }
+}
+
 async function requestOpenAiImageEditPng(
   config: OpenAiImageConfig,
   prompt: string,
@@ -216,21 +243,23 @@ async function requestOpenAiImageEditPng(
   form.append('prompt', prompt)
   form.append('n', '1')
   form.append('size', '1024x1024')
-  for (const [index, reference] of references.entries()) {
+  for (const [index, original] of references.entries()) {
     // References carry their real uploaded mime type (commonly image/jpeg, not just image/png) —
     // never assume PNG. The edits endpoint accepts png/jpg/webp; anything else fails closed rather
     // than being coerced or silently mislabelled.
-    const extension = IMAGE_EDIT_EXTENSION_BY_MIME_TYPE[reference.mimeType]
+    const extension = IMAGE_EDIT_EXTENSION_BY_MIME_TYPE[original.mimeType]
     if (!extension) {
       logContentAssetRuntime('IMAGE_INPUT', 'UNSUPPORTED_IMAGE_REFERENCE_TYPE')
       throw new Error('OPENAI_IMAGE_CALL_FAILED')
     }
+    // 归一化到 sRGB 之后再送出；见 toSrgbReferenceBytes 的说明。
+    const reference = await toSrgbReferenceBytes(original)
     // "image[]" (not "image") is the multi-image field name for this endpoint — a bare "image"
     // field is a single-image request and would drop every reference after the first.
     form.append(
       'image[]',
       new Blob([new Uint8Array(reference.bytes)], { type: reference.mimeType }),
-      `reference-${index}.${extension}`,
+      `reference-${index}.${IMAGE_EDIT_EXTENSION_BY_MIME_TYPE[reference.mimeType] ?? extension}`,
     )
   }
   let response: Response
@@ -829,6 +858,7 @@ type ContentAssetRuntimeTelemetryReason =
   | 'INVALID_CHAT_CONTENT'
   | 'MISSING_IMAGE_REFERENCES'
   | 'UNSUPPORTED_IMAGE_REFERENCE_TYPE'
+  | 'IMAGE_COLORSPACE_NORMALIZE_FAILED'
   | 'UNKNOWN_IMAGE_TRANSPORT'
   | 'IMAGE_HTTP_ERROR'
   | 'INVALID_IMAGE_RESPONSE'

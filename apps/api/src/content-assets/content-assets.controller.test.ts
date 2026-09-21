@@ -236,4 +236,46 @@ describe('content assets HTTP contract', () => {
       .expect(404)
       .expect(({ body }) => expect(body).toMatchObject({ code: 'CONTENT_ASSET_JOB_NOT_FOUND' }))
   })
+
+  it('cancels a running job, is idempotent once terminal, and 404s for another tenant', async () => {
+    const created = await request(app.getHttpServer())
+      .post('/api/v1/content-assets/generations')
+      .set('x-test-auth', 'yes')
+      .set('Idempotency-Key', 'cancellable')
+      .send(generationRequest)
+      .expect(202)
+    expect(created.body.status).toBe('ACCEPTED')
+
+    const cancelled = await request(app.getHttpServer())
+      .post(`/api/v1/content-assets/jobs/${created.body.jobId}/cancel`)
+      .set('x-test-auth', 'yes')
+      .expect(200)
+    expect(cancelled.body).toMatchObject({ status: 'CANCELLED', errorCode: 'CANCELLED_BY_USER' })
+
+    // Idempotent: cancelling an already-terminal job is a no-op, not an error.
+    await request(app.getHttpServer())
+      .post(`/api/v1/content-assets/jobs/${created.body.jobId}/cancel`)
+      .set('x-test-auth', 'yes')
+      .expect(200)
+      .expect(cancelled.body)
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/content-assets/jobs/${created.body.jobId}`)
+      .set('x-test-auth', 'yes')
+      .expect(200)
+      .expect(cancelled.body)
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/content-assets/jobs/${created.body.jobId}/cancel`)
+      .set('x-test-auth', 'yes')
+      .set('x-test-tenant', 'other')
+      .expect(404)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'CONTENT_ASSET_JOB_NOT_FOUND' }))
+
+    await request(app.getHttpServer())
+      .post('/api/v1/content-assets/jobs/not-a-uuid/cancel')
+      .set('x-test-auth', 'yes')
+      .expect(400)
+      .expect(({ body }) => expect(body).toMatchObject({ code: 'VALIDATION_FAILED' }))
+  })
 })

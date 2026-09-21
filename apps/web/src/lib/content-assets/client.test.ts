@@ -225,13 +225,24 @@ describe('browser content asset workflow port', () => {
     expect(mapContentAssetJobPresentation('RUNNING')).toBe('RUNNING')
     expect(mapContentAssetJobPresentation('SUCCEEDED')).toBe('COMPLETED')
     expect(mapContentAssetJobPresentation('DEAD')).toBe('FAILED')
-    expect(mapContentAssetJobPresentation('CANCELLED')).toBe('FAILED')
+    expect(mapContentAssetJobPresentation('CANCELLED')).toBe('CANCELLED')
     expect(mapContentAssetJobPresentation('BLOCKED')).toBe('FAILED')
     expect(port.artifactContentUrl('70000000-0000-4000-8000-000000000003')).toBe(
       `${apiBaseUrl}/content-assets/artifacts/70000000-0000-4000-8000-000000000003/content`,
     )
     expect(port.posterContentUrl(jobId, 'zh-CN')).toBe(
       `${apiBaseUrl}/content-assets/jobs/${jobId}/poster/zh-CN`,
+    )
+  })
+
+  it('posts to the cancel endpoint and parses the returned job view', async () => {
+    const fetchImpl = vi.fn(async () => json({ ...job('SUCCEEDED'), status: 'CANCELLED' }))
+    const port = createBrowserContentAssetWorkflowPort({ apiBaseUrl, fetchImpl })
+
+    await expect(port.cancelJob(jobId)).resolves.toMatchObject({ status: 'CANCELLED' })
+    expect(fetchImpl).toHaveBeenCalledWith(
+      `${apiBaseUrl}/content-assets/jobs/${jobId}/cancel`,
+      expect.objectContaining({ method: 'POST', credentials: 'include' }),
     )
   })
 

@@ -29,6 +29,13 @@ export function contentAssetJobStatusPresentation(status: ContentAssetCanonicalJ
       className: 'bg-red-50 text-red-700',
     }
   }
+  if (presentation === 'CANCELLED') {
+    return {
+      label: '已取消',
+      description: '任务已按请求取消，未生成内容。',
+      className: 'bg-sand-100 text-sand-600',
+    }
+  }
   if (presentation === 'RUNNING') {
     return {
       label: '正在生成',

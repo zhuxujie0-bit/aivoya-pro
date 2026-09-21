@@ -66,3 +66,68 @@ describe('JobStore.listView', () => {
     expect(result.items[0]?.assetId).toBeNull()
   })
 })
+
+describe('JobStore.cancel', () => {
+  const tenantId = '44444444-4444-4444-8444-444444444444'
+  const jobId = '11111111-1111-4111-8111-111111111111'
+  const view = {
+    id: jobId,
+    type: 'content.generate-text.v1',
+    status: 'CANCELLED',
+    generation: 0,
+    attemptCount: 0,
+    progress: 10,
+    result: null,
+    errorCode: 'CANCELLED_BY_USER',
+    createdAt: new Date('2026-09-08T10:00:00.000Z'),
+    updatedAt: new Date('2026-09-08T10:01:00.000Z'),
+  }
+
+  const noImageProgress = { findFirst: vi.fn(async () => null) }
+
+  it('atomically flips ACCEPTED/QUEUED/RUNNING to CANCELLED via updateMany', async () => {
+    const updateMany = vi.fn(async () => ({ count: 1 }))
+    const findFirst = vi.fn()
+    const findUniqueOrThrow = vi.fn(async () => view)
+    const store = new JobStore({} as never, {} as never)
+
+    const result = await store.cancel({
+      backgroundJob: { updateMany, findFirst, findUniqueOrThrow },
+      systemEvent: noImageProgress,
+    } as never, { tenantId, jobId })
+
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { tenantId, id: jobId, status: { in: ['ACCEPTED', 'QUEUED', 'RUNNING'] } },
+      data: expect.objectContaining({ status: 'CANCELLED', errorCode: 'CANCELLED_BY_USER', heartbeatAt: null }),
+    })
+    expect(result).toMatchObject({ id: jobId, status: 'CANCELLED' })
+  })
+
+  it('is idempotent: an already-terminal job is returned unchanged, not an error', async () => {
+    const updateMany = vi.fn(async () => ({ count: 0 }))
+    const findFirst = vi.fn(async () => ({ id: jobId }))
+    const findUniqueOrThrow = vi.fn(async () => ({ ...view, status: 'SUCCEEDED', errorCode: null }))
+    const store = new JobStore({} as never, {} as never)
+
+    const result = await store.cancel({
+      backgroundJob: { updateMany, findFirst, findUniqueOrThrow },
+      systemEvent: noImageProgress,
+    } as never, { tenantId, jobId })
+
+    // 断言的是行为——已终态原样返回、不报错；至于内部查了几次库是实现细节，不钉死。
+    expect(result).toMatchObject({ status: 'SUCCEEDED' })
+  })
+
+  it('rejects a job that does not belong to the tenant (or does not exist) with the same not-found shape as getView', async () => {
+    const updateMany = vi.fn(async () => ({ count: 0 }))
+    const findFirst = vi.fn(async () => null)
+    const notFound = Object.assign(new Error('not found'), { code: 'P2025' })
+    const findUniqueOrThrow = vi.fn(async () => { throw notFound })
+    const store = new JobStore({} as never, {} as never)
+
+    await expect(store.cancel({
+      backgroundJob: { updateMany, findFirst, findUniqueOrThrow },
+      systemEvent: noImageProgress,
+    } as never, { tenantId, jobId })).rejects.toMatchObject({ code: 'P2025' })
+  })
+})
