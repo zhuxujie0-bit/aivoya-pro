@@ -59,7 +59,14 @@ const assetIds = {
 }
 const folderId = '55555555-5555-4555-8555-555555555555'
 
-function canonicalAsset(id: string, kind: AssetView['kind'], title: string): AssetView {
+function canonicalAsset(
+  id: string,
+  kind: AssetView['kind'],
+  title: string,
+  timestamps: Readonly<{ createdAt?: string, updatedAt?: string }> = {},
+): AssetView {
+  const createdAt = timestamps.createdAt ?? now
+  const updatedAt = timestamps.updatedAt ?? createdAt
   return {
     id, folderId: null, productId: null, kind, status: 'APPROVED', version: 1,
     archivedAt: null, archivedById: null, archivedFromStatus: null,
@@ -69,9 +76,9 @@ function canonicalAsset(id: string, kind: AssetView['kind'], title: string): Ass
       mimeType: kind === 'DOCUMENT' ? 'application/pdf' : kind === 'VIDEO' || kind === 'DIGITAL_HUMAN' ? 'video/mp4' : 'image/png',
       size: kind === 'COPY' ? null : '100', sha256: kind === 'COPY' ? null : 'a'.repeat(64),
       durationMs: kind === 'VIDEO' || kind === 'DIGITAL_HUMAN' ? 1000 : null,
-      width: null, height: null, generationRecordId: null, generationTruth: null, createdAt: now,
+      width: null, height: null, generationRecordId: null, generationTruth: null, createdAt,
     },
-    createdAt: now, updatedAt: now,
+    createdAt, updatedAt,
   }
 }
 
@@ -83,8 +90,8 @@ function json(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
-function createCanonicalFetch() {
-  let assets: AssetView[] = [
+function createCanonicalFetch(seed?: readonly AssetView[]) {
+  let assets: AssetView[] = seed ? [...seed] : [
     canonicalAsset(assetIds.poster, 'POSTER', '海报资产'),
     canonicalAsset(assetIds.manual, 'DOCUMENT', '手册资产'),
     canonicalAsset(assetIds.video, 'VIDEO', '工厂视频'),
@@ -241,6 +248,32 @@ describe('Content canonical asset library', () => {
     fireEvent.click(screen.getByRole('button', { name: /^视频\d+$/u }))
     expect(screen.getByText('工厂视频')).toBeTruthy()
     expect(screen.getByText('数字人视频')).toBeTruthy()
+  })
+
+  it('同一天生成的资产按生成时间从新到旧排，而不是退化成任意顺序', async () => {
+    // 列表排序一度用 `updated`，而 mapper 把它截成了纯日期（`.slice(0, 10)`）——同一天生成的
+    // 资产排序键完全相同，localeCompare 恒返回 0，排序退化成任意顺序。用户看到的就是"既不按
+    // 生成先后、也不按名称或文件夹"的乱序，而且同一天生成的资产越多越明显。
+    // 这里四份资产刻意同日、只差时分秒，并按乱序喂进来。
+    const api = createCanonicalFetch([
+      canonicalAsset(assetIds.video, 'VIDEO', '第三个', { createdAt: '2026-09-21T09:15:25.318Z' }),
+      canonicalAsset(assetIds.poster, 'POSTER', '最早的', { createdAt: '2026-09-21T08:13:50.807Z' }),
+      // 最早生成、但刚刚被改过——不能因为 updatedAt 新就排到前面去。
+      canonicalAsset(assetIds.human, 'DIGITAL_HUMAN', '改过的', {
+        createdAt: '2026-09-21T07:09:34.280Z', updatedAt: '2026-09-21T09:59:59.999Z',
+      }),
+      canonicalAsset(assetIds.manual, 'DOCUMENT', '最新的', { createdAt: '2026-09-21T09:27:19.323Z' }),
+    ])
+    await renderContent(api.fetchImpl, '最新的')
+
+    const expected = ['最新的', '第三个', '最早的', '改过的']
+    const rendered = expected
+      .map((title) => ({ title, node: screen.getByText(title) }))
+      .sort((a, b) => (
+        a.node.compareDocumentPosition(b.node) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1
+      ))
+      .map(({ title }) => title)
+    expect(rendered).toEqual(expected)
   })
 
   it('opens a listed asset from an assetId deep link and reports an unknown asset honestly', async () => {

@@ -44,5 +44,6 @@ export function mapMediaAsset(asset: MediaAssetDto): ContentAsset {
     ...(asset.demo ? { topBadge: '演示' } : {}),
     evidence: [],
     created: asset.createdAt.replace('T', ' ').slice(0, 16),
+    createdAtIso: asset.createdAt,
   }
 }

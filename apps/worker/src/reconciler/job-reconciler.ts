@@ -7,7 +7,13 @@ import type { TenantCatalog } from '../outbox/outbox-dispatcher.js'
 
 const SYSTEM_ACTOR_ID = '00000000-0000-4000-8000-000000000000'
 
-export type ReconcileSummary = Readonly<{ inspected: number; rebuilt: number; stale: number }>
+export type ReconcileSummary = Readonly<{
+  inspected: number
+  rebuilt: number
+  stale: number
+  /** 宿主任务已终结、却还停在半开状态的 checkpoint 数量（见 releaseOrphanedCheckpoints）。 */
+  releasedCheckpoints: number
+}>
 
 /** Repairs Redis's rebuildable delivery view from the durable job and Outbox state. */
 export class JobReconciler {
@@ -18,9 +24,10 @@ export class JobReconciler {
   ) {}
 
   async tick(): Promise<ReconcileSummary> {
-    const summary = { inspected: 0, rebuilt: 0, stale: 0 }
+    const summary = { inspected: 0, rebuilt: 0, stale: 0, releasedCheckpoints: 0 }
     for (const tenantId of await this.tenants.listActiveTenantIds()) {
       const context = { tenantId, actorId: SYSTEM_ACTOR_ID, requestId: randomUUID() }
+      summary.releasedCheckpoints += await this.releaseOrphanedCheckpoints(context)
       const scanStartedAt = new Date()
       let cursor: { createdAt: Date; id: string } | undefined
 
@@ -95,6 +102,53 @@ export class JobReconciler {
       }
     }
     return summary
+  }
+
+  /**
+   * 把「宿主任务已经终结、自己却还停在半开状态」的 checkpoint 收进终态。
+   *
+   * 内容资产的每个付费阶段都有一条 checkpoint，RUNNING / WAITING_PROVIDER 期间它持有那次付费
+   * 请求的 requestKeyHash。任务一旦异常终结（重试耗尽变 DEAD、或用户取消），worker 只是靠
+   * runningFence 失配自行退出，checkpoint 就永远留在原地——而 startCheckpoint 见到一个
+   * 「被弃用任务持有的在飞请求」会直接拒绝新任务并要求「重试那个任务来安全地解决它」，
+   * 可那个任务已经终结、永远不会被重试。结果是同一批输入再也生成不出任何东西，且没有任何
+   * 自愈路径，只能改库。实测撞到过一次（取消一次生成之后，那批图连续三次生成全部 DEAD 在
+   * CONTENT_ASSET_PROVIDER_RECOVERY_REQUIRED）。
+   *
+   * 取消路径上 ProductionContentAssetWorkflow.cancelJob 已经会就地清一次，让用户当场重试就能用；
+   * 这里是覆盖所有终结方式（尤其是 DEAD）的周期兜底，两者互补。
+   *
+   * 只收 RUNNING 与 WAITING_PROVIDER：PENDING 没开工、也不持有 key（触发器亦只允许它转
+   * RUNNING）；SUBMISSION_UNKNOWN 按 guard_content_asset_workflow_checkpoint_update 的规定必须
+   * 先转 WAITING_PROVIDER 做供应商侧恢复，不能在这里跳过。
+   */
+  private async releaseOrphanedCheckpoints(
+    context: Readonly<{ tenantId: string; actorId: string; requestId: string }>,
+  ): Promise<number> {
+    return await withTenantTransaction(context, async (tx) => {
+      const orphaned = await tx.contentAssetWorkflowCheckpoint.findMany({
+        where: {
+          status: { in: ['RUNNING', 'WAITING_PROVIDER'] },
+          workflowRun: { backgroundJob: { status: { in: ['DEAD', 'CANCELLED'] } } },
+        },
+        select: { id: true },
+        take: 500,
+      })
+      if (orphaned.length === 0) return 0
+      const released = await tx.contentAssetWorkflowCheckpoint.updateMany({
+        where: {
+          id: { in: orphaned.map(({ id }) => id) },
+          status: { in: ['RUNNING', 'WAITING_PROVIDER'] },
+        },
+        data: {
+          status: 'FAILED',
+          failureCode: 'CONTENT_ASSET_OWNER_JOB_TERMINAL',
+          finishedAt: new Date(),
+          resourceVersion: { increment: 1 },
+        },
+      })
+      return released.count
+    })
   }
 
   async run(signal: AbortSignal): Promise<void> {

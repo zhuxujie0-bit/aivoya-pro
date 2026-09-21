@@ -112,7 +112,7 @@ export default function Content() {
   const [language, setLanguage] = useState('all')
   const [product, setProduct] = useState('all')
   // 排序固定为「最近更新」——原有的按回复率/采用率排序切换入口已收敛，逻辑保留、UI 不再暴露。
-  const sort: SortKey = 'updated'
+  const sort: SortKey = 'created'
   const [selectedIds, setSelectedIds] = useState<readonly string[]>([])
   const [preview, setPreview] = useState<ContentAsset | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<ContentAsset | null>(null)
@@ -305,8 +305,10 @@ export default function Content() {
     if (language !== 'all') list = list.filter((a) => a.language === language || a.language.includes(language))
     if (product === UNCLASSIFIED_PRODUCT) list = list.filter((a) => !a.productId)
     else if (product !== 'all') list = list.filter((a) => a.productId === product)
-    // 排序固定为「最近更新」（sort 常量见上）。
-    return [...list].sort((a, b) => b.updated.localeCompare(a.updated))
+    // 排序固定为「生成时间，从新到旧」。用完整 ISO 时间戳，不要换回 `updated` 或 `created`：
+    // 前者被 mapper 截成了纯日期、后者只到分钟，同一批生成的资产会得到相同的排序键，
+    // 排序随即退化成任意顺序（见 ContentAsset.createdAtIso 的说明）。
+    return [...list].sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso))
   }, [assets, matchesTab, search, language, product])
 
   const resetFilters = () => {
@@ -618,6 +620,7 @@ function sortSummaryLabel(sort: SortKey, t: Translate): string {
     reply: 'content.replyRate',
     adoption: 'content.adoptionRate',
     updated: 'content.recentlyUpdated',
+    created: 'content.recentlyCreated',
   }
   const key = Object.hasOwn(keys, sort) ? keys[sort] : undefined
   return key ? t(key) : sort

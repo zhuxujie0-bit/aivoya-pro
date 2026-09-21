@@ -41,7 +41,18 @@ export interface ContentAsset {
   /** 顶部琥珀小徽章（如「表现优异」） */
   topBadge?: string
   evidence: readonly EvidenceItem[]
+  /** 展示用的生成时间，精确到分钟（`2026-09-21 09:27`）。 */
   created: string
+  /**
+   * 排序用的生成时间，完整 ISO 时间戳，**不要截断**。
+   *
+   * 列表排序一直用的是 `updated`，而两个 mapper 都把它 `.slice(0, 10)` 成了纯日期——于是
+   * 同一天生成的资产排序键完全相同，localeCompare 恒返回 0，排序退化成任意顺序。
+   * 用户看到的就是"既不按生成先后、也不按名称或文件夹"的乱序（实测 18 份资产里绝大多数
+   * 是同一天生成的，所以几乎整屏都是乱的）。`created` 精确到分钟也不够——同一批生成的
+   * 资产往往落在同一分钟内。所以单列一个完整时间戳字段专供排序。
+   */
+  createdAtIso: string
   assetKind?: 'COPY' | 'IMAGE' | 'POSTER' | 'VIDEO' | 'DIGITAL_HUMAN' | 'DOCUMENT'
   assetStatus?: 'DRAFT' | 'PENDING_REVIEW' | 'APPROVED' | 'ARCHIVED'
   assetVersion?: number
@@ -54,7 +65,7 @@ export interface ContentAsset {
 export const MARKET_OPTIONS = ['德国', '美国', '墨西哥', '波兰', '阿联酋', '越南', '巴西', '全球', '通用'] as const
 export const LANGUAGE_OPTIONS = ['中文', '英语', '德语', '西语', '葡语', '阿语', '越南语', '通用'] as const
 
-export type SortKey = 'reply' | 'adoption' | 'updated'
+export type SortKey = 'reply' | 'adoption' | 'updated' | 'created'
 
 export const SORT_OPTIONS: readonly { key: SortKey; label: string }[] = [
   { key: 'reply', label: '按回复率' },

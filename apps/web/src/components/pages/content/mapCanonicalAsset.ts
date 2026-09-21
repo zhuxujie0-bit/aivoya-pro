@@ -89,6 +89,7 @@ export function mapCanonicalAsset(asset: AssetView): ContentAsset {
     ...(version.generationTruth === 'LOCAL_PLACEHOLDER' ? { topBadge: '本地占位' } : {}),
     evidence: [],
     created: asset.createdAt.replace('T', ' ').slice(0, 16),
+    createdAtIso: asset.createdAt,
     assetKind: asset.kind,
     assetStatus: asset.status,
     assetVersion: asset.version,
