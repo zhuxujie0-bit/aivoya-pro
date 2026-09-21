@@ -434,9 +434,18 @@ describe('canonical content asset pipeline', () => {
     })
     // vision/image/copy/pdf are all checkpointed — the replay run above reuses their persisted
     // output instead of re-invoking the provider. Poster synthesis is deliberately not checkpointed
-    // (see pipeline.ts's comment on why), so it recomputes on every run: 2 locales x 2 runs.
-    expect(fixture.calls).toEqual({ vision: 1, image: 1, copy: 2, pdf: 2, poster: 4 })
+    // (see pipeline.ts's comment on why), so it recomputes on every run: 1 compose x 2 runs. It is
+    // one compose per run, not one per locale, because every poster is written in POSTER_COPY_LOCALE
+    // regardless of slot — composing per locale produced two byte-identical PNGs and two uploads of
+    // them. The shared-identity assertions below are what keep that from silently coming back.
+    expect(fixture.calls).toEqual({ vision: 1, image: 1, copy: 2, pdf: 2, poster: 2 })
     expect(result.posterArtifacts.map((poster) => poster.locale).sort()).toEqual(['en-US', 'zh-CN'])
+    const [firstPoster, secondPoster] = result.posterArtifacts
+    expect(firstPoster!.objectKey).toBe(secondPoster!.objectKey)
+    expect(firstPoster!.sha256).toBe(secondPoster!.sha256)
+    expect(firstPoster!.byteSize).toBe(secondPoster!.byteSize)
+    // One stored object backs both slots, so the run must not have uploaded a second poster blob.
+    expect([...fixture.objects.values.keys()].filter((key) => key.includes('poster'))).toHaveLength(1)
     for (const poster of result.posterArtifacts) {
       expect(poster.mimeType).toBe('image/png')
       expect(poster.sha256).toMatch(/^[a-f0-9]{64}$/u)

@@ -80,14 +80,32 @@ const PRODUCT_MANUAL_IMAGE_MODEL = 'gpt-image-2' as const
 /**
  * OpenAI 出网在部分部署环境需要经代理（OPENAI_IMAGE_PROXY_URL / HTTPS_PROXY）。
  * Node 原生 fetch 不读代理环境变量，这里显式构建 undici ProxyAgent。
+ *
+ * 代理解析是惰性的——每次调用读一次 env，ProxyAgent 按 URL 缓存复用（不是每次新建，
+ * 那会泄漏连接池）。之前这段在模块加载时就把传输层定死：只要机器上配了 HTTPS_PROXY，
+ * 整个模块此后永远走 undici 的 proxiedFetch，`vi.stubGlobal('fetch')` 根本拦不到它，
+ * providers.test.ts 的 live-mode 用例于是带着假 key 真的打到 api.openai.com，拿 401
+ * 变红——CI 没有代理所以一直是绿的，任何配了代理的开发机上却一直是红的，而且单元测试
+ * 在对外发真实请求。惰性解析让测试可以先清掉代理变量再跑（见该测试的 env 清理列表）。
+ * 生产行为不变：有代理照样走代理，没代理照样走 globalThis.fetch。
  */
-const openAiProxyUrl = process.env.OPENAI_IMAGE_PROXY_URL || process.env.HTTPS_PROXY || process.env.https_proxy
-const openAiDispatcher: Dispatcher | undefined = openAiProxyUrl ? new ProxyAgent(openAiProxyUrl) : undefined
+const openAiProxyAgents = new Map<string, Dispatcher>()
+function resolveOpenAiDispatcher(): Dispatcher | undefined {
+  const proxyUrl = process.env.OPENAI_IMAGE_PROXY_URL || process.env.HTTPS_PROXY || process.env.https_proxy
+  if (!proxyUrl) return undefined
+  const cached = openAiProxyAgents.get(proxyUrl)
+  if (cached) return cached
+  const agent = new ProxyAgent(proxyUrl)
+  openAiProxyAgents.set(proxyUrl, agent)
+  return agent
+}
 // node_modules 的 undici 与 Node 内置 fetch 可能版本不一致（dispatcher 接口不互通），
 // 因此代理路径整体换用 undici 自带的 fetch，保证 ProxyAgent 与传输层同版本。
-const openAiFetch: typeof fetch = openAiDispatcher
-  ? ((input, init) => proxiedFetch(input as never, { ...(init as never as Record<string, unknown>), dispatcher: openAiDispatcher } as never) as unknown as Promise<Response>)
-  : ((input, init) => globalThis.fetch(input, init))
+const openAiFetch: typeof fetch = (input, init) => {
+  const dispatcher = resolveOpenAiDispatcher()
+  if (!dispatcher) return globalThis.fetch(input, init)
+  return proxiedFetch(input as never, { ...(init as never as Record<string, unknown>), dispatcher } as never) as unknown as Promise<Response>
+}
 
 /**
  * Proxy-aware outbound fetch for other worker modules that call OpenAI/HeyGen-class hosts
@@ -237,8 +255,9 @@ async function requestOpenAiImageEditPng(
     logContentAssetRuntime('IMAGE_INPUT', 'MISSING_IMAGE_REFERENCES')
     throw new Error('OPENAI_IMAGE_CALL_FAILED')
   }
-  // 与 openAiFetch 同源的 FormData：跨 undici 实例的 multipart 序列化不互认。
-  const form = (openAiDispatcher ? new ProxiedFormData() : new FormData()) as FormData
+  // 与 openAiFetch 同源的 FormData：跨 undici 实例的 multipart 序列化不互认，所以这里必须和
+  // openAiFetch 用同一个判据（都走 resolveOpenAiDispatcher），不能各读各的 env。
+  const form = (resolveOpenAiDispatcher() ? new ProxiedFormData() : new FormData()) as FormData
   form.append('model', config.model)
   form.append('prompt', prompt)
   form.append('n', '1')

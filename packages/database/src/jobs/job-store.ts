@@ -196,8 +196,18 @@ export class JobStore {
    * the pipeline's AbortSignal and returns without marking the job failed or retrying — so this
    * status flip alone is sufficient to stop the run cooperatively.
    */
-  async cancel(tx: Prisma.TransactionClient, input: { tenantId: string; jobId: string }): Promise<JobView> {
-    await tx.backgroundJob.updateMany({
+  /**
+   * 返回 `transitioned`，调用方据此决定要不要释放配额：只有真正把一条非终态任务翻成
+   * CANCELLED 的那一次才该 release。这条判据同时消解了与 worker 的竞态——双方都用行级
+   * updateMany，谁先谁赢：worker 先 commit 成功，这里就匹配不到行（transitioned=false，
+   * 不会再去 release 一笔已结算的预留）；这里先转成 CANCELLED，worker 的 commit/fail 就
+   * 因 runningFence 失配而落空（配额仍挂着，正好由这次 release 收尾）。
+   */
+  async cancel(
+    tx: Prisma.TransactionClient,
+    input: { tenantId: string; jobId: string },
+  ): Promise<{ view: JobView; transitioned: boolean }> {
+    const changed = await tx.backgroundJob.updateMany({
       where: {
         tenantId: input.tenantId,
         id: input.jobId,
@@ -216,7 +226,7 @@ export class JobStore {
     //   不存在 / 不属于本租户 —— getView 的 findUniqueOrThrow 在 RLS（withTenantTransaction
     //   设了 app.tenant_id）下读不到这一行，抛出与本 store 其它读路径一致的 P2025。
     // 所以这里不需要再查一次归属：两条分支的返回完全相同，多查只是多一次往返。
-    return this.getView(tx, input.jobId)
+    return { view: await this.getView(tx, input.jobId), transitioned: changed.count > 0 }
   }
 
   async getView(tx: Prisma.TransactionClient, id: string): Promise<JobView> {

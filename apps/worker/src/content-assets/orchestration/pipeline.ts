@@ -180,7 +180,7 @@ export function createContentAssetPipeline(dependencies: ContentAssetPipelineDep
         }
 
         // Poster synthesis: the same GENERATED_IMAGE + REGIONAL_COPY this run already produced,
-        // composited into a single-page poster PNG per locale. Deliberately not gated on the
+        // composited into a single-page poster PNG. Deliberately not gated on the
         // request's generationType (the pipeline never sees it — see ContentAssetPipelineInput) and
         // not persisted as a ContentAssetWorkflowArtifact/checkpoint (that would need a new artifact
         // kind + a 7-slot manifest change): it is cheap, local, paid-provider-free recomputation, so
@@ -189,45 +189,50 @@ export function createContentAssetPipeline(dependencies: ContentAssetPipelineDep
         // generatedBytes (decoded back from its data-URI form) instead of a second object-store read
         // of the same GENERATED_IMAGE artifact — same bytes controlledImageDataUri already fetched
         // above.
+        // Composed and stored ONCE, then referenced from both locale slots — not once per locale.
+        // Both the copy and the compositor's own locale-dependent typesetting (font choice, line
+        // breaking) follow POSTER_COPY_LOCALE rather than the slot's locale (see its comment), so
+        // the per-locale loop this replaces fed the compositor byte-for-byte identical inputs twice
+        // and uploaded two identical PNGs. Measured on real completed runs before this change: both
+        // slots came back with the same sha256 and the same byteSize (e.g. job a747d0bf, both slots
+        // c3fb57fb…/1276722 bytes). The result contract still requires exactly one slot per locale
+        // (contentAssetWorkflowJobResultSchema) and JobRunner still looks the poster up by the
+        // request's locale, so both slots remain and neither locale request 404s — they simply share
+        // the one stored object now. Per-locale `filename` is kept as-is so a download's name does
+        // not change; only the duplicate compose + upload is gone. The artifact key drops its locale
+        // suffix because there is no longer anything locale-specific about the object.
         const generatedImageRawBytes = dataUriToBytes(generatedBytes)
-        const posterArtifacts: ContentAssetPipelineSucceeded['posterArtifacts'][number][] = []
-        for (const locale of LOCALES) {
-          let composed: Uint8Array
-          try {
-            composed = await dependencies.posterComposer.compose({
-              // Both the copy and the compositor's own locale-dependent typesetting (font choice,
-              // line breaking) follow POSTER_COPY_LOCALE, not the slot's locale — see its comment.
-              // The two slots therefore hold the same English poster; JobRunner still looks the
-              // artifact up by the request's locale, so neither locale request 404s on it.
-              locale: POSTER_COPY_LOCALE,
-              productImage: { bytes: generatedImageRawBytes, mimeType: 'image/png' },
-              copy: copies[POSTER_COPY_LOCALE],
-              signal,
-            })
-          } catch (error) {
-            return failure(
-              'HTML_ZH_CN',
-              safeError(error, 'CONTENT_ASSET_POSTER_COMPOSE_FAILED'),
-              error instanceof ContentAssetPipelineExecutionError ? error.retryable : true,
-            )
-          }
-          let stored
-          try {
-            stored = await dependencies.objects.put({
-              execution, artifactKey: `poster-image:${locale}`, content: composed, mimeType: 'image/png',
-            })
-          } catch {
-            return failure('HTML_ZH_CN', 'CONTENT_ASSET_OBJECT_STORE_FAILED', true)
-          }
-          posterArtifacts.push({
-            locale,
-            objectKey: stored.objectKey,
-            sha256: stored.sha256,
-            byteSize: stored.byteSize.toString(),
-            mimeType: 'image/png',
-            filename: `poster-${locale}.png`,
+        let composedPoster: Uint8Array
+        try {
+          composedPoster = await dependencies.posterComposer.compose({
+            locale: POSTER_COPY_LOCALE,
+            productImage: { bytes: generatedImageRawBytes, mimeType: 'image/png' },
+            copy: copies[POSTER_COPY_LOCALE],
+            signal,
           })
+        } catch (error) {
+          return failure(
+            'HTML_ZH_CN',
+            safeError(error, 'CONTENT_ASSET_POSTER_COMPOSE_FAILED'),
+            error instanceof ContentAssetPipelineExecutionError ? error.retryable : true,
+          )
         }
+        let storedPoster
+        try {
+          storedPoster = await dependencies.objects.put({
+            execution, artifactKey: 'poster-image', content: composedPoster, mimeType: 'image/png',
+          })
+        } catch {
+          return failure('HTML_ZH_CN', 'CONTENT_ASSET_OBJECT_STORE_FAILED', true)
+        }
+        const posterArtifacts: ContentAssetPipelineSucceeded['posterArtifacts'][number][] = LOCALES.map((locale) => ({
+          locale,
+          objectKey: storedPoster.objectKey,
+          sha256: storedPoster.sha256,
+          byteSize: storedPoster.byteSize.toString(),
+          mimeType: 'image/png',
+          filename: `poster-${locale}.png`,
+        }))
 
         const additionalImageById = new Map(additionalImageArtifacts.map((artifact) => [artifact.artifactId, artifact]))
         const uploadOnlyAssetIds = new Set(

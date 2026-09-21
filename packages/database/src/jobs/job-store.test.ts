@@ -100,7 +100,8 @@ describe('JobStore.cancel', () => {
       where: { tenantId, id: jobId, status: { in: ['ACCEPTED', 'QUEUED', 'RUNNING'] } },
       data: expect.objectContaining({ status: 'CANCELLED', errorCode: 'CANCELLED_BY_USER', heartbeatAt: null }),
     })
-    expect(result).toMatchObject({ id: jobId, status: 'CANCELLED' })
+    // transitioned 是调用方释放配额的判据：真的翻了状态才该 release。
+    expect(result).toMatchObject({ view: { id: jobId, status: 'CANCELLED' }, transitioned: true })
   })
 
   it('is idempotent: an already-terminal job is returned unchanged, not an error', async () => {
@@ -115,7 +116,8 @@ describe('JobStore.cancel', () => {
     } as never, { tenantId, jobId })
 
     // 断言的是行为——已终态原样返回、不报错；至于内部查了几次库是实现细节，不钉死。
-    expect(result).toMatchObject({ status: 'SUCCEEDED' })
+    // transitioned=false 同时保证调用方不会去释放一笔已被 worker 结算的预留。
+    expect(result).toMatchObject({ view: { status: 'SUCCEEDED' }, transitioned: false })
   })
 
   it('rejects a job that does not belong to the tenant (or does not exist) with the same not-found shape as getView', async () => {

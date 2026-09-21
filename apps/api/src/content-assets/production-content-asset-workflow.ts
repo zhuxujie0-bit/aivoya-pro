@@ -638,10 +638,24 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
       return await withTenantTransaction(this.txContext(context), async (tx) => {
         const job = await tx.backgroundJob.findFirst({
           where: { tenantId: context.tenantId, id: jobId },
-          select: { id: true, type: true },
+          select: { id: true, type: true, generation: true },
         })
         if (!job) throw new ContentAssetWorkflowError('CONTENT_ASSET_WORKFLOW_NOT_FOUND', 404)
-        await this.jobs.cancel(tx, { tenantId: context.tenantId, jobId })
+        const { transitioned } = await this.jobs.cancel(tx, { tenantId: context.tenantId, jobId })
+        // 额度在任务受理时就预留了（见 reserveQuota），此前只有成功 commit、失败 release 两条
+        // 出路；取消走的是「状态被外部改掉、worker 的 runningFence 全部失配」这条路，fail() 在
+        // transitioned.count === 0 处就返回了，永远到不了它里面那句 release——于是用户每取消
+        // 一次，额度就永久少一格，且不会自行恢复（真机实测：CANCELLED 的任务在 usage_ledger
+        // 里只有 RESERVE、没有 RELEASE，quota_buckets.reserved_value 一直挂着）。
+        // 只在本次真的完成了状态转换时释放：那等价于「worker 尚未结算这笔预留」，所以既不会
+        // 重复释放，也不会把一笔已 commit 的用量退回去。
+        if (transitioned) {
+          const keys = jobQuotaOperationKeys(jobId, job.generation)
+          await this.quota.release(tx, this.txContext(context), {
+            operationKey: keys.release,
+            reserveOperationKey: keys.reserve,
+          })
+        }
         if (job.type === FIXED_CONTENT_ASSET_JOB_TYPE) {
           const fixed = await tx.backgroundJob.findFirst({
             where: { tenantId: context.tenantId, id: jobId },

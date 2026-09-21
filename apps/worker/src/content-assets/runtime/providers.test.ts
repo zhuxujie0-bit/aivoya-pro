@@ -27,6 +27,11 @@ function toBase64(bytes: Uint8Array): string {
 const OPENAI_ENV_KEYS = [
   'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'OPENAI_MODEL',
   'OPENAI_IMAGE_API_KEY', 'OPENAI_IMAGE_BASE_URL', 'OPENAI_IMAGE_MODEL',
+  // 代理变量必须一起清掉，否则 providers.ts 的出网走 undici ProxyAgent 而不是
+  // globalThis.fetch，下面每个 live-mode 用例的 vi.stubGlobal('fetch') 就会被绕过，
+  // 测试会带着假 key 真的请求 api.openai.com（401 → 红）。开发机上普遍配了 HTTPS_PROXY，
+  // CI 上没有——这正是这批用例过去只在本机红的原因。
+  'OPENAI_IMAGE_PROXY_URL', 'HTTPS_PROXY', 'https_proxy',
 ] as const
 
 let savedEnv: Record<string, string | undefined>
