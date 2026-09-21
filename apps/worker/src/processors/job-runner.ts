@@ -138,7 +138,11 @@ export class JobRunner {
 
     const controller = new AbortController()
     const heartbeat = setInterval(() => {
-      void this.heartbeat(envelope, claimed.token).catch(() => undefined)
+      void this.heartbeat(envelope, claimed.token).catch((caught) => {
+        // 只对「这次执行已失效」做中断；其它心跳写入失败（例如瞬时连接问题）照旧忽略，
+        // 不能让一次抖动打断一个健康的任务。
+        if (isStaleExecution(caught)) controller.abort(caught)
+      })
     }, this.reliability.jobHeartbeatMs)
     let result: Awaited<ReturnType<JobProcessor['execute']>>
     try {
@@ -168,6 +172,11 @@ export class JobRunner {
         if (isStaleExecution(caught.cause)) return
         throw caught.cause
       }
+      // 心跳发现这次执行已失效并 abort 了 pipeline：终态由写它的那一方负责（取消接口写
+      // CANCELLED、reconciler 写 QUEUED），这里再走 fail 只会多一条无人需要的失败记录。
+      // fail 自己也带 runningFence，真走到那里也改不动这条 job，但那条路径会记事件、算重试，
+      // 语义上就不是「这次执行被叫停」了。
+      if (isStaleExecution(controller.signal.reason)) return
       return this.fail(envelope, claimed.type, claimed.token, claimed.maxAttempts, caught)
     } finally {
       clearInterval(heartbeat)
@@ -290,10 +299,17 @@ export class JobRunner {
 
   private async heartbeat(envelope: JobEnvelope, token: ExecutionToken): Promise<void> {
     const context = executionContext(envelope.tenantId)
-    await withTenantTransaction(context, (tx) => tx.backgroundJob.updateMany({
+    const changed = await withTenantTransaction(context, (tx) => tx.backgroundJob.updateMany({
         where: this.runningFence(envelope, token),
         data: { heartbeatAt: new Date() },
       }))
+    // 栅栏没匹配上 = 这次执行已经不是那条 job 的当前执行：被用户取消、被 reconciler 判为
+    // 心跳过期而回收、或被新一代接管。以前这里只是静默失败，于是取消要等到下一次进度上报
+    // 才被发现——而图像那一步单次 provider 调用就可能占满 90 秒，用户点了取消要干等。
+    // 抛出去让调用点 abort，取消便在一个心跳周期内生效。
+    if (changed.count === 0) {
+      throw new JobExecutionError('JOB_EXECUTION_STALE', 'JOB_EXECUTION_STALE', true)
+    }
   }
 
   private async progress(
@@ -320,9 +336,12 @@ export class JobRunner {
           where: { id: envelope.jobId },
           select: { generation: true, attemptCount: true, status: true },
         })
+        // 同代同尝试且已经是 SUCCEEDED：那是本次执行自己刚写下的终态，一条迟到的进度上报
+        // 不该被当成异常。但 CANCELLED / DEAD / BLOCKED 只可能由外部写入（取消接口、
+        // reconciler 回收），那是一个必须中断的信号，不能在这里静默咽下去。
         if (current?.generation === envelope.generation
           && current.attemptCount === token.attemptNumber
-          && isTerminal(current.status)) return
+          && current.status === 'SUCCEEDED') return
         throw new JobExecutionError('JOB_EXECUTION_STALE', 'JOB_EXECUTION_STALE', true)
       }
       const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id: envelope.jobId } })

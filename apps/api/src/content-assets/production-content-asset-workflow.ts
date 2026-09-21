@@ -16,6 +16,7 @@ import {
   ContentAssetWorkflowStore,
   ContentAssetWorkflowStoreError,
   EventStore,
+  JobStore,
   OutboxStore,
   QuotaService,
   TEST_JOB_ENTITLEMENT_KEY,
@@ -68,6 +69,11 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
   // ContentAssetWorkflowStore.createOrReplay (which requires a ContentAssetWorkflowRun row).
   private readonly outbox: OutboxStore
   private readonly events: EventStore
+  // BackgroundJob.status writes that are common to every job type (regardless of which pipeline
+  // owns the rest of the row) live in JobStore, not in the brochure-pipeline-specific
+  // ContentAssetWorkflowStore or the ad-hoc FACTORY_TOUR/DIGITAL_HUMAN creation above — cancel()
+  // is one of those, so it is called through this JobStore instance for both branches.
+  private readonly jobs: JobStore
   private readonly quota: QuotaService
   private readonly s3: S3Client
   private readonly bucket: string
@@ -85,6 +91,7 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
     })
     this.events = new EventStore()
     this.store = new ContentAssetWorkflowStore(this.outbox, this.events)
+    this.jobs = new JobStore(this.outbox, this.events)
     this.quota = new QuotaService()
     this.digitalHumanAvailability = config.digitalHumanAvailability
     const storage = config.storage
@@ -609,6 +616,48 @@ export class ProductionContentAssetWorkflow implements ContentAssetWorkflowPort 
         })
         if (!job) throw new ContentAssetWorkflowError('CONTENT_ASSET_WORKFLOW_NOT_FOUND', 404)
         if (job.type === FIXED_CONTENT_ASSET_JOB_TYPE) return toFixedGenerationBackendJob(job)
+        const view = await this.store.getView(tx, jobId)
+        return toBackendJob(view)
+      })
+    } catch (error) {
+      throw mapStoreError(error)
+    }
+  }
+
+  /**
+   * Cancellation is a BackgroundJob.status write shared by every job type (see the `jobs` field
+   * comment above), so both branches below flip the row through JobStore.cancel — an atomic,
+   * idempotent `updateMany` fence — and then re-read through whichever store owns that job type's
+   * richer view, exactly mirroring getJob's own branch/error handling.
+   */
+  async cancelJob(
+    context: ContentAssetWorkflowContext,
+    jobId: string,
+  ): Promise<ContentAssetWorkflowBackendJob> {
+    try {
+      return await withTenantTransaction(this.txContext(context), async (tx) => {
+        const job = await tx.backgroundJob.findFirst({
+          where: { tenantId: context.tenantId, id: jobId },
+          select: { id: true, type: true },
+        })
+        if (!job) throw new ContentAssetWorkflowError('CONTENT_ASSET_WORKFLOW_NOT_FOUND', 404)
+        await this.jobs.cancel(tx, { tenantId: context.tenantId, jobId })
+        if (job.type === FIXED_CONTENT_ASSET_JOB_TYPE) {
+          const fixed = await tx.backgroundJob.findFirst({
+            where: { tenantId: context.tenantId, id: jobId },
+            select: {
+              id: true,
+              status: true,
+              progress: true,
+              errorCode: true,
+              result: true,
+              createdAt: true,
+              updatedAt: true,
+            },
+          })
+          if (!fixed) throw new ContentAssetWorkflowError('CONTENT_ASSET_WORKFLOW_NOT_FOUND', 404)
+          return toFixedGenerationBackendJob(fixed)
+        }
         const view = await this.store.getView(tx, jobId)
         return toBackendJob(view)
       })

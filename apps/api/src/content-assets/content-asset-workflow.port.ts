@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
-import type {
-  ContentAssetWorkflowArtifactKind,
-  ContentAssetWorkflowCheckpointStatus,
-  ContentAssetWorkflowCheckpointStep,
-  ContentAssetWorkflowJobStatus,
-  ContentAssetGenerationRequest,
+import {
+  isContentAssetWorkflowTerminalStatus,
+  type ContentAssetWorkflowArtifactKind,
+  type ContentAssetWorkflowCheckpointStatus,
+  type ContentAssetWorkflowCheckpointStep,
+  type ContentAssetWorkflowJobStatus,
+  type ContentAssetGenerationRequest,
 } from '@aivoya/contracts'
 
 export const CONTENT_ASSET_WORKFLOW_PORT = Symbol('CONTENT_ASSET_WORKFLOW_PORT')
@@ -101,6 +102,11 @@ export interface ContentAssetWorkflowPort {
     jobId: string,
     signal: AbortSignal,
   ): Promise<ContentAssetWorkflowBackendJob>
+  cancelJob(
+    context: ContentAssetWorkflowContext,
+    jobId: string,
+    signal: AbortSignal,
+  ): Promise<ContentAssetWorkflowBackendJob>
   getArtifact(
     context: ContentAssetWorkflowContext,
     artifactId: string,
@@ -130,6 +136,10 @@ export class UnavailableContentAssetWorkflow implements ContentAssetWorkflowPort
   }
 
   async getJob(): Promise<never> {
+    throw new ContentAssetWorkflowError('CONTENT_ASSET_WORKFLOW_UNAVAILABLE', 503)
+  }
+
+  async cancelJob(): Promise<never> {
     throw new ContentAssetWorkflowError('CONTENT_ASSET_WORKFLOW_UNAVAILABLE', 503)
   }
 
@@ -227,6 +237,26 @@ export class InMemoryContentAssetWorkflow implements ContentAssetWorkflowPort {
   ): Promise<ContentAssetWorkflowBackendJob> {
     abortIfNeeded(signal)
     return this.ownedJob(context.tenantId, jobId).view
+  }
+
+  async cancelJob(
+    context: ContentAssetWorkflowContext,
+    jobId: string,
+    signal: AbortSignal,
+  ): Promise<ContentAssetWorkflowBackendJob> {
+    abortIfNeeded(signal)
+    const job = this.ownedJob(context.tenantId, jobId)
+    // Idempotent: a job already in a terminal status (SUCCEEDED/DEAD/CANCELLED/BLOCKED) is left
+    // untouched and its current view is returned unchanged, mirroring the production adapter.
+    if (!isContentAssetWorkflowTerminalStatus(job.view.status)) {
+      job.view = {
+        ...job.view,
+        status: 'CANCELLED',
+        errorCode: 'CANCELLED_BY_USER',
+        updatedAt: new Date().toISOString(),
+      }
+    }
+    return job.view
   }
 
   async getArtifact(

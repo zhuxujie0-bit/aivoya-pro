@@ -143,6 +143,57 @@ describe('ContentAssetsService', () => {
     )).rejects.toBeInstanceOf(NotFoundException)
   })
 
+  it('cancels a running job, is idempotent once terminal, rejects invalid ids and other tenants', async () => {
+    const workflow = new InMemoryContentAssetWorkflow()
+    const service = new ContentAssetsService(workflow)
+    const created = await service.createJob(authA, 'request-1', 'cancel-me', generationRequest([sourceA]), new AbortController().signal)
+    expect(created.body.status).toBe('ACCEPTED')
+
+    const cancelled = await service.cancelJob(authA, 'request-2', created.body.jobId, new AbortController().signal)
+    expect(cancelled).toMatchObject({ status: 'CANCELLED', errorCode: 'CANCELLED_BY_USER' })
+
+    // Idempotent: cancelling an already-CANCELLED job returns the unchanged view, not an error.
+    await expect(service.cancelJob(authA, 'request-3', created.body.jobId, new AbortController().signal))
+      .resolves.toEqual(cancelled)
+
+    await expect(service.cancelJob(authB, 'request-4', created.body.jobId, new AbortController().signal))
+      .rejects.toBeInstanceOf(NotFoundException)
+    await expect(service.cancelJob(authA, 'request-5', 'not-a-uuid', new AbortController().signal))
+      .rejects.toBeInstanceOf(BadRequestException)
+  })
+
+  it('cancelling an already-SUCCEEDED job is a no-op that keeps its artifacts', async () => {
+    const workflow = new InMemoryContentAssetWorkflow()
+    const service = new ContentAssetsService(workflow)
+    const created = await service.createJob(authA, 'request-1', 'cancel-succeeded', generationRequest([sourceA]), new AbortController().signal)
+    workflow.complete(created.body.jobId, {
+      artifacts: [
+        {
+          artifactId: '77777777-7777-4777-8777-777777777777',
+          kind: 'PDF',
+          locale: 'zh-CN',
+          filename: 'brochure-zh-CN.pdf',
+          mimeType: 'application/pdf',
+          byteSize: '7',
+          bytes: new TextEncoder().encode('%PDF zh'),
+        },
+        {
+          artifactId: '88888888-8888-4888-8888-888888888888',
+          kind: 'PDF',
+          locale: 'en-US',
+          filename: 'brochure-en-US.pdf',
+          mimeType: 'application/pdf',
+          byteSize: '7',
+          bytes: new TextEncoder().encode('%PDF en'),
+        },
+      ],
+    })
+    const succeeded = await service.getJob(authA, 'request-2', created.body.jobId, new AbortController().signal)
+
+    await expect(service.cancelJob(authA, 'request-3', created.body.jobId, new AbortController().signal))
+      .resolves.toEqual(succeeded)
+  })
+
   it('preserves an explicit failed terminal status without output artifacts', async () => {
     const workflow = new InMemoryContentAssetWorkflow()
     const service = new ContentAssetsService(workflow)

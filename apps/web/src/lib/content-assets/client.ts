@@ -7,7 +7,7 @@ export type ContentAssetCanonicalJobStatus =
   | 'CANCELLED'
   | 'BLOCKED'
 
-export type ContentAssetJobPresentation = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED'
+export type ContentAssetJobPresentation = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED'
 export type ContentAssetLocale = 'zh-CN' | 'en-US'
 export type ContentAssetArtifactKind = 'GENERATED_IMAGE' | 'HTML' | 'PDF'
 export type ContentAssetCheckpointStep =
@@ -92,6 +92,7 @@ export interface ContentAssetWorkflowPort {
   pendingGenerationType(productId: string): ContentAssetGenerationType | null
   clearPendingIntent(productId: string): void
   getJob(jobId: string, signal?: AbortSignal): Promise<ContentAssetJob>
+  cancelJob(jobId: string, signal?: AbortSignal): Promise<ContentAssetJob>
   artifactContentUrl(artifactId: string): string
   posterContentUrl(jobId: string, locale: ContentAssetLocale): string
 }
@@ -235,6 +236,17 @@ export function createBrowserContentAssetWorkflowPort(
       const baseUrl = requireApiBaseUrl()
       const value = await apiJson(fetchImpl, `${baseUrl}/content-assets/jobs/${encodeURIComponent(jobId)}`, {
         method: 'GET',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+        signal,
+      })
+      return parseContentAssetJob(value)
+    },
+
+    async cancelJob(jobId, signal) {
+      const baseUrl = requireApiBaseUrl()
+      const value = await apiJson(fetchImpl, `${baseUrl}/content-assets/jobs/${encodeURIComponent(jobId)}/cancel`, {
+        method: 'POST',
         credentials: 'include',
         headers: { Accept: 'application/json' },
         signal,
@@ -403,7 +415,8 @@ export function mapContentAssetJobPresentation(
   status: ContentAssetCanonicalJobStatus,
 ): ContentAssetJobPresentation {
   if (status === 'SUCCEEDED') return 'COMPLETED'
-  if (status === 'DEAD' || status === 'CANCELLED' || status === 'BLOCKED') return 'FAILED'
+  if (status === 'CANCELLED') return 'CANCELLED'
+  if (status === 'DEAD' || status === 'BLOCKED') return 'FAILED'
   if (status === 'RUNNING') return 'RUNNING'
   return 'QUEUED'
 }

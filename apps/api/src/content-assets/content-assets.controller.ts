@@ -61,6 +61,12 @@ export class ContentAssetsController {
     return this.service.getJob(request.auth, request.requestId, jobId, requestSignal(request))
   }
 
+  @Post('jobs/:jobId/cancel')
+  @HttpCode(200)
+  cancelJob(@Req() request: AuthenticatedRequest, @Param('jobId') jobId: string) {
+    return this.service.cancelJob(request.auth, request.requestId, jobId, requestSignal(request))
+  }
+
   @Get('artifacts/:assetId/content')
   @Header('Cache-Control', 'private, max-age=3600')
   async getArtifact(

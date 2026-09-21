@@ -45,7 +45,11 @@ export class JobReconciler {
           const queueJob = await this.queue.getJob(`${job.id}-${job.generation}`)
           const heartbeatStale = job.status === 'RUNNING'
             && (job.heartbeatAt?.getTime() ?? 0) < Date.now() - this.reliability.jobStaleAfterMs
-          if (queueJob !== undefined || (job.status === 'RUNNING' && !heartbeatStale)) continue
+          // 心跳过期优先于队列视图。worker 被 kill / 重启时，BullMQ 留在 Redis 里的那条 job
+          // 记录并不会消失；把它当成「任务还活着」的证据，僵死任务就永远回收不掉——真机现象：
+          // 一个 RUNNING 任务在 worker 重启那一刻被打断，心跳停了 75 分钟，reconciler 每轮都
+          // 因为「队列里还有它」而跳过，界面一直转圈且无从叫停。心跳才是执行体活着的证据。
+          if (!heartbeatStale && (queueJob !== undefined || job.status === 'RUNNING')) continue
 
           const repaired = await withTenantTransaction(context, async (tx) => {
             let stale = 0

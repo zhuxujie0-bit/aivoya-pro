@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, Copy, FileDown, FileText, Loader2, RotateCcw } from 'lucide-react'
+import { AlertCircle, Copy, FileDown, FileText, Loader2, RotateCcw, XCircle } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -93,6 +93,7 @@ const CONTENT_ASSET_ERROR_KEYS: Readonly<Record<string, TranslationKey>> = {
   LOCAL_PRODUCT_LIST_LOAD_FAILED: 'content.productListLoadFailed',
   LOCAL_PRODUCT_FILE_LIST_LOAD_FAILED: 'content.productFileListLoadFailed',
   LOCAL_COPY_FAILED: 'content.copyFailedRecordCode',
+  LOCAL_CANCEL_FAILED: 'content.cancelFailed',
 }
 
 const enabledGenerationTypes = CONTENT_ASSET_GENERATION_TYPES.filter(({ enabled }) => enabled)
@@ -130,6 +131,7 @@ export function ContentAssetWorkflowDialog({
   const [restored, setRestored] = useState(false)
   const [loading, setLoading] = useState(false)
   const [pendingRecoveryFailed, setPendingRecoveryFailed] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
   const [copiedFailureJobId, setCopiedFailureJobId] = useState<string | null>(null)
   const [fixedVideoDownload, setFixedVideoDownload] = useState<FixedVideoDownloadState>({ status: 'idle' })
   const restoringRef = useRef(false)
@@ -438,6 +440,19 @@ export function ContentAssetWorkflowDialog({
     return () => controller.abort()
   }, [fixedContentAssetId, isFixedGeneration, presentation, resolvedAssetClient])
 
+  const cancelGeneration = async () => {
+    if (!activeJobId || cancelling) return
+    setCancelling(true)
+    try {
+      await port.cancelJob(activeJobId)
+      if (mountedRef.current) setWorkflowError(null)
+    } catch {
+      if (mountedRef.current) setWorkflowError(new ContentAssetClientError('LOCAL_CANCEL_FAILED'))
+    } finally {
+      if (mountedRef.current) setCancelling(false)
+    }
+  }
+
   const copyFailureDetails = async () => {
     if (!job || presentation !== 'FAILED') return
     try {
@@ -458,7 +473,7 @@ export function ContentAssetWorkflowDialog({
   }
 
   const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen && (presentation === 'COMPLETED' || presentation === 'FAILED')) reset()
+    if (!nextOpen && (presentation === 'COMPLETED' || presentation === 'FAILED' || presentation === 'CANCELLED')) reset()
     onOpenChange(nextOpen)
   }
 
@@ -580,28 +595,49 @@ export function ContentAssetWorkflowDialog({
               <div className="mb-2 flex items-center gap-2">
                 {presentation === 'FAILED'
                   ? <AlertCircle size={17} className="text-red-600" />
-                  : presentation === 'COMPLETED'
-                    ? <FileText size={17} className="text-pine-700" />
-                    : <Loader2 size={17} className="animate-spin text-pine-700" />}
+                  : presentation === 'CANCELLED'
+                    ? <XCircle size={17} className="text-sand-500" />
+                    : presentation === 'COMPLETED'
+                      ? <FileText size={17} className="text-pine-700" />
+                      : <Loader2 size={17} className="animate-spin text-pine-700" />}
                 <span className="font-medium text-sand-900">
-                  {presentation === 'FAILED' ? t('content.generationFailed') : job.statusMessage}
+                  {presentation === 'FAILED'
+                    ? t('content.generationFailed')
+                    : presentation === 'CANCELLED'
+                      ? t('content.generationCancelled')
+                      : job.statusMessage}
                 </span>
               </div>
-              {presentation !== 'FAILED' && (
+              {presentation !== 'FAILED' && presentation !== 'CANCELLED' && (
                 job.checkpoints.length > 0
                   ? <GenerationProgress checkpoints={job.checkpoints} startedAt={job.createdAt} finishedAt={job.updatedAt} />
                   : <Progress value={job.progress} className="h-2" />
               )}
               {(presentation === 'QUEUED' || presentation === 'RUNNING') && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="mt-2 px-0 text-pine-700 hover:bg-transparent hover:text-pine-900"
-                  onClick={() => void loadJob(job.jobId)}
-                >
-                  <RotateCcw size={14} className="mr-1.5" />
-                  {t('content.refreshStatus')}
-                </Button>
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="px-0 text-pine-700 hover:bg-transparent hover:text-pine-900"
+                    onClick={() => void loadJob(job.jobId)}
+                  >
+                    <RotateCcw size={14} className="mr-1.5" />
+                    {t('content.refreshStatus')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={cancelling}
+                    onClick={() => void cancelGeneration()}
+                  >
+                    {cancelling ? <Loader2 size={14} className="mr-1.5 animate-spin" /> : null}
+                    {cancelling ? t('content.cancelling') : t('content.cancelGeneration')}
+                  </Button>
+                </div>
+              )}
+              {presentation === 'CANCELLED' && (
+                <p className="text-body-sm text-sand-600">{t('content.generationCancelledDescription')}</p>
               )}
               {presentation === 'FAILED' && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -756,7 +792,7 @@ export function ContentAssetWorkflowDialog({
               </div>
             )}
 
-            {(presentation === 'COMPLETED' || presentation === 'FAILED') && (
+            {(presentation === 'COMPLETED' || presentation === 'FAILED' || presentation === 'CANCELLED') && (
               <Button variant="outline" className="w-full" onClick={reset}>
                 <RotateCcw size={15} className="mr-2" />
                 {t('content.newTask')}

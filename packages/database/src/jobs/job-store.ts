@@ -185,6 +185,40 @@ export class JobStore {
     return job
   }
 
+  /**
+   * Cancels an ACCEPTED/QUEUED/RUNNING job. Uses `updateMany` (not read-then-write) so the
+   * transition is atomic against the worker's own `runningFence`-guarded writes in
+   * apps/worker/src/processors/job-runner.ts (progress/complete/fail all use the same
+   * "match-or-no-op" `updateMany` pattern): if the worker settles the job to a terminal status in
+   * the same instant, at most one of the two writers' `updateMany` calls matches any rows, so there
+   * is no lost update either way. Once the row flips to CANCELLED, job-runner's next `runningFence`
+   * write for that generation/attempt matches 0 rows and throws JOB_EXECUTION_STALE, which aborts
+   * the pipeline's AbortSignal and returns without marking the job failed or retrying — so this
+   * status flip alone is sufficient to stop the run cooperatively.
+   */
+  async cancel(tx: Prisma.TransactionClient, input: { tenantId: string; jobId: string }): Promise<JobView> {
+    await tx.backgroundJob.updateMany({
+      where: {
+        tenantId: input.tenantId,
+        id: input.jobId,
+        status: { in: ['ACCEPTED', 'QUEUED', 'RUNNING'] },
+      },
+      data: {
+        status: 'CANCELLED',
+        errorCode: 'CANCELLED_BY_USER',
+        finishedAt: new Date(),
+        heartbeatAt: null,
+        resourceVersion: { increment: 1 },
+      },
+    })
+    // 0 行命中有两种情形，两种都由 getView 收口：
+    //   已是终态 —— 取消是幂等的，原样返回当前视图，不报错；
+    //   不存在 / 不属于本租户 —— getView 的 findUniqueOrThrow 在 RLS（withTenantTransaction
+    //   设了 app.tenant_id）下读不到这一行，抛出与本 store 其它读路径一致的 P2025。
+    // 所以这里不需要再查一次归属：两条分支的返回完全相同，多查只是多一次往返。
+    return this.getView(tx, input.jobId)
+  }
+
   async getView(tx: Prisma.TransactionClient, id: string): Promise<JobView> {
     const job = await tx.backgroundJob.findUniqueOrThrow({ where: { id } })
     const imageProgress = await this.getImageProgress(tx, job.id)

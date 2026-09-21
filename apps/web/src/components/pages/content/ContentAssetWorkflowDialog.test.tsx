@@ -458,6 +458,41 @@ describe('ContentAssetWorkflowDialog', () => {
     expect(port.lastSignal?.aborted).toBe(true)
   })
 
+  it('offers to cancel a running task and calls the client once with the active job id', async () => {
+    localStorage.setItem(activeJobKey, jobId)
+    const port = new WorkflowFake([job('RUNNING', { progress: 40, statusMessage: '正在生成产品图' })])
+    const user = userEvent.setup()
+
+    render(<ContentAssetWorkflowDialog open onOpenChange={() => {}} port={port} pollIntervalMs={60_000} initialProductId={productId} />)
+
+    const cancelButton = await screen.findByRole('button', { name: '取消生成' })
+    await user.click(cancelButton)
+
+    await waitFor(() => expect(port.cancelCalls).toBe(1))
+    expect(port.lastCancelledJobId).toBe(jobId)
+  })
+
+  it('does not offer to cancel a terminal job', async () => {
+    localStorage.setItem(activeJobKey, jobId)
+    const port = new WorkflowFake([completedJob()])
+
+    render(<ContentAssetWorkflowDialog open onOpenChange={() => {}} port={port} pollIntervalMs={60_000} initialProductId={productId} />)
+
+    expect(await screen.findByText('内容资产已生成')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '取消生成' })).toBeNull()
+  })
+
+  it('renders a neutral cancelled panel instead of the failure panel when the job comes back CANCELLED', async () => {
+    localStorage.setItem(activeJobKey, jobId)
+    const port = new WorkflowFake([job('CANCELLED', { statusMessage: '任务已取消' })])
+
+    render(<ContentAssetWorkflowDialog open onOpenChange={() => {}} port={port} pollIntervalMs={60_000} initialProductId={productId} />)
+
+    expect(await screen.findByText('生成已取消')).toBeTruthy()
+    expect(screen.queryByText('生成失败')).toBeNull()
+    expect(screen.getByRole('button', { name: '新建任务' })).toBeTruthy()
+  })
+
   it.each(['SUCCEEDED', 'DEAD'] as const)('clears a terminal %s job on close so reopen starts fresh', async (status) => {
     localStorage.setItem(activeJobKey, jobId)
     const port = new WorkflowFake([status === 'SUCCEEDED' ? completedJob() : job('DEAD', { statusMessage: '生成失败' })])
@@ -481,6 +516,9 @@ class WorkflowFake implements ContentAssetWorkflowPort {
   getCalls = 0
   resumeCalls = 0
   clearCalls = 0
+  cancelCalls = 0
+  lastCancelledJobId: string | undefined
+  cancelResult: ContentAssetJob | Error | undefined
   lastSubmission: ContentAssetGenerationSubmission | undefined
   private readonly statuses: Array<ContentAssetJob | Error>
   private readonly pending: ContentAssetJob | Error | null
@@ -488,6 +526,13 @@ class WorkflowFake implements ContentAssetWorkflowPort {
   constructor(statuses: Array<ContentAssetJob | Error>, pending: ContentAssetJob | Error | null = null) {
     this.statuses = statuses
     this.pending = pending
+  }
+
+  async cancelJob(jobId: string): Promise<ContentAssetJob> {
+    this.cancelCalls += 1
+    this.lastCancelledJobId = jobId
+    if (this.cancelResult instanceof Error) throw this.cancelResult
+    return this.cancelResult ?? job('CANCELLED')
   }
 
   async start(
@@ -570,6 +615,10 @@ class ReopeningWorkflowFake implements ContentAssetWorkflowPort {
     throw new Error('getJob is not expected')
   }
 
+  async cancelJob(): Promise<ContentAssetJob> {
+    throw new Error('cancelJob is not expected')
+  }
+
   artifactContentUrl(artifactId: string): string {
     return artifactId
   }
@@ -610,6 +659,10 @@ class HangingWorkflowFake implements ContentAssetWorkflowPort {
     this.getCalls += 1
     this.lastSignal = signal
     return new Promise(() => {})
+  }
+
+  async cancelJob(): Promise<ContentAssetJob> {
+    throw new Error('cancelJob is not expected')
   }
 
   artifactContentUrl(artifactId: string): string {
