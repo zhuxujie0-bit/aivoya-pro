@@ -75,6 +75,9 @@ const CONTENT_ASSET_ERROR_KEYS: Readonly<Record<string, TranslationKey>> = {
   CONTENT_ASSET_WORKFLOW_UNAVAILABLE: 'content.errorWorkflowUnavailable',
   CONTENT_ASSET_PENDING_SUBMISSION_EXISTS: 'content.errorPendingSubmissionExists',
   CONTENT_ASSET_RENDER_FAILED: 'content.errorRenderFailed',
+  // 图像生成调用失败。参考图的色彩描述（手机照片常见的 Display P3）已在 worker 侧统一转成
+  // sRGB，所以这条现在指向真正的调用失败（网络/额度/服务端），而不是"你这张图不行"。
+  CONTENT_ASSET_IMAGE_GENERATION_CALL_FAILED: 'content.errorImageGenerationCallFailed',
   CONTENT_ASSET_POSTER_NOT_FOUND: 'content.errorPosterNotFound',
   VALIDATION_FAILED: 'content.errorValidationFailed',
   IDEMPOTENCY_KEY_REQUIRED: 'content.errorIdempotencyKeyRequired',
