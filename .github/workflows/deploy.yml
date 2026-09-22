@@ -136,9 +136,9 @@ jobs:
           tar --extract --gzip --file=/tmp/art/prebuilt.tar.gz --directory=/tmp/tree
       - name: Ship to prod
         env:
-          DEPLOY_HOST: ${{ secrets.PROD_VPS_HOST }}
-          DEPLOY_USER: ${{ secrets.PROD_VPS_USER }}
-          DEPLOY_SSH_KEY: ${{ secrets.PROD_VPS_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.PRD_HOST }}
+          DEPLOY_USER: ${{ secrets.PRD_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.PRD_SSH_KEY }}
           DEPLOY_SHA: ${{ steps.resolve.outputs.sha }}
           ARTIFACT_DIR: /tmp/tree
         run: bash /tmp/tree/scripts/ship-to-server.sh
