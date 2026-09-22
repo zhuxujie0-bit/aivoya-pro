@@ -723,6 +723,29 @@ service-worker 里那条"有地址但没账号就去采"的兜底不动——它
 
 ---
 
+### K · 客户库国家字段未规范化，同一国家显示成两个（2026-09-22 铭哥实测提出，暂不修）
+
+客户库列表里「美国」与「United S…」并列出现，是同一个国家的两种原始写法。
+
+根因是一行硬编码：`apps/web/src/pages/Leads.tsx` 里
+`countryLabel: provenance?.rawCountry === 'United States' ? t('leads.countryUnitedStates') : undefined`
+——只有**精确等于** `'United States'` 才翻成中文名，其他写法（`United States of America`、
+`USA`、带空格或大小写差异等）一律原样透出。
+
+值得注意的是仓库里**已经有**规范化工具 `apps/web/src/lib/country-normalization.ts`
+（`normalizeCountryIdentity` → ISO 码，`countryDisplayName(iso, locale)` → 本地化名称），
+分析页、世界地图、市场热度都在用，唯独客户库列表没接上。所以这不是缺能力，是漏接。
+
+影响不止于观感：国家筛选按原始字符串分组，同一国家会被拆成多个选项，筛「美国」漏掉
+「United States of America」那批。
+
+修的时候要一并处理：列表展示、国家筛选项聚合、以及筛选条件的匹配都要走同一套规范化，
+否则会出现「显示合并了但筛选还是分开的」这种更难察觉的状态。
+
+铭哥 2026-09-22 明确要求先记录、本轮不改。
+
+---
+
 ## 未决问题（铭哥暂未回答，正式开工前需要答案）
 
 ### 一、分数的语义到底是什么？
