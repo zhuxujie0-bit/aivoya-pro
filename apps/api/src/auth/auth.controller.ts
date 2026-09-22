@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Inject, Post, Req, Res, UseGuards } from '@nestjs/common'
+import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Inject, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common'
 import {
   AuthHumanVerificationRequestSchema,
   AuthLoginIntentRequestSchema,
@@ -14,7 +14,12 @@ import { BillingIntentService } from './billing-intent.service.js'
 import { CurrentPrincipal } from './current-principal.decorator.js'
 import { MeService } from './me.service.js'
 import { extractSessionToken } from './session-cookie.extractor.js'
-import { sessionCookieName, sessionCookieOptions } from './session-cookie.js'
+import {
+  internalSessionCookieName,
+  internalSessionCookieOptions,
+  sessionCookieName,
+  sessionCookieOptions,
+} from './session-cookie.js'
 import { SessionAuthGuard } from './session-auth.guard.js'
 import type { SessionPrincipal } from './session-principal.js'
 import { SessionService } from './session.service.js'
@@ -101,6 +106,53 @@ export class AuthController {
     }
   }
 
+  /**
+   * 内部运营后台专用登录。与客户登录是两个端点，差别是有意的、且只会更严：
+   *
+   * 1. **强制 remember=false**。它同时达成两件事：不签发 30 天的长会话，以及触发既有的
+   *    人机验证策略（challengeRequiredForDevicePosture 就是 `!remember`）。此前内部登录页
+   *    硬编码 remember=true，反而**跳过**了客户端必须完成的人机验证——一个能看全部客户账目的
+   *    后台，认证强度低于它所保护的产品本身。
+   * 2. **在写 Cookie 之前校验 system.admin**。不合格就在同一次请求里撤销刚建立的会话并返回
+   *    401，调用方自始至终没拿到过任何可用令牌。此前这道校验在前端：先登录拿到会话、再查
+   *    /me、发现不是内部账号才调 logout——中间那段时间浏览器里是有一个有效会话的，而且任何
+   *    有效凭据都能在这个入口上建立它。
+   * 3. **写内部专用 Cookie**（见 session-cookie.ts），与客户会话不同名、不同有效期。
+   *
+   * 失败一律用与密码错误相同的错误码，不区分"密码不对"和"密码对但不是内部账号"，
+   * 避免把"这个账号存在且密码正确"这一事实透给探测者。
+   */
+  @Post('auth/internal/login')
+  @HttpCode(204)
+  async internalLogin(
+    @Body() body: unknown,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<void> {
+    const parsed = AuthLoginRequestSchema.safeParse(body)
+    if (!parsed.success) throw new BadRequestException()
+    const secure = request.secure
+    const issued = await this.passwordLogin.login(
+      { ...parsed.data, remember: false },
+      {
+        requestId: requestContextStore.require().requestId,
+        ipAddress: request.ip,
+        userAgent: request.header('user-agent'),
+        trustedDeviceToken: extractTrustedDeviceToken(request),
+      },
+    )
+    const principal = await this.sessions.authenticate(issued.token)
+    if (!principal?.permissions.includes('system.admin')) {
+      await this.sessions.logout(issued.token)
+      throw new UnauthorizedException({ code: 'AUTH_INVALID_CREDENTIALS' })
+    }
+    response.cookie(
+      internalSessionCookieName(secure),
+      issued.token,
+      internalSessionCookieOptions(secure),
+    )
+  }
+
   @Post('auth/logout')
   @HttpCode(204)
   async logout(@Req() request: Request, @Res({ passthrough: true }) response: Response): Promise<void> {
@@ -108,6 +160,10 @@ export class AuthController {
     if (token) await this.sessions.logout(token)
     response.clearCookie('aivoya_session', { httpOnly: true, sameSite: 'lax', path: '/' })
     response.clearCookie('__Host-aivoya_session', { httpOnly: true, secure: true, sameSite: 'lax', path: '/' })
+    // 内部会话也要一并清掉：两个 Cookie 可能同时存在（同一浏览器分别登录过两边），
+    // 只清客户那一个会让"已退出"变成假象——extractSessionToken 仍会取到内部会话。
+    response.clearCookie('aivoya_internal_session', { httpOnly: true, sameSite: 'lax', path: '/' })
+    response.clearCookie('__Secure-aivoya_internal_session', { httpOnly: true, secure: true, sameSite: 'lax', path: '/' })
   }
 
   @Get('me')

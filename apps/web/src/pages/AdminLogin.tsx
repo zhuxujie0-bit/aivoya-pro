@@ -2,7 +2,9 @@ import { useState } from 'react'
 import { loginFailureKey, loginResponseError } from '@/lib/team/login-errors'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router'
-import { Eye, EyeOff, Loader2, ShieldCheck } from 'lucide-react'
+import { Eye, EyeOff, Loader2, ShieldCheck, X } from 'lucide-react'
+import { ClawCaptcha } from 'playcaptcha'
+import 'playcaptcha/clawcaptcha.css'
 import { cn } from '@/lib/utils'
 import { clearSession, setSession } from '@/lib/team/session'
 import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
@@ -10,6 +12,10 @@ import { useLanguage } from '@/i18n/LanguageProvider'
 import { LanguageToggle } from '@/i18n/LanguageToggle'
 import { originalText } from '@/i18n/types'
 import '@/i18n/catalogs/internal/register'
+
+// 与客户登录页同源的理由：ClawCaptcha 默认把 assetBase 写死成绝对路径 '/toys/'，
+// 会绕过 vite 的 base，而内部应用同样以相对 base 构建、可能部署在子路径下。
+const CAPTCHA_ASSET_BASE = `${import.meta.env.BASE_URL}toys/`
 
 const COPYRIGHT_COMPANY = originalText('© 2026 宁波引擎数智人工智能有限公司')
 
@@ -28,6 +34,8 @@ export default function AdminLogin() {
   const [password, setPassword] = useState('')
   const [showPwd, setShowPwd] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [captchaOpen, setCaptchaOpen] = useState(false)
+  const [challengeId, setChallengeId] = useState<string | null>(null)
   const [error, setError] = useState('')
 
   async function submit(event?: FormEvent) {
@@ -41,55 +49,99 @@ export default function AdminLogin() {
     setError('')
     setNeedsWebVerification(false)
     try {
+      // remember 固定 false：既不签发长会话，也让服务端的人机验证策略照常生效
+      // （challengeRequiredForDevicePosture 就是 `!remember`）。此前这里传 true，
+      // 恰恰**跳过**了客户端必须完成的人机验证——守着全部客户账目的后台，认证强度
+      // 反而低于它所保护的产品本身。
       const intent = await fetch('/api/v1/auth/login-intent', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), remember: true }),
+        body: JSON.stringify({ email: email.trim(), remember: false }),
       })
       if (!intent.ok) throw new Error('UNAVAILABLE')
-      const { challengeRequired } = (await intent.json()) as { challengeRequired: boolean }
-      if (challengeRequired) throw new Error('CHALLENGE')
+      const challenge = (await intent.json()) as { challengeRequired: boolean, challengeId?: string }
+      if (challenge.challengeRequired) {
+        // 真的把验证做完，而不是像以前那样报一句"请去别处验证"就把人挡在门外。
+        if (!challenge.challengeId) throw new Error('UNAVAILABLE')
+        setChallengeId(challenge.challengeId)
+        setCaptchaOpen(true)
+        setLoading(false)
+        return
+      }
+      await authenticate()
+    } catch (err) {
+      failWith(err)
+    }
+  }
 
-      const login = await fetch('/api/v1/auth/login', {
+  /**
+   * 提交到**内部专用**登录端点。权限校验在服务端、写 Cookie 之前完成：不是内部账号就在同一次
+   * 请求里撤销会话并返回 401，浏览器自始至终没拿到过可用令牌。所以这里不再需要"先登录、
+   * 再查 /me、发现不对再调 logout"那套前端补救——那套做法中间存在一个真实可用的会话窗口。
+   */
+  async function authenticate(humanVerificationProof?: string) {
+    setLoading(true)
+    try {
+      const login = await fetch('/api/v1/auth/internal/login', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), password, remember: true }),
+        body: JSON.stringify({
+          email: email.trim(),
+          password,
+          remember: false,
+          ...(humanVerificationProof ? { humanVerificationProof } : {}),
+        }),
       })
       if (!login.ok) throw await loginResponseError(login, 'login')
 
       const meRes = await fetch('/api/v1/me', { credentials: 'include', headers: { Accept: 'application/json' } })
       if (!meRes.ok) throw await loginResponseError(meRes, 'workspace')
-      const me = (await meRes.json()) as MeSnapshot
-
-      if (!me.permissions?.includes('system.admin')) {
-        // 有效账号但不是内部运营账号：立即登出，拒绝进入后台。
-        try {
-          await fetch('/api/v1/auth/logout', { method: 'POST', credentials: 'include' })
-        } catch {
-          // 忽略登出错误，仍清理本地会话。
-        }
-        clearSession()
-        throw new Error('NOT_OPERATOR')
-      }
-
-      setSession(sessionFromMe(me))
+      setSession(sessionFromMe((await meRes.json()) as MeSnapshot))
       navigate('/billing', { replace: true })
     } catch (err) {
-      const code = err instanceof Error ? err.message : ''
-      setNeedsWebVerification(code === 'CHALLENGE')
-      setError(
-        code === 'NOT_OPERATOR'
-          ? 'admin.notOperator'
-          : code === 'CHALLENGE'
-            ? 'cx-auth.failure.operatorChallenge'
-            : code === 'UNAVAILABLE'
-              ? 'admin.authUnavailable'
-              : loginFailureKey(err),
-      )
+      clearSession()
+      failWith(err)
+    }
+  }
+
+  async function completeHumanVerification() {
+    if (!challengeId || loading) return
+    setLoading(true)
+    try {
+      const verification = await fetch('/api/v1/auth/human-verification', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), challengeId }),
+      })
+      if (!verification.ok) throw new Error('VERIFICATION_EXPIRED')
+      const { proof } = (await verification.json()) as { proof: string }
+      setCaptchaOpen(false)
+      setChallengeId(null)
+      await authenticate(proof)
+    } catch {
+      setCaptchaOpen(false)
+      setChallengeId(null)
+      setError('cx-auth.failure.operatorChallenge')
       setLoading(false)
     }
+  }
+
+  function failWith(err: unknown) {
+    const code = err instanceof Error ? err.message : ''
+    setNeedsWebVerification(code === 'CHALLENGE')
+    setError(
+      code === 'NOT_OPERATOR'
+        ? 'admin.notOperator'
+        : code === 'CHALLENGE'
+          ? 'cx-auth.failure.operatorChallenge'
+          : code === 'UNAVAILABLE'
+            ? 'admin.authUnavailable'
+            : loginFailureKey(err),
+    )
+    setLoading(false)
   }
 
   return (
@@ -169,6 +221,28 @@ export default function AdminLogin() {
 
         <p className="mt-6 text-center text-caption text-pine-400">{t('admin.copyright', { company: COPYRIGHT_COMPANY })}</p>
       </div>
+
+      {/* 人机验证弹窗。内部入口以前只是提示"请去别处验证"，等于把这道关卡从内部登录上摘掉了；
+          现在与客户登录走同一套 ClawCaptcha 流程，验证通过再提交凭据。 */}
+      {captchaOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-pine-950/80 px-6">
+          <div className="relative rounded-2xl bg-sand-50 p-4 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => { setCaptchaOpen(false); setChallengeId(null) }}
+              className="absolute right-3 top-3 z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-sand-100 text-sand-600 transition-colors hover:bg-sand-200 hover:text-sand-900"
+              aria-label={t('auth.login.cancelVerification')}
+            >
+              <X size={18} />
+            </button>
+            <ClawCaptcha
+              title={t('auth.login.verificationTitle')}
+              assetBase={CAPTCHA_ASSET_BASE}
+              onVerify={completeHumanVerification}
+            />
+          </div>
+        </div>
+      )}
     </div>
   )
 }
