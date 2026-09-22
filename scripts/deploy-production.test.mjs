@@ -158,8 +158,9 @@ if [[ "$*" == *"--prefix website run build"* ]]; then
   printf '<!doctype html>\\n' >website/dist/index.html
 fi
 if [[ "$*" == *"run build"* ]]; then
-  mkdir -p apps/web/dist
+  mkdir -p apps/web/dist apps/web/dist-internal
   printf '<!doctype html>\\n' >apps/web/dist/index.html
+  printf '<!doctype html>\\n' >apps/web/dist-internal/internal.html
 fi
 `)
   executable(join(bin, 'pg_dump'), `

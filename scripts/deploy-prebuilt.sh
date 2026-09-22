@@ -190,6 +190,9 @@ tar --extract --gzip --no-same-owner --no-same-permissions --file="$ARCHIVE" --d
 [[ "$(<"$BACKEND_RELEASE/.release-commit")" == "$SHA" ]] || fail 'release marker mismatch'
 [[ -d "$BACKEND_RELEASE/node_modules" ]] || fail 'prebuilt runtime dependencies are missing'
 [[ -s "$BACKEND_RELEASE/apps/web/dist/index.html" ]] || fail 'system UI build is missing'
+# 内部运营后台是独立构建产物（apps/web/vite.internal.config.ts）。缺了它不会让客户端报错，
+# 只会让 /internal/ 静默 404 —— 发布方要到有人去登后台时才发现，所以在这里就拦住。
+[[ -s "$BACKEND_RELEASE/apps/web/dist-internal/internal.html" ]] || fail 'internal console build is missing'
 [[ -s "$BACKEND_RELEASE/website/dist/index.html" ]] || fail 'website build is missing'
 [[ -f "$BACKEND_RELEASE/apps/worker/dist/main.js" ]] || fail 'canonical worker build is missing'
 [[ -f "$BACKEND_RELEASE/scripts/aivoya-worker-launcher.sh" ]] || fail 'worker launcher is missing'
