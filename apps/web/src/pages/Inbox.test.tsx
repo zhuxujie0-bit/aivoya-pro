@@ -574,16 +574,92 @@ describe('Autonomous reply run disclosure', () => {
     expect(screen.queryByText('该会话没有自动回复记录。')).toBeNull()
   })
 
-  it('shows the empty state for a successful empty response', async () => {
+  /**
+   * 自动回复记录是辅助性的次要信息，不是用户打开会话时要找的东西。
+   * 按渐进式披露的惯例：没有就整块不占位，加载中也不弹提示——用户并没有在等它，
+   * 一句「正在加载…」只会让人以为这里本该有内容。
+   */
+  it('没有记录时整块隐藏，而不是留一句「该会话没有自动回复记录」占着位置', async () => {
     emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
     emailApi.listAutonomousReplyRuns.mockResolvedValue({ ok: true, runs: [] })
 
     renderInbox()
 
-    expect(await screen.findByText('该会话没有自动回复记录。')).toBeTruthy()
+    // 先等这一趟请求真的发出去（意味着会话已选中），「没有那一块」才是结论而不是还没加载到。
+    await waitFor(() => expect(emailApi.listAutonomousReplyRuns).toHaveBeenCalled())
+    expect(screen.queryByRole('region', { name: '自动回复记录' })).toBeNull()
+    expect(screen.queryByText('该会话没有自动回复记录。')).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
   })
+
+  it('加载过程中保持静默，不显示「正在加载自动回复记录…」', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: [conversation()] })
+    // 永不落地的请求：把加载态固定住，才能断言这段时间里界面上确实没有它。
+    emailApi.listAutonomousReplyRuns.mockReturnValue(new Promise(() => {}))
+
+    renderInbox()
+
+    await waitFor(() => expect(emailApi.listAutonomousReplyRuns).toHaveBeenCalled())
+    expect(screen.queryByText('正在加载自动回复记录…')).toBeNull()
+    expect(screen.queryByRole('region', { name: '自动回复记录' })).toBeNull()
+  })
 })
+
+/**
+ * 工作台「最近询盘」点某一行，打开的却永远是列表里的第一条——因为那个跳转从来没带过目标
+ * （navigate('/inbox')），而这边的 selectedId 也从不读地址。用户以为自己点错了。
+ */
+describe('统一回复的会话深链', () => {
+  /** 两条会话，各自带一句只属于自己的**消息正文**——消息流只渲染选中那条，所以它能证明「选中的是谁」。 */
+  function twoConversations() {
+    return [
+      withMessage(conversation({ id: 'conversation-1', preview: '第一条摘要' }), '第一条会话的消息正文'),
+      withMessage(
+        conversation({ id: 'conversation-target', customerHandle: 'target@example.com', preview: '第二条摘要' }),
+        '第二条会话的消息正文',
+      ),
+    ]
+  }
+
+  it('带 ?conversation= 进来时选中指定会话，而不是默认的第一条', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: twoConversations() })
+
+    renderInbox('/inbox?conversation=conversation-target')
+
+    // 断言「右边显示的是哪封信」——这才是用户感知到的选中，选中态的样式怎么画是另一回事。
+    expect(await screen.findByText('第二条会话的消息正文')).toBeTruthy()
+    expect(screen.queryByText('第一条会话的消息正文')).toBeNull()
+  })
+
+  it('深链指向的会话不在列表里时，回落到第一条而不是留一片空白', async () => {
+    // 会话可能已归档或已不可见。给出可用的东西，好过让用户对着空面板猜。
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: twoConversations() })
+
+    renderInbox('/inbox?conversation=conversation-missing')
+
+    expect(await screen.findByText('第一条会话的消息正文')).toBeTruthy()
+  })
+
+  it('手选其他会话后地址跟着更新，刷新不会跳回深链里那条', async () => {
+    emailApi.listLiveConversations.mockResolvedValue({ ok: true, conversations: twoConversations() })
+    const user = userEvent.setup()
+
+    renderInbox('/inbox?conversation=conversation-1')
+
+    await screen.findByText('第一条会话的消息正文')
+    // 列表里的摘要文本是这一行独有的，点它等于点这一行（事件冒泡到整行按钮）。
+    await user.click(screen.getByText('第二条摘要'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toContain('conversation=conversation-target')
+    })
+  })
+})
+
+/** 把会话的唯一一条消息正文换掉，用来在消息流里辨认「当前选中的是哪条会话」。 */
+function withMessage(dto: LiveConversationDto, text: string): LiveConversationDto {
+  return { ...dto, messages: dto.messages.map((message) => ({ ...message, text })) }
+}
 
 function LocationProbe() {
   const location = useLocation()

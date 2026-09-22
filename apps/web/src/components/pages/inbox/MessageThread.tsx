@@ -13,6 +13,7 @@ import { ComposerAssetPicker } from './ComposerAssetPicker'
 import { formatAttachmentSize } from './attachment-selection'
 import { bindConversationAssetWorkflow } from '@/lib/email/composer-assets-client'
 import { attachmentKind, type AttachmentKind } from '@/lib/email/attachment-rules'
+import { AttachmentPreviewDialog, type PreviewableAttachment } from './AttachmentPreviewDialog'
 import type { AutonomousReplyRunDto } from '@/lib/email/inbox-client'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { type TranslationKey } from '@/i18n/types'
@@ -45,6 +46,43 @@ function SystemEvent({ text, index }: { text: string; index: number }) {
       <span className="text-caption text-sand-500">{text}</span>
       <span className="h-px flex-1 bg-sand-200" />
     </motion.div>
+  )
+}
+
+/**
+ * 一枚附件。点击就地预览，而不是把人带出产品——统一回复的场景是「正在处理一封询盘」，
+ * 跳走就丢了当前位置。没有可用地址时保持不可点，而不是给一个点了没反应的按钮。
+ */
+function AttachmentChip({ attachment, tone }: { attachment: PreviewableAttachment; tone: 'light' | 'dark' }) {
+  const { t } = useLanguage()
+  const [previewOpen, setPreviewOpen] = useState(false)
+  const className = tone === 'dark'
+    ? 'mr-1 mt-2 inline-flex items-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-2 py-1 text-caption text-white'
+    : 'mr-1 mt-2 inline-flex items-center gap-1.5 rounded-md border border-sand-200 bg-sand-50 px-2 py-1 text-caption text-sand-700'
+  const sizeClassName = tone === 'dark' ? 'font-mono text-[10px] text-white/60' : 'font-mono text-[10px] text-sand-400'
+
+  const body = (
+    <>
+      <FileText size={12} className={tone === 'dark' ? undefined : 'text-danger'} />
+      {attachment.name}
+      <span className={sizeClassName}>{attachment.size}</span>
+    </>
+  )
+
+  if (!attachment.url) return <span className={className}>{body}</span>
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setPreviewOpen(true)}
+        aria-label={t('inbox.attachmentPreviewLabel', { name: attachment.name })}
+        className={`${className} cursor-pointer transition-colors hover:border-pine-300`}
+      >
+        {body}
+      </button>
+      <AttachmentPreviewDialog attachment={attachment} open={previewOpen} onOpenChange={setPreviewOpen} />
+    </>
   )
 }
 
@@ -106,11 +144,7 @@ function CustomerBubble({
           </div>
         )}
         {messageAttachments.map((attachment) => (
-          <a key={`${attachment.name}-${attachment.size}`} href={attachment.url} target={attachment.url ? '_blank' : undefined} rel="noreferrer" className="mr-1 mt-2 inline-flex items-center gap-1.5 rounded-md border border-sand-200 bg-sand-50 px-2 py-1 text-caption text-sand-700">
-            <FileText size={12} className="text-danger" />
-            {attachment.name}
-            <span className="font-mono text-[10px] text-sand-400">{attachment.size}</span>
-          </a>
+          <AttachmentChip key={`${attachment.name}-${attachment.size}`} attachment={attachment} tone="light" />
         ))}
         <p className="mt-1 font-mono text-[10px] text-sand-400">{msg.time}</p>
       </div>
@@ -137,11 +171,7 @@ function MeBubble({ msg, index }: { msg: ChatMessage; index: number }) {
         <div className="rounded-lg rounded-tr-sm bg-pine-800 px-3.5 py-2.5">
           {msg.text && <p className="whitespace-pre-wrap text-body-sm leading-6 text-[#F2F7F4]">{msg.text}</p>}
           {messageAttachments.map((attachment) => (
-            <a key={`${attachment.name}-${attachment.size}`} href={attachment.url} target={attachment.url ? '_blank' : undefined} rel="noreferrer" className="mr-1 mt-2 inline-flex items-center gap-1.5 rounded-md border border-white/20 bg-white/10 px-2 py-1 text-caption text-white">
-              <FileText size={12} />
-              {attachment.name}
-              <span className="font-mono text-[10px] text-white/60">{attachment.size}</span>
-            </a>
+            <AttachmentChip key={`${attachment.name}-${attachment.size}`} attachment={attachment} tone="dark" />
           ))}
         </div>
         <p className="mt-1 text-right font-mono text-[10px] text-sand-400">
@@ -235,22 +265,25 @@ function AutonomousReplyRunsPanel({
     new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime()
   ))
 
+  // 自动回复记录是**辅助性的次要信息**，不是用户打开会话时要找的东西。按渐进式披露的惯例
+  // （Gmail、Front 这类收件箱对自动化/审计记录的处理也一样）：没有就整块不占位，
+  // 加载中也不弹提示——用户并没有在等它，一个「正在加载…」只会让人以为这里本该有东西。
+  if (status === 'loading') return null
+  if (status === 'success' && orderedRuns.length === 0) return null
+
+  // 唯独错误态保留。把「读取失败」画成「没有记录」，是替用户下了一个他无从验证的结论；
+  // 用户会据此认为自动回复没跑过，而事实可能是跑过但没读到。
+  // 这正是本轮在改的那类问题（见工作台空白客户名），不能在这里又造一个。
   return (
     <section aria-label={t('inbox.autonomousReplyHistory')} className="mt-6 border-t border-sand-200 pt-5">
       <div>
         <h4 className="text-body-sm font-semibold text-sand-900">{t('inbox.autonomousReplyHistory')}</h4>
       </div>
 
-      {status === 'loading' && (
-        <p role="status" className="mt-3 text-caption text-sand-500">{t('inbox.loadingAutonomousReplyHistory')}</p>
-      )}
       {status === 'error' && (
         <p role="alert" className="mt-3 text-caption text-danger">
           {t('inbox.autonomousReplyHistoryLoadFailed')}{errorMessage ? t('inbox.errorDetail', { message: errorMessage }) : ''}
         </p>
-      )}
-      {status === 'success' && orderedRuns.length === 0 && (
-        <p className="mt-3 text-caption text-sand-500">{t('inbox.noAutonomousReplyHistory')}</p>
       )}
       {status === 'success' && orderedRuns.length > 0 && (
         <div className="mt-3 space-y-3">

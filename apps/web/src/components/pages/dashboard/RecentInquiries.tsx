@@ -7,6 +7,7 @@ import { ChannelIcon } from '@/components/shared'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ChannelKey } from '@/data/mock'
 import { listLiveConversations, type LiveConversationDto } from '@/lib/email/inbox-client'
+import { conversationIdentityParts } from '@/components/pages/inbox/live-data'
 import { formatRelativeTime } from '@/lib/notifications/build'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
@@ -119,14 +120,18 @@ function mapConversationToLocalizedRow(
   const category = dto.salesCategory ?? 'uncertain'
   const intentLabelKey = INTENT_LABEL_KEYS[dto.intent]
   const categoryLabelKey = CATEGORY_LABEL_KEYS[category]
+  // 逐级降级到确实掌握的那条：联系人名 → 公司名/邮箱域名 → 对方邮箱地址。
+  // 只有公司邮箱、没留公司名是询盘常态，不是识别失败，不该在首页写「未知客户」。
+  //
+  // 这里改用统一回复那边同一个 conversationIdentityParts：原先本文件自己写了一条 `??` 链，
+  // 而这些字段在服务端类型是 string（无值时为空串），`??` 对空串不生效——链在第一项就停住，
+  // 首页于是把有邮箱地址的真实会话渲染成空白。同一个会话在两个界面显示同一个名字，也是顺带的收益。
+  const identity = conversationIdentityParts(dto)
   return {
     ...row,
-    // 逐级降级到确实掌握的那条：公司名 → 联系人名 → 对方邮箱地址。
-    // 只有公司邮箱、没留公司名是询盘常态，不是识别失败，不该在首页写「未知客户」。
-    company: dto.customerCompany
-      ?? dto.customer?.company
-      ?? dto.customerName
-      ?? dto.customerHandle
+    company: identity.contactName
+      ?? identity.companyName
+      ?? identity.handle
       ?? t('dashboard.unknownCustomer'),
     intent: typeof intentLabelKey === 'string' ? t(intentLabelKey) : dto.intent,
     time: formatLocalizedRelativeTime(dto.lastMessageAt, now, t, date),
@@ -243,7 +248,9 @@ export function RecentInquiries() {
               whileInView={{ opacity: 1, y: 0 }}
               viewport={{ once: true, amount: 0.4 }}
               transition={{ duration: 0.3, delay: i * 0.05, ease: [0.16, 1, 0.3, 1] }}
-              onClick={() => navigate('/inbox')}
+              // 带上会话 id。原先这里是光秃秃的 navigate('/inbox')，点哪一行都只是把统一回复
+              // 打开在默认选中的第一条上——用户以为自己点错了，实际是这个跳转从来没携带过目标。
+              onClick={() => navigate(`/inbox?conversation=${encodeURIComponent(q.id)}`)}
               className="cursor-pointer border-b border-sand-200 transition-colors duration-fast last:border-0 hover:bg-sand-100"
             >
               <td className="h-[52px] px-4 pl-5">
