@@ -1,0 +1,144 @@
+name: Deploy
+
+# Build once, deploy many.
+#  - push to main  -> build the artifact once, then auto-deploy it to DEV.
+#  - manual "Run"  -> promote the SAME artifact (no rebuild) to PROD.
+#
+# DEV uses the VPS_* secrets; PROD uses the PROD_VPS_* secrets. Each server's
+# own /opt/aivoya/shared/.env supplies its keys/config.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      promote_sha:
+        description: 'Commit SHA to promote to production (blank = latest successfully built main commit)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: aivoya-deploy-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      # Offline dummy: prisma generate resolves DATABASE_URL at load time but never connects.
+      DATABASE_URL: 'postgresql://ci:ci@127.0.0.1:5432/ci_offline'
+      DATABASE_DIRECT_URL: 'postgresql://ci:ci@127.0.0.1:5432/ci_offline'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+      - run: npm install --global npm@11.17.0
+      - run: npm ci --include=dev
+      - run: npm run build
+      - name: Package release artifact
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$GITHUB_SHA" >.release-commit
+          tar --create --gzip --file=/tmp/prebuilt.tar.gz \
+            --exclude='./.git' \
+            --exclude='./.env' \
+            --exclude='./.env.*' \
+            --exclude='./docs' \
+            --exclude='./.worktrees' \
+            .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prebuilt-${{ github.sha }}
+          path: /tmp/prebuilt.tar.gz
+          retention-days: 30
+          if-no-files-found: error
+
+  deploy-dev:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # DEV reuses the existing VPS_* secrets (scoped to the VPS_HOST environment
+    # in the previous workflow). This box (217.15.164.253) is the dev target.
+    environment: VPS_HOST
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: prebuilt-${{ github.sha }}
+          path: /tmp/art
+      - name: Extract build tree
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/tree
+          tar --extract --gzip --file=/tmp/art/prebuilt.tar.gz --directory=/tmp/tree
+      - name: Ship to dev
+        env:
+          DEPLOY_HOST: ${{ secrets.VPS_HOST }}
+          DEPLOY_USER: ${{ secrets.VPS_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          DEPLOY_SHA: ${{ github.sha }}
+          ARTIFACT_DIR: /tmp/tree
+        run: bash /tmp/tree/scripts/ship-to-server.sh
+
+  promote-prod:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: prod
+    steps:
+      - name: Resolve build run for the target commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTE_SHA: ${{ inputs.promote_sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$PROMOTE_SHA" ]]; then
+            [[ "$PROMOTE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "promote_sha must be a full 40-char commit sha" >&2; exit 1; }
+            RUN_ID="$(gh run list --workflow=deploy.yml --branch=main --event=push --status=success \
+              --json databaseId,headSha \
+              --jq "map(select(.headSha==\"$PROMOTE_SHA\"))|first|.databaseId" -L 100)"
+            SHA="$PROMOTE_SHA"
+          else
+            read -r RUN_ID SHA < <(gh run list --workflow=deploy.yml --branch=main --event=push --status=success \
+              --json databaseId,headSha \
+              --jq 'first | "\(.databaseId) \(.headSha)"' -L 20)
+          fi
+          [[ -n "${RUN_ID:-}" && "$RUN_ID" != "null" ]] || { echo "no successful build found for that commit" >&2; exit 1; }
+          echo "run_id=$RUN_ID" >>"$GITHUB_OUTPUT"
+          echo "sha=$SHA" >>"$GITHUB_OUTPUT"
+          echo "Promoting $SHA (build run $RUN_ID)"
+      - name: Download the built artifact (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "${{ steps.resolve.outputs.run_id }}" \
+            --name "prebuilt-${{ steps.resolve.outputs.sha }}" --dir /tmp/art
+      - name: Extract build tree
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/tree
+          tar --extract --gzip --file=/tmp/art/prebuilt.tar.gz --directory=/tmp/tree
+      - name: Ship to prod
+        env:
+          DEPLOY_HOST: ${{ secrets.PRD_HOST }}
+          DEPLOY_USER: ${{ secrets.PRD_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.PRD_SSH_KEY }}
+          DEPLOY_SHA: ${{ steps.resolve.outputs.sha }}
+          ARTIFACT_DIR: /tmp/tree
+        run: bash /tmp/tree/scripts/ship-to-server.sh
