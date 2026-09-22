@@ -6,6 +6,7 @@ import react from "@vitejs/plugin-react"
 import { defineConfig, loadEnv } from "vite"
 import { inspectAttr } from 'plugin-inspect-react-code'
 import { viteSingleFile } from 'vite-plugin-singlefile'
+import { cloudflareRocketLoaderOptOut } from './cloudflare-rocket-loader-opt-out'
 import { createBuyerIntelligenceRuntime } from "./src/server/buyer-intelligence-runtime"
 import { createCampaignRuntime, isCampaignApiPath } from "./src/server/campaign-runtime"
 import { createCampaignRepository } from "./src/server/campaign-prisma-repository"
@@ -144,7 +145,17 @@ export default defineConfig(({ mode, command }) => {
     // 相对 base + 单文件内联：预览/下载场景在任意子路径（甚至无末尾斜杠）下都能加载，
     // JS/CSS 全部内联进 index.html，彻底消除静态资源 404 白屏风险。
     base: './',
-    plugins: [inspectAttr(), react(), viteSingleFile(), buyerIntelligenceApiPlugin(env, mode, command)],
+    // cloudflareRocketLoaderOptOut 给 script 标签打 data-cfasync="false"，挡住 Cloudflare
+    // Rocket Loader 改写 type="module"（那会让整个应用不执行、全站白屏）。
+    // 它与 viteSingleFile 的先后由**钩子**决定而非数组顺序：singlefile 在 generateBundle
+    // 内联 JS，这个插件在更早的 transformIndexHtml 只处理干净 HTML——详见该文件里的说明。
+    plugins: [
+      inspectAttr(),
+      react(),
+      viteSingleFile(),
+      cloudflareRocketLoaderOptOut(),
+      buyerIntelligenceApiPlugin(env, mode, command),
+    ],
     server: {
       host: '127.0.0.1',
       port: 3344,
