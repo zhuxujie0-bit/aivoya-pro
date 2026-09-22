@@ -5,8 +5,8 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const config = await readFile(resolve(root, 'website/deploy/aivoya.nginx.conf'), 'utf8')
-const includedConfig = await readFile(resolve(root, 'website/deploy/aivoya-unibox.nginx.conf'), 'utf8')
+const config = await readFile(resolve(root, 'deploy/nginx/aivoya.nginx.conf'), 'utf8')
+const includedConfig = await readFile(resolve(root, 'deploy/nginx/aivoya-unibox.nginx.conf'), 'utf8')
 
 test('the public server accepts a 60 MiB file plus base64 JSON overhead', () => {
   assert.match(config, /^\s*client_max_body_size 84m;$/m)

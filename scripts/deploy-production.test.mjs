@@ -57,7 +57,6 @@ function createFixture({
 } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'aivoya-deploy-'))
   const backendRoot = join(directory, 'opt', 'aivoya')
-  const websiteRoot = join(directory, 'opt', 'aivoya-website')
   const systemdDir = join(directory, 'systemd')
   const nginxConfig = join(directory, 'nginx', 'aivoya.conf')
   const bin = join(directory, 'bin')
@@ -65,31 +64,24 @@ function createFixture({
   const callLog = join(directory, 'calls.log')
   const sha = 'a'.repeat(40)
   const oldBackend = join(backendRoot, 'releases', 'old-backend')
-  const oldWebsite = join(websiteRoot, 'releases', 'old-website')
   const backendCurrent = join(backendRoot, 'current')
-  const websiteCurrent = join(websiteRoot, 'current')
   const archive = join(backendRoot, 'incoming', `${sha}.tar.gz`)
 
   for (const path of [
     join(backendRoot, 'releases'),
     join(backendRoot, 'shared'),
     join(backendRoot, 'incoming'),
-    join(websiteRoot, 'releases'),
     systemdDir,
     dirname(nginxConfig),
     bin,
-    join(source, 'website'),
     join(source, 'node_modules'),
     join(source, 'apps', 'web', 'prisma', 'migrations'),
     join(source, 'packages', 'database', 'prisma', 'migrations'),
   ]) mkdirSync(path, { recursive: true })
 
   mkdirSync(oldBackend)
-  mkdirSync(oldWebsite)
   writeFileSync(join(oldBackend, 'version'), 'old backend')
-  writeFileSync(join(oldWebsite, 'index.html'), 'old website')
   symlinkSync(oldBackend, backendCurrent)
-  symlinkSync(oldWebsite, websiteCurrent)
   writeFileSync(join(backendRoot, 'shared', '.env'), [
     ...(canonicalDirectUrl === null ? [] : [`DATABASE_DIRECT_URL=${canonicalDirectUrl}`]),
     `DATABASE_URL=${canonicalRuntimeUrl}`,
@@ -118,7 +110,6 @@ function createFixture({
     }
   }
   writeFileSync(join(source, 'package.json'), '{"name":"fixture","private":true}\n')
-  writeFileSync(join(source, 'website', 'package.json'), '{"name":"website-fixture","private":true}\n')
   mkdirSync(join(source, 'node_modules', 'pg'), { recursive: true })
   writeFileSync(join(source, 'node_modules', 'pg', 'package.json'), '{"type":"commonjs"}\n')
   writeFileSync(join(source, 'node_modules', 'pg', 'index.js'), `
@@ -153,10 +144,6 @@ if [[ "$*" == *"db:deploy:web"* ]]; then
 fi
 if [[ "$*" == *"migrate status"* ]]; then printf 'migration-status\\n' >>"$AIVOYA_CALL_LOG"; fi
 if [[ "$*" == *"migrate diff"* ]]; then printf 'schema-diff\\n' >>"$AIVOYA_CALL_LOG"; fi
-if [[ "$*" == *"--prefix website run build"* ]]; then
-  mkdir -p website/dist
-  printf '<!doctype html>\\n' >website/dist/index.html
-fi
 if [[ "$*" == *"run build"* ]]; then
   mkdir -p apps/web/dist apps/web/dist/internal
   printf '<!doctype html>\\n' >apps/web/dist/index.html
@@ -215,7 +202,6 @@ exec "${process.execPath}" "$@"
     AIVOYA_CALL_LOG: callLog,
     AIVOYA_DEPLOY_TEST_MODE: '1',
     AIVOYA_DEPLOY_ROOT: backendRoot,
-    AIVOYA_WEBSITE_ROOT: websiteRoot,
     AIVOYA_SYSTEMD_DIR: systemdDir,
     AIVOYA_NGINX_CONFIG: nginxConfig,
     AIVOYA_DEPLOY_TEST_BIN: bin,
@@ -240,11 +226,8 @@ exec "${process.execPath}" "$@"
     backendRoot,
     calls: () => existsSync(callLog) ? readFileSync(callLog, 'utf8') : '',
     oldBackend,
-    oldWebsite,
     run: () => runDeploy([sha, archive], env),
     sha,
-    websiteCurrent,
-    websiteRoot,
   }
 }
 
@@ -262,25 +245,23 @@ test('offline build commands receive fixed dummy database URLs without loading p
   assert.doesNotMatch(buildStage, /source "\$ENV_FILE"/u)
 })
 
-test('migration failure leaves both current links and services untouched', () => {
+test('migration failure leaves the current link and services untouched', () => {
   const fixture = createFixture({ migrationExit: 1 })
   const result = fixture.run()
 
   assert.notEqual(result.status, 0)
   assert.equal(readlinkSync(fixture.backendCurrent), fixture.oldBackend)
-  assert.equal(readlinkSync(fixture.websiteCurrent), fixture.oldWebsite)
   const calls = fixture.calls()
   assert.match(calls, /db:deploy/u)
   assert.doesNotMatch(calls, /systemctl stop/u)
 })
 
-test('health failure restores both old releases and restarts services', () => {
+test('health failure restores the old release and restarts services', () => {
   const fixture = createFixture({ healthExit: 1 })
   const result = fixture.run()
 
   assert.notEqual(result.status, 0)
   assert.equal(readlinkSync(fixture.backendCurrent), fixture.oldBackend)
-  assert.equal(readlinkSync(fixture.websiteCurrent), fixture.oldWebsite)
   assert.match(fixture.calls(), /curl /u)
   assert.match(
     fixture.calls(),
@@ -288,13 +269,12 @@ test('health failure restores both old releases and restarts services', () => {
   )
 })
 
-test('second link switch failure restores the first link and restarts old services', () => {
-  const fixture = createFixture({ switchFailAt: 2 })
+test('link switch failure rolls back to the old release and restarts old services', () => {
+  const fixture = createFixture({ switchFailAt: 1 })
   const result = fixture.run()
 
   assert.notEqual(result.status, 0)
   assert.equal(readlinkSync(fixture.backendCurrent), fixture.oldBackend)
-  assert.equal(readlinkSync(fixture.websiteCurrent), fixture.oldWebsite)
   assert.match(
     fixture.calls(),
     /systemctl restart aivoya-web-runtime\.service aivoya-api\.service aivoya-worker\.service/u,
@@ -307,14 +287,13 @@ test('partial service stop failure restarts the unchanged old release', () => {
 
   assert.notEqual(result.status, 0)
   assert.equal(readlinkSync(fixture.backendCurrent), fixture.oldBackend)
-  assert.equal(readlinkSync(fixture.websiteCurrent), fixture.oldWebsite)
   assert.match(
     fixture.calls(),
     /systemctl restart aivoya-web-runtime\.service aivoya-api\.service aivoya-worker\.service/u,
   )
 })
 
-test('successful deployment migrates before stopping and switches both releases', () => {
+test('successful deployment migrates before stopping and switches the backend release', () => {
   const fixture = createFixture()
   const result = fixture.run()
 
@@ -330,7 +309,6 @@ test('successful deployment migrates before stopping and switches both releases'
   )
   assert.ok(calls.indexOf('db:deploy') < calls.indexOf('systemctl stop'))
   assert.match(readlinkSync(fixture.backendCurrent), new RegExp(fixture.sha, 'u'))
-  assert.match(readlinkSync(fixture.websiteCurrent), new RegExp(fixture.sha, 'u'))
   assert.doesNotMatch(`${result.stdout}${result.stderr}`, /DATABASE_|PRIVATE KEY|password/iu)
 })
 
@@ -408,7 +386,6 @@ test('health failure rolls back application links without database rollback', ()
   const result = fixture.run()
   assert.notEqual(result.status, 0)
   assert.equal(readlinkSync(fixture.backendCurrent), fixture.oldBackend)
-  assert.equal(readlinkSync(fixture.websiteCurrent), fixture.oldWebsite)
   assert.doesNotMatch(fixture.calls(), /rollback\.sql|database restore|pg_restore .*--dbname/u)
 })
 

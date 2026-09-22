@@ -5,7 +5,6 @@ SERVICES=(aivoya-web-runtime.service aivoya-api.service aivoya-worker.service)
 STAGE=preflight
 SWITCHED=0
 OLD_BACKEND=
-OLD_WEBSITE=
 CANONICAL_MIGRATION_REQUIRED=0
 WEB_MIGRATION_REQUIRED=0
 
@@ -36,9 +35,6 @@ rollback_links() {
   if [[ -n "$OLD_BACKEND" ]]; then
     atomic_link "$OLD_BACKEND" "$BACKEND_CURRENT" || rollback_failed=1
   fi
-  if [[ -n "$OLD_WEBSITE" ]]; then
-    atomic_link "$OLD_WEBSITE" "$WEBSITE_CURRENT" || rollback_failed=1
-  fi
   systemctl restart "${SERVICES[@]}" || rollback_failed=1
   return "$rollback_failed"
 }
@@ -66,7 +62,6 @@ ARCHIVE_INPUT="$2"
 TEST_MODE="${AIVOYA_DEPLOY_TEST_MODE:-0}"
 if [[ "$TEST_MODE" == 1 ]]; then
   DEPLOY_ROOT="${AIVOYA_DEPLOY_ROOT:?AIVOYA_DEPLOY_ROOT is required in test mode}"
-  WEBSITE_ROOT="${AIVOYA_WEBSITE_ROOT:?AIVOYA_WEBSITE_ROOT is required in test mode}"
   SYSTEMD_DIR="${AIVOYA_SYSTEMD_DIR:?AIVOYA_SYSTEMD_DIR is required in test mode}"
   NGINX_CONFIG="${AIVOYA_NGINX_CONFIG:?AIVOYA_NGINX_CONFIG is required in test mode}"
   PATH="${AIVOYA_DEPLOY_TEST_BIN:?AIVOYA_DEPLOY_TEST_BIN is required in test mode}:$PATH"
@@ -75,10 +70,9 @@ if [[ "$TEST_MODE" == 1 ]]; then
   HEALTH_INTERVAL="${AIVOYA_HEALTH_INTERVAL:-0}"
 else
   [[ $EUID == 0 ]] || fail 'production deployment must run as root'
-  [[ -z "${AIVOYA_DEPLOY_ROOT:-}${AIVOYA_WEBSITE_ROOT:-}${AIVOYA_SYSTEMD_DIR:-}${AIVOYA_NGINX_CONFIG:-}${AIVOYA_DEPLOY_TEST_BIN:-}" ]] \
+  [[ -z "${AIVOYA_DEPLOY_ROOT:-}${AIVOYA_SYSTEMD_DIR:-}${AIVOYA_NGINX_CONFIG:-}${AIVOYA_DEPLOY_TEST_BIN:-}" ]] \
     || fail 'deployment path overrides are forbidden in production'
   DEPLOY_ROOT=/opt/aivoya
-  WEBSITE_ROOT=/opt/aivoya-website
   SYSTEMD_DIR=/etc/systemd/system
   NGINX_CONFIG=/etc/nginx
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -88,9 +82,7 @@ else
 fi
 
 BACKEND_RELEASES="$DEPLOY_ROOT/releases"
-WEBSITE_RELEASES="$WEBSITE_ROOT/releases"
 BACKEND_CURRENT="$DEPLOY_ROOT/current"
-WEBSITE_CURRENT="$WEBSITE_ROOT/current"
 SHARED_DIR="$DEPLOY_ROOT/shared"
 ENV_FILE="$SHARED_DIR/.env"
 BACKUP_ROOT="$DEPLOY_ROOT/backups"
@@ -113,7 +105,6 @@ ARCHIVE="$(realpath "$ARCHIVE_INPUT")"
 if [[ "$TEST_MODE" != 1 ]]; then
   [[ "$ARCHIVE" == "$INCOMING_DIR/$SHA.tar.gz" ]] || fail 'archive is outside the incoming directory'
   id aivoya >/dev/null 2>&1 || fail 'application user aivoya does not exist'
-  id www-data >/dev/null 2>&1 || fail 'website user www-data does not exist'
   for service in "${SERVICES[@]}"; do
     systemctl cat "$service" >/dev/null || fail "required service unavailable: $service"
   done
@@ -121,21 +112,17 @@ fi
 
 [[ -f "$ENV_FILE" ]] || fail 'production environment file is missing'
 [[ -L "$BACKEND_CURRENT" ]] || fail 'backend current link is missing'
-[[ -L "$WEBSITE_CURRENT" ]] || fail 'website current link is missing'
 OLD_BACKEND="$(readlink "$BACKEND_CURRENT")"
-OLD_WEBSITE="$(readlink "$WEBSITE_CURRENT")"
 [[ -d "$OLD_BACKEND" ]] || fail 'backend current target is unavailable'
-[[ -d "$OLD_WEBSITE" ]] || fail 'website current target is unavailable'
 
 RELEASE_ID="${SHA}-$(date -u +%Y%m%dT%H%M%SZ)"
 BACKEND_RELEASE="$BACKEND_RELEASES/$RELEASE_ID"
-WEBSITE_RELEASE="$WEBSITE_RELEASES/$RELEASE_ID"
 BACKUP_DIR="$BACKUP_ROOT/$RELEASE_ID"
-[[ ! -e "$BACKEND_RELEASE" && ! -e "$WEBSITE_RELEASE" && ! -e "$BACKUP_DIR" ]] \
+[[ ! -e "$BACKEND_RELEASE" && ! -e "$BACKUP_DIR" ]] \
   || fail 'release identifier already exists'
 
 STAGE=extract
-install -d -m 755 "$BACKEND_RELEASES" "$WEBSITE_RELEASES"
+install -d -m 755 "$BACKEND_RELEASES"
 install -d -m 700 "$BACKUP_ROOT"
 install -d -m 755 "$BACKEND_RELEASE"
 tar --extract --gzip --no-same-owner --no-same-permissions --file="$ARCHIVE" --directory="$BACKEND_RELEASE"
@@ -176,20 +163,11 @@ STAGE=build
   run_build npm run db:validate
   run_build npm run build
   run_build npm run verify:phase-one:production
-  run_build npm --prefix website ci --include=dev
-  run_build npm --prefix website run build
 )
 
 [[ -d "$BACKEND_RELEASE/apps/web/dist" ]] || fail 'application build output is missing'
 # 同上：内部后台独立构建，缺失只会表现为 /internal/ 静默 404。
 [[ -d "$BACKEND_RELEASE/apps/web/dist/internal" ]] || fail 'internal console build output is missing'
-[[ -d "$BACKEND_RELEASE/website/dist" ]] || fail 'website build output is missing'
-install -d -m 755 "$WEBSITE_RELEASE"
-cp -R "$BACKEND_RELEASE/website/dist/." "$WEBSITE_RELEASE/"
-printf '%s\n' "$SHA" >"$WEBSITE_RELEASE/.release-commit"
-if [[ "$TEST_MODE" != 1 ]]; then
-  chown -R www-data:www-data "$WEBSITE_RELEASE"
-fi
 
 CANONICAL_MIGRATIONS=packages/database/prisma/migrations
 WEB_MIGRATIONS=apps/web/prisma/migrations
@@ -208,7 +186,6 @@ install -d -m 700 "$BACKUP_DIR"
 install -m 600 "$ENV_FILE" "$BACKUP_DIR/production.env"
 {
   printf 'backend=%s\n' "$OLD_BACKEND"
-  printf 'website=%s\n' "$OLD_WEBSITE"
 } >"$BACKUP_DIR/previous-links"
 chmod 600 "$BACKUP_DIR/previous-links"
 
@@ -359,7 +336,6 @@ STAGE=switch
 SWITCHED=1
 systemctl stop "${SERVICES[@]}"
 atomic_link "$BACKEND_RELEASE" "$BACKEND_CURRENT"
-atomic_link "$WEBSITE_RELEASE" "$WEBSITE_CURRENT"
 systemctl start "${SERVICES[@]}"
 
 health_check() {

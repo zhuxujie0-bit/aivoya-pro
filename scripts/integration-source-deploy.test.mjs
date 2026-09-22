@@ -27,7 +27,6 @@ test('source deployment excludes bulky and sensitive paths and uses the fail-saf
   assert.ok(sourceStart >= 0 && sourceEnd > sourceStart)
   assert.match(sourceBranch, /tar --create --gzip/u)
   assert.match(sourceBranch, /--exclude='\.\/node_modules'/u)
-  assert.match(sourceBranch, /--exclude='\.\/website\/node_modules'/u)
   assert.match(sourceBranch, /--exclude='\.\/\.env'/u)
   assert.match(sourceBranch, /--exclude='\.\/\.env\.\*'/u)
   assert.match(sourceBranch, /--exclude='\.\/apps\/desktop'/u)

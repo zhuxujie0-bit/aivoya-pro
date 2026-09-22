@@ -28,7 +28,7 @@ export default function App() {
       {/* 运营后台已拆成独立应用（src/InternalApp.tsx，独立构建产物、独立部署入口），
           不再是客户应用的一段路由——它的代码因此不会随客户 bundle 下发到每个客户的浏览器。
           这里刻意不保留任何重定向：留着就等于继续对全体客户广播内部后台的入口地址，
-          而旧书签让内部同事换一次即可。新地址见 website/deploy/ 的说明。 */}
+          而旧书签让内部同事换一次即可。新地址见 deploy/nginx/ 的说明。 */}
       <Route element={<AppLayout />}>
         <Route index element={<Dashboard />} />
         <Route path="products" element={<Products />} />
