@@ -126,19 +126,41 @@ send-now 与 approve 走 `sendCampaignEmail`（`vite.config.ts:396,433`）→ `d
 
 ## 五、额度键全集（13 个接口共用 8 个键）
 
-| 额度键 | 含义 | 被哪些接口扣 |
-|---|---|---|
-| `lead.search` | 客户搜索 | 1 |
-| `lead.verify` | 线索验证 | 2、3、5 |
-| `lead.enrich` | 联系人补全 | 4 |
-| `lead.outreach` | 触达发送 | 6、7、8 |
-| `product.parse` | 产品资料解析 | 9 |
-| `content.generate-text` | 文案生成 | 10 |
-| `digital_human.avatars` | 数字人形象 | 13 |
-| `phase0.test.jobs` | 阶段零通用桶 | 5、9（回退）、11、12 |
+| 额度键 | 含义 | 被哪些接口扣 | 有月度桶？ | 能加购？ |
+|---|---|---|---|---|
+| `lead.search` | 客户搜索 | 1 | ✅ | ✅ 搜索包 100/¥149 |
+| `lead.verify` | 线索验证 | 2、3、5 | ✅ | ✅ 验证包 1000/¥99 |
+| `lead.enrich` | 联系人补全 | 4 | ✅ | ✅ 联系人挖掘包 100/¥199 |
+| `lead.outreach` | 触达发送 | 6、7、8 | ✅ | ✅ 触达包 100/¥99 |
+| `phase0.test.jobs` | AI 任务通用桶 | 5、9（回退）、11、12 | ✅ | ✅ AI 任务包 5000/¥149 |
+| `digital_human.avatars` | 数字人形象 | 13 | ✅ | ✅ 数字人形象 1/¥99 |
+| `product.parse` | 产品资料解析 | 9 | ❌ | ❌ |
+| `content.generate-text` | 文案生成 | 10 | ❌ | ❌ |
 
-`phase0.test.jobs` 被四处复用，是个**共享桶**：内容资产生成、找客户、买家报告分析、
-产品解析回退全都扣它。任何一个跑多了都会影响其他三个。这一点在做余额预警时要考虑进去。
+### 两个关键结论
+
+**一、`phase0.test.jobs` 是个被四处复用的共享桶**：内容资产生成、找客户、买家报告分析、
+产品解析回退全都扣它。任何一个跑多了都会影响其他三个。做余额预警时要考虑进去。
+
+**二、最后两个键既没有月度桶、也没有加购包。**
+`monthly-quota-reset.ts:128` 的注释写死了：*"Only the six customer-facing credit meters get a
+monthly plan bucket"*，而 `packages/contracts/src/pricing/catalog.ts:13-20` 的 `CREDIT_KEYS`
+正是上表前六个。套餐定义（`catalog.ts` 的 PLANS）里也搜不到这两个键。
+
+后果分两种，**不一样**：
+
+- **`product.parse`（接口 9）没事**：它用的是候选列表 `[product.parse, phase0.test.jobs]`，
+  桶不存在会自动落到下一个候选，**实际扣的是 `phase0.test.jobs`**。
+  所以产品解析消耗的是「AI 任务包」，不要在界面上写「产品解析额度」。
+
+- **`content.generate-text`（接口 10）有风险**：它用的是单桶 `reserve`，
+  桶不存在会抛 `QUOTA_BUCKET_NOT_FOUND`，而 `content-generation.errors.ts:31` **只映射了
+  `QUOTA_EXCEEDED`**，没有处理 `QUOTA_BUCKET_NOT_FOUND`——异常会落到末尾的 `throw error`，
+  很可能变成 **500** 而不是友好的 409。
+  对照组：`products.errors.ts:23` 明确把它转成了 `PRODUCT_PARSE_NOT_ENTITLED`（409）。
+
+  **这一条我只做了代码推断，没有实测。** 接入 `/api/v1/content/generate-text` 之前建议先拿测试
+  租户打一发看真实状态码；如果确实是 500，这是服务端要补的一个映射，不该由客户端兜。
 
 ---
 
@@ -155,7 +177,155 @@ send-now 与 approve 走 `sendCampaignEmail`（`vite.config.ts:396,433`）→ `d
 
 ---
 
-## 七、充值入口（增加额度，不在本次接入范围但列出来对照）
+## 七、扣费机制详解（实现在 `packages/database/src/quota/quota.service.ts`）
+
+这一节是给要写重试、要做余额展示、要排查「为什么扣了/没扣」的人看的。
+
+### 7.1 数据模型：两张表
+
+**`quota_buckets`（额度桶）** —— 唯一键 `(tenant_id, entitlement_key, period_key)`
+
+| 字段 | 含义 |
+|---|---|
+| `limit_value` | 总额度 |
+| `used_value` | 已确认消耗 |
+| `reserved_value` | 已预留、尚未结算 |
+
+**可用余额 ＝ `limit − used − reserved`**。这三个值都在 `/me` 的 entitlements 里返回
+（字符串形式，因为是 BigInt）。客户端算余额必须**同时减掉 reserved**，
+只看 `limit − used` 会把正在处理中的任务算成可用额度，导致按钮该禁用时没禁用。
+
+**`usage_ledger`（不可变台账）** —— 唯一键 `(tenant_id, operation_key)`
+
+每笔操作写一行，`action` ∈ `RESERVE` / `COMMIT` / `RELEASE` / `ADJUST`，
+记录 `amount`、`balance_after_used`、`balance_after_reserved`、`actor_id`、`request_id`。
+**只追加，不更新不删除**——这是整套幂等与对账的基础。
+
+### 7.2 生命周期：reserve → commit / release
+
+```
+用户点按钮
+   │
+   ├─ reserve(amount)        写 RESERVE 台账；reserved += amount
+   │     └─ 余额判据: used + reserved + amount > limit  →  QUOTA_EXCEEDED（拒绝，不写台账）
+   │
+   ├─ 执行真实业务（调供应商 / 发邮件 / 跑 LLM）
+   │
+   ├─ 成功 → commit()        写 COMMIT 台账；used += amount, reserved -= amount
+   └─ 失败 → release()       写 RELEASE 台账；reserved -= amount（used 不变）
+```
+
+**业务失败不扣钱**，这是设计保证，客户端不需要自己做补偿冲正。
+
+对**同步接口**（客户搜索、验证、触达发送），reserve 和 commit 在同一次 HTTP 请求内完成，
+拿到 2xx 就意味着已经 commit。
+
+对**异步任务**（产品解析、内容生成、内容资产、找客户），HTTP 请求只做 reserve 就返回 202，
+真正的 commit/release 由 worker 在任务结束时执行（`apps/worker/src/processors/job-runner.ts:378,859,894,951`）。
+**所以 202 之后余额里 `reserved` 会先涨，任务成功才转成 `used`。** 客户端轮询任务状态期间，
+这笔额度已经被占住、不能再用于别的动作。
+
+### 7.3 幂等：同一个 operationKey 永远只生效一次
+
+`operation_key` 上有唯一索引，重复调用直接返回上一次的结果，不会二次扣减。各处的 key 构造：
+
+| 场景 | operationKey 构造 | 出处 |
+|---|---|---|
+| web 运行时 | `{entitlementKey}:{randomUUID}:{periodKey}:reserve` | `quota-gate.ts:108,122` |
+| 后台任务 | `job:{jobId}:g{generation}:reserve` / `:commit` / `:release` | `job-quota.ts:33-40` |
+
+**后台任务这个构造很关键**：key 里带 `jobId` 和 `generation`，所以**同一 generation 的重试
+复用同一个 key，不会重复扣费**。worker 重试多少次都只扣一次。
+
+但 web 运行时的 key 里是 `randomUUID()`，**每次 HTTP 调用都是新 key**。
+也就是说：**客户端重试一次同步接口＝真的再扣一次**。想要安全重试，
+必须依赖各接口自己的 `Idempotency-Key` 头（触达类接口支持），而不是指望额度层去重。
+
+### 7.4 并发控制：两层锁 + 双重检查
+
+`quota.service.ts:99-122` 的顺序是：
+
+1. `pg_advisory_xact_lock(hash(tenantId:operationKey))` —— 操作级咨询锁，同一 operationKey 串行化；
+2. 查一次台账，命中就走重放；
+3. `SELECT ... FOR UPDATE` 锁住桶行；
+4. **再查一次台账**（`raced`），防止在拿桶锁期间别的事务刚写入；
+5. 判余额、更新桶、写台账。
+
+结算侧额外有一道 `QUOTA_RESERVATION_SETTLED`：同一个 `reserveOperationKey` 只能被结算一次，
+重复 commit 或「先 commit 再 release」都会被拒（`quota.service.ts:275-279`）。
+
+### 7.5 双桶路由：**两套后端语义不一样，这是最容易踩的一个坑**
+
+| | web 运行时（`quota-gate.ts:135-150`） | canonical API（`reserveFromCandidates`） |
+|---|---|---|
+| 实现 | 两次**独立** reserve 调用 | 一次调用、一个 operationKey |
+| 顺序 | 当月套餐桶 → `wallet` 加购桶 | 调用方给的候选数组顺序 |
+| 月桶**用尽**时 | **继续尝试 wallet 桶** | **直接失败，不再看后面的候选** |
+| 月桶**不存在**时 | 尝试 wallet 桶 | 找下一个候选 |
+
+`reserveFromCandidates` 的注释写得很明确：
+> Once a bucket is found, quota exhaustion is terminal and never falls through to a later candidate.
+
+它只在 `QUOTA_BUCKET_NOT_FOUND` 时继续找下一个候选；**一旦找到桶，用尽就是终局**。
+
+实际后果：产品解析（候选 `product.parse` → `phase0.test.jobs`）在 `product.parse` 桶**用尽**时
+**不会**自动回退去扣 `phase0.test.jobs`，直接 409。而客户搜索在当月桶用尽时**会**自动去扣 wallet 加购额度。
+给用户提示「购买额度包即可继续」时，这个差别决定了提示是否成立。
+
+### 7.6 三种「不扣费」的放行（fail-open）
+
+`quota-gate.ts` 只在**桶存在且已用尽**时拦截。以下一律放行、不扣：
+
+1. 服务端没配 `CANONICAL_DATABASE_URL`（第 55-61 行，只告警一次）；
+2. `tenantId` 或 `actorId` 不是合法 UUID（第 103 行，dev 占位符 `"default"` 会命中）；
+3. 该租户**两个桶都不存在**（第 143-145 行，未开通该额度项的租户不拦）。
+
+这是有意的设计：宁可漏扣，不能因为计费层把产品搞挂。
+**但也意味着本地联调时「调用成功、余额不变」大概率是正常的，不是 bug。**
+
+### 7.7 额度何时归零：月度重置
+
+`packages/database/src/admin/monthly-quota-reset.ts`：
+
+- 对每个 ACTIVE 订阅，按套餐的 `PlanEntitlement` 限额**重建当月桶**，`used`/`reserved` 归零；
+- **`period_key = 'wallet'` 的加购桶永不重置**，不过期；
+- 需要 BYPASSRLS 的特权连接（跨租户读），生产上是专用的 `aivoya_admin` 角色。
+
+所以给用户解释额度时：套餐额度按月清零，加购的额度包不过期。
+
+### 7.8 调额度（运营/充值）：`adjust`
+
+`quota.service.ts:172-216`，正 delta 是充值、负 delta 是扣减：
+
+- **只改 `limit_value`，绝不碰 `used`/`reserved`**，所以不会把进行中的预留搞坏；
+- 想把 limit 降到低于 `used + reserved` 会被拒：`QUOTA_ADJUST_BELOW_USAGE`；
+- 同样按 `operationKey` 幂等，写 `ADJUST` 台账并记 `reason`。
+
+### 7.9 错误码全集（额度层抛出，供客户端映射）
+
+| 错误码 | 含义 | 客户端该怎么办 |
+|---|---|---|
+| `QUOTA_EXCEEDED` | 桶存在但余额不足 | 提示额度不足、引导购买（web 侧 402 / API 侧 409） |
+| `QUOTA_BUCKET_NOT_FOUND` | 租户没有这个额度桶 | web 侧放行不报错；API 侧产品解析会转成 `PRODUCT_PARSE_NOT_ENTITLED`（409），提示「未开通该功能」 |
+| `QUOTA_INVALID_AMOUNT` | amount ≤ 0 或 delta = 0 | 参数 bug，不该出现在正常调用里 |
+| `QUOTA_ROUTING_INVALID` | 候选为空/有空字符串/有重复 | 同上 |
+| `QUOTA_OPERATION_CONFLICT` | 同一 operationKey 被用于不同的操作 | 说明 key 复用错了，不要自动重试 |
+| `QUOTA_RESERVATION_NOT_FOUND` | commit/release 找不到对应的 RESERVE | 不要自动重试 |
+| `QUOTA_RESERVATION_SETTLED` | 该预留已结算过 | 幂等保护，视为已完成 |
+| `QUOTA_ADJUST_BELOW_USAGE` | 调额度会低于已用量 | 运营侧提示 |
+
+### 7.10 给客户端的重试守则（从上面几条直接推出来）
+
+- **同步扣费接口不要盲目重试**：web 侧 operationKey 每次都是新 UUID，重试＝再扣一次。
+  要重试就带 `Idempotency-Key`（触达类支持）。
+- **异步任务可以安全轮询**：worker 的 key 带 `jobId:generation`，重试不重复扣。
+- **网络超时时不要假设没扣**：请求可能已经在服务端完成 reserve+commit。
+  正确做法是重新拉 `/me` 看余额，而不是直接重发。
+- **`QUOTA_OPERATION_CONFLICT` / `QUOTA_RESERVATION_*` 一律不重试**，这些是逻辑错误不是瞬时故障。
+
+---
+
+## 八、充值入口（增加额度，不在本次接入范围但列出来对照）
 
 - 用户侧支付完成 → `apps/api/src/billing/fulfillment.ts:24-32`，往 `periodKey: 'wallet'` 桶加 `pack.quantity × quantity`
 - 运营后台审批 → `apps/api/src/admin/billing-admin.service.ts:187`，同一套映射
@@ -172,7 +342,12 @@ send-now 与 approve 走 `sendCampaignEmail`（`vite.config.ts:396,433`）→ `d
 4. **触达类接口要支持部分成功**：额度中断时已发的不回滚；且 `ok: true` 不等于扣了费，要看 `sent`。
 5. **buyer-report 的读写要分开**：展示用 GET（不扣），刷新用 `POST { refresh: true }`（扣三笔）。
    这是全清单里最容易误接成「每次打开都扣费」的一条。
-6. **第 12、13 两条接入前先和 Winston 确认口径**（find-customers 的 `development` periodKey、
+6. **余额要用 `limit − used − reserved`**，不能只减 used。异步任务在 202 之后会先占住 reserved，
+   漏减会让按钮在没额度时仍然可点。
+7. **同步接口不要盲目重试**——web 侧 operationKey 每次都是新 UUID，重试就是再扣一次。
+   触达类接口带 `Idempotency-Key` 才是安全的重试方式。
+8. **超时不要当成没扣**：请求可能已在服务端 reserve+commit 完成。重新拉 `/me` 对余额，别直接重发。
+9. **第 12、13 两条接入前先和 Winston 确认口径**（find-customers 的 `development` periodKey、
    数字人扣费但无真实训练）——这两条看起来是未完成状态，不像最终计费设计。
 
 ## 我没有验证到的部分（如实说明）
@@ -181,3 +356,6 @@ send-now 与 approve 走 `sendCampaignEmail`（`vite.config.ts:396,433`）→ `d
 - 生产库我没有访问权限，`/me` 返回的 entitlements 实际长什么样、哪些 key 真的有桶，没实测过。
 - 第 7、8 条（send-now / approve）的扣费是顺着 `sendCampaignEmail → executeSend` 的调用链推出来的，
   代码路径清楚，但没有实际发信验证。
+- 第五节那条「`content.generate-text` 可能回 500」是顺着
+  「该键没有月度桶 → `QUOTA_BUCKET_NOT_FOUND` → errors.ts 没映射它」推出来的，
+  **没有实际打过这个接口**。接入前应当实测确认。
