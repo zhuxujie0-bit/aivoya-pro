@@ -14,6 +14,7 @@ import { createPrismaSearchLeadsRepositoryFactory } from "./search-leads-prisma-
 import { createDevelopmentActorResolver, type ActorResolver, type DevelopmentActorEnv } from "./request-actor"
 import { createMarketSearchStrategyRepository, type MarketSearchStrategyRepository } from "./market-search-strategy-prisma-repository"
 import { prisma } from "./db"
+import { AuthRequiredError } from "./request-actor.js"
 
 export interface SearchLeadsRuntimeOptions {
   env?: SearchLeadsServerEnv & DevelopmentActorEnv
@@ -80,7 +81,25 @@ export function createSearchLeadsRuntime(options: SearchLeadsRuntimeOptions = {}
           importYetiProfileRepository,
           marketSearchStrategyRepository,
         }))
-      } catch {
+      } catch (error) {
+        /*
+          认证失败必须和服务故障分开回。
+
+          这个 catch 原先不分青红皂白，把 actorResolver 抛出的 AuthRequiredError 也裹成了
+          500「客户搜索服务暂时不可用」——于是"你的登录过期了"被说成了"系统挂了"。
+          用户据此会去刷新、重试、甚至报障，唯独不会去重新登录；而前端也无从区分该跳登录页
+          还是该提示稍后再试。实测该路由族（/leads、/leads/page、/leads/summary）未认证时
+          全部返回 500，而 canonical 的 /api/v1/products 同样情况返回的是 401。
+        */
+        if (error instanceof AuthRequiredError) {
+          return new Response(JSON.stringify({
+            ok: false,
+            error: { code: "unauthorized", message: "登录状态已失效，请重新登录。" },
+          }), {
+            status: 401,
+            headers: { "Content-Type": "application/json; charset=utf-8" },
+          })
+        }
         return new Response(JSON.stringify({
           ok: false,
           error: {

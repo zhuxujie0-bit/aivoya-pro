@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 
 import { createSearchLeadsRuntime, isSearchLeadsApiPath } from "./search-leads-runtime"
+import { AuthRequiredError } from "./request-actor"
 import { createInMemorySearchLeadsRepositoryFactory } from "./search-leads-api"
 import { createInMemoryImportYetiCompanyProfileRepositoryFactory } from "./importyeti-company-profile-repository"
 
@@ -9,6 +10,37 @@ function apiRequest(path: string, init: RequestInit = {}) {
 }
 
 describe("Task 3 search leads runtime", () => {
+  it("登录失效回 401 而不是 500，不把认证问题说成服务故障", async () => {
+    // 这条 catch 原先不分青红皂白：AuthRequiredError 被裹成 500「客户搜索服务暂时不可用」，
+    // 于是"你的登录过期了"被说成"系统挂了"——用户会去刷新、重试、报障，唯独不会重新登录，
+    // 前端也无从判断该跳登录页还是提示稍后再试。线上实测该路由族未认证时全部 500，
+    // 而 canonical 的 /api/v1/products 同样情况返回 401。
+    const runtime = createSearchLeadsRuntime({
+      repositoryFactory: { forTenant: () => { throw new Error("不该走到仓储层") } } as never,
+      actorResolver: { async resolve() { throw new AuthRequiredError() } },
+    })
+
+    const response = await runtime.handle(apiRequest("/api/v1/leads"))
+
+    expect(response.status).toBe(401)
+    expect((await response.json() as { error: { code: string } }).error.code).toBe("unauthorized")
+  })
+
+  it("真正的故障仍然回 500，不被误报成登录问题", async () => {
+    // 反向守住：别为了修上一条就把所有异常都当成认证失败，那会让真故障变得不可见。
+    const runtime = createSearchLeadsRuntime({
+      repositoryFactory: { forTenant: () => { throw new Error("数据库连接断了") } } as never,
+      actorResolver: {
+        async resolve() { return { tenantId: "t", userId: "u", role: "sales" as const } },
+      },
+    })
+
+    const response = await runtime.handle(apiRequest("/api/v1/leads"))
+
+    expect(response.status).toBe(500)
+    expect((await response.json() as { error: { code: string } }).error.code).toBe("unavailable")
+  })
+
   it("matches only Task 3 search, lead, and usage API paths", () => {
     expect(isSearchLeadsApiPath("/api/v1/search-jobs")).toBe(true)
     expect(isSearchLeadsApiPath("/api/v1/search-jobs/search-1/results")).toBe(true)
