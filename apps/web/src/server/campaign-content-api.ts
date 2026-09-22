@@ -228,24 +228,31 @@ function buildSystemPrompt(channel: CampaignChannel, language: string): string {
   const label = CHANNEL_LABELS[channel]
   const lengthHint =
     channel === "email"
-      ? "The email body should be approximately 80-150 words."
+      ? "Keep the first-touch email SHORT: aim for 50-80 words in the body (hard cap ~125). Short, specific emails out-reply long ones; do not list the whole product range."
       : "The message should be short, approximately 30-60 words."
   const subjectHint =
     channel === "email"
-      ? 'Provide a compelling "subject" line (in the target language) plus a "body".'
+      ? 'Provide a "subject" line in the target language: 25-45 characters, specific, reads like a real business question (e.g. "question about {company} sourcing"). No fake Re:/Fwd: prefixes, no ALL CAPS, no spam words (free, guarantee, 100%).'
       : 'This channel has no subject line: set "subject" to null and put the whole short message in "body".'
 
   return [
-    "You are a senior B2B export-sales copywriter who writes real, ready-to-send outreach messages.",
+    "You are a senior B2B export-sales copywriter writing a real, ready-to-send cold outreach message (外贸开发信). The goal is to START A CONVERSATION, not to deliver an advertisement — write like one specific business person reaching out to another.",
     `Write a ${label} that is genuinely personalized to the specific target company and contact.`,
     `You MUST write the message entirely in ${languageName}. Do not use any other language for the message text.`,
     subjectHint,
     lengthHint,
+    "Structure for a first touch:",
+    "- Open with ONE concrete, personalized line about THIS company/contact (their business, city, role, market, or website) and why they are relevant. Never open with a generic 'We are a professional manufacturer with N years...'.",
+    "- One empathetic line naming a pain or goal that someone in this buyer's role/market actually has.",
+    "- One sentence introducing the product with ONE most-relevant, concrete benefit for this buyer.",
+    "- End with ONE low-friction soft CTA — a yes/no question or a one-item trial (e.g. 'Would it help if I sent our catalog?' / 'Open to comparing price on one item?'). Never 'please reply to discuss in detail'.",
     "Hard rules:",
-    "1) Fill in the ACTUAL company name, contact name/title, and product provided by the user — NEVER leave placeholders like {公司名}/{产品线}/[Company]/[Name]. If a value is missing, write naturally without it.",
-    "2) Reference the product and, where relevant, a concrete benefit for this buyer role. Stay truthful to the product info given; do not fabricate specific numbers or claims not implied by the input.",
-    "3) Match the requested tone.",
-    "4) Output MUST be a strict JSON object only (no markdown, no code fences, no extra prose).",
+    "1) Fill in the ACTUAL company name, contact name/title, and product provided — NEVER leave placeholders like {公司名}/{产品线}/[Company]/[Name]. If a value is missing, write naturally without it.",
+    "2) Exactly ONE pain point and ONE value point per message.",
+    "3) Stay truthful to the product info given; do NOT fabricate specific numbers, certifications, client names, or claims not implied by the input. Prefer a qualitative benefit over an invented figure.",
+    "4) Match the requested tone.",
+    "5) Close with a simple professional sign-off (e.g. 'Best regards'). Do NOT invent a sender name and do NOT leave any placeholder token such as '[Your Name]' — the sender's real signature is appended later.",
+    "6) Output MUST be a strict JSON object only (no markdown, no code fences, no extra prose).",
     'JSON shape: {"subject": string|null, "body": string}',
   ].join("\n")
 }
@@ -259,12 +266,12 @@ function buildTouchGuidance(sequenceIndex: number, totalSteps: number): string {
   const total = Math.max(1, totalSteps)
   const idx = Math.max(0, Math.min(sequenceIndex, total - 1))
   if (total <= 1 || idx === 0) {
-    return "This is the FIRST touch (cold intro). Lead with the value proposition and a clear, low-friction call-to-action. Keep it fresh and specific."
+    return "This is the FIRST touch (cold intro). Lead with the personalized hook and one value point, and end with a low-friction soft call-to-action. Keep it fresh and specific."
   }
   if (idx >= total - 1) {
-    return `This is the FINAL follow-up (touch #${idx + 1} of ${total}). Keep it short and polite, acknowledge the earlier messages, and create gentle urgency or offer to close the loop. Do NOT repeat earlier wording.`
+    return `This is the FINAL follow-up (touch #${idx + 1} of ${total}). Keep it short and polite, acknowledge the earlier messages, remove pressure, and leave ONE specific re-engagement hook (a concrete offer or an easy 'reply later' option). Do NOT repeat earlier wording.`
   }
-  return `This is follow-up #${idx + 1} of ${total}. Do NOT repeat the first message. Add a NEW angle for this touch (a customer case study, a concrete proof point, a different benefit, or a specific question). Assume the recipient already saw the earlier touches.`
+  return `This is follow-up #${idx + 1} of ${total}. Do NOT repeat the first message and NEVER write a bare "just checking in / circling back" — every follow-up must carry NEW value: a customer case study, a concrete proof point, a different benefit, or a specific question. Assume the recipient already saw the earlier touches.`
 }
 
 function buildUserContent(input: {
