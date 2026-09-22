@@ -25,6 +25,58 @@ const asset: ContentAsset = {
 }
 
 describe('AssetCard', () => {
+  it('封面地址过期时先重签一次，拿到新地址即恢复，不直接翻成"图片暂时无法加载"', async () => {
+    // asset.cover 是有时效的签名地址，列表进入页面时一次性为每张海报签好。页面停留久一点
+    // 它就会过期，卡片直接显示"图片暂时无法加载"——而用户手动刷新整页之后又好了
+    // （铭哥 2026-09-22 实测），说明图片本身在，只是那把钥匙过期了。
+    // 既然刷新页面能解决，就不该要求用户去刷新。
+    const getAssetDownload = vi.fn(async () => ({ url: 'https://cdn.test/fresh-signed-url' }))
+    const onCoverRefreshed = vi.fn()
+    const onImageError = vi.fn()
+    const poster: ContentAsset = {
+      ...asset, id: 'poster-1', type: 'poster', title: '海报资产',
+      cover: 'https://cdn.test/expired-signed-url',
+    }
+
+    render(
+      <AssetCard
+        asset={poster} index={0} selected={false}
+        onPreview={() => {}} onDelete={() => {}}
+        onImageError={onImageError}
+        onCoverRefreshed={onCoverRefreshed}
+        assetClient={{ getAssetDownload } as never}
+      />,
+    )
+    fireEvent.error(screen.getByRole('img', { name: '海报资产' }))
+
+    await vi.waitFor(() => expect(onCoverRefreshed).toHaveBeenCalledWith(poster, 'https://cdn.test/fresh-signed-url'))
+    // 重签成功就不该报失败——这正是用户看到"刷新一下又好了"的那一步，现在自动完成。
+    expect(onImageError).not.toHaveBeenCalled()
+    expect(screen.queryByText('图片暂时无法加载')).toBeNull()
+  })
+
+  it('重签之后仍然失败才认定图片真的加载不了', async () => {
+    const getAssetDownload = vi.fn(async () => { throw new Error('gone') })
+    const onImageError = vi.fn()
+    const poster: ContentAsset = {
+      ...asset, id: 'poster-2', type: 'poster', title: '海报资产',
+      cover: 'https://cdn.test/expired-signed-url',
+    }
+
+    render(
+      <AssetCard
+        asset={poster} index={0} selected={false}
+        onPreview={() => {}} onDelete={() => {}}
+        onImageError={onImageError}
+        assetClient={{ getAssetDownload } as never}
+      />,
+    )
+    fireEvent.error(screen.getByRole('img', { name: '海报资产' }))
+
+    await vi.waitFor(() => expect(onImageError).toHaveBeenCalled())
+    expect(await screen.findByText('图片暂时无法加载')).toBeTruthy()
+  })
+
   it('语言显示中文名，不显示语言代码', () => {
     // mapCanonicalAsset 早就把语言统一成中文名了，但这张卡自己还留着第二份
     // displayLanguage，会把「英语」又转回 en-US——于是映射函数的单测全绿，

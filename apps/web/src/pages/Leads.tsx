@@ -77,6 +77,16 @@ import {
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText, type TranslationKey } from '@/i18n/types'
 import { evaluateCampaignEmailEligibility } from '@/lib/campaign-eligibility'
+import { invalidateResourceCache, readResourceCache, writeResourceCache } from '@/lib/cache/resource-cache'
+
+const LEADS_CACHE_PREFIX = 'leads:page:'
+
+/**
+ * listTask3LeadPage 的响应形状；缓存里存的就是它。
+ * Task3ApiResponse 的 ok 是普通 boolean 而非字面量判别，所以没法用 Extract 取"成功分支"——
+ * 调用点已经先判过 response.ok，这里只需要同一个对象类型。
+ */
+type SuccessfulLeadPage = Awaited<ReturnType<typeof listTask3LeadPage>>
 
 const EASE = [0.16, 1, 0.3, 1] as [number, number, number, number]
 
@@ -387,14 +397,50 @@ export default function Leads() {
     setSelected((prev) => (prev.size === 0 ? prev : new Set()))
   }, [debouncedSearch, scope, groupFilter, countries, stages, sources, verifReq, scoreBand, page, pageSize])
 
-  const refreshLeadPage = useCallback(() => {
+  /**
+   * 把一份成功响应铺进页面状态。缓存回放与网络返回共用同一条路径，两者行为不会分叉
+   * ——尤其是 rawLeadsRef 的填充：漏了它，从缓存渲染出来的列表点进详情会是空的。
+   */
+  const applyLeadPage = useCallback((response: SuccessfulLeadPage) => {
+    response.leads.forEach((record) => {
+      const id = (record as { id?: unknown })?.id
+      if (typeof id === 'string') rawLeadsRef.current.set(id, record)
+    })
+    setLeads(response.leads.map(task3LeadToLead))
+    setSummary(response.summary ?? EMPTY_SUMMARY)
+    setFacets(response.facets ?? { countries: [] })
+    setPageMeta(normalizeLeadPageMeta(response.page, pageSize))
+  }, [pageSize])
+
+  /**
+   * 重新取当前这一页。
+   *
+   * `force` 用于**写操作之后**（认领、保存、批量操作）：那些路径调用本函数是为了看到刚写进去的
+   * 结果，若还命中缓存就等于什么都没刷新——列表上看不到自己刚保存的客户。所以它会先把
+   * 整个 leads 前缀的缓存清掉，任何筛选组合下的旧页面都不再有效。
+   */
+  const refreshLeadPage = useCallback((force = false) => {
     const controller = new AbortController()
     let ignored = false
-    setLeadsLoading(true)
+    // 筛选条件全都进 key：换一组筛选就是另一份资源，不能互相顶替。
+    const cacheKey = `${LEADS_CACHE_PREFIX}${JSON.stringify(leadPageQuery)}`
+    if (force) invalidateResourceCache(LEADS_CACHE_PREFIX)
+    const cached = force ? undefined : readResourceCache<SuccessfulLeadPage>(cacheKey)
+    if (cached) {
+      // 切回本页时首帧直接出列表，而不是又转一次"正在加载客户…"——
+      // 云端单次往返实测 1.1–2.0 秒，这一下就是用户等待的全部。
+      applyLeadPage(cached.value)
+      setLeadsLoading(false)
+      if (cached.fresh) return () => { ignored = true; controller.abort() }
+    } else {
+      setLeadsLoading(true)
+    }
     void listTask3LeadPage(leadPageQuery, { ...leadApiConfig, signal: controller.signal })
       .then((response) => {
         if (ignored || controller.signal.aborted) return
         if (!response.ok) {
+          // 失败照常提示。缓存只负责让切回来更快，不改变"加载失败要说出来"这件事——
+          // 静默会让用户把一份旧数据当成当前状态。
           const localErrorKey = getLocalLeadPageErrorKey(response.error)
           toast.error(tRef.current('leads.realDataLoadFailed'), {
             description: localErrorKey
@@ -403,14 +449,8 @@ export default function Leads() {
           })
           return
         }
-        response.leads.forEach((record) => {
-          const id = (record as { id?: unknown })?.id
-          if (typeof id === 'string') rawLeadsRef.current.set(id, record)
-        })
-        setLeads(response.leads.map(task3LeadToLead))
-        setSummary(response.summary ?? EMPTY_SUMMARY)
-        setFacets(response.facets ?? { countries: [] })
-        setPageMeta(normalizeLeadPageMeta(response.page, pageSize))
+        writeResourceCache(cacheKey, response)
+        applyLeadPage(response)
       })
       .catch((error) => {
         if (ignored || controller.signal.aborted) return
@@ -423,7 +463,7 @@ export default function Leads() {
       ignored = true
       controller.abort()
     }
-  }, [leadApiConfig, leadPageQuery, pageSize])
+  }, [applyLeadPage, leadApiConfig, leadPageQuery])
 
   useEffect(() => refreshLeadPage(), [refreshLeadPage])
 
@@ -474,7 +514,7 @@ export default function Leads() {
   const refreshContacts = useCallback(async (leadId: string, options?: { force?: boolean }) => {
     const result = await refreshTask3LeadContacts(leadId, leadApiConfig, options)
     if (!result.ok) throw new Error(result.error?.message || tRef.current('leads.contactRefreshFailed'))
-    await refreshLeadPage()
+    await refreshLeadPage(true)
     return { contacts: result.contacts ?? [], totalContacts: result.totalContacts ?? result.contacts?.length ?? 0, skipped: result.skipped, charged: result.charged }
   }, [leadApiConfig, refreshLeadPage])
   const loadContacts = useCallback(async (leadId: string) => {
@@ -491,7 +531,7 @@ export default function Leads() {
     }
     // 验证状态被重置，列表里的「已验证」徽章也要跟着变，所以重拉一页。
     toast.success(tRef.current('leads.contactEmailUpdated'))
-    await refreshLeadPage()
+    await refreshLeadPage(true)
     return true
   }, [leadApiConfig, refreshLeadPage])
   const [jumpValue, setJumpValue] = useState('')
@@ -586,7 +626,7 @@ export default function Leads() {
         })
       }
       setSelected(new Set())
-      refreshLeadPage()
+      refreshLeadPage(true)
     } catch (error) {
       toast.error(tRef.current('leads.verificationFailed'), {
         description: error instanceof Error ? error.message : tRef.current('leads.verificationFailedHint'),
@@ -650,7 +690,7 @@ export default function Leads() {
         toast.success(tRef.current(released === 1 ? 'leads.removedOneLead' : 'leads.removedLeads', { count: released }), { description: tRef.current('leads.leadsRemainInSquare') })
       }
       setSelected(new Set())
-      refreshLeadPage()
+      refreshLeadPage(true)
     })()
   }
 
@@ -662,13 +702,13 @@ export default function Leads() {
       if (!result.ok) {
         if (result.error?.code === 'LEAD_ALREADY_CLAIMED') {
           toast.info(tRef.current('leads.leadAlreadyClaimed'))
-          refreshLeadPage()
+          refreshLeadPage(true)
           return
         }
         throw new Error(result.error?.message || tRef.current('leads.claimFailed'))
       }
       toast.success(tRef.current('leads.claimSucceeded'), { description: tRef.current('leads.companyAddedToMyLeads', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current) }) })
-      refreshLeadPage()
+      refreshLeadPage(true)
     } catch (error) {
       toast.error(tRef.current('leads.claimFailed'), { description: error instanceof Error ? error.message : tRef.current('leads.tryAgainLater') })
     } finally {
@@ -691,7 +731,7 @@ export default function Leads() {
       const result = await releaseTask3Lead(lead.id, `lead-release-${lead.id}-${Date.now()}`, leadApiConfig)
       if (!result.ok) throw new Error(result.error?.message || tRef.current('leads.releaseFailed'))
       toast.success(tRef.current('leads.released'), { description: tRef.current('leads.companyRemovedFromMyLeads', { company: displayLeadText(lead.company, getLeadPresentation(lead)?.company, tRef.current) }) })
-      refreshLeadPage()
+      refreshLeadPage(true)
     } catch (error) {
       toast.error(tRef.current('leads.releaseFailed'), { description: error instanceof Error ? error.message : tRef.current('leads.tryAgainLater') })
     } finally {
@@ -1385,7 +1425,8 @@ export default function Leads() {
         onSaved={() => {
           setSelected(new Set())
           setPage(1)
-          void refreshLeadPage()
+          // 强制刷新：刚保存的客户必须立刻出现在列表里，命中缓存等于什么都没刷。
+          void refreshLeadPage(true)
         }}
       />
     </motion.div>

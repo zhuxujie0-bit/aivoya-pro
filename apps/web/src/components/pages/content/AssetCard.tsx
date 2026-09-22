@@ -92,6 +92,8 @@ interface AssetCardProps {
   /** 打开删除二次确认；确认浮层由 Content.tsx 以网格兄弟节点的身份渲染。 */
   onDelete: (asset: ContentAsset) => void
   onImageError?: (asset: ContentAsset, error: unknown) => void
+  /** 封面地址过期后重签成功时回调，由列表把新地址写回该资产（见 handleImageError）。 */
+  onCoverRefreshed?: (asset: ContentAsset, url: string) => void
   /** 测试注入；生产环境省略，内部按需 createAssetClient()。 */
   assetClient?: Pick<ReturnType<typeof createAssetClient>, 'getAssetDownload'>
 }
@@ -103,7 +105,7 @@ interface AssetCardProps {
 export function AssetCard({
   // onToggleSelect 保留在 props 接口里但不再解构：卡片上的多选入口已撤，
   // 调用方仍在传值，删接口会牵动 Content.tsx 与批量条，不属于本次范围。
-  asset, index, selected, onPreview, onDelete, onImageError,
+  asset, index, selected, onPreview, onDelete, onImageError, onCoverRefreshed,
   assetClient: injectedClient,
 }: AssetCardProps) {
   const { t } = useLanguage()
@@ -143,8 +145,34 @@ export function AssetCard({
     onDelete(asset)
   }
 
+  /**
+   * 封面加载失败时先重新签一次地址再放弃。
+   *
+   * asset.cover 是 getAssetDownload 签发的**有时效**地址，列表在进入页面时一次性为每张海报
+   * 都签好。页面一停留久、或者用缓存回放了一份早先取到的列表，这些地址就会陆续过期，
+   * 卡片直接翻成"图片暂时无法加载"——而用户手动刷新整页之后又好了（铭哥实测如此），
+   * 正说明图片本身在，只是那把钥匙过期了。既然刷新页面能解决，就没有理由要求用户去刷新：
+   * 这里就地重签一次，拿到新地址即恢复；重签仍失败才认定为真的加载不了。
+   * 只重试一次，避免坏图把请求打成循环。
+   */
+  const retriedCoverRef = useRef<string | undefined>(undefined)
   const handleImageError = (event: SyntheticEvent<HTMLImageElement>) => {
-    setFailedCover(asset.cover)
+    const staleCover = asset.cover
+    if (staleCover && retriedCoverRef.current !== staleCover && asset.assetStatus !== 'ARCHIVED') {
+      retriedCoverRef.current = staleCover
+      void assetClient.getAssetDownload(asset.id)
+        .then(({ url }) => {
+          // 地址没变说明不是过期问题，按失败处理，别再空转。
+          if (url === staleCover) throw new Error('COVER_UNCHANGED')
+          onCoverRefreshed?.(asset, url)
+        })
+        .catch(() => {
+          setFailedCover(staleCover)
+          onImageError?.(asset, event.nativeEvent)
+        })
+      return
+    }
+    setFailedCover(staleCover)
     onImageError?.(asset, event.nativeEvent)
   }
 

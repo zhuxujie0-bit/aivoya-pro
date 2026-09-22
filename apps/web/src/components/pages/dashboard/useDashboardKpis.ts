@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react'
 import { listCampaigns, type CampaignDto } from '@/lib/campaigns/client'
 import { listTask3LeadPage } from '@/components/pages/leads/lead-page-client'
 import { buildLeadPageQuery } from '@/components/pages/leads/pagination'
+import { readResourceCache, writeResourceCache } from '@/lib/cache/resource-cache'
+
+const DASHBOARD_KPI_CACHE_KEY = 'dashboard:kpis'
 
 /**
  * 工作台头部 KPI 的实时数据。仅包含存在真实后端来源的指标：
@@ -55,12 +58,16 @@ export function aggregateCampaigns(campaigns: CampaignDto[]): {
 
 /** 拉取工作台头部 KPI 的实时数据（线索池 + 触达活动），带加载态与逐源降级。 */
 export function useDashboardKpis(): DashboardKpiState {
-  const [state, setState] = useState<DashboardKpiState>({
-    loading: true,
-    leadsError: false,
-    campaignsError: false,
-    kpis: EMPTY_KPIS,
-  })
+  // 切回工作台时先把上次算好的 KPI 铺上去，四张卡不再空着转圈等两个请求回来
+  // （云端单次往返实测 1.1–2.0 秒）。见 lib/cache/resource-cache.ts。
+  const [state, setState] = useState<DashboardKpiState>(() => (
+    readResourceCache<DashboardKpiState>(DASHBOARD_KPI_CACHE_KEY)?.value ?? {
+      loading: true,
+      leadsError: false,
+      campaignsError: false,
+      kpis: EMPTY_KPIS,
+    }
+  ))
 
   useEffect(() => {
     const controller = new AbortController()
@@ -130,8 +137,19 @@ export function useDashboardKpis(): DashboardKpiState {
 
     async function load() {
       await Promise.all([loadLeadCount(), loadCampaigns()])
+      if (cancelled || controller.signal.aborted) return
+      // 两边都落地之后整份存起来。存的是最终状态而不是两个半成品，
+      // 回放时不必再复现"谁先回来"的时序。
+      setState((prev) => {
+        writeResourceCache(DASHBOARD_KPI_CACHE_KEY, { ...prev, loading: false })
+        return prev
+      })
     }
 
+    // 仍在新鲜期内就不再打扰后端——首帧已经用缓存铺好了。
+    if (readResourceCache<DashboardKpiState>(DASHBOARD_KPI_CACHE_KEY)?.fresh) {
+      return () => { cancelled = true; controller.abort() }
+    }
     void load()
     return () => {
       cancelled = true

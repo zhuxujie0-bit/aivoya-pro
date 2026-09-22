@@ -4,7 +4,7 @@ import {
   writeResourceCache,
 } from './resource-cache'
 
-export type CachedResource<T> = Readonly<{
+type CachedResource<T> = Readonly<{
   data: T | undefined
   /** 只在**没有任何可显示内容**时为 true。有缓存时后台刷新不算 loading——否则页面又会闪回骨架屏。 */
   loading: boolean

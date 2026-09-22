@@ -33,6 +33,11 @@ import { listProducts, type ProductView } from '@/lib/products/client'
 import { track, trackError } from '@/lib/telemetry'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText, type TranslationKey, type TranslationVars } from '@/i18n/types'
+import { invalidateResourceCache, readResourceCache, writeResourceCache } from '@/lib/cache/resource-cache'
+
+// 资产列表整体作为一份资源缓存。归档/删除/批量操作后必须让它失效，
+// 否则切走再回来读到的仍是操作之前的列表。
+const ASSETS_CACHE_KEY = 'content:assets'
 
 type TabKey = AssetType | 'all'
 
@@ -127,6 +132,22 @@ export default function Content() {
   const assetDeepLinkId = searchParams.get('assetId')?.trim() ?? ''
   const [assetDeepLinkState, setAssetDeepLinkState] = useState<'idle' | 'loading' | 'not_found' | 'forbidden' | 'error'>('idle')
 
+  /**
+   * 封面地址过期后重签成功时，把新地址写回列表与缓存。
+   *
+   * 不写回缓存的话，切走再切回来会从缓存里拿回那条**过期**的地址，卡片又变回
+   * "图片暂时无法加载"，用户看到的是同一个问题反复出现。
+   */
+  const applyRefreshedCover = useCallback((asset: ContentAsset, url: string) => {
+    setAssets((previous) => {
+      const next = previous.map((item) => (
+        item.id === asset.id ? copyCanonicalAssetPresentation(item, { ...item, cover: url }) : item
+      ))
+      writeResourceCache(ASSETS_CACHE_KEY, next)
+      return next
+    })
+  }, [])
+
   const loadAssets = useCallback(async () => {
     try {
       const items: ContentAsset[] = []
@@ -151,15 +172,28 @@ export default function Content() {
         seen.add(result.nextCursor)
         cursor = result.nextCursor
       }
+      writeResourceCache(ASSETS_CACHE_KEY, items)
       setAssets(items)
       setAssetsError(null)
     } catch (error) {
+      // 失败语义保持原样：这条路径会因为后端游标重复（REPEATED_CURSOR）这类**数据完整性**问题
+      // 抛错，那不是网络抖动，必须 fail closed 告诉用户，而不能因为"手头还有一份缓存"就把
+      // 错误咽下去——那样用户会对着一份可能不完整的列表毫无察觉。缓存只负责加速，不改变失败语义。
       setAssetsError(error)
     }
     setAssetsLoaded(true)
   }, [assetClient])
 
   useEffect(() => {
+    // 切回本页时先用缓存立刻铺满列表，再决定要不要后台刷新。这一整段取数要分页拉完全部资产、
+    // 还要为每张海报各发一次取封面的请求，云端单次往返实测 1.1–2.0 秒——不缓存的话每次切回来
+    // 都要把这些重做一遍（铭哥："即使它加载后再切回来，也需要重新加载"）。
+    const cached = readResourceCache<readonly ContentAsset[]>(ASSETS_CACHE_KEY)
+    if (cached) {
+      setAssets(cached.value)
+      setAssetsLoaded(true)
+      if (cached.fresh) return
+    }
     void Promise.resolve().then(loadAssets)
   }, [loadAssets])
 
@@ -205,6 +239,7 @@ export default function Content() {
   const archiveAsset = useCallback((asset: ContentAsset) => {
     if (asset.assetVersion === undefined) return
     void assetClient.archiveAsset(asset.id, asset.assetVersion, crypto.randomUUID()).then((archived) => {
+      invalidateResourceCache(ASSETS_CACHE_KEY)
       setAssets((prev) => prev.filter((a) => a.id !== asset.id))
       setSelectedIds((prev) => prev.filter((id) => id !== asset.id))
       toast.success(tRef.current('content.archivedAsset', { title: asset.title }), { action: {
@@ -235,6 +270,7 @@ export default function Content() {
         // 留的时间也比普通提示长：4 秒不够看清删了什么再决定要不要撤回。
         const archived = await assetClient.deleteAsset(asset.id, asset.assetVersion!, crypto.randomUUID())
         await holdUntilVisible(shownAt)
+        invalidateResourceCache(ASSETS_CACHE_KEY)
         setAssets((previous) => previous.filter(({ id }) => id !== asset.id))
         setSelectedIds((previous) => previous.filter((id) => id !== asset.id))
         if (preview?.id === asset.id) setPreview(null)
@@ -269,6 +305,7 @@ export default function Content() {
       asset.id, asset.assetVersion!, crypto.randomUUID(),
     ))).then((results) => {
       const succeeded = new Set(targets.filter((_asset, index) => results[index]!.status === 'fulfilled').map(({ id }) => id))
+      invalidateResourceCache(ASSETS_CACHE_KEY)
       setAssets((previous) => previous.filter(({ id }) => !succeeded.has(id)))
       setSelectedIds((previous) => previous.filter((id) => !succeeded.has(id)))
       if (succeeded.size > 0) notify(tRef.current(succeeded.size === 1 ? 'content.archivedAssetsOne' : 'content.archivedAssetsMany', { count: succeeded.size }))
@@ -492,6 +529,7 @@ export default function Content() {
                 onArchive={archiveAsset}
                 onDelete={requestDeleteAsset}
                 onImageError={reportImageLoadError}
+                onCoverRefreshed={applyRefreshedCover}
               />
             ))}
           </div>

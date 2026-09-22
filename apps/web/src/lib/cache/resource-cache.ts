@@ -21,13 +21,13 @@ type CacheEntry = Readonly<{ value: unknown; storedAt: number }>
 
 const entries = new Map<string, CacheEntry>()
 
-/** 默认的新鲜期。超过它仍会先用旧值渲染，只是一定会触发一次后台刷新。 */
-export const DEFAULT_RESOURCE_TTL_MS = 30_000
+/** 新鲜期。超过它仍会先用旧值渲染，只是一定会触发一次后台刷新。 */
+const RESOURCE_TTL_MS = 30_000
 
 export function readResourceCache<T>(key: string): Readonly<{ value: T; fresh: boolean }> | undefined {
   const hit = entries.get(key)
   if (!hit) return undefined
-  return { value: hit.value as T, fresh: Date.now() - hit.storedAt < DEFAULT_RESOURCE_TTL_MS }
+  return { value: hit.value as T, fresh: Date.now() - hit.storedAt < RESOURCE_TTL_MS }
 }
 
 export function writeResourceCache(key: string, value: unknown): void {

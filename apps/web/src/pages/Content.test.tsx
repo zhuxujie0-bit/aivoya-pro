@@ -6,6 +6,7 @@ import type { AssetView, AssetFolderView } from '@aivoya/contracts/assets'
 import { toast } from 'sonner'
 
 import Content from './Content'
+import { invalidateResourceCache } from '@/lib/cache/resource-cache'
 
 vi.mock('framer-motion', async () => {
   const React = await import('react')
@@ -225,6 +226,10 @@ describe('Content canonical asset library', () => {
 
     page = 0
     cleanup()
+    // 上一次成功加载已经把列表写进了跨路由缓存（lib/cache/resource-cache.ts）。不清掉的话
+    // 下面这次渲染会直接命中新鲜缓存、根本不再请求，也就测不到"游标重复时 fail closed"。
+    // 清缓存正是在模拟"缓存已过期、必须真的重新拉一次"的那个时刻。
+    invalidateResourceCache()
     const repeated = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), 'http://localhost')
       if (url.pathname === '/api/v1/assets') return json({ items: [], nextCursor: 'same' })

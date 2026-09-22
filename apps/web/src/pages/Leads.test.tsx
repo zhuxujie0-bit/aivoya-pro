@@ -344,9 +344,12 @@ describe("Leads", () => {
     expect(screen.queryByRole("button", { name: "去搜索" })).toBeNull()
 
     fireEvent.click(screen.getByRole("button", { name: "清空筛选" }))
+    // 断言用户看到的结果，而不是"最后一次请求不带 q"。清空筛选回到的是初始查询，
+    // 而它的结果刚刚才取过，会直接命中跨路由缓存、根本不再发请求
+    // （见 lib/cache/resource-cache.ts）——按请求 URL 判断会把"没发请求"误读成"筛选没清掉"。
     await screen.findByText("Filtered Target")
-    const lastRequest = String(fetch.mock.calls.at(-1)?.[0])
-    expect(lastRequest).not.toContain("q=does-not-exist")
+    expect(screen.queryByText("没有符合筛选的客户")).toBeNull()
+    expect((screen.getByPlaceholderText("搜索公司 / 联系人") as HTMLInputElement).value).toBe("")
   })
 
   it("preserves available and disabled claim states in every row of the merged list", async () => {
