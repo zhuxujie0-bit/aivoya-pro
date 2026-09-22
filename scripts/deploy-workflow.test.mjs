@@ -107,12 +107,10 @@ test('validation completes before the exact commit is uploaded and deployed', ()
     'npm run db:validate',
     'npm run build',
     'npm run verify:phase-one:production',
-    'npm --prefix website ci --include=dev',
-    'npm --prefix website run build',
     'npm run test:deploy',
   ])
   const required = [
-    'npm --prefix website run build',
+    'node scripts/strip-desktop-deps.mjs',
     'tar --create --gzip',
     'scp "${SSH_OPTIONS[@]}" "$ARCHIVE"',
     'deploy-prebuilt.sh',

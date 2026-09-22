@@ -16,7 +16,7 @@ import NotFound from '@/pages/NotFound'
  *
  * OWASP 开发指南对管理界面的要求正是「管理端与用户端写成两个独立应用」，
  * 高价值系统还要分到不同主机、不经 VPN 或可信网络不可达。这里先完成"两个独立应用"，
- * 主机/子域分离由部署侧接管（见 website/deploy/ 的说明）——代码不必再改。
+ * 主机/子域分离由部署侧接管（见 deploy/nginx/ 的说明）——代码不必再改。
  */
 export default function InternalApp() {
   return (

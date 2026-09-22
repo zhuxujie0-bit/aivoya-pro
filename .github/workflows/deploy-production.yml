@@ -119,12 +119,6 @@ jobs:
       - name: Verify production graph
         run: npm run verify:phase-one:production
 
-      - name: Install website dependencies
-        run: npm --prefix website ci --include=dev
-
-      - name: Build website
-        run: npm --prefix website run build
-
       - name: Verify deployment contract tests
         run: npm run test:deploy
 
@@ -324,7 +318,6 @@ jobs:
               --exclude='./.env' \
               --exclude='./.env.*' \
               --exclude='./node_modules' \
-              --exclude='./website/node_modules' \
               .
             scp "${SSH_OPTIONS[@]}" "$ARCHIVE" "$TARGET:$REMOTE_DIR/${GITHUB_SHA}.tar.gz"
             scp "${SSH_OPTIONS[@]}" scripts/deploy-production.sh "$TARGET:$REMOTE_DIR/deploy-production.sh"
@@ -337,7 +330,6 @@ jobs:
               --exclude='./.worktrees' \
               --exclude='./.env' \
               --exclude='./.env.*' \
-              --exclude='./website/node_modules' \
               --exclude='./docs' \
               .
             scp "${SSH_OPTIONS[@]}" "$ARCHIVE" "$TARGET:$REMOTE_DIR/${GITHUB_SHA}-prebuilt.tar.gz"

@@ -17,7 +17,6 @@ case "$INTEGRATION_WORKER_HEALTH_BYPASS" in
 esac
 if [[ "$TEST_MODE" == 1 ]]; then
   DEPLOY_ROOT="${AIVOYA_DEPLOY_ROOT:?AIVOYA_DEPLOY_ROOT is required in test mode}"
-  WEBSITE_ROOT="${AIVOYA_WEBSITE_ROOT:?AIVOYA_WEBSITE_ROOT is required in test mode}"
   SYSTEMD_DIR="${AIVOYA_SYSTEMD_DIR:?AIVOYA_SYSTEMD_DIR is required in test mode}"
   NGINX_SNIPPET="$DEPLOY_ROOT/nginx/aivoya-unibox.conf"
   PATH="${AIVOYA_DEPLOY_TEST_BIN:?AIVOYA_DEPLOY_TEST_BIN is required in test mode}:$PATH"
@@ -27,10 +26,9 @@ if [[ "$TEST_MODE" == 1 ]]; then
   TEST_WORKER_HEALTH="${AIVOYA_DEPLOY_TEST_WORKER_HEALTH:-0}"
 else
   [[ $EUID == 0 ]] || { printf '%s\n' 'deployment must run as root' >&2; exit 1; }
-  [[ -z "${AIVOYA_DEPLOY_ROOT:-}${AIVOYA_WEBSITE_ROOT:-}${AIVOYA_SYSTEMD_DIR:-}${AIVOYA_DEPLOY_TEST_BIN:-}${AIVOYA_DEPLOY_TEST_WORKER_HEALTH:-}" ]] \
+  [[ -z "${AIVOYA_DEPLOY_ROOT:-}${AIVOYA_SYSTEMD_DIR:-}${AIVOYA_DEPLOY_TEST_BIN:-}${AIVOYA_DEPLOY_TEST_WORKER_HEALTH:-}" ]] \
     || { printf '%s\n' 'deployment path overrides are forbidden in production' >&2; exit 1; }
   DEPLOY_ROOT=/opt/aivoya
-  WEBSITE_ROOT=/opt/aivoya-website
   SYSTEMD_DIR=/etc/systemd/system
   NGINX_SNIPPET=/etc/nginx/snippets/aivoya-unibox.conf
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -40,15 +38,13 @@ else
   TEST_WORKER_HEALTH=0
 fi
 BACKEND_CURRENT="$DEPLOY_ROOT/current"
-WEBSITE_CURRENT="$WEBSITE_ROOT/current"
 ENV_FILE="$DEPLOY_ROOT/shared/.env"
 WORKER_DROPIN_RELATIVE="aivoya-worker.service.d/10-runtime-contract.conf"
 WORKER_DROPIN="$SYSTEMD_DIR/$WORKER_DROPIN_RELATIVE"
-NGINX_SNIPPET_SOURCE=website/deploy/aivoya-unibox.nginx.conf
+NGINX_SNIPPET_SOURCE=deploy/nginx/aivoya-unibox.nginx.conf
 STAGE=preflight
 SWITCHED=0
 OLD_BACKEND=
-OLD_WEBSITE=
 BACKUP_DIR=
 CANONICAL_MIGRATION_REQUIRED=0
 WEB_MIGRATION_REQUIRED=0
@@ -101,7 +97,6 @@ rollback() {
   printf 'deployment rollback stage=%s canonicalMigration=%s webMigration=%s sha=%s\n' \
     "$STAGE" "$CANONICAL_MIGRATION_REQUIRED" "$WEB_MIGRATION_REQUIRED" "${SHA:-unknown}" >&2
   atomic_link "$OLD_BACKEND" "$BACKEND_CURRENT" >/dev/null 2>&1 || rollback_failed=1
-  atomic_link "$OLD_WEBSITE" "$WEBSITE_CURRENT" >/dev/null 2>&1 || rollback_failed=1
   if [[ -n "$BACKUP_DIR" && -f "$BACKUP_DIR/worker-dropin" ]]; then
     install -d -m 755 "$(dirname "$WORKER_DROPIN")" >/dev/null 2>&1 || rollback_failed=1
     install -m 644 "$BACKUP_DIR/worker-dropin" "$WORKER_DROPIN" >/dev/null 2>&1 || rollback_failed=1
@@ -158,10 +153,9 @@ ARCHIVE="$(realpath "$ARCHIVE_INPUT")"
 ARCHIVE_ROOT="$(realpath "$DEPLOY_ROOT/incoming")"
 [[ "$ARCHIVE" == "$ARCHIVE_ROOT/$SHA-prebuilt.tar.gz" ]] || fail 'archive path does not match commit SHA'
 [[ ! -L "$WORKER_DROPIN" ]] || fail 'worker systemd drop-in symlink is not allowed'
-[[ -L "$BACKEND_CURRENT" && -L "$WEBSITE_CURRENT" ]] || fail 'current release links are missing'
+[[ -L "$BACKEND_CURRENT" ]] || fail 'current release links are missing'
 OLD_BACKEND="$(realpath "$BACKEND_CURRENT")"
-OLD_WEBSITE="$(realpath "$WEBSITE_CURRENT")"
-[[ -d "$OLD_BACKEND" && -d "$OLD_WEBSITE" ]] || fail 'current release targets are missing'
+[[ -d "$OLD_BACKEND" ]] || fail 'current release targets are missing'
 [[ -f "$ENV_FILE" ]] || fail 'production environment file is missing'
 # 健康检查的公开地址必须随环境变化，否则第二个环境会去验证第一个环境。
 # 未配置时回落到历史硬编码值，保证既有部署不因这次改动而中断。
@@ -175,17 +169,15 @@ RELEASES_KEEP="${AIVOYA_RELEASES_KEEP:-1}"
 [[ "$RELEASES_KEEP" =~ ^[1-9][0-9]*$ ]] || fail 'invalid release retention count'
 if [[ "$TEST_MODE" != 1 ]]; then
   id aivoya >/dev/null 2>&1 || fail 'application user is missing'
-  id www-data >/dev/null 2>&1 || fail 'website user is missing'
 fi
 
 RELEASE_ID="${SHA}-$(date -u +%Y%m%dT%H%M%SZ)"
 BACKEND_RELEASE="$DEPLOY_ROOT/releases/$RELEASE_ID"
-WEBSITE_RELEASE="$WEBSITE_ROOT/releases/$RELEASE_ID"
 BACKUP_DIR="$DEPLOY_ROOT/backups/$RELEASE_ID"
-[[ ! -e "$BACKEND_RELEASE" && ! -e "$WEBSITE_RELEASE" ]] || fail 'release already exists'
+[[ ! -e "$BACKEND_RELEASE" ]] || fail 'release already exists'
 
 STAGE=extract
-install -d -m 755 "$BACKEND_RELEASE" "$WEBSITE_RELEASE"
+install -d -m 755 "$BACKEND_RELEASE"
 tar --extract --gzip --no-same-owner --no-same-permissions --file="$ARCHIVE" --directory="$BACKEND_RELEASE"
 [[ "$(<"$BACKEND_RELEASE/.release-commit")" == "$SHA" ]] || fail 'release marker mismatch'
 [[ -d "$BACKEND_RELEASE/node_modules" ]] || fail 'prebuilt runtime dependencies are missing'
@@ -193,7 +185,6 @@ tar --extract --gzip --no-same-owner --no-same-permissions --file="$ARCHIVE" --d
 # 内部运营后台是独立构建产物（apps/web/vite.internal.config.ts）。缺了它不会让客户端报错，
 # 只会让 /internal/ 静默 404 —— 发布方要到有人去登后台时才发现，所以在这里就拦住。
 [[ -s "$BACKEND_RELEASE/apps/web/dist/internal/index.html" ]] || fail 'internal console build is missing'
-[[ -s "$BACKEND_RELEASE/website/dist/index.html" ]] || fail 'website build is missing'
 [[ -f "$BACKEND_RELEASE/apps/worker/dist/main.js" ]] || fail 'canonical worker build is missing'
 [[ -f "$BACKEND_RELEASE/scripts/aivoya-worker-launcher.sh" ]] || fail 'worker launcher is missing'
 [[ -s "$BACKEND_RELEASE/scripts/systemd/$WORKER_DROPIN_RELATIVE" ]] || fail 'worker systemd drop-in is missing'
@@ -204,11 +195,8 @@ tar --extract --gzip --no-same-owner --no-same-permissions --file="$ARCHIVE" --d
 [[ ! -L "$BACKEND_RELEASE/scripts/systemd/$WORKER_DROPIN_RELATIVE" ]] || fail 'worker systemd drop-in must not be a symlink'
 chmod 750 "$BACKEND_RELEASE/scripts/aivoya-worker-launcher.sh"
 
-cp -R "$BACKEND_RELEASE/website/dist/." "$WEBSITE_RELEASE/"
-printf '%s\n' "$SHA" >"$WEBSITE_RELEASE/.release-commit"
 if [[ "$TEST_MODE" != 1 ]]; then
   chown -R aivoya:aivoya "$BACKEND_RELEASE"
-  chown -R www-data:www-data "$WEBSITE_RELEASE"
 fi
 
 CANONICAL_MIGRATIONS=packages/database/prisma/migrations
@@ -227,7 +215,6 @@ STAGE=backup
 install -d -m 700 "$BACKUP_DIR"
 {
   printf 'backend=%s\n' "$OLD_BACKEND"
-  printf 'website=%s\n' "$OLD_WEBSITE"
 } >"$BACKUP_DIR/previous-links"
 chmod 600 "$BACKUP_DIR/previous-links"
 if [[ -f "$WORKER_DROPIN" && ! -L "$WORKER_DROPIN" ]]; then
@@ -388,7 +375,6 @@ SWITCHED=1
 # HTML 502 page to browser API clients.
 systemctl stop aivoya-worker.service
 atomic_link "$BACKEND_RELEASE" "$BACKEND_CURRENT"
-atomic_link "$WEBSITE_RELEASE" "$WEBSITE_CURRENT"
 install -d -m 755 "$(dirname "$WORKER_DROPIN")"
 install -m 644 "$BACKEND_CURRENT/scripts/systemd/$WORKER_DROPIN_RELATIVE" "$WORKER_DROPIN"
 # The live server includes this exact snippet. Merely shipping a changed copy in the release has no
@@ -530,7 +516,6 @@ for ((attempt = 1; attempt <= HEALTH_ATTEMPTS; attempt += 1)); do
     STAGE=prune
     {
       prune_releases "$DEPLOY_ROOT" "$RELEASES_KEEP"
-      prune_releases "$WEBSITE_ROOT" "$RELEASES_KEEP"
       rm -f -- "$DEPLOY_ROOT"/incoming/*-prebuilt.tar.gz
       for stale in $(ls -1dt "$DEPLOY_ROOT"/backups/*/ 2>/dev/null | tail -n +6); do rm -rf -- "$stale"; done
     } >/dev/null 2>&1 || true
