@@ -94,15 +94,32 @@ switch_to() {
   ln -s "$target" "$tmp"
   mv -Tf "$tmp" "$CURRENT"
 }
-switch_to "$RELEASE_DIR"
 
+SWITCHED=0
+rollback() {
+  [[ "$SWITCHED" == 1 && -n "$OLD" && "$OLD" != "$RELEASE_DIR" && -d "$OLD" ]] || return 0
+  log "rolling back to previous release $OLD"
+  switch_to "$OLD"
+  timeout 120 systemctl restart "${SERVICES[@]}" >/dev/null 2>&1 || true
+}
+die() { printf 'deploy: FAILED stage=%s: %s\n' "$STAGE" "$1" >&2; rollback; exit 1; }
+
+switch_to "$RELEASE_DIR"
+SWITCHED=1
 systemctl daemon-reload
-systemctl reset-failed aivoya-worker.service 2>/dev/null || true
 systemctl reload nginx.service || true
 
 STAGE=restart
-timeout 90 systemctl restart "${SERVICES[@]}" \
-  || fail 'service restart timed out or failed'
+# Web/API are Type=simple and restart fast.
+timeout 90 systemctl restart aivoya-web-runtime.service aivoya-api.service \
+  || die 'web/api restart failed'
+# The worker honours a long graceful-drain stop (TimeoutStopSec=90s). On dev we
+# do not wait it out — try a short stop, then force-kill — so a draining worker
+# never stalls the deploy (this is what tripped the old single-restart timeout).
+timeout 30 systemctl stop aivoya-worker.service \
+  || systemctl kill -s SIGKILL aivoya-worker.service 2>/dev/null || true
+systemctl reset-failed aivoya-worker.service 2>/dev/null || true
+timeout 60 systemctl start aivoya-worker.service || die 'worker start failed'
 
 # --- health: bounded, local, fail-fast ---
 STAGE=health
@@ -121,14 +138,7 @@ for (( attempt = 1; attempt <= HEALTH_ATTEMPTS; attempt += 1 )); do
   (( attempt < HEALTH_ATTEMPTS )) && sleep "$HEALTH_INTERVAL"
 done
 
-if (( ! healthy )); then
-  if [[ -n "$OLD" && "$OLD" != "$RELEASE_DIR" && -d "$OLD" ]]; then
-    log "health failed; flipping back to previous release $OLD"
-    switch_to "$OLD"
-    timeout 90 systemctl restart "${SERVICES[@]}" || true
-  fi
-  fail 'health checks failed after restart (rolled back if a previous release existed)'
-fi
+(( healthy )) || die 'health checks failed after restart'
 
 log "deployment succeeded sha=$SHA release=$RELEASE_DIR"
 
