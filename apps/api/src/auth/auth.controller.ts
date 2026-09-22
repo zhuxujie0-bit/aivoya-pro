@@ -76,13 +76,25 @@ export class AuthController {
     })
   }
 
+  /**
+   * 登录成功后**连同 /me 快照一起返回**，调用方不必再跑一趟。
+   *
+   * 起因是生产上「验证通过后迟迟进不去」：登录链路是 human-verification → login → me 三个
+   * **串行**请求，而实测每个请求在真实网络下约 1 秒（跨境 RTT 占大头，一个返回 400 的
+   * 参数校验失败都要 1.8–2.4 秒）。省掉其中一整趟，等待就短掉约四分之一。
+   *
+   * 这里多出的 sessions.authenticate 是**进程内**调用，和省掉的那次浏览器往返不在一个量级。
+   *
+   * 响应码从 204 改成 200。调用方按「有 body 就用、没有就回落 /me」处理，
+   * 于是新旧前后端可以任意组合——部署期间两边版本不一致也不会登不进去。
+   */
   @Post('auth/login')
-  @HttpCode(204)
+  @HttpCode(HttpStatus.OK)
   async login(
     @Body() body: unknown,
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
-  ): Promise<void> {
+  ): Promise<MeResponse> {
     const parsed = AuthLoginRequestSchema.safeParse(body)
     if (!parsed.success) throw new BadRequestException()
     const input = parsed.data
@@ -105,6 +117,11 @@ export class AuthController {
         trustedDeviceCookieOptions(secure),
       )
     }
+    // 刚签发的令牌必然能认证通过；真解析不出来就是会话服务出了问题，
+    // 此时不能假装登录成功——Cookie 已经写了，但调用方拿不到可用的工作区快照。
+    const principal = await this.sessions.authenticate(issued.token)
+    if (!principal) throw new UnauthorizedException({ code: 'AUTH_INVALID_CREDENTIALS' })
+    return this.me.getCurrentUser(principal)
   }
 
   /**

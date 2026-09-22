@@ -17,7 +17,7 @@ B2B outbound/sales-engagement platform: lead search, buyer intelligence, email o
 
 - **Frontend**: React 19 + TypeScript + Vite 7, Tailwind CSS v3 + shadcn/ui, react-router 7, react-hook-form + zod, recharts, framer-motion. Path alias `@/` → `apps/web/src/`.
 - **Backend**: canonical API and worker under `apps/api/` and `apps/worker/`; `apps/web/src/server/` is the legacy in-app service layer that the web dev server still uses.
-- **Desktop**: `apps/desktop/` (Electron) — browser-first lead collector; released via the `desktop-release` workflow on `desktop-v*` tags.
+- **Desktop**: moved to its own repository ([winengintel/aivoya-desktop](https://github.com/winengintel/aivoya-desktop)); no longer part of this monorepo.
 - **Database**: canonical persistence is Prisma 7 + PostgreSQL in `packages/database/prisma/schema.prisma`. `apps/web/prisma/schema.prisma` is a separate Web database for the legacy service layer and is not the Agent runtime source of truth.
 - **Sidecar**: `linkedin-sidecar/` — separate Python/FastAPI service wrapping an unofficial LinkedIn API. Not in scope now; do not refactor it as part of TS work.
 - Node.js 26 and npm 11 (`package-lock.json` — do not switch to pnpm/yarn). `.nvmrc` selects the verified patch release. Run repository Node/npm commands through `scripts/use-node26`, which prefers Node 26 from PATH and verifies npm 11 without changing the system default; set `AIVOYA_NODE26_BIN` to pick an explicit toolchain. Historical reports describing Node 24 are not current setup instructions.

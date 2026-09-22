@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { mapLiveConversation, preserveSelectedConversation } from "./live-data"
+import { conversationIdentityParts, mapLiveConversation, preserveSelectedConversation } from "./live-data"
 import type { LiveConversationDto } from "@/lib/email/inbox-client"
 import { getInboxPresentation } from "./inbox-data"
 
@@ -92,6 +92,57 @@ describe("live Unibox data adapter", () => {
       })
     },
   )
+
+  /**
+   * 工作台「最近询盘」曾把有邮箱地址的真实会话渲染成一整片空白，用户问的是
+   * 「这是真没有信息，还是加载失败？」——这正是空白最大的代价：它把两种处境画成同一个样子。
+   *
+   * 根因是那边自己写了一条 `?? ` 链，而这些字段在服务端类型是 string（无值时为空串），
+   * `??` 只拦 null/undefined。下面这组用例把降级口径钉在这个共用函数上。
+   */
+  describe("会话身份的降级口径（工作台与统一回复共用）", () => {
+    it("公司名是空串时继续降级，而不是把空串当成名字用掉", () => {
+      const parts = conversationIdentityParts(dto({
+        customer: undefined,
+        customerCompany: "",
+        customerName: "",
+        customerHandle: "buyer@example.com",
+      }))
+      // 空串若被当作值，链就在第一项停住——这就是首页那片空白。
+      expect(parts.companyName).toBe("example.com")
+      expect(parts.handle).toBe("buyer@example.com")
+    })
+
+    it("连邮箱地址都是空串时如实返回 null，由界面兜底文案", () => {
+      // 服务端 publicLiveConversation 归一化了 customerName/customerCompany，
+      // **唯独 customerHandle 是原样透传的**，所以这里必须自己兜住。
+      const parts = conversationIdentityParts(dto({
+        customer: undefined,
+        customerCompany: "",
+        customerName: "",
+        customerHandle: "",
+      }))
+      expect(parts).toEqual({ contactName: null, companyName: null, handle: null })
+    })
+
+    it("三级全空的会话给出明确兜底，而不是渲染成一行空白", () => {
+      const conversation = mapLiveConversation(dto({
+        customer: undefined,
+        customerCompany: "",
+        customerName: "",
+        customerHandle: "",
+      }))
+      // 空白会让人以为是渲染坏了；「未知联系人」至少告诉用户我们确实没这条信息。
+      expect(conversation.displayName).not.toBe("")
+      expect(getInboxPresentation(conversation)?.displayName).toEqual({ key: "inbox.unknownContact" })
+    })
+
+    it("回归：有名字时不会被兜底覆盖", () => {
+      const conversation = mapLiveConversation(dto())
+      expect(conversation.displayName).toBe("Postmaster")
+      expect(getInboxPresentation(conversation)?.displayName).toBeUndefined()
+    })
+  })
 
   it("maps only persisted lead scores and calibrated conversion probability", () => {
     const conversation = mapLiveConversation(dto({

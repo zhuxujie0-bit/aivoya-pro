@@ -86,7 +86,7 @@ describe('provisioned preset account formal login', () => {
     for (const account of [accounts[0]!, accounts[1]!]) {
       const login = await request(app.getHttpServer()).post('/api/v1/auth/login')
         .send({ email: account.email, password: account.password, tenantSlug })
-        .expect(204)
+        .expect(200)
       const cookie = login.headers['set-cookie']?.[0]
       expect(cookie).toMatch(/^aivoya_session=/)
       if (!cookie) throw new Error('login did not issue a session cookie')
@@ -107,7 +107,7 @@ describe('provisioned preset account formal login', () => {
       .expect({ code: 'AUTH_INVALID_CREDENTIALS' })
     const adminLogin = await request(app.getHttpServer()).post('/api/v1/auth/login')
       .send({ email: accounts[0]!.email, password: accounts[0]!.password, tenantSlug })
-      .expect(204)
+      .expect(200)
     const adminCookie = adminLogin.headers['set-cookie']?.[0]
     if (!adminCookie) throw new Error('shared admin login did not issue a session cookie')
     const adminMe = await request(app.getHttpServer()).get('/api/v1/me').set('Cookie', adminCookie).expect(200)

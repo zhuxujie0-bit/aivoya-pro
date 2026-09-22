@@ -138,7 +138,7 @@ describe('development login', () => {
     const response = await request(productionApp.getHttpServer())
       .post('/api/v1/auth/login')
       .send({ email: identity.user.emailNormalized, password, remember: false })
-      .expect(204)
+      .expect(200)
 
     expect(response.headers['set-cookie']?.[0]).toMatch(/^aivoya_session=/)
   })

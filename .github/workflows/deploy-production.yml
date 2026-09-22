@@ -122,12 +122,6 @@ jobs:
       - name: Verify deployment contract tests
         run: npm run test:deploy
 
-      # npm workspaces 把 apps/desktop 的依赖提升到根 node_modules，所以打包时
-      # 排除 apps/desktop 目录并不排除它的依赖。这一步按 lockfile 可达性算出
-      # 仅桌面端需要的包并删除，删除后自检运行时闭包完整，缺失即中止发布。
-      - name: Strip desktop-only dependencies from the release payload
-        run: node scripts/strip-desktop-deps.mjs
-
       - name: Deploy exact commit
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -324,7 +318,6 @@ jobs:
               --exclude='./.env' \
               --exclude='./.env.*' \
               --exclude='./node_modules' \
-              --exclude='./apps/desktop' \
               .
             scp "${SSH_OPTIONS[@]}" "$ARCHIVE" "$TARGET:$REMOTE_DIR/${GITHUB_SHA}.tar.gz"
             scp "${SSH_OPTIONS[@]}" scripts/deploy-production.sh "$TARGET:$REMOTE_DIR/deploy-production.sh"
@@ -337,7 +330,6 @@ jobs:
               --exclude='./.worktrees' \
               --exclude='./.env' \
               --exclude='./.env.*' \
-              --exclude='./apps/desktop' \
               --exclude='./docs' \
               .
             scp "${SSH_OPTIONS[@]}" "$ARCHIVE" "$TARGET:$REMOTE_DIR/${GITHUB_SHA}-prebuilt.tar.gz"

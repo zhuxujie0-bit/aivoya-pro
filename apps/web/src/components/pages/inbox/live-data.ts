@@ -9,7 +9,23 @@ import {
   type InboxPresentation,
 } from './inbox-data'
 
-export function mapLiveConversation(dto: LiveConversationDto): Conversation {
+/**
+ * 会话身份的三级降级口径：联系人姓名 → 公司名（邮箱渠道可退到邮箱域名）→ 邮箱地址本身。
+ * **每一级都经 identityText 归一**——空串、占位符哨兵一律算「没有这条信息」，才会继续降级。
+ *
+ * 抽成导出函数，是因为工作台「最近询盘」原先自己写了一套 `?? ` 链。服务端把
+ * customerName/customerCompany/customerHandle 都声明成 string（非 nullable，无值时是空串），
+ * 而 `??` 只拦 null/undefined、对空串无效：于是那条链在第一项就停住，后面几级全是死代码，
+ * 首页把有邮箱地址的真实会话渲染成一整片空白——用户无从判断是加载失败、还是真的没有这条信息。
+ *
+ * 注意服务端 publicLiveConversation 只归一化了 customerName / customerCompany / customer.*，
+ * **唯独 customerHandle 是原样透传的**，所以这里必须自己兜住它。
+ */
+export function conversationIdentityParts(dto: LiveConversationDto): {
+  contactName: string | null
+  companyName: string | null
+  handle: string | null
+} {
   const uncertain = dto.salesCategory === 'uncertain'
   const channel = dto.channel === 'linkedin' ? 'linkedin' : dto.channel === 'whatsapp' ? 'whatsapp' : 'email'
   const contactName = uncertain
@@ -20,10 +36,20 @@ export function mapLiveConversation(dto: LiveConversationDto): Conversation {
     : identityText(dto.customer?.company)
       ?? identityText(dto.customerCompany)
       ?? (channel === 'email' ? emailDomain(dto.customerHandle) : null)
+  return { contactName, companyName, handle: identityText(dto.customerHandle) }
+}
+
+export function mapLiveConversation(dto: LiveConversationDto): Conversation {
+  const uncertain = dto.salesCategory === 'uncertain'
+  const channel = dto.channel === 'linkedin' ? 'linkedin' : dto.channel === 'whatsapp' ? 'whatsapp' : 'email'
+  const { contactName, companyName, handle } = conversationIdentityParts(dto)
   // 逐级降级到「我们确实掌握的那条信息」，而不是宣告自己没掌握：
   // 联系人姓名 → 公司名（或邮箱域名）→ 邮箱地址本身。收件人只有公司邮箱、没有具体对接人，
   // 是外贸开发信的常态，不是识别失败；写「未识别联系人」等于把我们的数据缺口讲成产品缺陷。
-  const displayName = contactName ?? companyName ?? dto.customerHandle
+  //
+  // 但三级全空时必须给一个**看得见的**兜底：原先这里直接用 dto.customerHandle，
+  // handle 是空串时整行就只剩一个头像和空白，看起来像渲染坏了。
+  const displayName = contactName ?? companyName ?? handle ?? originalText('未知联系人')
   const hasIncomingMessage = dto.messages.some((message) => message.direction === 'incoming')
   const customerResult = mapCustomer(dto, uncertain, { displayName, companyName, channel }, hasIncomingMessage)
   const customer = customerResult.customer
@@ -80,6 +106,10 @@ export function mapLiveConversation(dto: LiveConversationDto): Conversation {
     // 缺联系人姓名时不再套「未识别联系人 · 公司」——displayName 已降级为公司名/邮箱域名。
     // 缺公司、语言、城市时也不再翻译成「未知」：这些字段留空，由渲染层省略。
     ...customerResult.presentation,
+    // 三级身份全空才走到这里。留空会渲染成一行只有头像的空白，用户读不出是没数据还是没加载出来。
+    ...(contactName === null && companyName === null && handle === null
+      ? { displayName: { key: 'inbox.unknownContact' as const } }
+      : {}),
     draftBasedOn: { key: draft?.evidence.length ? 'inbox.verifiedCustomerProductEvidence' : 'inbox.emailContext' },
     touchTimeline: dto.messages.slice(-4).map((message) => ({
       key: message.direction === 'incoming'

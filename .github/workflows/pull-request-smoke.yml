@@ -63,9 +63,6 @@ jobs:
       - name: Type-check all workspaces
         run: npm run typecheck
 
-      - name: Test desktop planner boundary
-        run: npm test --workspace @aivoya/desktop -- src/renderer/features/planner/DirectSearch.test.tsx
-
       - name: Test provider SDK boundary
         run: npm test --workspace @aivoya/provider-sdk -- src/llm/llm-provider.test.ts
 

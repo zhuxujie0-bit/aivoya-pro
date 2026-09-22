@@ -1,5 +1,6 @@
 import { localErrorMessage } from '@/i18n/local-error'
 import { useCallback, useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react'
+import { useSearchParams } from 'react-router'
 import { Inbox as InboxIcon, Sparkles } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { toast } from 'sonner'
@@ -68,7 +69,11 @@ export default function Inbox() {
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [conversationCounts, setConversationCounts] = useState<LiveConversationCountsDto | null>(null)
   const [conversationCountsError, setConversationCountsError] = useState(false)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  // 深链：?conversation=<id>。工作台「最近询盘」点某一行时带过来，必须作为**初始值**读入——
+  // 若等挂载后再 setState，第一次 refreshConversations 看到的 current 还是 null，
+  // preserveSelectedConversation 会先把选中落到列表第一条，用户看到的就是「点 A 打开了 B」。
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [selectedId, setSelectedId] = useState<string | null>(() => searchParams.get('conversation'))
   const [search, setSearch] = useState('')
   const [intent, setIntent] = useState<Intent | 'all'>('all')
   const [unreadOnly, setUnreadOnly] = useState(false)
@@ -197,6 +202,14 @@ export default function Inbox() {
   const selectConversation = (conv: Conversation) => {
     if (conv.conversationId !== selectedId) setPendingAttachments([])
     setSelectedId(conv.conversationId)
+    // 手选之后把地址同步过来，否则刷新会跳回深链里那条旧会话。
+    // 用 replace 而不是 push：连看十条会话不该在历史里堆十条记录，
+    // 否则用户想退回工作台得按十次返回键。
+    setSearchParams((params) => {
+      const next = new URLSearchParams(params)
+      next.set('conversation', conv.conversationId)
+      return next
+    }, { replace: true })
     if (!conv.read) void persistConversationState(conv.conversationId, { read: true })
   }
 
