@@ -181,9 +181,17 @@ export default function Login() {
       if (!meResponse.ok) throw await loginResponseError(meResponse, 'workspace')
       const current = await meResponse.json() as MeSnapshot
       // 会话（角色 + 已授权功能）统一由 /me 的真实权限派生 — 见 sessionFromMe。
-      // 内部运营账号（system.admin）直达运营后台，绕过客户仪表盘。
-      const destination = current.permissions?.includes('system.admin') ? '/admin/billing' : '/'
-      enterWith(sessionFromMe(current), destination)
+      //
+      // 这个入口一律进客户工作台，不按权限分流。此处原本是
+      // `current.permissions?.includes('system.admin') ? '/admin/billing' : '/'`
+      // （winstonsu 2026-09-08，意图是「内部运营账号直达运营后台」）。运营后台后来拆成了
+      // **独立应用**（src/InternalApp.tsx，部署在 /system/internal/），客户应用里已经没有
+      // /admin/* 这组路由了——那行分流于是指向一个不存在的地址，运营主账号一登录就落在
+      // 「找不到这个页面」上，连客户工作台都进不去。实测复现于 2026-09-22 生产环境。
+      //
+      // 内部后台有自己的入口（/system/internal/#/login），AdminConsoleLayout 与各数据接口
+      // 也各自校验 system.admin，所以这里不分流既不削弱权限边界，也不影响内部同事进后台。
+      enterWith(sessionFromMe(current), '/')
     } catch (failure) {
       setError(true)
       setErrorMessageKey(loginFailureKey(failure))

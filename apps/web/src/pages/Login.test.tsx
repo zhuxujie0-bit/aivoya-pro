@@ -2,7 +2,7 @@
 
 import { cleanup, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { MemoryRouter } from "react-router"
+import { MemoryRouter, Route, Routes } from "react-router"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import Login from "./Login"
@@ -231,6 +231,46 @@ describe("production login", () => {
         functions: ["leads", "discovery", "campaigns", "inbox", "analytics"],
       })
     })
+  })
+
+  it("运营主账号从客户入口登录后进工作台，而不是被送去已经搬走的后台地址", async () => {
+    // 这里原本按 system.admin 分流到 /admin/billing。运营后台后来拆成独立应用
+    // （部署在 /system/internal/），客户应用里已经没有 /admin/* 路由，那行分流于是指向
+    // 一个不存在的地址——运营主账号一登录就落在「找不到这个页面」，连工作台都进不去。
+    // 2026-09-22 在生产环境实测复现过。
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ challengeRequired: false }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        user: {
+          id: "22222222-2222-4222-8222-222222222222",
+          email: "admin@szyqai.com",
+          displayName: "SZYQAI 运营主账号",
+        },
+        membership: { roles: ["tenant_admin"] },
+        permissions: ["system.admin", "tenant.read"],
+      }), { status: 200, headers: { "Content-Type": "application/json" } }))
+
+    render(
+      <MemoryRouter initialEntries={["/login"]}>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route path="/" element={<div>增长工作台</div>} />
+          <Route path="*" element={<div>找不到这个页面</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText("邮箱"), "admin@szyqai.com")
+    await user.type(screen.getByLabelText("密码"), "correct-password")
+    await user.click(screen.getByRole("button", { name: "登 录" }))
+
+    // enterWith 有 550ms 的登录过渡动画，等它落地。
+    await waitFor(() => expect(screen.getByText("增长工作台")).toBeTruthy(), { timeout: 3000 })
+    expect(screen.queryByText("找不到这个页面")).toBeNull()
   })
 
   it("lets the user cancel human verification without sending credentials", async () => {
