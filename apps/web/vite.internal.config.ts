@@ -4,32 +4,39 @@ import { defineConfig } from 'vite'
 import { viteSingleFile } from 'vite-plugin-singlefile'
 
 /**
- * 内部运营后台的构建配置——与客户应用（vite.config.ts）**分开构建、分开产出**。
+ * 内部运营后台的构建配置——与客户应用（vite.config.ts）**分开构建**，但产物落在客户产物的
+ * `dist/internal/` 子目录里。
  *
- * 为什么不是同一次构建的第二个入口：客户应用用 vite-plugin-singlefile 把 JS/CSS 全部内联进
- * 单个 HTML（见 vite.config.ts 的注释，为的是消除子路径下静态资源 404 白屏），而 singlefile
- * 面向单入口；两个应用各自独立构建，既保住那个既有决定，也让两边的依赖、体积、发布节奏
- * 彻底解耦——内部后台以后长大，不会再拖慢客户首屏。
+ * 为什么是子目录而不是独立的 dist-internal：这样**不需要动 nginx 一行**。现有的
+ * `location ^~ /system/` 已经 alias 到 apps/web/dist/ 并带 `try_files $uri $uri/` +
+ * `index index.html`，于是 /system/internal/ 自然命中 dist/internal/index.html。
+ * 独立子域（admin.szyqai.com）才是 OWASP 建议的目标形态，但它需要 DNS 记录、TLS 证书和
+ * nginx server 块——这些成本正是当初把两个界面混在一起的原因。先用零运维成本的方式把
+ * **应用级**隔离做实（独立 bundle、独立会话、独立登录端点），网络级隔离等运维条件具备再上。
  *
- * 更重要的是攻击面：运营后台能跨租户读全部客户的套餐与支付记录（服务端用 BYPASSRLS 角色），
- * 这部分代码没有任何理由下发到客户的浏览器里。拆开之后，客户 bundle 里不再包含它。
+ * 入口写成 internal/index.html 而不是 internal.html，也是为了这一点：Vite 的产物路径沿用
+ * 入口相对 root 的路径，所以只有这样才会生成 `dist/internal/index.html`，
+ * 让 nginx 的 `index index.html` 命中；若产出 internal.html，访问 /system/internal/ 会 403。
  *
- * 产出目录 dist-internal/ 与客户的 dist/ 平级，部署侧各自映射到自己的入口
- * （先按路径隔离，子域就绪后改 nginx 即可，前端无需再动）——见 website/deploy/。
+ * emptyOutDir 必须是 false：outDir 与客户应用同为 dist/，清空会把先构建好的客户产物删掉。
+ * package.json 的 build 因此固定为「先客户、后内部」的顺序。
+ *
+ * base 用 '../'：产物在 dist/internal/ 下，而 public 资源（logo、ClawCaptcha 的 toys）由
+ * 客户构建产出在 dist/ 根，共用同一份而不是复制两遍。
  */
 export default defineConfig({
   root: __dirname,
-  // 与客户应用同样的相对 base：产物要能在任意子路径（/internal/ 或将来的子域根）下打开。
-  base: './',
+  base: '../',
   plugins: [react(), viteSingleFile()],
+  publicDir: false,
   resolve: {
     alias: { '@': path.resolve(__dirname, './src') },
   },
   build: {
-    outDir: 'dist-internal',
-    emptyOutDir: true,
+    outDir: 'dist',
+    emptyOutDir: false,
     rollupOptions: {
-      input: path.resolve(__dirname, 'internal.html'),
+      input: path.resolve(__dirname, 'internal/index.html'),
     },
   },
 })

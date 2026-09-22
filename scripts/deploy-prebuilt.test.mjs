@@ -83,7 +83,7 @@ function createFixture({
     join(systemdDir, 'aivoya-worker.service.d'),
     bin,
     join(source, 'apps', 'web', 'dist'),
-    join(source, 'apps', 'web', 'dist-internal'),
+    join(source, 'apps', 'web', 'dist', 'internal'),
     join(source, 'apps', 'worker', 'dist'),
     join(source, 'website', 'dist'),
     join(source, 'website', 'deploy'),
@@ -159,7 +159,7 @@ module.exports = { Client }
 `)
   writeFileSync(join(source, 'apps', 'web', 'dist', 'index.html'), '<!doctype html>\n')
   // 内部运营后台是独立构建产物；部署脚本会校验它存在，缺了只会让 /internal/ 静默 404。
-  writeFileSync(join(source, 'apps', 'web', 'dist-internal', 'internal.html'), '<!doctype html>\n')
+  writeFileSync(join(source, 'apps', 'web', 'dist', 'internal', 'index.html'), '<!doctype html>\n')
   writeFileSync(join(source, 'apps', 'worker', 'dist', 'main.js'), 'process.exit(0)\n')
   const workerHealthPayload = workerRuntimeHealthPayload ?? (workerRuntimeHealthExit === 0
     ? '{"ready":true,"failedChecks":[],"systemd":{"nRestarts":1,"result":"success","execMainStatus":0}}'

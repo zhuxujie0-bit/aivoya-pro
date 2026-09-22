@@ -182,7 +182,7 @@ STAGE=build
 
 [[ -d "$BACKEND_RELEASE/apps/web/dist" ]] || fail 'application build output is missing'
 # 同上：内部后台独立构建，缺失只会表现为 /internal/ 静默 404。
-[[ -d "$BACKEND_RELEASE/apps/web/dist-internal" ]] || fail 'internal console build output is missing'
+[[ -d "$BACKEND_RELEASE/apps/web/dist/internal" ]] || fail 'internal console build output is missing'
 [[ -d "$BACKEND_RELEASE/website/dist" ]] || fail 'website build output is missing'
 install -d -m 755 "$WEBSITE_RELEASE"
 cp -R "$BACKEND_RELEASE/website/dist/." "$WEBSITE_RELEASE/"

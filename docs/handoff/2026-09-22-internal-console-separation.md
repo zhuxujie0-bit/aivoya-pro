@@ -4,8 +4,11 @@
 而不是客户工作台；随后又指出两个登录页的地址只差一段路径
 （`/system/#/login` 与 `/system/#/admin/login`），"这里搞错了"。
 
-他的判断是对的，而且比"命名不好"更严重。本文记录查证结论、已实施的改动，以及**还需要他操作
-的那部分**。
+他的判断是对的，而且比"命名不好"更严重。本文记录查证结论与已实施的改动。
+
+**落地方式：不改 DNS、不申请证书、不动 nginx 一行**——铭哥点出 Winston 当初把两个界面混在
+一起很可能正是因为这些麻烦，所以先用零运维成本的方式把应用级隔离做实（见 4.3），
+网络级隔离（独立子域 + IP 白名单）留作目标形态（见第五节）。
 
 ---
 
@@ -67,9 +70,9 @@ admin@szyqai.com
 
 ### 4.1 拆成两个独立应用（提交 `5c70872f`）
 
-- `src/InternalApp.tsx` + `internal.html` + `internal-main.tsx` 作为内部后台的独立根，
+- `src/InternalApp.tsx` + `internal/index.html` + `internal-main.tsx` 作为内部后台的独立根，
   路由由 `/admin/*` 变为该应用内的根路径；`App.tsx` 移除全部 admin 路由与相关 import。
-- `vite.internal.config.ts` 独立构建到 `dist-internal/`。不做多入口，是因为客户应用用
+- `vite.internal.config.ts` 独立构建（产物路径见 4.3）。不做多入口，是因为客户应用用
   `vite-plugin-singlefile`（面向单入口，为的是消除子路径静态资源 404 白屏）——两边各自构建，
   既保住那个既有决定，也让依赖、体积、发布节奏彻底解耦。
 - i18n：`catalogs/admin.ts` 移入 `catalogs/internal/`（自动 glob 不匹配子目录），改由用到它的
@@ -77,7 +80,8 @@ admin@szyqai.com
   组件的测试不经过入口，文案会静默回退成 key，报出来的错离根因很远。
 
 **实测收益**（grep 构建产物）：「运营控制台」「跨租户管理套餐」「内部登录」
-「仅限 Aivoya 内部团队」等内部字符串在客户产物中**全部归零**，只存在于 `dist-internal`；
+「仅限 Aivoya 内部团队」等内部字符串在客户产物 `dist/index.html` 中**全部归零**，
+只存在于 `dist/internal/index.html`；
 `billing-intents` 等内部 API 路径同样归零。
 
 刻意**不留任何重定向**：留着等于继续向全体客户广播内部入口地址，而旧书签内部同事换一次即可。
@@ -98,35 +102,76 @@ admin@szyqai.com
 Cookie、会话解析失败同样拒绝），逐条做过红绿对照——还原旧行为四条全红。AdminLogin 那条
 「显示前往网页登录验证按钮」的旧用例断言的正是缺陷行为，已替换。
 
-### 4.3 部署配置（本提交）
+### 4.3 部署：零运维成本落地（本提交）
 
-- `website/deploy/aivoya.nginx.conf` 增加 `/internal/` location，指向 `dist-internal`，
-  并加上 `X-Robots-Tag: noindex`、`Referrer-Policy: same-origin`、`X-Frame-Options: DENY`。
-- `deploy-prebuilt.sh` / `deploy-production.sh` 增加内部产物存在性校验——缺了它不会让客户端
-  报错，只会让 `/internal/` 静默 404，发布方要到有人去登后台时才发现。两个部署契约测试的
-  fixture 同步更新，`npm run test:deploy` 全绿。
+**不改 DNS、不申请证书、不动 nginx 一行。**
 
----
+铭哥看完方案后点出了关键：Winston 当初把两个界面混在一起，很可能正是因为 DNS 与证书麻烦。
+那就先用零运维成本的方式把**应用级**隔离做实，网络级隔离等运维条件具备再上。
 
-## 五、还需要铭哥操作的部分（我没有这些权限）
+做法是让内部产物落进客户产物的子目录：
 
-按 AGENTS.md，`VPS_HOST` / `VPS_USER` / `VPS_SSH_KEY` 不得出现在本地，所以以下四步要你来：
+```
+apps/web/dist/
+├── index.html            ← 客户工作台      → /system/#/login
+├── internal/index.html   ← 内部运营后台    → /system/internal/#/login
+├── logo.svg, toys/ …     ← public 资源，两个应用共用一份
+```
 
-1. **DNS**：增加 `admin.szyqai.com` 记录。
+现有的 `location ^~ /system/` 已经 `alias` 到 `apps/web/dist/` 并带
+`try_files $uri $uri/` + `index index.html`，于是 `/system/internal/` 自然命中
+`dist/internal/index.html` —— **nginx 配置一个字符都不用改**。
+
+三个实现细节，改动时别踩：
+
+- 入口写成 `internal/index.html` 而不是 `internal.html`。Vite 的产物路径沿用入口相对 root 的
+  路径，只有这样才会生成 `dist/internal/index.html`；若产出 `internal.html`，
+  访问 `/system/internal/` 会因为 `index index.html` 找不到而 403。
+- `emptyOutDir: false`。内部构建的 outDir 与客户应用同为 `dist/`，清空会把先构建好的客户产物
+  删掉，所以 `package.json` 的 build 固定为「先客户、后内部」的顺序。
+- `base: '../'` 且 `publicDir: false`。产物在 `dist/internal/` 下，而 public 资源由客户构建
+  产出在 `dist/` 根，共用同一份而不是复制两遍；ClawCaptcha 的 `toys/` 也靠它正确解析
+  （`../toys/` 相对 `/system/internal/` → `/system/toys/`）。
+
+`deploy-prebuilt.sh` / `deploy-production.sh` 增加 `dist/internal/index.html` 存在性校验——
+缺了它不会让客户端报错，只会让 `/system/internal/` 静默 404，发布方要到有人去登后台时才发现。
+两个部署契约测试的 fixture 同步更新，`npm run test:deploy` 全绿。
+
+**实测**（把 `dist/` 用静态服务器挂起来，目录索引行为与 nginx 的 `index index.html` 一致）：
+
+```
+/                HTTP 200  4468520B  <title>Aivoya — AI驱动的全球客户增长操作系统</title>
+/internal/       HTTP 200  1518092B  <title>Aivoya 运营后台 · 内部系统</title>
+/logo.svg        HTTP 200  824B
+/toys/bear.png   HTTP 200  86909B
+```
+
+本地开发同样直接可用，**dev server 不必重启**（Vite 按需解析 HTML 入口）：
+客户 `http://127.0.0.1:3344/#/login`，内部 `http://127.0.0.1:3344/internal/#/login`，
+实测两者分别返回各自的应用。
+
+## 五、独立子域：目标形态，尚未实施
+
+上面这套解决了**应用级**隔离：独立 bundle、独立会话、独立登录端点、内部代码与文案不下发给
+客户。它没有解决的是**网络级**隔离——两个应用仍在同一个源下，因此无法在网关层对内部后台
+单独加 IP 白名单、VPN 或 mTLS，而那是 OWASP 开发指南对高价值管理界面的核心要求
+（"分到不同主机，不经 VPN 或可信网络不可达"）。
+
+2026-09-22 铭哥告知已获坚鹏哥同意，可以动 DNS / 证书 / nginx。但**授权不等于凭据**：
+按 AGENTS.md，`VPS_HOST` / `VPS_USER` / `VPS_SSH_KEY` 只存在于 GitHub Environment Secrets，
+不在本地；DNS 托管在 Cloudflare（域名解析到 172.67.x / 104.21.x），同样需要该平台的访问权。
+所以这一步要么由铭哥提供访问方式，要么由他执行下面的步骤：
+
+1. **DNS**：在 Cloudflare 增加 `admin.szyqai.com` 记录。
 2. **证书**：为该子域签发 TLS 证书。
-3. **nginx**：把 `/internal/` 那段整体移进一个 `server_name admin.szyqai.com` 的 server 块，
-   `alias` 改 `root`、路径去掉 `/internal/` 前缀；并在该 server 块加 **IP 白名单或只允许 VPN
-   网段**——这是子域分离最主要的收益，同域同路径下做不到。
+3. **nginx**：新增一个 `server_name admin.szyqai.com` 的 server 块，
+   `root /opt/aivoya/current/apps/web/dist/internal;`、`index index.html;`，
+   并在块内加 `allow <办公/VPN 网段>; deny all;`——这才是做子域的主要收益。
 4. **Cookie 前缀**：`apps/api/src/auth/session-cookie.ts` 里内部会话由 `__Secure-` 换回
    `__Host-`（该前缀要求 `Path=/` 且无 `Domain`，独立子域下正好满足，并顺带挡住子域注入）。
+5. 构建配置回退 `base` 与 `publicDir`（子域根目录下不再需要 `../`）。
 
-前三步不需要改任何前端或 API 代码；第 4 步只改一个常量。nginx 配置里已经把这四步写成注释，
-照着做即可。
-
-**在你做这些之前，当前形态已经可以上线**：内部后台走 `/internal/`，客户应用走 `/system/`，
-两者是独立产物、独立会话，认证强度倒挂已经纠正。子域只是把隔离从"应用级"推进到"网络级"。
-
----
+前三步不需要改任何前端或 API 代码，第 4、5 步各改一处常量。
 
 ## 六、本次没有做的，以及为什么
 
@@ -155,6 +200,7 @@ Cookie、会话解析失败同样拒绝），逐条做过红绿对照——还�
 | `apps/web` | 176 失败 / 2461，与既有基线一致 |
 | `apps/worker` / `packages/database` / `packages/contracts` | 634 / 255 / 821 全绿 |
 | `npm run test:deploy` | 全绿 |
-| 构建产物 | 客户 `dist/index.html` 与内部 `dist-internal/internal.html` 各自产出；内部字符串在客户产物中归零 |
+| 构建产物 | `dist/index.html` 与 `dist/internal/index.html` 各自产出；内部字符串在客户产物中归零 |
+| 真实 HTTP | `/` 与 `/internal/` 分别返回两个不同应用；`logo.svg`、`toys/` 共用；dev server 同样可用 |
 
 云端 `origin` 未改动。
