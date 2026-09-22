@@ -1,9 +1,0 @@
-{
-  "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "rootDir": "src",
-    "types": ["node", "electron"],
-    "noEmit": true
-  },
-  "include": ["src/preload/**/*.ts", "src/shared/**/*.ts"]
-}

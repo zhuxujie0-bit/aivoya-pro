@@ -7,7 +7,6 @@ import { z } from 'zod'
 const source = readFileSync(new URL('../.github/workflows/deploy-production.yml', import.meta.url), 'utf8')
 const workflow = parse(source)
 const deploy = workflow.jobs.deploy
-const desktopRelease = parse(readFileSync(new URL('../.github/workflows/desktop-release.yml', import.meta.url), 'utf8'))
 const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
 test('deployment contract tests run through the deploy gate', () => {
@@ -85,15 +84,10 @@ test('production workflow deploys main through the protected VPS environment', (
   assert.equal(deploy.env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD, '1')
 })
 
-test('production build and desktop packaging select the latest Node 26 major', () => {
+test('production build selects the latest Node 26 major', () => {
   const deployNode = deploy.steps.find((step) => step.uses === 'actions/setup-node@v4')
   assert.equal(deployNode.name, 'Set up Node.js 26')
   assert.equal(deployNode.with['node-version-file'], '.nvmrc')
-
-  for (const jobName of ['verify', 'package']) {
-    const setup = desktopRelease.jobs[jobName].steps.find((step) => step.uses === 'actions/setup-node@v4')
-    assert.equal(setup.with['node-version-file'], '.nvmrc', `${jobName} must use .nvmrc`)
-  }
 })
 
 test('validation completes before the exact commit is uploaded and deployed', () => {
@@ -116,7 +110,6 @@ test('validation completes before the exact commit is uploaded and deployed', ()
     'npm --prefix website ci --include=dev',
     'npm --prefix website run build',
     'npm run test:deploy',
-    'node scripts/strip-desktop-deps.mjs',
   ])
   const required = [
     'npm --prefix website run build',
@@ -313,30 +306,6 @@ test('runtime provisioning does not restart the old service before the release i
   assert.doesNotMatch(runtimeBlock, /systemctl|pkill|killall/u)
   assert.match(runtimeBlock, /STAGE=/u)
   assert.match(runtimeBlock, /mv "\$STAGE" "\$FINAL"/u)
-})
-
-test('the desktop client never reaches the production server', () => {
-  const deployment = deploy.steps.find((step) => step.name === 'Deploy exact commit')
-  assert.match(deployment.run, /--exclude='\.\/apps\/desktop'/u)
-
-  // 排除源码目录并不排除依赖：npm workspaces 把 apps/desktop 的依赖提升到根
-  // node_modules，electron/playwright 等会照样随产物上传。发布前必须显式剥离。
-  const strip = deploy.steps.find((step) => step.run?.includes('strip-desktop-deps.mjs'))
-  assert.ok(strip, 'desktop-only dependencies must be stripped from the release payload')
-  const order = deploy.steps.map((step) => step.name)
-  assert.ok(
-    order.indexOf(strip.name) < order.indexOf('Deploy exact commit'),
-    'dependency stripping must run before the archive is built',
-  )
-
-  // The desktop app is distributed as signed mac/windows installers by
-  // desktop-release.yml. It must stay out of the root build fanout so an
-  // Electron build failure can never block a backend deployment.
-  const desktop = JSON.parse(
-    readFileSync(new URL('../apps/desktop/package.json', import.meta.url), 'utf8'),
-  )
-  assert.equal(desktop.scripts.build, undefined)
-  assert.equal(typeof desktop.scripts['build:app'], 'string')
 })
 
 test('the release archive excludes local environment files', () => {
