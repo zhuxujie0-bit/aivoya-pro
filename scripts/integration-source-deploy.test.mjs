@@ -30,7 +30,6 @@ test('source deployment excludes bulky and sensitive paths and uses the fail-saf
   assert.match(sourceBranch, /--exclude='\.\/website\/node_modules'/u)
   assert.match(sourceBranch, /--exclude='\.\/\.env'/u)
   assert.match(sourceBranch, /--exclude='\.\/\.env\.\*'/u)
-  assert.match(sourceBranch, /--exclude='\.\/apps\/desktop'/u)
   assert.match(sourceBranch, /deploy-production\.sh/u)
   assert.doesNotMatch(sourceBranch, /deploy-prebuilt\.sh/u)
   assert.match(sourceBranch, /env -i PATH=\/usr\/local\/sbin:\/usr\/local\/bin:\/usr\/sbin:\/usr\/bin:\/sbin:\/bin bash/u)

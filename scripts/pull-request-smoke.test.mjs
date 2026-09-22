@@ -59,7 +59,6 @@ test('pull request smoke checks the exact base before focused verification', () 
     'AIVOYA_NODE26_BIN="$(dirname "$(command -v node)")" scripts/use-node26 node --test scripts/build-shared-workspaces.test.mjs scripts/pull-request-smoke.test.mjs scripts/check-interface-copy.test.mjs',
     'AIVOYA_NODE26_BIN="$(dirname "$(command -v node)")" scripts/use-node26 npm run check:i18n --workspace @aivoya/web',
     'npm run typecheck',
-    'npm test --workspace @aivoya/desktop -- src/renderer/features/planner/DirectSearch.test.tsx',
     'npm test --workspace @aivoya/provider-sdk -- src/llm/llm-provider.test.ts',
     'npm run verify:web',
     'npm run build --workspace @aivoya/api',
