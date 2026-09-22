@@ -89,3 +89,12 @@ if (typeof window !== 'undefined') {
   installMemoryStorage('localStorage')
   installMemoryStorage('sessionStorage')
 }
+
+// 跨路由存活的资源缓存（src/lib/cache/resource-cache.ts）活在模块作用域里，同一个测试文件的
+// 各个用例天然共享它。不在每个用例前清掉的话，前一个用例写进去的数据会让后一个用例首帧就
+// "已经有内容"，而且因为缓存仍在新鲜期内，它配好的 mock 压根不会被调用——失败信息会表现为
+// "找不到某段文案"，离真正的原因很远。放在全局 setup 里做，比指望每个测试文件自己记得清可靠。
+import { beforeEach } from 'vitest'
+import { invalidateResourceCache } from './src/lib/cache/resource-cache'
+
+beforeEach(() => { invalidateResourceCache() })

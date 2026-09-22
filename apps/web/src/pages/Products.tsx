@@ -1,4 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
+import { useCachedResource } from '@/lib/cache/use-cached-resource'
+import { invalidateResourceCache } from '@/lib/cache/resource-cache'
+
+const PRODUCTS_CACHE_KEY = 'products:list'
 import { motion } from 'framer-motion'
 import { Toaster } from 'sonner'
 import { PageHeader } from '@/components/shared'
@@ -25,46 +29,30 @@ interface CanonicalProductsState {
   refresh: () => void
 }
 
-/** Load tenant-scoped products from the canonical API and refresh after upload or deletion. */
+/**
+ * Load tenant-scoped products from the canonical API and refresh after upload or deletion.
+ *
+ * 走 useCachedResource 而不是各自的 useState+useEffect：路由切走时组件会卸载，原来的写法
+ * 会连同已取到的数据一起丢掉，切回来只能从头再请求——而云端单次 API 往返实测 1.1–2.0 秒。
+ * 缓存活在模块作用域，因此切回来首帧就有内容，后台再悄悄刷新。见 lib/cache/resource-cache.ts。
+ */
 function useCanonicalProducts(): CanonicalProductsState {
-  const [products, setProducts] = useState<readonly ProductView[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(false)
-  const disposed = useRef(false)
-  const requestId = useRef(0)
-
-  const refresh = useCallback(async () => {
-    const currentRequestId = ++requestId.current
-    setLoading(true)
-    try {
-      const page = await listProducts()
-      if (disposed.current || currentRequestId !== requestId.current) return
-      setProducts(page.items)
-      setError(false)
-    } catch {
-      if (disposed.current || currentRequestId !== requestId.current) return
-      setError(true)
-    } finally {
-      if (!disposed.current && currentRequestId === requestId.current) setLoading(false)
-    }
-  }, [])
+  const { data, loading, error, refresh } = useCachedResource(
+    PRODUCTS_CACHE_KEY,
+    useCallback(async () => (await listProducts()).items, []),
+  )
 
   useEffect(() => {
-    disposed.current = false
-
+    // 上传/删除产品后由 UploadPanel 派发；缓存必须一并失效，否则刷新回来的仍是旧列表。
     const handleProductCreated = () => {
-      void refresh()
+      invalidateResourceCache(PRODUCTS_CACHE_KEY)
+      refresh()
     }
-
     window.addEventListener(PRODUCT_CREATED_EVENT, handleProductCreated)
-    void refresh()
-    return () => {
-      disposed.current = true
-      window.removeEventListener(PRODUCT_CREATED_EVENT, handleProductCreated)
-    }
+    return () => window.removeEventListener(PRODUCT_CREATED_EVENT, handleProductCreated)
   }, [refresh])
 
-  return { products, loading, error, refresh: () => { void refresh() } }
+  return { products: data ?? [], loading, error, refresh }
 }
 
 /** 产品资料库（products.md 视图 A：上传解析队列 + 产品档案网格） */

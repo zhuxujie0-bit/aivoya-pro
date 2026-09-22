@@ -15,6 +15,7 @@ import {
 } from "./workspace-access"
 import { findActiveSubAccountByEmail, type TeamStorage } from "./sub-account-store"
 import { findRegisteredAccount, type RegisteredAccount } from "./account-registry"
+import { invalidateResourceCache } from '@/lib/cache/resource-cache'
 
 export const SESSION_STORAGE_KEY = "aivoya.team.session.v1"
 
@@ -98,6 +99,10 @@ export function setSession(session: WorkspaceSession, storage: TeamStorage | nul
 }
 
 export function clearSession(storage: TeamStorage | null = getBrowserStorage()): void {
+  // 先丢掉跨路由存活的资源缓存，再清会话。那份缓存装的是当前租户的业务数据，
+  // 留着的话下一个账号登录进来会有一瞬间看到上一个租户的列表（随后才被后台刷新覆盖）——
+  // 那一瞬间是真实的越权展示，不能靠"反正马上会变"糊弄过去。见 lib/cache/resource-cache.ts。
+  invalidateResourceCache()
   if (!storage) return
   if (storage.removeItem) storage.removeItem(SESSION_STORAGE_KEY)
   else storage.setItem(SESSION_STORAGE_KEY, '')
