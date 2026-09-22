@@ -1,4 +1,4 @@
-import { S3Client, UploadPartCommand } from '@aws-sdk/client-s3'
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { type DynamicModule, Module } from '@nestjs/common'
 import { type NodeConfig, validateS3PublicEndpoint } from '@aivoya/config'
@@ -21,6 +21,7 @@ import {
   S3StorageHealthIndicator,
   STORAGE_HEALTH_INDICATOR,
 } from './storage-health.js'
+import { signingWindowStart, windowCompensatedExpiry } from './signing-window.js'
 
 const INTERNAL_S3_CLIENT = Symbol('INTERNAL_S3_CLIENT')
 
@@ -97,9 +98,20 @@ export class UploadsModule {
             return new S3ObjectStorageProvider({
               client,
               bucket,
-              signUrl: (_client, command, options) => command instanceof UploadPartCommand
-                ? getSignedUrl(signerClient, command, options)
-                : getSignedUrl(signerClient, command, options),
+              signUrl: (_client, command, options) => {
+                // 只有**下载**地址需要对齐签发时刻：它们会被 <img>/浏览器按完整 URL 缓存，
+                // 每次重签就等于每次重下（详见 signing-window.ts）。上传是一次性动作、
+                // 不经浏览器缓存，保持原样即可，也避免为它平白拉长凭据寿命。
+                if (!(command instanceof GetObjectCommand)) {
+                  return getSignedUrl(signerClient, command, options)
+                }
+                const expiresIn = options?.expiresIn
+                return getSignedUrl(signerClient, command, {
+                  ...options,
+                  signingDate: signingWindowStart(new Date()),
+                  ...(expiresIn === undefined ? {} : { expiresIn: windowCompensatedExpiry(expiresIn) }),
+                })
+              },
             })
           },
           inject: [INTERNAL_S3_CLIENT],

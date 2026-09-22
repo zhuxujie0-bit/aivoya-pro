@@ -7,6 +7,12 @@ import {
 import {
   PRODUCT_PROFILE_IMAGES_STARTED_EVENT, productIdFromProfileImagesEvent,
 } from './profile-image-state'
+import { readResourceCache, writeResourceCache } from '@/lib/cache/resource-cache'
+
+/** 按产品分键：一张卡片一份，互不覆盖。 */
+function profileImagesCacheKey(productId: string): string {
+  return `product:profile-images:${productId}`
+}
 
 /** 两次状态读取的间隔。出图正常十几秒，5 秒一拍足够跟上，又不会把接口打满。 */
 export const PROFILE_IMAGE_POLL_MS = 5_000
@@ -63,7 +69,14 @@ export function useProductProfileImages(
     会多触发一次级联渲染。把 productId 一起存进 state，渲染时比一下就知道手上这份
     是不是当前产品的：不是就当没有，下一拍读取回来自然会覆盖。
   */
-  const [loaded, setLoaded] = useState<{ productId: string; images: ProductProfileImagesState }>()
+  const [loaded, setLoaded] = useState<{ productId: string; images: ProductProfileImagesState } | undefined>(
+    // 首帧就用缓存，卡片不再从灰色占位开始。这个 hook 是**每张卡片各调一次**的，
+    // 产品资料库十几个产品就是十几次独立请求；缓存让切回本页时它们一次都不必再发。
+    () => {
+      const hit = readResourceCache<ProductProfileImagesState>(profileImagesCacheKey(productId))
+      return hit ? { productId, images: hit.value } : undefined
+    },
+  )
   const images = loaded?.productId === productId ? loaded.images : undefined
 
   useEffect(() => {
@@ -76,7 +89,9 @@ export function useProductProfileImages(
       void getProductProfileImages(productId)
         .then((next) => {
           if (!active) return
-          setLoaded({ productId, images: { avatar: next.avatar, cover: next.cover } })
+          const images = { avatar: next.avatar, cover: next.cover }
+          writeResourceCache(profileImagesCacheKey(productId), images)
+          setLoaded({ productId, images })
 
           const pending = next.avatar?.status === 'pending' || next.cover?.status === 'pending'
           if (pending) {
@@ -97,7 +112,13 @@ export function useProductProfileImages(
           // 不重排下一拍——接口真的挂了时，重排等于无限重试一个必然失败的请求。
         })
     }
-    read()
+    // 图已经出好、且缓存还新鲜时就不必再问一次；仍在 pending 的必须继续轮询，
+    // 否则用户会停在"生成中"上再也等不到结果。
+    const cached = readResourceCache<ProductProfileImagesState>(profileImagesCacheKey(productId))
+    const settled = cached !== undefined
+      && cached.value.avatar?.status !== 'pending'
+      && cached.value.cover?.status !== 'pending'
+    if (!(cached?.fresh && settled)) read()
 
     /*
       出图任务刚被受理时重新开始读。
