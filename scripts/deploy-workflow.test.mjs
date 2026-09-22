@@ -109,8 +109,14 @@ test('validation completes before the exact commit is uploaded and deployed', ()
     'npm run verify:phase-one:production',
     'npm run test:deploy',
   ])
+  // 这几步的**相对顺序**是契约：先打包、再传、最后在远端部署。
+  //
+  // 原先第一项是 `node scripts/strip-desktop-deps.mjs`（打包前剥掉 desktop 依赖）。
+  // desktop app 已迁往 winengintel/aivoya-desktop 独立仓库（PR #25），workflow 里那一步
+  // 和脚本本身都随之删除，而这条断言留了下来——于是 main 上每一次部署都红在
+  // 「strip-desktop-deps.mjs must appear in deployment order」，把整个串行部署队列堵死
+  // （concurrency group aivoya-production，cancel-in-progress: false）。
   const required = [
-    'node scripts/strip-desktop-deps.mjs',
     'tar --create --gzip',
     'scp "${SSH_OPTIONS[@]}" "$ARCHIVE"',
     'deploy-prebuilt.sh',
