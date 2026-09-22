@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 
 import type { StructuredCompletionInput } from '@aivoya/provider-sdk'
 
-import { COLD_OUTREACH_EMAIL_SKILL } from './cold-outreach-playbook'
+import { COLD_OUTREACH_EMAIL_SKILL } from './cold-outreach-playbook.js'
 
 export const GENERATION_PROMPT_TEMPLATE_KEY = 'evidence_bound_text_generation'
 export const GENERATION_PROMPT_TEMPLATE_VERSION = '1.0.0'
