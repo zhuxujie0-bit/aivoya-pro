@@ -182,14 +182,25 @@ export function IntegrationsSection() {
     }
   }
 
+  // 只展示**当前真能用**的集成。两条规则：
+  //   1. comingSoon 的整张卡不渲染——一屏里五张点不动的「即将推出」不是功能丰富，
+  //      是让人以为产品没做完，还把唯一能用的那张埋了起来；
+  //   2. LinkedIn / WhatsApp 由出站渠道开关决定。
+  // 标题里的计数与列表共用这一个数组，避免两处过滤条件各写一遍再写歪。
+  const visibleIntegrations = INTEGRATIONS.filter((item) => {
+    if (item.comingSoon) return false
+    if (item.id === 'linkedin' || item.id === 'whatsapp') return isOutboundChannelEnabled(item.id)
+    return true
+  })
+
   return (
     <SettingsSection
       id="api"
       title={t('settings.integrations.title')}
-      description={t('settings.integrations.description', { count: INTEGRATIONS.filter((item) => (item.id === 'linkedin' || item.id === 'whatsapp') ? isOutboundChannelEnabled(item.id) : true).length })}
+      description={t('settings.integrations.description', { count: visibleIntegrations.length })}
     >
       <div className="grid gap-3 md:grid-cols-2">
-        {INTEGRATIONS.filter((item) => (item.id === 'linkedin' || item.id === 'whatsapp') ? isOutboundChannelEnabled(item.id) : true).map((item, i) => {
+        {visibleIntegrations.map((item, i) => {
           const copy = Object.hasOwn(INTEGRATION_COPY, item.id) ? INTEGRATION_COPY[item.id] : null
           const name = copy ? t(copy.nameKey) : item.name
           const purpose = copy?.purposeKey ? t(copy.purposeKey) : item.purpose

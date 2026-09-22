@@ -30,10 +30,31 @@ describe('IntegrationsSection', () => {
 
     render(<IntegrationsSection />)
 
-    expect((await screen.findAllByText('连接状态接口暂未接入')).length).toBe(3)
+    // 等真正可用的那张卡先出来，下面的「没有」才是结论而不是还没渲染。
+    expect(await screen.findByText('企业邮箱（SMTP / IMAP）')).toBeTruthy()
+    // 尚未接入的集成整张卡都不渲染了（见 data.ts 的 comingSoon），
+    // 所以连「连接状态接口暂未接入」这句也不该再出现。
+    expect(screen.queryByText('连接状态接口暂未接入')).toBeNull()
     expect(screen.queryByText('4,218')).toBeNull()
     expect(screen.queryByText('12,040')).toBeNull()
     expect(screen.queryByText('38 国')).toBeNull()
+  })
+
+  /**
+   * 一屏六张卡片里五张点不动的「即将推出」，客户读到的不是功能丰富，是产品没做完；
+   * 唯一能用的企业邮箱反而被埋在里面。未开发完的集成整张卡不渲染。
+   */
+  it('只展示真正可用的集成，未开发完的整张卡不渲染', async () => {
+    stubEmailFetch({ connections: [] })
+
+    render(<IntegrationsSection />)
+
+    expect(await screen.findByText('企业邮箱（SMTP / IMAP）')).toBeTruthy()
+    for (const hidden of ['联系人数据连接', '公开网页与地图连接', '海关数据（反向核验）', 'HubSpot CRM', '企业微信']) {
+      expect(screen.queryByText(hidden)).toBeNull()
+    }
+    // 标题里的计数与列表共用同一个过滤结果，不会出现「6 个外部服务」却只画出 1 张卡。
+    expect(screen.queryByText(/6 个外部服务/u)).toBeNull()
   })
 
   it('does not show a mailbox identity or delivery metrics when no mailbox is connected', async () => {

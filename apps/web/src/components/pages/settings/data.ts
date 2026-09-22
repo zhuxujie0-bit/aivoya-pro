@@ -36,6 +36,15 @@ export interface Integration {
   purpose: string
   details: string[]
   meta?: string
+  /**
+   * 尚未开发完成、暂不对客户开放的集成：整张卡片**不渲染**，而不是渲染成一个
+   * 点不动的「即将推出」按钮。
+   *
+   * 一屏六张卡片里五张点不动，客户读到的不是「功能丰富」而是「这产品没做完」；
+   * 真正能用的那一张（企业邮箱）反而被埋在里面找不到。等对应集成真正可用时
+   * 去掉这个标记即可，卡片定义本身保留在这里，不必重写。
+   */
+  comingSoon?: boolean
 }
 
 export const INTEGRATIONS: readonly Integration[] = [
@@ -43,11 +52,13 @@ export const INTEGRATIONS: readonly Integration[] = [
     id: 'apollo', name: originalText('联系人数据连接'), icon: Database, iconBg: '#FBF0DC', iconFg: '#B96A14',
     connected: false, purpose: originalText('联系人数据补全'),
     details: [originalText('连接状态接口暂未接入')],
+    comingSoon: true,
   },
   {
     id: 'google', name: originalText('公开网页与地图连接'), icon: Globe2, iconBg: '#E3F0ED', iconFg: '#3E7C6F',
     connected: false, purpose: originalText('客户发现源（区域扫描）'),
     details: [originalText('连接状态接口暂未接入')],
+    comingSoon: true,
   },
   {
     id: 'linkedin', name: originalText('LinkedIn 触达账号'), icon: Linkedin, iconBg: '#E3EDF5', iconFg: '#2B6C9C',
@@ -63,6 +74,7 @@ export const INTEGRATIONS: readonly Integration[] = [
     id: 'customs', name: originalText('海关数据（反向核验）'), icon: Landmark, iconBg: '#F0F6F2', iconFg: '#265947',
     connected: false, purpose: originalText('海关数据（反向核验）'),
     details: [originalText('连接状态接口暂未接入')],
+    comingSoon: true,
   },
   {
     id: 'smtp', name: originalText('企业邮箱（SMTP / IMAP）'), icon: Mail, iconBg: '#F0F6F2', iconFg: '#12332A',
@@ -73,11 +85,13 @@ export const INTEGRATIONS: readonly Integration[] = [
     id: 'hubspot', name: 'HubSpot CRM', icon: Building2, iconBg: '#F3F0E8', iconFg: '#6E6656',
     connected: false, purpose: originalText('双向同步客户与活动'),
     details: [originalText('连接后自动映射线索阶段')],
+    comingSoon: true,
   },
   {
     id: 'wecom', name: originalText('企业微信'), icon: MessagesSquare, iconBg: '#F3F0E8', iconFg: '#6E6656',
     connected: false, purpose: originalText('内部通知机器人'),
     details: [originalText('审核提醒 / 发送战报推送')],
+    comingSoon: true,
   },
 ] as const
 
