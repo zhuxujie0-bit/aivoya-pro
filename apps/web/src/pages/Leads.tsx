@@ -47,7 +47,7 @@ import {
   type CompanyTradeDetailDto,
   type LeadPoolSummaryDto,
 } from '@/lib/search-leads/client'
-import { getLocalLeadPageErrorKey, listTask3LeadPage, type LeadPageFacets } from '@/components/pages/leads/lead-page-client'
+import { fetchLeadPoolSummary, getLocalLeadPageErrorKey, listTask3LeadPage, type LeadPageFacets } from '@/components/pages/leads/lead-page-client'
 import type { AudienceLead } from '@/components/pages/campaigns/useAudienceLeads'
 import { assignLeadOwner, listWorkspaceMembers } from '@/lib/crm/client'
 import { listCustomerGroups, type CustomerGroupSummary } from '@/lib/crm/groups-client'
@@ -80,6 +80,7 @@ import { evaluateCampaignEmailEligibility } from '@/lib/campaign-eligibility'
 import { invalidateResourceCache, readResourceCache, writeResourceCache } from '@/lib/cache/resource-cache'
 
 const LEADS_CACHE_PREFIX = 'leads:page:'
+const LEADS_SUMMARY_CACHE_PREFIX = 'leads:summary:'
 
 /**
  * listTask3LeadPage 的响应形状；缓存里存的就是它。
@@ -407,7 +408,7 @@ export default function Leads() {
       if (typeof id === 'string') rawLeadsRef.current.set(id, record)
     })
     setLeads(response.leads.map(task3LeadToLead))
-    setSummary(response.summary ?? EMPTY_SUMMARY)
+    // summary 不再随列表返回（它要全表扫描，会把整页拖住）——由下面那个 effect 另取。
     setFacets(response.facets ?? { countries: [] })
     setPageMeta(normalizeLeadPageMeta(response.page, pageSize))
   }, [pageSize])
@@ -466,6 +467,28 @@ export default function Leads() {
   }, [applyLeadPage, leadApiConfig, leadPageQuery])
 
   useEffect(() => refreshLeadPage(), [refreshLeadPage])
+
+  /*
+    全库统计单独取，跟列表解耦。
+
+    它要全表扫描 Lead 并对每行做三次 EXISTS 子查询，成本比"取 20 行"高一个数量级；
+    原来两者捆在一个响应里并行，结果整页都要等最慢的那个——用户等的从来不是那几个数字。
+    现在列表先到先渲染，数字后到后补；取不到就保持上一次的值，不弹错误打断阅读。
+  */
+  useEffect(() => {
+    const controller = new AbortController()
+    const cacheKey = `${LEADS_SUMMARY_CACHE_PREFIX}${JSON.stringify(leadPageQuery)}`
+    const cached = readResourceCache<LeadPoolSummaryDto>(cacheKey)
+    if (cached) setSummary(cached.value)
+    if (cached?.fresh) return () => controller.abort()
+    void fetchLeadPoolSummary(leadPageQuery, { ...leadApiConfig, signal: controller.signal })
+      .then((next) => {
+        if (controller.signal.aborted || next === null) return
+        writeResourceCache(cacheKey, next)
+        setSummary(next)
+      })
+    return () => controller.abort()
+  }, [leadApiConfig, leadPageQuery])
 
   const pageNumbers = useMemo(
     () => paginationItems(pageMeta.page, pageMeta.totalPages, 2),

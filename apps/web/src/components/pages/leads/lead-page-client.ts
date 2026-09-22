@@ -26,6 +26,32 @@ export interface Task3LeadPageResponse extends Record<string, unknown> {
  * Frontend contract for GET /api/v1/leads/page. Kept separate from the legacy
  * client so the backend pagination implementation can land independently.
  */
+/**
+ * 单独取全库统计。
+ *
+ * 与列表分开是有意的：统计要全表扫描并对每行做三次 EXISTS 子查询，成本比"取 20 行"高一个
+ * 数量级。捎带在列表响应里会让整个页面等它——而用户此刻要看的是行，不是那几个数字。
+ * 见 server/search-leads/routes.ts 里 handleListLeadPage 的说明。
+ */
+export async function fetchLeadPoolSummary(
+  query: LeadPageQuery,
+  config: Task3ClientConfig = {},
+): Promise<LeadPoolSummaryDto | null> {
+  const requestFetch = config.fetch ?? fetch
+  try {
+    const response = await requestFetch(`${normalizeTask3ApiBaseUrl(config.apiBaseUrl)}/api/v1/leads/summary?${serializeLeadPageQuery(query)}`, {
+      method: 'GET',
+      signal: config.signal,
+    })
+    if (!response.ok) return null
+    const body = await response.json().catch(() => null) as { ok?: boolean, summary?: LeadPoolSummaryDto } | null
+    return body?.ok ? body.summary ?? null : null
+  } catch {
+    // 统计读不到不该影响列表：返回 null，调用方保持上一次的值或显示占位。
+    return null
+  }
+}
+
 export async function listTask3LeadPage(
   query: LeadPageQuery,
   config: Task3ClientConfig = {},

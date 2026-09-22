@@ -169,6 +169,12 @@ export async function handleSearchLeadsApiRequest(
     if (!query.ok) return jsonResponse({ ok: false, error: query.error }, 400)
     return handleListLeadPage(query.value, context)
   }
+  if (path === "/api/v1/leads/summary") {
+    if (request.method !== "GET") return methodNotAllowed(["GET"])
+    const query = parseLeadPageQuery(url)
+    if (!query.ok) return jsonResponse({ ok: false, error: query.error }, 400)
+    return handleLeadPoolSummary(query.value, context)
+  }
   if (path === "/api/v1/leads") {
     if (request.method === "GET") return handleListLeads(context)
     if (request.method === "POST") return handleCreateLead(request, context)
@@ -908,13 +914,26 @@ export function parseLeadPageQuery(url: URL): { ok: true; value: LeadPageQuery }
   }
 }
 
+/**
+ * 只返回这一页的行，**不再捎带全库统计**。
+ *
+ * 两件事的成本差了一个数量级：列表是 LIMIT 20 走索引，而统计要全表扫一遍 Lead，
+ * 且每行还要对 VerificationResult 做三次 EXISTS 子查询（执行计划确认是 Seq Scan +
+ * 逐行 Bitmap Index Scan）。二十几万条时那就是数万次行扫加十万量级的子查询。
+ * 原来两者用 Promise.all 并行，看似聪明，实则让**整个响应等最慢的那个**——
+ * 用户等的从来不是那 20 行，是他此刻根本没在看的统计数字。
+ *
+ * 拆开之后列表先到先渲染，统计由 /api/v1/leads/summary 单独取、后到后补。
+ * 前端本来就写着 `response.summary ?? EMPTY_SUMMARY`，所以这里省略该字段不会让它崩。
+ */
 async function handleListLeadPage(query: LeadPageQuery, context: SearchLeadsServerContext): Promise<Response> {
+  const result = await context.repository.listLeadPage(query, context.actor.userId)
+  return jsonResponse({ ok: true, ...result })
+}
+
+async function handleLeadPoolSummary(query: LeadPageQuery, context: SearchLeadsServerContext): Promise<Response> {
   const scope = query.view === "square" ? null : leadScopeForActor(context.actor)
-  const [result, summary] = await Promise.all([
-    context.repository.listLeadPage(query, context.actor.userId),
-    context.repository.getLeadPoolSummary(scope),
-  ])
-  return jsonResponse({ ok: true, ...result, summary })
+  return jsonResponse({ ok: true, summary: await context.repository.getLeadPoolSummary(scope) })
 }
 
 async function handleListLeads(context: SearchLeadsServerContext): Promise<Response> {

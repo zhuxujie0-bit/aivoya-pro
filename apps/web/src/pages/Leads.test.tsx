@@ -99,6 +99,9 @@ describe("Leads", () => {
     const target = persistedManualLead({ claimState: "AVAILABLE" })
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       if (String(input).startsWith("/api/v1/leads/page?")) return json(pageResponse([target]))
+      // 全库统计现在是独立请求（它要全表扫描，不再捎带在列表响应里拖慢整页）。
+      // 不放行的话它会落进下面那个 pending，把本例真正要观察的认领请求顶掉。
+      if (String(input).startsWith("/api/v1/leads/summary?")) return json({ ok: true, summary: pageResponse([]).summary })
       if (String(input).startsWith(GROUPS_PATH)) return json({ ok: true, groups: [] })
       return pending
     })

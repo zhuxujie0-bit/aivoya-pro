@@ -115,6 +115,15 @@ export default function Pricing() {
   const { t, number } = language
   const navigate = useNavigate()
   const [currentPlan, setCurrentPlan] = useState<string | null>(null)
+  /*
+    读不到当前套餐时必须说出来，不能静默。
+
+    这两处读取原先都是 `.catch(() => null)` / `.catch(() => undefined)`，失败后 currentPlan
+    停在 null——而 null 在界面上的含义是"你还没有套餐"。于是"请求失败"被渲染成了
+    "你是免费用户"：付费用户会看到自己的套餐凭空消失，还可能因此去重复下单。
+    加载中、真的没有、读取失败，是三件不同的事，必须让用户分得清。
+  */
+  const [planError, setPlanError] = useState(false)
   const [canManage, setCanManage] = useState(false)
   const [confirmFree, setConfirmFree] = useState(false)
   const [switching, setSwitching] = useState(false)
@@ -124,6 +133,8 @@ export default function Pricing() {
     const me = await fetch('/api/v1/me', { credentials: 'include', headers: { Accept: 'application/json' } })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null)
+    setPlanError(me === null)
+    if (me === null) return
     setCurrentPlan(me?.subscription?.planName ?? null)
     setCanManage(Array.isArray(me?.permissions) && me.permissions.includes('member.manage'))
   }
@@ -134,10 +145,12 @@ export default function Pricing() {
       .then((r) => (r.ok ? r.json() : null))
       .then((me) => {
         if (cancelled) return
+        setPlanError(me === null)
+        if (me === null) return
         setCurrentPlan(me?.subscription?.planName ?? null)
         setCanManage(Array.isArray(me?.permissions) && me.permissions.includes('member.manage'))
       })
-      .catch(() => undefined)
+      .catch(() => { if (!cancelled) setPlanError(true) })
     return () => { cancelled = true }
   }, [])
 
@@ -161,6 +174,11 @@ export default function Pricing() {
   return (
     <div className="flex flex-col gap-8">
       <PageHeader title={t('pricing.title')} description={t('pricing.description')} />
+      {planError && (
+        <p role="alert" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-caption text-amber-800">
+          {t('pricing.planLoadFailed')}
+        </p>
+      )}
 
       {/* 套餐 */}
       <section>

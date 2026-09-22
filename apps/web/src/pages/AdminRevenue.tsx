@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText } from '@/i18n/types'
-import '@/i18n/catalogs/internal/register'
+import '@/i18n/internal-catalog'
 
 /** One purchase order row (mirrors the API's PaymentOrderRow). */
 interface OrderRow {

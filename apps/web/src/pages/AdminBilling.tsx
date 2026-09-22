@@ -31,7 +31,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import '@/i18n/catalogs/internal/register'
+import '@/i18n/internal-catalog'
 
 interface Bucket {
   entitlementKey: string

@@ -6,7 +6,7 @@ import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
 import { Toaster } from '@/components/ui/sonner'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { LanguageToggle } from '@/i18n/LanguageToggle'
-import '@/i18n/catalogs/internal/register'
+import '@/i18n/internal-catalog'
 
 /**
  * 运营后台外壳（内部专用）。

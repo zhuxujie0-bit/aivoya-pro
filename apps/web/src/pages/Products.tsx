@@ -98,7 +98,22 @@ export default function Products() {
         <div className="mb-3 flex items-center justify-between gap-3">
           <h2 id="canonical-products-heading" className="text-h2 text-sand-900">{t('products.productProfiles')}</h2>
         </div>
-        {canonical.loading && <p className="rounded-lg border border-dashed border-sand-300 p-6 text-body-sm text-sand-600">{t('products.loadingProductProfiles')}</p>}
+        {/*
+          加载态用与真实卡片**同网格、同高度**的骨架，而不是一条细长的文字框。
+
+          原来那行提示只有一行高，真实内容是四列卡片网格——内容到达时整块猛地撑开，
+          下方全部位移。NN/g 的对比研究里骨架屏被感知为更快、用户更满意，原因正在于此：
+          转圈和单行提示只说明"有事在发生"，给不出结构；骨架把即将到来的形状先占住，
+          内容落位时什么都不跳。要点是骨架必须是**像素级替身**——同样的列数、间距与卡高，
+          否则它自己就成了新的跳动源。
+        */}
+        {canonical.loading && (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label={t('products.loadingProductProfiles')} aria-busy="true">
+            {Array.from({ length: 4 }, (_, index) => (
+              <div key={index} className="h-[292px] animate-pulse rounded-lg border border-sand-200 bg-sand-100" aria-hidden />
+            ))}
+          </div>
+        )}
         {!canonical.loading && canonical.error && (
           <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-6 text-body-sm text-red-700">{t('products.productsUnavailable')}</p>
         )}

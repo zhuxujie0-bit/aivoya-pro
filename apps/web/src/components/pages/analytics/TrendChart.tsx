@@ -50,7 +50,17 @@ export function TrendChart({ points, replyRate, previousReplyRate, rangeDays, lo
   if (error) return <AnalyticsUnavailable message={error} />
   if (!points) return null
   if (points.length === 0) return <p className="py-12 text-center text-body-sm text-sand-500">{t('cx-analytics.noTrendEvents', { days: rangeDays })}</p>
+  /*
+    只有一天有数据时，别去画那张"折线图"。
 
+    这个组件按设计不补零也不插值（见 analytics.growthTrendTip），所以 30 天里只有一天有事件
+    时，数据是诚实的——但 Recharts 拿单个点画不出线，渲染出来是几个孤立圆点加一整片空白，
+    看着就像图表坏了。用户的第一反应是"这功能有问题"，而不是"这段时间没业务"，
+    而那句解释还藏在标题旁边要 hover 才出来的问号里。
+    诚实的数据配上让人误解的呈现，损失的是对整个系统的信任，比慢更伤。
+
+    所以单点时改成一句直述：哪一天、各指标多少。信息量比那张图更大，也不会被误读成故障。
+  */
   const toggle = (key: MetricKey) => setActiveKeys((prev) => prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key])
   const delta = replyRate !== null && previousReplyRate !== null ? replyRate - previousReplyRate : null
 
@@ -67,6 +77,32 @@ export function TrendChart({ points, replyRate, previousReplyRate, rangeDays, lo
           })}
         </div>
       </div>
+      {/*
+        只有一天有数据时不画那张"折线图"。
+
+        本组件按设计不补零也不插值（见 analytics.growthTrendTip），所以 30 天里只有一天有事件
+        时数据是诚实的——但 Recharts 拿单个点画不出线，渲染出来是几个孤立圆点加一整片空白，
+        看着就像图表坏了。用户第一反应是"这功能有问题"而不是"这段时间没业务"，
+        而那句解释还藏在标题旁要 hover 才出来的问号里。诚实的数据配上会被误读的呈现，
+        损失的是对系统的信任，比慢更伤。所以改成直述：哪一天、各指标多少。
+
+        标题行**保留在分支之外**：时间范围与那个解释性问号在任何状态下都不该消失，
+        否则用户连"这是什么图、看的哪段时间"都失去了参照。
+      */}
+      {points.length === 1 ? (
+        <div className="py-10 text-center">
+          <p className="text-body-sm text-sand-600">{t('cx-analytics.singleDayTrend', { date: points[0]!.label, days: rangeDays })}</p>
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
+            {METRICS.map((metric) => (
+              <span key={metric.key} className="inline-flex items-center gap-1.5 text-caption text-sand-600">
+                <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: metric.color }} />
+                {t(metric.labelKey)}
+                <span className="font-medium text-sand-900">{(points[0] as unknown as Record<string, number>)[metric.key] ?? 0}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      ) : (
       <div className="h-[300px] w-full">
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={points as unknown as Record<string, unknown>[]} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
@@ -80,6 +116,7 @@ export function TrendChart({ points, replyRate, previousReplyRate, rangeDays, lo
           </AreaChart>
         </ResponsiveContainer>
       </div>
+      )}
     </div>
   )
 }

@@ -11,7 +11,7 @@ import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { LanguageToggle } from '@/i18n/LanguageToggle'
 import { originalText } from '@/i18n/types'
-import '@/i18n/catalogs/internal/register'
+import '@/i18n/internal-catalog'
 
 // 与客户登录页同源的理由：ClawCaptcha 默认把 assetBase 写死成绝对路径 '/toys/'，
 // 会绕过 vite 的 base，而内部应用同样以相对 base 构建、可能部署在子路径下。

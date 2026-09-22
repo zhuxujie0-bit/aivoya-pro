@@ -1,8 +1,11 @@
-import { registerCatalog } from '../../catalog'
-import adminMessages from './admin'
+import { registerCatalog } from './catalog'
+import adminMessages from './catalogs/internal/admin'
 
 /**
  * 副作用导入：把内部运营后台的文案并进全局 catalog。
+ *
+ * 放在 catalogs/ **之外**：check-interface-copy 会要求 catalogs/ 下每个文件都导出字面量文案表，
+ * 而这里是一段注册逻辑而非文案本身，留在那个目录里会让双语校验一直红着。
  *
  * 放在这里、由**用到这些文案的组件**各自导入，而不是只在 src/internal-main.tsx 那个入口做一次
  * ——入口注册看着更整洁，但任何直接渲染内部组件的测试都会拿不到文案（文案静默回退成 key，

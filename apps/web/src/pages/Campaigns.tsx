@@ -6,7 +6,7 @@ import { localErrorMessage } from '@/i18n/local-error'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { motion } from 'framer-motion'
-import { Clock3, FileText, Gauge, LayoutTemplate, Linkedin, ListChecks, Loader2, MailOpen, Plus, Send, ShieldCheck, Sparkles, X } from 'lucide-react'
+import { Clock3, FileText, Gauge, LayoutTemplate, Linkedin, ListChecks, MailOpen, Plus, Send, ShieldCheck, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Toaster } from '@/components/ui/sonner'
@@ -412,9 +412,13 @@ export default function Campaigns() {
 
       {/* A2 — 活动卡片列表 */}
       {loading ? (
-        <div className="flex items-center justify-center gap-2 rounded-lg border border-sand-200 bg-white p-12 text-body-sm text-sand-500 shadow-card">
-          <Loader2 size={16} className="animate-spin" />
-          {t('campaigns.loadingCampaigns')}
+        /* 骨架而非转圈：转圈只说明"有事在发生"，给不出时长与结构预期，而这一屏的真实内容是
+           若干张开发任务卡。用与卡片等高的占位块，内容到达时不会把下方顶走。
+           见 Products.tsx 同一处改动的说明。 */
+        <div className="space-y-3" aria-label={t('campaigns.loadingCampaigns')} aria-busy="true">
+          {Array.from({ length: 2 }, (_, index) => (
+            <div key={index} className="h-[180px] animate-pulse rounded-lg border border-sand-200 bg-sand-100" aria-hidden />
+          ))}
         </div>
       ) : items.length === 0 ? (
         <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-sand-300 bg-white p-12 text-center shadow-card">
