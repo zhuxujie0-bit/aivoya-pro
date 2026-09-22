@@ -6,6 +6,7 @@ import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
 import { Toaster } from '@/components/ui/sonner'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { LanguageToggle } from '@/i18n/LanguageToggle'
+import '@/i18n/catalogs/internal/register'
 
 /**
  * 运营后台外壳（内部专用）。
@@ -45,7 +46,7 @@ export default function AdminConsoleLayout() {
   }, [])
 
   useEffect(() => {
-    if (state === 'denied') navigate('/admin/login', { replace: true })
+    if (state === 'denied') navigate('/login', { replace: true })
   }, [state, navigate])
 
   async function logout() {
@@ -55,7 +56,7 @@ export default function AdminConsoleLayout() {
       // 忽略登出网络错误——仍清理本地会话并回到内部登录页。
     }
     clearSession()
-    navigate('/admin/login', { replace: true })
+    navigate('/login', { replace: true })
   }
 
   if (state !== 'ok') {

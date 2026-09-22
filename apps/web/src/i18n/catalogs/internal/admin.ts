@@ -1,4 +1,4 @@
-import { defineMessages } from '../types'
+import { defineMessages } from '../../types'
 
 export default defineMessages({
   zh: {

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText } from '@/i18n/types'
+import '@/i18n/catalogs/internal/register'
 
 /** One purchase order row (mirrors the API's PaymentOrderRow). */
 interface OrderRow {
@@ -144,7 +145,7 @@ export default function AdminRevenue() {
         actions={
           <div className="flex flex-wrap items-center gap-1">
             <Button size="sm" variant="ghost" asChild>
-              <Link to="/admin/billing">{originalText('← 运营台')}</Link>
+              <Link to="/billing">{originalText('← 运营台')}</Link>
             </Button>
             {RANGES.map((r) => (
               <Button key={r.days} size="sm" variant={rangeDays === r.days ? 'default' : 'outline'} onClick={() => setRangeDays(r.days)}>

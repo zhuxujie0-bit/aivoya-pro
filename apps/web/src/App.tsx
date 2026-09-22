@@ -1,9 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router'
 import AppLayout from '@/components/layout/AppLayout'
-import AdminConsoleLayout from '@/components/layout/AdminConsoleLayout'
 import { useLenis } from '@/hooks/useLenis'
 import Login from '@/pages/Login'
-import AdminLogin from '@/pages/AdminLogin'
 import AcceptInvite from '@/pages/AcceptInvite'
 import Dashboard from '@/pages/Dashboard'
 import Products from '@/pages/Products'
@@ -16,8 +14,6 @@ import Inbox from '@/pages/Inbox'
 import Analytics from '@/pages/Analytics'
 import Agents from '@/pages/Agents'
 import Settings from '@/pages/Settings'
-import AdminBilling from '@/pages/AdminBilling'
-import AdminRevenue from '@/pages/AdminRevenue'
 import Pricing from '@/pages/Pricing'
 import Checkout from '@/pages/Checkout'
 import NotFound from '@/pages/NotFound'
@@ -29,13 +25,10 @@ export default function App() {
       <Route path="/login" element={<Login />} />
       <Route path="/accept-invite" element={<AcceptInvite />} />
       <Route path="/register" element={<Navigate to="/login" replace />} />
-      {/* 运营后台：独立登录 + 独立外壳（无客户仪表盘/导航），仅 system.admin 可进入 */}
-      <Route path="/admin/login" element={<AdminLogin />} />
-      <Route path="/admin" element={<AdminConsoleLayout />}>
-        <Route index element={<Navigate to="/admin/billing" replace />} />
-        <Route path="billing" element={<AdminBilling />} />
-        <Route path="revenue" element={<AdminRevenue />} />
-      </Route>
+      {/* 运营后台已拆成独立应用（src/InternalApp.tsx，独立构建产物、独立部署入口），
+          不再是客户应用的一段路由——它的代码因此不会随客户 bundle 下发到每个客户的浏览器。
+          这里刻意不保留任何重定向：留着就等于继续对全体客户广播内部后台的入口地址，
+          而旧书签让内部同事换一次即可。新地址见 website/deploy/ 的说明。 */}
       <Route element={<AppLayout />}>
         <Route index element={<Dashboard />} />
         <Route path="products" element={<Products />} />

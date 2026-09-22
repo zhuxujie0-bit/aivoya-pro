@@ -9,6 +9,7 @@ import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { LanguageToggle } from '@/i18n/LanguageToggle'
 import { originalText } from '@/i18n/types'
+import '@/i18n/catalogs/internal/register'
 
 const COPYRIGHT_COMPANY = originalText('© 2026 宁波引擎数智人工智能有限公司')
 
@@ -74,7 +75,7 @@ export default function AdminLogin() {
       }
 
       setSession(sessionFromMe(me))
-      navigate('/admin/billing', { replace: true })
+      navigate('/billing', { replace: true })
     } catch (err) {
       const code = err instanceof Error ? err.message : ''
       setNeedsWebVerification(code === 'CHALLENGE')
