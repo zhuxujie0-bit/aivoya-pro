@@ -28,6 +28,7 @@ import { MembersModule } from './members/members.module.js'
 import { BillingAdminModule } from './admin/billing-admin.module.js'
 import { PaymentsModule } from './payments/payments.module.js'
 import { PricingModule } from './pricing/pricing.module.js'
+import { CreditsModule } from './credits/credits.module.js'
 import { ContentAssetsModule } from './content-assets/content-assets.module.js'
 import { ProductionContentAssetWorkflow } from './content-assets/production-content-asset-workflow.js'
 import { AgentRunsModule } from './agent-runs/agent-runs.module.js'
@@ -84,6 +85,9 @@ export class AppModule implements NestModule {
         BillingAdminModule.register(config),
         PaymentsModule.register(config),
         PricingModule,
+        // 桌面端扣费：注册在 phaseOneImports 之外，因为它不依赖对象存储
+        // （uploadsModule 缺失时 phaseOne 整组不挂载，而扣费必须始终可用）。
+        CreditsModule,
         HealthModule.register(healthDependencies, closeHealthResources),
         ...environmentImports,
       ],

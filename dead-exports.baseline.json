@@ -215,6 +215,7 @@
   "export apps/worker/src/extractors/multimodal-assets.ts#MAX_RENDERED_BYTES",
   "export apps/worker/src/extractors/multimodal-assets.ts#MAX_RENDER_DIMENSION",
   "export apps/worker/src/extractors/multimodal-assets.ts#MAX_RENDER_PIXELS",
+  "export apps/worker/src/generation/cold-outreach-playbook.ts#COLD_OUTREACH_EMAIL_SKILL_VERSION",
   "export apps/worker/src/generation/prompt-builder.ts#parseGeneratedTextOutput",
   "export apps/worker/src/health/worker-readiness.ts#WORKER_STARTUP_READINESS_ATTEMPTS",
   "export apps/worker/src/health/worker-readiness.ts#WORKER_STARTUP_RETRY_INTERVAL_MS",
