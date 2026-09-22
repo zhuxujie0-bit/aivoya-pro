@@ -107,18 +107,21 @@ jobs:
           PROMOTE_SHA: ${{ inputs.promote_sha }}
         run: |
           set -euo pipefail
+          # Resolve the build run that produced the artifact. Do NOT filter by
+          # run conclusion: a run whose deploy-dev step failed is still a valid
+          # source — its build job succeeded and uploaded prebuilt-<sha>.
           if [[ -n "$PROMOTE_SHA" ]]; then
             [[ "$PROMOTE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "promote_sha must be a full 40-char commit sha" >&2; exit 1; }
-            RUN_ID="$(gh run list --workflow=deploy.yml --branch=main --event=push --status=success \
+            RUN_ID="$(gh run list --workflow=deploy.yml --branch=main --event=push \
               --json databaseId,headSha \
               --jq "map(select(.headSha==\"$PROMOTE_SHA\"))|first|.databaseId" -L 100)"
             SHA="$PROMOTE_SHA"
           else
-            read -r RUN_ID SHA < <(gh run list --workflow=deploy.yml --branch=main --event=push --status=success \
+            read -r RUN_ID SHA < <(gh run list --workflow=deploy.yml --branch=main --event=push \
               --json databaseId,headSha \
               --jq 'first | "\(.databaseId) \(.headSha)"' -L 20)
           fi
-          [[ -n "${RUN_ID:-}" && "$RUN_ID" != "null" ]] || { echo "no successful build found for that commit" >&2; exit 1; }
+          [[ -n "${RUN_ID:-}" && "$RUN_ID" != "null" ]] || { echo "no build run found for that commit" >&2; exit 1; }
           echo "run_id=$RUN_ID" >>"$GITHUB_OUTPUT"
           echo "sha=$SHA" >>"$GITHUB_OUTPUT"
           echo "Promoting $SHA (build run $RUN_ID)"
