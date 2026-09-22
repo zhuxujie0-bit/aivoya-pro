@@ -193,6 +193,34 @@ describe("production login", () => {
     ])
   })
 
+  /**
+   * 登录链路是三个**串行**请求，真实网络下每趟约 1 秒（跨境 RTT 占大头），
+   * 这正是「验证通过后迟迟进不去」的来源。后端把 /me 的内容放进登录响应后，
+   * 这里必须真的少跑一趟——否则优化等于没做。
+   */
+  it("登录响应带回工作区快照时不再多跑一趟 /me", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ challengeRequired: false }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        user: { id: "11111111-1111-4111-8111-111111111111", email: "owner@example.com", displayName: "Owner" },
+        membership: { roles: ["tenant_admin"] },
+      }), { status: 200, headers: { "Content-Type": "application/json" } }))
+
+    render(<MemoryRouter><Login /></MemoryRouter>)
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText("邮箱"), "owner@example.com")
+    await user.type(screen.getByLabelText("密码"), "correct-password")
+    await user.click(screen.getByRole("button", { name: "登 录" }))
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+      "/api/v1/auth/login-intent", "/api/v1/auth/login",
+    ])
+  })
+
   it("derives member functions from the real /me permission keys", async () => {
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(JSON.stringify({ challengeRequired: false }), {

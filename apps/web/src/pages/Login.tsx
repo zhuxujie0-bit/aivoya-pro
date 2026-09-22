@@ -12,6 +12,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { setSession, type WorkspaceSession } from '@/lib/team/session'
 import { sessionFromMe, type MeSnapshot } from '@/lib/team/function-access'
 import { loginFailureKey, loginResponseError } from '@/lib/team/login-errors'
+import { workspaceSnapshotFrom } from '@/lib/team/login-snapshot'
 import { HelpDialog } from '@/components/shared/HelpDialog'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { LanguageToggle } from '@/i18n/LanguageToggle'
@@ -173,13 +174,22 @@ export default function Login() {
       })
       if (!loginResponse.ok) throw await loginResponseError(loginResponse, 'login')
 
-      const meResponse = await fetch('/api/v1/me', {
-        method: 'GET',
-        credentials: 'include',
-        headers: { Accept: 'application/json' },
-      })
-      if (!meResponse.ok) throw await loginResponseError(meResponse, 'workspace')
-      const current = await meResponse.json() as MeSnapshot
+      // 登录响应里已经带回工作区快照时就不再多跑一趟 /me。
+      // 登录链路是三个**串行**请求，而真实网络下每趟约 1 秒（跨境 RTT 占大头），
+      // 省掉一整趟，用户从「验证通过」到「看见工作台」的等待就短掉约四分之一。
+      //
+      // 回落分支必须留着：部署期间前后端版本可能不一致（旧后端仍返回 204 空响应），
+      // 少了它，登录会在新前端 + 旧后端的组合下直接失败。
+      let current = await workspaceSnapshotFrom(loginResponse)
+      if (!current) {
+        const meResponse = await fetch('/api/v1/me', {
+          method: 'GET',
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        })
+        if (!meResponse.ok) throw await loginResponseError(meResponse, 'workspace')
+        current = await meResponse.json() as MeSnapshot
+      }
       // 会话（角色 + 已授权功能）统一由 /me 的真实权限派生 — 见 sessionFromMe。
       //
       // 这个入口一律进客户工作台，不按权限分流。此处原本是

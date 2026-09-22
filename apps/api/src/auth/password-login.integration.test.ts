@@ -129,7 +129,7 @@ describe('formal password login', () => {
     await request(app.getHttpServer())
       .post('/api/v1/auth/login')
       .send({ email: formal.user.emailNormalized, password })
-      .expect(204)
+      .expect(200)
   })
 
   it('challenges a new remembered browser once, then trusts it for the same account', async () => {
@@ -152,7 +152,7 @@ describe('formal password login', () => {
         remember: true,
         humanVerificationProof: verification.body.proof,
       })
-      .expect(204)
+      .expect(200)
 
     expect(response.headers['set-cookie']).toEqual(expect.arrayContaining([
       expect.stringMatching(/^aivoya_session=/),
@@ -187,7 +187,7 @@ describe('formal password login', () => {
       .expect(200)
     await request(app.getHttpServer()).post('/api/v1/auth/login')
       .send({ email: identity.user.emailNormalized, password, humanVerificationProof: verification.body.proof })
-      .expect(204)
+      .expect(200)
     await request(app.getHttpServer()).post('/api/v1/auth/login-intent')
       .send({ email: identity.user.emailNormalized, remember: false })
       .expect(200)
@@ -220,7 +220,7 @@ describe('formal password login', () => {
 
     const selectedResponse = await request(app.getHttpServer()).post('/api/v1/auth/login')
       .send({ email: identity.user.emailNormalized, password, tenantSlug: selected.tenant.slug })
-      .expect(204)
+      .expect(200)
     const token = selectedResponse.headers['set-cookie']?.[0]?.match(/^aivoya_session=([^;]+)/)?.[1]
     await expect(admin.session.findFirst({ where: { userId: identity.user.id, tenantId: selected.tenant.id } }))
       .resolves.toMatchObject({ tenantId: selected.tenant.id })
@@ -251,7 +251,7 @@ describe('formal password login', () => {
     const rawPassword = 'wrong-password-that-must-not-be-stored'
     const success = await request(app.getHttpServer()).post('/api/v1/auth/login')
       .set('X-Request-ID', successRequestId).set('User-Agent', 'formal-login-security-test')
-      .send({ email: identity.user.emailNormalized, password }).expect(204)
+      .send({ email: identity.user.emailNormalized, password }).expect(200)
     await request(app.getHttpServer()).post('/api/v1/auth/login')
       .set('X-Request-ID', failedRequestId)
       .send({ email: identity.user.emailNormalized, password: rawPassword }).expect(401)
@@ -293,7 +293,7 @@ describe('formal password login', () => {
     failingSink.record.mockClear()
 
     await request(failingSinkApp.getHttpServer()).post('/api/v1/auth/login')
-      .send({ email: identity.user.emailNormalized, password }).expect(204)
+      .send({ email: identity.user.emailNormalized, password }).expect(200)
     await request(failingSinkApp.getHttpServer()).post('/api/v1/auth/login')
       .send({ email: 'absent@aivoya.local', password }).expect(401).expect(invalidCredentials)
 
