@@ -32,6 +32,7 @@ import {
   trustedDeviceCookieOptions,
 } from './trusted-device-cookie.js'
 import { challengeRequiredForDevicePosture } from './login-challenge-policy.js'
+import { resolveClientIp } from './client-ip.js'
 
 @Controller()
 export class AuthController {
@@ -50,7 +51,7 @@ export class AuthController {
     const parsed = AuthLoginIntentRequestSchema.safeParse(body)
     if (!parsed.success) throw new BadRequestException()
     const input = parsed.data
-    const subject = { normalizedEmail: input.email, ipAddress: request.ip }
+    const subject = { normalizedEmail: input.email, ipAddress: resolveClientIp(request) }
     const riskRequiresVerification = await this.abuse.requiresHumanVerification(subject)
     const challengeRequired = riskRequiresVerification || challengeRequiredForDevicePosture(input.remember)
     if (!challengeRequired) return { challengeRequired: false }
@@ -71,7 +72,7 @@ export class AuthController {
     return this.humanVerification.completeChallenge({
       normalizedEmail: parsed.data.email,
       challengeId: parsed.data.challengeId,
-      ipAddress: request.ip,
+      ipAddress: resolveClientIp(request),
     })
   }
 
@@ -88,7 +89,7 @@ export class AuthController {
     const secure = request.secure
     const issued = await this.passwordLogin.login(input, {
       requestId: requestContextStore.require().requestId,
-      ipAddress: request.ip,
+      ipAddress: resolveClientIp(request),
       userAgent: request.header('user-agent'),
       trustedDeviceToken: extractTrustedDeviceToken(request),
     })
@@ -136,7 +137,7 @@ export class AuthController {
       { ...parsed.data, remember: false },
       {
         requestId: requestContextStore.require().requestId,
-        ipAddress: request.ip,
+        ipAddress: resolveClientIp(request),
         userAgent: request.header('user-agent'),
         trustedDeviceToken: extractTrustedDeviceToken(request),
       },

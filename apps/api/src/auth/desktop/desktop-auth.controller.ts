@@ -15,6 +15,7 @@ import {
 } from '@aivoya/contracts'
 import type { Request } from 'express'
 import { DesktopAuthService, type DesktopAuthMetadata } from './desktop-auth.service.js'
+import { resolveClientIp } from '../client-ip.js'
 
 @Controller('auth/desktop')
 export class DesktopAuthController {
@@ -44,5 +45,5 @@ export class DesktopAuthController {
 }
 
 function metadata(request: Request): DesktopAuthMetadata {
-  return { ipAddress: request.ip, userAgent: request.header('user-agent') }
+  return { ipAddress: resolveClientIp(request), userAgent: request.header('user-agent') }
 }

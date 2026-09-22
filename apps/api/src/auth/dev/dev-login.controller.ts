@@ -13,6 +13,7 @@ import { requestContextStore } from '@aivoya/observability'
 import type { Request, Response } from 'express'
 import { sessionCookieName, sessionCookieOptions } from '../session-cookie.js'
 import { DevLoginService } from './dev-login.service.js'
+import { resolveClientIp } from '../client-ip.js'
 
 @Controller()
 export class DevLoginController {
@@ -34,7 +35,7 @@ export class DevLoginController {
     const secure = request.secure
     const issued = await this.devLoginService.login(input, {
       requestId: requestContextStore.require().requestId,
-      ipAddress: request.ip,
+      ipAddress: resolveClientIp(request),
       userAgent: request.header('user-agent'),
     })
     response.cookie(
