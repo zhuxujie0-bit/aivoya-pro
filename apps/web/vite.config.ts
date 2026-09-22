@@ -182,40 +182,38 @@ export default defineConfig(({ mode, command }) => {
   }
 });
 
+/**
+ * web 运行时没有接住的 `/api/*`，一律转给 canonical API（3355）。
+ *
+ * **这是默认值的反转，不是又加一条路由。** 原先这里是一张前缀白名单（auth / me / products /
+ * content-assets / … 共 13 条），只有列在表里的才转发。生产上 `/api/*` 先进 web 运行时
+ * （vite preview），于是不在表里的请求会一路掉到 Vite 自己的兜底：
+ *   - GET  → htmlFallbackMiddleware 回一个 200 的 index.html
+ *   - POST → notFoundMiddleware 回一个**空 body 的 404**
+ * 两者都不带 x-request-id，因为根本没到 NestJS。
+ *
+ * 后果是一类「写好了却永远 404」的静默故障：controller 写了、模块注册了、本地直连 3355
+ * 也通了，线上就是不通。已知两次：
+ *   - `/api/v1/content/generate-text` 自 07-23 注册以来线上一直 404（前缀 /api/v1/content 不在表里）；
+ *   - `/api/v1/credits/spend` 新增后首次部署同样 404。
+ * 而唯一守这张表的契约测试早已过期（缺 invites、admin），一直躺在失败基线里，没拦住任何一次。
+ *
+ * 反转之后不再有「忘了登记」这回事：新增 NestJS controller 自动可达；真正不存在的路径
+ * 由 NestJS 回标准的 JSON 404，而不是一个伪装成成功的 HTML 页面。
+ *
+ * **为什么这样不会抢走 web 运行时自己的路由**：Vite 先执行插件的 configureServer /
+ * configurePreviewServer 钩子（我们的 API 中间件就在钩子体内 `middlewares.use`），
+ * 然后才挂 proxy 中间件（Vite 7.3.0 `chunks/config.js`：preview 钩子 :35116 → proxy :35118，
+ * dev 钩子 :25602 → proxy :25607）。web 运行时认得的路径（leads / conversations / campaigns …）
+ * 在代理之前就被处理掉了，只有它 `next()` 放行的才会走到这里。
+ * 若将来 Vite 调整了这个顺序，这里会把 web 运行时的路由整个抢走——升级 Vite 时要复核。
+ */
 export function createAuthProxyConfig(
   env: Record<string, string | undefined>,
 ): Record<string, { target: string }> {
   const target = env.AUTH_API_BASE_URL?.trim() || DEFAULT_AUTH_API_BASE_URL
-  return {
-    "/api/v1/auth": { target },
-    "/api/v1/me": { target },
-    "/api/v1/brand-profile": { target },
-    // Canonical content-assets workflow + uploads live on the API (3355). The SPA calls them
-    // with a relative /api/v1 base (see content-assets client), so proxy them here; leads/
-    // campaigns keep an empty base and stay on the web embedded server.
-    "/api/v1/content-assets": { target },
-    "/api/v1/assets": { target },
-    "/api/v1/asset-folders": { target },
-    "/api/v1/uploads": { target },
-    // Canonical find-customers agent-run enqueue/poll lives on the API (3355). The SPA /
-    // growth-run worker bridge call it with a relative or 3355-absolute base; proxy the
-    // relative path here so browser-originated calls reach the canonical DB.
-    "/api/v1/agent-runs": { target },
-    // Canonical team/members provisioning (create login accounts, grant per-function
-    // permissions) lives on the API (3355). The web embedded server owns no /members
-    // route, so proxy it through to the canonical RBAC tables.
-    "/api/v1/members": { target },
-    // Public invite preview/accept path (no session yet). Proxy to the API so the
-    // AcceptInvite page can read an invite and set the session cookie on accept.
-    "/api/v1/invites": { target },
-    "/api/v1/products": { target },
-    // Canonical product/content job status lives on the API (3355). The SPA uses a
-    // relative /api/v1 base by default, so proxy job polling through to the API.
-    "/api/v1/jobs": { target },
-    // Operator console (system.admin) — cross-tenant billing admin lives on the API (3355).
-    // The console calls /api/v1/admin/* with a relative base, so proxy it through.
-    "/api/v1/admin": { target },
-  }
+  // 用 "/api/" 而不是 "/api"：Vite 按 startsWith 匹配，"/api" 会连 "/apidocs" 这类无关路径一起吞掉。
+  return { "/api/": { target } }
 }
 
 export function createEmailRuntimeEnv(

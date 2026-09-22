@@ -111,7 +111,14 @@ describe("production Web Runtime startup", () => {
     })).toBe("/opt/aivoya/shared/data/assets")
   })
 
-  it("routes canonical auth, content, and job endpoints to the local auth API in dev and preview", () => {
+  /**
+   * web 运行时没接住的 /api/* 一律转给 canonical API，不再维护前缀白名单。
+   *
+   * 原先的白名单让「controller 写好了、本地直连 3355 也通了、线上却永远 404」成为常态：
+   * /api/v1/content/generate-text 自 07-23 起在线上一直 404，/api/v1/credits/spend 首次部署也 404。
+   * 而守那张表的两条测试早已过期（缺 invites、admin），一直红着躺在失败基线里。
+   */
+  it("把 web 运行时没接住的 /api/* 全部兜底转给 canonical API，dev 与 preview 一致", () => {
     vi.stubEnv("VITE_API_BASE_URL", "")
     const buildConfig = createViteConfig as unknown as (environment: {
       command: "serve"
@@ -126,51 +133,39 @@ describe("production Web Runtime startup", () => {
       isSsrBuild: false,
       isPreview: false,
     })
-    const expectedProxy = {
-      "/api/v1/auth": { target: "http://127.0.0.1:3355" },
-      "/api/v1/me": { target: "http://127.0.0.1:3355" },
-      "/api/v1/brand-profile": { target: "http://127.0.0.1:3355" },
-      "/api/v1/content-assets": { target: "http://127.0.0.1:3355" },
-      "/api/v1/assets": { target: "http://127.0.0.1:3355" },
-      "/api/v1/asset-folders": { target: "http://127.0.0.1:3355" },
-      "/api/v1/uploads": { target: "http://127.0.0.1:3355" },
-      "/api/v1/agent-runs": { target: "http://127.0.0.1:3355" },
-      "/api/v1/members": { target: "http://127.0.0.1:3355" },
-      "/api/v1/products": { target: "http://127.0.0.1:3355" },
-      "/api/v1/jobs": { target: "http://127.0.0.1:3355" },
-    }
 
-    expect(config.server?.proxy).toEqual(expectedProxy)
-    expect(config.preview?.proxy).toEqual(expectedProxy)
-    expect(Object.keys(config.server?.proxy ?? {})).toEqual([
-      "/api/v1/auth",
-      "/api/v1/me",
-      "/api/v1/brand-profile",
-      "/api/v1/content-assets",
-      "/api/v1/assets",
-      "/api/v1/asset-folders",
-      "/api/v1/uploads",
-      "/api/v1/agent-runs",
-      "/api/v1/members",
-      "/api/v1/products",
-      "/api/v1/jobs",
-    ])
-    expect(Object.keys(config.preview?.proxy ?? {})).toEqual([
-      "/api/v1/auth",
-      "/api/v1/me",
-      "/api/v1/brand-profile",
-      "/api/v1/content-assets",
-      "/api/v1/assets",
-      "/api/v1/asset-folders",
-      "/api/v1/uploads",
-      "/api/v1/agent-runs",
-      "/api/v1/members",
-      "/api/v1/products",
-      "/api/v1/jobs",
-    ])
+    // preview 就是生产上的 Web 运行时——它和 dev 必须一致，否则本地通过的路由上线后会 404。
+    expect(config.server?.proxy).toEqual({ "/api/": { target: "http://127.0.0.1:3355" } })
+    expect(config.preview?.proxy).toEqual(config.server?.proxy)
   })
 
-  it("uses AUTH_API_BASE_URL for all canonical proxy routes", () => {
+  it.each([
+    "/api/v1/credits/spend",       // 首次部署就是因为不在白名单而线上 404
+    "/api/v1/content/generate-text", // 自 07-23 起线上一直 404 的那个
+    "/api/v1/auth/login",
+    "/api/v1/admin/billing",
+    "/api/v1/some-future-controller",
+  ])("%s 会被转发到 canonical API——新增 controller 不再需要来这里登记", (url) => {
+    const buildConfig = createViteConfig as unknown as (environment: {
+      command: "serve"; mode: string; isSsrBuild: boolean; isPreview: boolean
+    }) => UserConfig
+    const proxy = buildConfig({ command: "serve", mode: "test", isSsrBuild: false, isPreview: false }).preview?.proxy ?? {}
+    // Vite 的匹配规则：键以 ^ 开头按正则，否则按 startsWith。
+    const matched = Object.keys(proxy).some((key) => (key.startsWith("^") ? new RegExp(key).test(url) : url.startsWith(key)))
+    expect(matched).toBe(true)
+  })
+
+  it("不吞 /api 以外的路径——前缀带结尾斜杠，/apidocs 这类不受影响", () => {
+    const buildConfig = createViteConfig as unknown as (environment: {
+      command: "serve"; mode: string; isSsrBuild: boolean; isPreview: boolean
+    }) => UserConfig
+    const proxy = buildConfig({ command: "serve", mode: "test", isSsrBuild: false, isPreview: false }).preview?.proxy ?? {}
+    for (const url of ["/apidocs", "/system/", "/"]) {
+      expect(Object.keys(proxy).some((key) => url.startsWith(key))).toBe(false)
+    }
+  })
+
+  it("uses AUTH_API_BASE_URL for the canonical fallback", () => {
     vi.stubEnv("AUTH_API_BASE_URL", "http://127.0.0.1:43355")
     const buildConfig = createViteConfig as unknown as (environment: {
       command: "serve"
@@ -186,19 +181,7 @@ describe("production Web Runtime startup", () => {
       isPreview: false,
     })
 
-    expect(config.server?.proxy).toEqual({
-      "/api/v1/auth": { target: "http://127.0.0.1:43355" },
-      "/api/v1/me": { target: "http://127.0.0.1:43355" },
-      "/api/v1/brand-profile": { target: "http://127.0.0.1:43355" },
-      "/api/v1/content-assets": { target: "http://127.0.0.1:43355" },
-      "/api/v1/assets": { target: "http://127.0.0.1:43355" },
-      "/api/v1/asset-folders": { target: "http://127.0.0.1:43355" },
-      "/api/v1/uploads": { target: "http://127.0.0.1:43355" },
-      "/api/v1/agent-runs": { target: "http://127.0.0.1:43355" },
-      "/api/v1/members": { target: "http://127.0.0.1:43355" },
-      "/api/v1/products": { target: "http://127.0.0.1:43355" },
-      "/api/v1/jobs": { target: "http://127.0.0.1:43355" },
-    })
+    expect(config.server?.proxy).toEqual({ "/api/": { target: "http://127.0.0.1:43355" } })
     expect(config.preview?.proxy).toEqual(config.server?.proxy)
   })
 })
