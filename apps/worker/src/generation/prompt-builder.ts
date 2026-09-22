@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 
 import type { StructuredCompletionInput } from '@aivoya/provider-sdk'
 
+import { COLD_OUTREACH_EMAIL_SKILL } from './cold-outreach-playbook'
+
 export const GENERATION_PROMPT_TEMPLATE_KEY = 'evidence_bound_text_generation'
 export const GENERATION_PROMPT_TEMPLATE_VERSION = '1.0.0'
 
@@ -152,12 +154,17 @@ export function buildGenerationPrompt(input: GenerationPromptInput): BuiltGenera
   const messages = [
     {
       role: 'system' as const,
-      content: [
-        'Create text using only the supplied evidence-bound knowledge.',
-        'Return strict JSON with exactly body and citations.',
-        'Citations must be supplied opaque knowledge-version IDs, and every factual or numeric claim must be supported by cited knowledge.',
-        'Do not invent facts, measurements, certifications, guarantees, contacts, or URLs.',
-      ].join(' '),
+      content: (() => {
+        const base = [
+          'Create text using only the supplied evidence-bound knowledge.',
+          'Return strict JSON with exactly body and citations.',
+          'Citations must be supplied opaque knowledge-version IDs, and every factual or numeric claim must be supported by cited knowledge.',
+          'Do not invent facts, measurements, certifications, guarantees, contacts, or URLs.',
+        ].join(' ')
+        // Cold-outreach writing skill applies only to email drafting; other purposes keep the
+        // generic instruction (and their unchanged promptHash) untouched.
+        return input.request.purpose === 'EMAIL' ? `${base}\n\n${COLD_OUTREACH_EMAIL_SKILL}` : base
+      })(),
     },
     {
       role: 'user' as const,
