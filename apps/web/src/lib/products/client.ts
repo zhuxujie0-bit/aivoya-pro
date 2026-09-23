@@ -233,7 +233,8 @@ const productProfileImageStateSchema = z.discriminatedUnion('status', [
   // startedAt 是可选的：这个字段是后加的，而部署里前端和 web server 是同一个包、
   // 但云端可能先滚到旧版本。缺了它环就退回不定态（只转不填），不会解析失败。
   z.object({ status: z.literal('pending'), message: z.string(), startedAt: z.string().datetime({ offset: true }).optional() }).strict(),
-  z.object({ status: z.literal('failed'), message: z.string() }).strict(),
+  // reason 只在「被中断」时出现：进程被部署重启杀掉，不是出图服务的问题，重试几乎必然成功。
+  z.object({ status: z.literal('failed'), message: z.string(), reason: z.literal('interrupted').optional() }).strict(),
   z.object({ status: z.literal('empty'), message: z.string() }).strict(),
 ])
 const productProfileImagesSchema = z.object({

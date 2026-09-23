@@ -69,6 +69,19 @@ export function createPrismaProductProfileImageRepository(
         data: { status: "FAILED", errorCode: input.errorCode },
       })
     },
+    async expireStaleGenerations(input) {
+      // 条件更新即是全部的并发控制：真在跑的任务若先写了 READY/FAILED，这里匹配不到，不会误伤；
+      // 多个请求同时回收同一行也只会有一次生效。
+      await client.productProfileImage.updateMany({
+        where: {
+          tenantId: input.tenantId,
+          productId: input.productId,
+          status: "GENERATING",
+          updatedAt: { lt: input.staleBefore },
+        },
+        data: { status: "FAILED", errorCode: "IMAGE_GENERATION_INTERRUPTED" },
+      })
+    },
   }
 }
 

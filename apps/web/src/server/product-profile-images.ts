@@ -46,7 +46,37 @@ export interface ProductProfileImageRepository {
     kind: ProductProfileImageKind
     errorCode: string
   }>): Promise<void>
+  /**
+   * 把租约已过期、却仍停在 GENERATING 的行原子地改成 FAILED(IMAGE_GENERATION_INTERRUPTED)。
+   * 条件必须带上 `status = GENERATING AND updatedAt < staleBefore`：
+   * 同一时刻若真在跑的任务先写了 READY，这一步就匹配不到，不会误伤。
+   */
+  expireStaleGenerations(input: Readonly<{
+    tenantId: string
+    productId: string
+    staleBefore: Date
+  }>): Promise<void>
 }
+
+/**
+ * 一次出图的租约：超过这个时长仍是 GENERATING，持有它的进程一定已经不在了。
+ *
+ * 出图是 web 进程里「发出去就不管」的后台任务（见 requestProductProfileImages 里的 `void`）。
+ * 进程一重启——每次部署都会——任务随之消失，而数据库那一行永远停在 GENERATING：
+ *   - 自动发起用的是 claimInitial（不存在才插入），被这行僵尸挡住，永远跳过；
+ *   - 前端的自愈只在读到 failed 时补发一次重试，永远等不到。
+ * 2026-09-23 实测：13:53:06 部署开始重启服务，13:53:16 发起的出图就此卡在「生成中」，
+ * 8 分钟后界面仍是 97%，10 分钟才改口「可能已中断」，而且没有任何恢复手段。
+ *
+ * 这是任务队列里的经典问题（worker 死掉、任务无人认领），通用解法是租约超时——
+ * SQS 的 visibility timeout、BullMQ 的 stalled job 检测都是这个思路。这里在读取时惰性回收：
+ * 不需要常驻定时器，也不怕多实例（条件更新天然幂等）。
+ *
+ * 3 分钟的依据：单次出图 90 秒超时且不重试（media-engine image-port.ts），
+ * 头像与封面并行，再加对象存储写入与落库；取两倍余量。
+ * 回收后前端既有的自愈逻辑（useProductProfileImages 读到 failed 自动补发一次）会接手。
+ */
+export const PRODUCT_PROFILE_IMAGE_LEASE_MS = 3 * 60_000
 
 export interface ProductProfileImageObjectStore {
   put(input: Readonly<{ objectKey: string; bytes: Uint8Array; mimeType: string }>): Promise<void>
@@ -113,6 +143,7 @@ export function buildProductProfileImagePrompt(input: Readonly<{
 }
 
 export function productProfileImageFailureMessage(errorCode: string | null): string {
+  if (errorCode === "IMAGE_GENERATION_INTERRUPTED") return "生成过程被中断。"
   if (errorCode === "IMAGE_GENERATION_RATE_LIMITED") return "图片服务繁忙，请稍后重试。"
   if (errorCode === "IMAGE_GENERATION_NOT_CONFIGURED") return "图片服务暂未就绪，请稍后重试。"
   return "暂时无法生成产品视觉素材，请稍后重试。"
@@ -163,6 +194,8 @@ export interface ProductProfileImagesContext {
   generator: ImageGenerator
   tenantId: string
   factsProvider?: (productId: string) => Promise<readonly string[]>
+  /** 可注入的时钟，只给测试用；生产走 Date.now()。 */
+  now?: () => number
 }
 
 export function createProductProfileImagesContext(input: Readonly<{
@@ -208,6 +241,13 @@ export async function handleProductProfileImagesRequest(
   if (!PRODUCT_ID_PATTERN.test(productId)) return json({ ok: false, error: { message: "产品标识格式不正确。" } }, 400)
 
   if (request.method === "GET" && readMatch) {
+    // 先回收租约过期的僵尸行，再读。前端每隔几秒就会轮询这里，所以回收总会及时发生，
+    // 用不着常驻定时器。回收失败不应让读取失败——最坏也只是这次仍显示「生成中」。
+    await context.repository.expireStaleGenerations({
+      tenantId: context.tenantId,
+      productId,
+      staleBefore: new Date((context.now?.() ?? Date.now()) - PRODUCT_PROFILE_IMAGE_LEASE_MS),
+    }).catch(() => undefined)
     const rows = await context.repository.list(context.tenantId, productId)
     const byKind = new Map(rows.map((row) => [row.kind, row]))
     return json({
@@ -380,7 +420,14 @@ export function serializeProductProfileImage(
   if (row.status === "GENERATING") {
     return { status: "pending", message: "正在生成产品视觉素材。", startedAt: row.updatedAt.toISOString() }
   }
-  if (row.status === "FAILED") return { status: "failed", message: productProfileImageFailureMessage(row.errorCode) }
+  if (row.status === "FAILED") {
+    // 「中断」单独标出来：它不是出图服务的问题，而是持有任务的进程被部署重启杀掉了，
+    // 重试一次几乎必然成功。前端据此在列表页也自动补发一次——真正的失败则不会。
+    // 注意客户端 schema 是 .strict()，这里加字段必须同步改 lib/products/client.ts。
+    return row.errorCode === "IMAGE_GENERATION_INTERRUPTED"
+      ? { status: "failed", message: productProfileImageFailureMessage(row.errorCode), reason: "interrupted" }
+      : { status: "failed", message: productProfileImageFailureMessage(row.errorCode) }
+  }
   return {
     status: "ready",
     mimeType: row.mimeType,

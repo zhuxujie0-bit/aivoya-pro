@@ -4,6 +4,7 @@ import {
   buildProductProfileImagePrompt,
   createProductProfileImagesContext,
   handleProductProfileImagesRequest,
+  PRODUCT_PROFILE_IMAGE_LEASE_MS,
   requestProductProfileImages,
   type ProductProfileImageRecord,
   type ProductProfileImageRepository,
@@ -52,6 +53,15 @@ class FakeRepository implements ProductProfileImageRepository {
   async markFailed(input: Parameters<ProductProfileImageRepository["markFailed"]>[0]) {
     const row = this.rows.get(this.key(input.productId, input.kind))!
     this.rows.set(this.key(input.productId, input.kind), { ...row, status: "FAILED", errorCode: input.errorCode })
+  }
+
+  async expireStaleGenerations(input: Parameters<ProductProfileImageRepository["expireStaleGenerations"]>[0]) {
+    for (const [key, row] of this.rows) {
+      if (row.tenantId === input.tenantId && row.productId === input.productId
+        && row.status === "GENERATING" && row.updatedAt < input.staleBefore) {
+        this.rows.set(key, { ...row, status: "FAILED", errorCode: "IMAGE_GENERATION_INTERRUPTED" })
+      }
+    }
   }
 
   private key(productId: string, kind: string) { return `${productId}:${kind}` }
@@ -177,5 +187,93 @@ describe("product profile image generation", () => {
     // 取的是仓储里那一行的 updatedAt，不是响应生成的时刻。
     const row = (await repository.list(TENANT_ID, PRODUCT_ID)).find((item) => item.kind === "avatar")!
     expect(body.avatar.startedAt).toBe(row.updatedAt.toISOString())
+  })
+})
+
+/**
+ * 出图是 web 进程里「发出去就不管」的后台任务。进程一重启（每次部署都会），任务随之消失，
+ * 数据库那一行永远停在 GENERATING。2026-09-23 实测：13:53:06 部署开始重启服务，
+ * 13:53:16 发起的出图卡在「生成中」，界面 8 分钟后仍是 97%，且没有任何恢复手段。
+ */
+describe("出图任务的租约回收", () => {
+  /** 永不 settle 的 generator：模拟「任务已发出、持有它的进程随后死掉」。 */
+  function orphaned(nowMs: number) {
+    const repository = new FakeRepository()
+    const context = createProductProfileImagesContext({
+      repository,
+      objectStore: objectStore(),
+      tenantId: TENANT_ID,
+      generator: { generate: vi.fn(() => new Promise<never>(() => {})) },
+    })
+    context.now = () => nowMs
+    return { repository, context }
+  }
+
+  async function read(context: ReturnType<typeof createProductProfileImagesContext>) {
+    const response = await handleProductProfileImagesRequest(
+      new Request(`http://localhost/api/v1/product-profile-images/${PRODUCT_ID}`), context,
+    )
+    return await response.json() as {
+      avatar: { status: string; reason?: string }
+      cover: { status: string; reason?: string }
+    }
+  }
+
+  it("超过租约仍在「生成中」的行，读取时回收成 failed，并标明是被中断", async () => {
+    const startedAt = Date.now()
+    const { context } = orphaned(startedAt + PRODUCT_PROFILE_IMAGE_LEASE_MS + 1_000)
+    await requestProductProfileImages({ context, productId: PRODUCT_ID, productName: "Test product", mode: "initial" })
+
+    const body = await read(context)
+
+    // 若不回收，这里永远是 pending——前端的自愈只在 failed 时触发，永远等不到。
+    expect(body.cover).toMatchObject({ status: "failed", reason: "interrupted" })
+    expect(body.avatar).toMatchObject({ status: "failed", reason: "interrupted" })
+  })
+
+  it("租约内的正常生成不受影响——不能把真在跑的任务判死", async () => {
+    const { context } = orphaned(Date.now() + 60_000)
+    await requestProductProfileImages({ context, productId: PRODUCT_ID, productName: "Test product", mode: "initial" })
+
+    const body = await read(context)
+
+    expect(body.cover.status).toBe("pending")
+    expect(body.avatar.status).toBe("pending")
+  })
+
+  it("已完成的行不会被回收——条件更新只匹配 GENERATING", async () => {
+    const { repository, context } = orphaned(Date.now() + PRODUCT_PROFILE_IMAGE_LEASE_MS * 10)
+    await requestProductProfileImages({ context, productId: PRODUCT_ID, productName: "Test product", mode: "initial" })
+    await repository.markReady({
+      tenantId: TENANT_ID, productId: PRODUCT_ID, kind: "cover",
+      objectKey: "k", mimeType: "image/png", byteSize: 1,
+    })
+
+    const body = await read(context)
+
+    expect(body.cover.status).toBe("ready")
+    expect(body.avatar).toMatchObject({ status: "failed", reason: "interrupted" })
+  })
+
+  it("真正的失败不带 interrupted 标记——前端据此只对中断放开列表页的自动重试", async () => {
+    const { repository, context } = orphaned(Date.now())
+    await requestProductProfileImages({ context, productId: PRODUCT_ID, productName: "Test product", mode: "initial" })
+    await repository.markFailed({ tenantId: TENANT_ID, productId: PRODUCT_ID, kind: "cover", errorCode: "IMAGE_GENERATION_FAILED" })
+
+    const body = await read(context)
+
+    expect(body.cover.status).toBe("failed")
+    expect(body.cover.reason).toBeUndefined()
+  })
+
+  it("回收之后手动重试能重新开始——僵尸行不再挡路", async () => {
+    const { repository, context } = orphaned(Date.now() + PRODUCT_PROFILE_IMAGE_LEASE_MS + 1_000)
+    await requestProductProfileImages({ context, productId: PRODUCT_ID, productName: "Test product", mode: "initial" })
+    await read(context)
+
+    const retried = await requestProductProfileImages({ context, productId: PRODUCT_ID, productName: "Test product", mode: "manual" })
+
+    expect(retried.started).toBe(true)
+    expect((await repository.list(TENANT_ID, PRODUCT_ID)).every((row) => row.status === "GENERATING")).toBe(true)
   })
 })

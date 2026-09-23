@@ -100,7 +100,13 @@ export function useProductProfileImages(
           }
 
           const failed = next.avatar?.status === 'failed' || next.cover?.status === 'failed'
-          if (!failed || !recoverOnFailure || recoveryAttempted) return
+          // 「被中断」在列表页也自动补发一次。列表页平时关着自动重试，是怕出图服务一抖、
+          // 一屏十几张卡同时重试；而中断不是服务的问题——是持有任务的进程被部署重启杀掉了，
+          // 重试几乎必然成功，数量也有界（只等于重启那一刻正在出图的产品数）。
+          // 不放开这一类，服务端把僵尸行回收成 failed 之后，列表页的卡片仍然没有任何恢复手段。
+          const interrupted = (next.avatar?.status === 'failed' && next.avatar.reason === 'interrupted')
+            || (next.cover?.status === 'failed' && next.cover.reason === 'interrupted')
+          if (!failed || !(recoverOnFailure || interrupted) || recoveryAttempted) return
           recoveryAttempted = true
           void requestProductProfileImages({ id: productId, name: productName }, 'manual').then(() => {
             if (!active) return
