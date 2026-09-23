@@ -255,6 +255,24 @@ describe('Content canonical asset library', () => {
     expect(screen.getByText('数字人视频')).toBeTruthy()
   })
 
+  /**
+   * 首屏关键路径：列表回来就能渲染，不再为每张海报单独请求一次原图下载地址。
+   * 原先是 listAssets → 每张海报 getAssetDownload（Promise.all 等齐）→ 才显示，
+   * 列表之后多一整轮往返，任何一张慢了整页都不显示；卡片还用的是 1–2 MB 的原图。
+   */
+  it('加载列表时不再逐张请求海报下载地址，卡片直接用缩略图', async () => {
+    const api = createCanonicalFetch()
+    await renderContent(api.fetchImpl)
+
+    // 海报与手册不再请求下载地址。（视频/数字人卡片为显示视频帧仍会按需签一个 inline 地址，
+    // 那是卡片级的另一条链路，不在这次改动范围内。）
+    for (const id of [assetIds.poster, assetIds.manual]) {
+      expect(api.calls.some(({ path }) => path.startsWith(`/api/v1/assets/${id}/download`))).toBe(false)
+    }
+    const poster = screen.getAllByRole('img').find((img) => img.getAttribute('src')?.includes(`/assets/${assetIds.poster}/thumbnail`))
+    expect(poster).toBeTruthy()
+  })
+
   it('同一天生成的资产按生成时间从新到旧排，而不是退化成任意顺序', async () => {
     // 列表排序一度用 `updated`，而 mapper 把它截成了纯日期（`.slice(0, 10)`）——同一天生成的
     // 资产排序键完全相同，localeCompare 恒返回 0，排序退化成任意顺序。用户看到的就是"既不按

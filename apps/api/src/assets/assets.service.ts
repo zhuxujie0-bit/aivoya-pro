@@ -22,6 +22,7 @@ import type { ObjectStorageProvider, ProviderExecutionContext } from '@aivoya/pr
 import type { AuthContext } from '../auth/auth-context.js'
 import { OBJECT_STORAGE_PROVIDER } from '../uploads/uploads.service.js'
 import { AssetHttpError, rethrowAssetError } from './assets.errors.js'
+import { isThumbnailableMimeType, loadOrRenderAssetThumbnail } from './asset-thumbnail.js'
 
 type AssetRow = NonNullable<Awaited<ReturnType<AssetStore['get']>>>
 type AssetVersionRow = Awaited<ReturnType<AssetStore['listVersions']>>['items'][number]
@@ -214,6 +215,41 @@ export class AssetsService {
         after: { currentVersionNumber: authorized.versionNumber, expiresInSeconds: 600 },
       }))
       return signedDownloadResponseSchema.parse({ url: signed.url, expiresAt: signed.expiresAt.toISOString() })
+    } catch (error) { rethrowAssetError(error) }
+  }
+
+  /**
+   * 卡片缩略图（480px WebP），按需生成、按源文件哈希缓存在对象存储里。原理见 asset-thumbnail.ts。
+   *
+   * 源的选取：资产本身是位图（海报、图片）就用它的当前版本；否则用它的生成封面
+   * （手册、视频等的 generatedImageArtifact）。两者都没有时 404，前端退回默认图标。
+   *
+   * 不写审计：它和列表读取同级，只给看过列表的人看已经看得到的东西的缩小版；
+   * 若为每张缩略图各写一条审计，打开一次内容资产页就是十几条噪音。原图下载仍走 download 并记审计。
+   */
+  async thumbnail(auth: AuthContext, requestId: string, id: string, signal: AbortSignal): Promise<Uint8Array> {
+    try {
+      const context = this.context(auth, requestId)
+      const source = await withTenantTransaction(context, async (tx) => {
+        const asset = await this.assets.get(tx, id)
+        if (!asset) throw new AssetHttpError('ASSET_NOT_FOUND', 404)
+        const version = asset.currentVersion
+        if (version.objectKey && version.sha256 && isThumbnailableMimeType(version.mimeType)) {
+          return { key: version.objectKey, sha256: version.sha256 }
+        }
+        if (version.generatedImageArtifactId) {
+          const artifact = await tx.contentAssetWorkflowArtifact.findFirst({
+            where: { tenantId: auth.tenantId, id: version.generatedImageArtifactId },
+            select: { objectKey: true, sha256: true, mimeType: true },
+          })
+          if (artifact && isThumbnailableMimeType(artifact.mimeType)) {
+            return { key: artifact.objectKey, sha256: artifact.sha256 }
+          }
+        }
+        throw new AssetHttpError('ASSET_THUMBNAIL_UNAVAILABLE', 404)
+      })
+
+      return await loadOrRenderAssetThumbnail(this.storage, this.providerContext(auth, requestId, signal), source)
     } catch (error) { rethrowAssetError(error) }
   }
 

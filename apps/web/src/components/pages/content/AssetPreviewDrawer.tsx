@@ -1,5 +1,6 @@
 import { getCanonicalAssetPresentation } from './mapCanonicalAsset'
 import { useEffect, useMemo, useState } from 'react'
+import { cn } from '@/lib/utils'
 import { AlertCircle, Archive, Download, FileText, Loader2, RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
@@ -123,7 +124,11 @@ export function AssetPreviewDrawer({
                 ) : archived ? (
                   <PreviewMessage icon={Archive} text={t('content.archivedUnavailable')} />
                 ) : visibleDownload.status === 'loading' ? (
-                  <PreviewMessage icon={Loader2} text={t('content.loadingSecurePreview')} spin />
+                  // 等签名地址的这一轮往返里，图片类资产直接先显示卡片上已缓存的缩略图，
+                  // 而不是一个转圈——用户点开的那一刻就能看到内容，原图随后无缝换上。
+                  asset.mimeType?.startsWith('image/') && asset.cover
+                    ? <img src={asset.cover} alt={asset.title} className="max-h-[90vh] w-full object-contain" />
+                    : <PreviewMessage icon={Loader2} text={t('content.loadingSecurePreview')} spin />
                 ) : visibleDownload.status === 'error' ? (
                   <div role="alert"><PreviewMessage icon={AlertCircle} text={downloadError(visibleDownload.error, t)} /></div>
                 ) : visibleDownload.status === 'ready' ? (
@@ -182,15 +187,15 @@ export function AssetPreviewDrawer({
 function CanonicalPreview({ asset, previewUrl, onImageZoom }: { asset: ContentAsset; previewUrl: string; onImageZoom: (src: string) => void }) {
   const { t } = useLanguage()
   if (asset.mimeType?.startsWith('image/')) {
-    const src = asset.cover ?? previewUrl
+    // 抽屉与放大都用原图（inline 签名地址）——asset.cover 现在是 480px 缩略图，只配给卡片用。
     return (
       <button
         type="button"
         aria-label={t('content.zoomPreview', { title: asset.title })}
         className="block w-full cursor-zoom-in"
-        onClick={() => onImageZoom(src)}
+        onClick={() => onImageZoom(previewUrl)}
       >
-        <img src={src} alt={asset.title} className="max-h-[90vh] w-full cursor-zoom-in object-contain" />
+        <ProgressiveImage full={previewUrl} placeholder={asset.cover} alt={asset.title} className="max-h-[90vh] w-full cursor-zoom-in object-contain" />
       </button>
     )
   }
@@ -199,6 +204,34 @@ function CanonicalPreview({ asset, previewUrl, onImageZoom }: { asset: ContentAs
   }
   if (asset.mimeType === 'application/pdf') return <iframe src={previewUrl} title={asset.title} className="h-[min(70vh,720px)] w-full border-0" />
   return <PreviewMessage icon={FileText} text={t('content.cannotInlinePreview')} />
+}
+
+/**
+ * 先显示缩略图、原图到了再换上（业内的 LQIP / 渐进加载做法）。
+ *
+ * 生成海报原图一张 1–2 MB，直接放原图时它会从上往下一行行地慢慢画出来（铭哥真机反馈）。
+ * 缩略图在卡片上已经加载过、浏览器有缓存，所以抽屉一打开就有完整的画面；
+ * 原图在后台下载（display:none 的 img 照样会发请求），加载完成后无缝替换。
+ */
+function ProgressiveImage({ full, placeholder, alt, className }: {
+  full: string
+  placeholder: string | undefined
+  alt: string
+  className: string
+}) {
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null)
+  const showPlaceholder = Boolean(placeholder) && loadedSrc !== full
+  return (
+    <>
+      {showPlaceholder && <img src={placeholder} alt="" aria-hidden="true" className={className} />}
+      <img
+        src={full}
+        alt={alt}
+        onLoad={() => setLoadedSrc(full)}
+        className={cn(className, showPlaceholder && 'hidden')}
+      />
+    </>
+  )
 }
 
 function PreviewMessage({ icon: Icon, text, spin = false }: { icon: typeof FileText; text: string; spin?: boolean }) {

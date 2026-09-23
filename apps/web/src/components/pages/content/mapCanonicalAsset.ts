@@ -65,8 +65,24 @@ export function mapCanonicalAsset(asset: AssetView): ContentAsset {
     ? version.body.split('\n').map((line) => line.trim()).filter(Boolean).slice(0, 3)
     : []
   const status = contentAssetLibraryStatusPresentation(asset.status)
-  const cover = version.generatedImageArtifactId
-    ? `${CONTENT_ASSET_API_BASE_URL}/content-assets/artifacts/${encodeURIComponent(version.generatedImageArtifactId)}/content`
+  /*
+    卡片封面一律用服务端缩略图（480px WebP，GET /assets/:id/thumbnail），不用原图。
+
+    原先海报用原图的预签名地址（单张约 1.3 MB，线上一页 12 张就是 16 MB），而且要**为每张海报
+    单独再请求一次**下载地址——列表回来之后还得再等一轮往返，任何一张慢了整页都不显示。
+    手册封面则是整张生成图经 API 透传。卡片只有几百像素宽，下载的字节九成以上是浪费。
+
+    现在地址由列表数据直接拼出来：不需要额外请求、不会过期。带上 `?v=<版本 id>`：
+    资产出新版本地址就变，同一地址的内容永远不变，服务端据此让浏览器永久缓存。
+    实测一张真实生成海报：原图 1610 KB → 缩略图 57 KB（28 倍）。
+
+    位图版本（海报、图片）与带生成封面的资产（手册等）都有缩略图；两者皆无的（纯文案、
+    没有封面的文档）不给 cover，卡片退回类型图标。缩略图万一取不到，卡片的 onError
+    会退回重签原图（见 AssetCard.handleImageError），不会显示破图。
+  */
+  const hasBitmapVersion = Boolean(version.sha256 && version.mimeType?.startsWith('image/'))
+  const cover = hasBitmapVersion || version.generatedImageArtifactId
+    ? `${CONTENT_ASSET_API_BASE_URL}/assets/${encodeURIComponent(asset.id)}/thumbnail?v=${encodeURIComponent(version.id)}`
     : undefined
 
   const mapped: ContentAsset = {

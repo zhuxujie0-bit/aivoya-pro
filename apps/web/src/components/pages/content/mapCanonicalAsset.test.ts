@@ -61,13 +61,42 @@ describe('mapCanonicalAsset', () => {
     expect(mapped.updated).toBe('2026-08-28')
   })
 
-  it('maps the generated image artifact to the authenticated content endpoint', () => {
+  /**
+   * 卡片封面一律走缩略图（480px WebP），不再用原图。原先手册封面是整张生成图经 API 透传、
+   * 海报要为每张单独请求一次原图下载地址——一页 12 张海报就是 16 MB，外加一轮往返。
+   */
+  it('带生成封面的资产（手册等）用缩略图地址做卡片封面，而不是透传原图', () => {
     const artifactId = '66666666-6666-4666-8666-666666666666'
-    const mapped = mapCanonicalAsset(baseAsset({
+    const asset = baseAsset({
       currentVersion: { ...baseAsset().currentVersion, generatedImageArtifactId: artifactId },
-    }))
+    })
+    const mapped = mapCanonicalAsset(asset)
 
-    expect(mapped.cover).toBe(`/api/v1/content-assets/artifacts/${artifactId}/content`)
+    expect(mapped.cover).toBe(`/api/v1/assets/${asset.id}/thumbnail?v=${asset.currentVersion.id}`)
+  })
+
+  it('位图版本（海报、图片）直接由列表数据拼出缩略图地址——不用再为每张海报单独请求下载地址', () => {
+    const asset = baseAsset({
+      kind: 'POSTER',
+      currentVersion: { ...baseAsset().currentVersion, mimeType: 'image/png', sha256: 'b'.repeat(64) },
+    })
+
+    expect(mapCanonicalAsset(asset).cover).toBe(`/api/v1/assets/${asset.id}/thumbnail?v=${asset.currentVersion.id}`)
+  })
+
+  it('地址随版本变化——新版本不会读到浏览器里缓存的旧缩略图', () => {
+    const v1 = baseAsset({ currentVersion: { ...baseAsset().currentVersion, mimeType: 'image/png', sha256: 'b'.repeat(64) } })
+    const v2 = baseAsset({ currentVersion: { ...v1.currentVersion, id: '77777777-7777-4777-8777-777777777777' } })
+
+    expect(mapCanonicalAsset(v2).cover).not.toBe(mapCanonicalAsset(v1).cover)
+  })
+
+  it('既不是位图、也没有生成封面的资产不给封面，卡片退回类型图标', () => {
+    const asset = baseAsset({
+      currentVersion: { ...baseAsset().currentVersion, mimeType: 'application/pdf', generatedImageArtifactId: null },
+    })
+
+    expect(mapCanonicalAsset(asset).cover).toBeUndefined()
   })
 
   it('does not label DIGITAL_HUMAN as a demo from kind alone', () => {

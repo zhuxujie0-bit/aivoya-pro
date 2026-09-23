@@ -155,18 +155,12 @@ export default function Content() {
       let cursor: string | undefined
       while (true) {
         const result = await assetClient.listAssets({ cursor, limit: 100 })
-        items.push(...await Promise.all(result.items
+        // 列表回来就能直接渲染：卡片封面是由列表数据拼出的缩略图地址（见 mapCanonicalAsset）。
+        // 原先这里要为每张海报再单独请求一次下载地址，并用 Promise.all 等齐——
+        // 列表之后再多一轮往返，而且任何一张慢了整页都不显示（线上见过单个请求 46 秒的长尾）。
+        items.push(...result.items
           .filter(({ status }) => status !== 'ARCHIVED')
-          .map(async (asset) => {
-            const mapped = mapCanonicalAsset(asset)
-            if (asset.kind !== 'POSTER') return mapped
-            try {
-              const poster = await assetClient.getAssetDownload(asset.id)
-              return copyCanonicalAssetPresentation(mapped, { ...mapped, cover: poster.url })
-            } catch {
-              return mapped
-            }
-          })))
+          .map(mapCanonicalAsset))
         if (!result.nextCursor) break
         if (seen.has(result.nextCursor)) throw new AssetClientError('REPEATED_CURSOR')
         seen.add(result.nextCursor)

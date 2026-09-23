@@ -78,6 +78,22 @@ export class AssetsController {
     ))
   }
 
+  /**
+   * 卡片缩略图（480px WebP）。与列表同一档权限：只给看得到列表的人看同一批东西的缩小版。
+   *
+   * 地址由前端带上 `?v=<版本 id>`：资产出新版本，地址就变；同一个地址的内容永远不变，
+   * 所以可以让浏览器永久缓存——第二次打开内容资产页，卡片图一张都不用再下载。
+   */
+  @Get(':id/thumbnail') @requirePermission('content.read')
+  async thumbnail(@Req() req: AuthRequest, @Res() res: Response, @Param('id') id: string) {
+    const bytes = await this.service.thumbnail(req.auth, req.requestId, parseUuid(id), requestSignal(req))
+    res.setHeader('Content-Type', 'image/webp')
+    res.setHeader('Content-Length', String(bytes.byteLength))
+    res.setHeader('Cache-Control', 'private, max-age=31536000, immutable')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.send(Buffer.from(bytes))
+  }
+
   @Get(':id/download') @requirePermission('content.manage')
   download(@Req() req: AuthRequest, @Param('id') id: string, @Query() query: unknown) {
     const { disposition } = parse(assetDownloadQuerySchema, query)
