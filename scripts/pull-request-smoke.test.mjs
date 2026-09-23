@@ -14,7 +14,7 @@ test('pull request smoke is read-only and runs only for main pull requests', () 
   assert.equal(smoke.permissions, undefined)
   assert.equal(workflow.concurrency.group, 'aivoya-pr-${{ github.event.pull_request.number }}')
   assert.equal(workflow.concurrency['cancel-in-progress'], true)
-  assert.equal(smoke['runs-on'], 'ubuntu-latest')
+  assert.equal(smoke['runs-on'], 'self-hosted')
   assert.equal(smoke['timeout-minutes'], 20)
   assert.deepEqual(smoke.env, {
     PUPPETEER_SKIP_DOWNLOAD: '1',
