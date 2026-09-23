@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Inject, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common'
+import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Inject, Logger, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common'
 import {
   AuthHumanVerificationRequestSchema,
   AuthLoginIntentRequestSchema,
@@ -13,7 +13,7 @@ import type { Request, Response } from 'express'
 import { BillingIntentService } from './billing-intent.service.js'
 import { CurrentPrincipal } from './current-principal.decorator.js'
 import { MeService } from './me.service.js'
-import { extractSessionToken } from './session-cookie.extractor.js'
+import { extractSessionToken, sessionCookieNamesFor } from './session-cookie.extractor.js'
 import {
   internalSessionCookieName,
   internalSessionCookieOptions,
@@ -36,6 +36,8 @@ import { resolveClientIp } from './client-ip.js'
 
 @Controller()
 export class AuthController {
+  private readonly logger = new Logger(AuthController.name)
+
   constructor(
     @Inject(SessionService) private readonly sessions: SessionService,
     @Inject(MeService) private readonly me: MeService,
@@ -162,6 +164,10 @@ export class AuthController {
     const principal = await this.sessions.authenticate(issued.token)
     if (!principal?.permissions.includes('system.admin')) {
       await this.sessions.logout(issued.token)
+      // 对外必须和「密码错误」一模一样（防止探测账号是否存在），但这样一来连运维也分不出
+      // 「密码错」和「密码对但没有 system.admin」。原因只写进服务器日志，不返回给调用方。
+      // 2026-09-23：同一账号在客户端能登录、内部后台却报「邮箱或密码错误」，正是缺这一行无从查起。
+      this.logger.warn(`internal login denied: authenticated user ${principal?.userId ?? 'unknown'} lacks system.admin`)
       throw new UnauthorizedException({ code: 'AUTH_INVALID_CREDENTIALS' })
     }
     response.cookie(
@@ -176,12 +182,18 @@ export class AuthController {
   async logout(@Req() request: Request, @Res({ passthrough: true }) response: Response): Promise<void> {
     const token = extractSessionToken(request)
     if (token) await this.sessions.logout(token)
-    response.clearCookie('aivoya_session', { httpOnly: true, sameSite: 'lax', path: '/' })
-    response.clearCookie('__Host-aivoya_session', { httpOnly: true, secure: true, sameSite: 'lax', path: '/' })
-    // 内部会话也要一并清掉：两个 Cookie 可能同时存在（同一浏览器分别登录过两边），
-    // 只清客户那一个会让"已退出"变成假象——extractSessionToken 仍会取到内部会话。
-    response.clearCookie('aivoya_internal_session', { httpOnly: true, sameSite: 'lax', path: '/' })
-    response.clearCookie('__Secure-aivoya_internal_session', { httpOnly: true, secure: true, sameSite: 'lax', path: '/' })
+    // 只退出发起请求的那一边。原先这里把客户与内部两组 Cookie 一起清掉——那是为了弥补
+    // extractSessionToken「优先取内部」的副作用；其代价是在运营后台点退出，同一浏览器里的
+    // 客户工作台也跟着被踢掉。现在两边按请求头各取各的 Cookie，退出也各清各的。
+    // （__Host- / __Secure- 前缀的 Cookie 必须带 secure 才能被覆盖删除，两种写法都清。）
+    for (const name of sessionCookieNamesFor(request)) {
+      response.clearCookie(name, {
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/',
+        ...(name.startsWith('__') ? { secure: true } : {}),
+      })
+    }
   }
 
   @Get('me')
