@@ -59,3 +59,6 @@ reports/
 .superpowers/
 .project-knowledge/
 .aivoya-agent-dev
+
+# 本机云端同构环境（scripts/prod-local）的状态目录：构建版本、证书、含凭据的 shared/.env。
+.prod-local/

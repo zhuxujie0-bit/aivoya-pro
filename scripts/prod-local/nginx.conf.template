@@ -1,0 +1,97 @@
+# 本机同构环境的边缘层。由 prod-local.sh 渲染（__STATE__ / __CURRENT__ / __HOST__ / __PORT__ / __MIME__）。
+#
+# 路由与线上一致：
+#   /            官网（线上是独立仓库；本机是占位页）
+#   /system      302 到 /system/#/login
+#   /system/     nginx 静态托管 apps/web/dist（客户工作台，/system/internal/ 为运营后台）
+#   /api/        先进 web 运行时 :3344，它不认得的再由 Vite 代理转给 API :3355
+#                （线上就是这条链路，见 apps/web/vite.config.ts createAuthProxyConfig 的说明；
+#                 仓库里 deploy/nginx/aivoya.nginx.conf 写的是直达 3355，与线上实际不符）
+#   /health/     直达 API :3355
+#
+# Cloudflare 这一层本机没有，只模拟了两点对前端加载有影响的行为：
+#   - 压缩：Cloudflare 对文本类响应做 br/gzip；这里用 gzip。
+#   - 浏览器缓存：Cloudflare 给没有 Cache-Control 的静态资源加 max-age=14400（实测线上
+#     /system/logo.svg 即如此）；HTML 线上不带 Cache-Control，这里同样不加。
+
+worker_processes 1;
+pid "__STATE__/nginx/nginx.pid";
+error_log "__STATE__/logs/nginx-error.log" warn;
+
+events { worker_connections 1024; }
+
+http {
+    include "__MIME__";
+    default_type application/octet-stream;
+    access_log "__STATE__/logs/nginx-access.log";
+
+    client_body_temp_path "__STATE__/nginx/temp/client_body";
+    proxy_temp_path "__STATE__/nginx/temp/proxy";
+    fastcgi_temp_path "__STATE__/nginx/temp/fastcgi";
+    uwsgi_temp_path "__STATE__/nginx/temp/uwsgi";
+    scgi_temp_path "__STATE__/nginx/temp/scgi";
+
+    sendfile on;
+    keepalive_timeout 65;
+
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/json application/javascript text/javascript image/svg+xml application/xml;
+
+    map $uri $static_cache_control {
+        ~\.html?$   "";
+        ~/$         "";
+        default     "max-age=14400";
+    }
+
+    server {
+        # 线上是 443。macOS 不许普通用户在具体地址上绑 1024 以下的端口，而绑通配地址又会和
+        # Tailscale 在自己网卡上占的 443 冲突，所以本机用 __PORT__，且只听回环地址、不对局域网暴露。
+        listen 127.0.0.1:__PORT__ ssl;
+        listen [::1]:__PORT__ ssl;
+        http2 on;
+        server_name __HOST__;
+
+        ssl_certificate "__STATE__/tls/cert.pem";
+        ssl_certificate_key "__STATE__/tls/key.pem";
+
+        client_max_body_size 84m;
+
+        root "__STATE__/website";
+        index index.html;
+
+        location / {
+            try_files $uri $uri/ /index.html;
+        }
+
+        location = /system {
+            return 302 "https://$http_host/system/#/login";
+        }
+
+        location ^~ /system/ {
+            alias "__CURRENT__/apps/web/dist/";
+            index index.html;
+            add_header Cache-Control $static_cache_control;
+            try_files $uri $uri/ /system/index.html;
+        }
+
+        include "__CURRENT__/deploy/nginx/aivoya-unibox.nginx.conf";
+
+        location /api/ {
+            proxy_pass http://127.0.0.1:3344;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $remote_addr;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_read_timeout 90s;
+        }
+
+        location /health/ {
+            proxy_pass http://127.0.0.1:3355;
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+    }
+}

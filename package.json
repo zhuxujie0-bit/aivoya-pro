@@ -60,7 +60,8 @@
     "infra:up": "docker compose up -d --wait && npm run db:bootstrap-roles",
     "infra:down": "docker compose down",
     "infra:wait": "node scripts/wait-for-infra.mjs",
-    "check:dead-exports": "node scripts/check-dead-exports.mjs"
+    "check:dead-exports": "node scripts/check-dead-exports.mjs",
+    "prod-local": "bash scripts/prod-local/prod-local.sh"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
