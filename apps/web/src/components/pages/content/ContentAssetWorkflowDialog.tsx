@@ -745,8 +745,9 @@ export function ContentAssetWorkflowDialog({
                 )}
                 {englishPoster && (
                   <OutputSection title={t('content.posterPreview')}>
+                    {/* 预览用 960 宽的 WebP：原图 1–2 MB 放在这里会一行行慢慢画出来。下面的「下载 PNG」仍是原图。 */}
                     <img
-                      src={port.posterContentUrl(job.jobId, englishPoster.locale)}
+                      src={port.posterContentUrl(job.jobId, englishPoster.locale, 960)}
                       alt={t('content.englishPoster')}
                       className="max-h-[60vh] w-full rounded-lg border border-sand-200 bg-white object-contain"
                     />

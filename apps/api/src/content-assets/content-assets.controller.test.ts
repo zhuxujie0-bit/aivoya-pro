@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import sharp from 'sharp'
 import { type INestApplication } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
 import request from 'supertest'
@@ -235,6 +238,72 @@ describe('content assets HTTP contract', () => {
       .set('x-test-tenant', 'other')
       .expect(404)
       .expect(({ body }) => expect(body).toMatchObject({ code: 'CONTENT_ASSET_JOB_NOT_FOUND' }))
+  })
+
+  /**
+   * 生成弹窗里的「海报预览」原先直接放 1–2 MB 的原图，会一行行慢慢画出来（2026-09-23 铭哥真机）。
+   * ?w=960 返回缩小的 WebP 给预览用；「下载 PNG」不带参数，必须仍是原图。宽度只收白名单。
+   */
+  it('海报预览：白名单宽度返回大幅缩小的 WebP，其余宽度拒绝，不带参数仍是原图', async () => {
+    const original = new Uint8Array(readFileSync(path.resolve(__dirname, '../../../web/public/content-poster-de.png')))
+    const created = await request(app.getHttpServer())
+      .post('/api/v1/content-assets/generations')
+      .set('x-test-auth', 'yes')
+      .set('Idempotency-Key', 'poster-preview-width')
+      .send({ ...generationRequest, generationType: 'POSTER' })
+      .expect(202)
+    workflow.complete(created.body.jobId, {
+      artifacts: [
+        {
+          artifactId: '80000000-0000-4000-8000-000000000011', kind: 'PDF', locale: 'zh-CN',
+          filename: 'brochure-zh-CN.pdf', mimeType: 'application/pdf', byteSize: '7',
+          bytes: new TextEncoder().encode('%PDF zh'),
+        },
+        {
+          artifactId: '80000000-0000-4000-8000-000000000012', kind: 'PDF', locale: 'en-US',
+          filename: 'brochure-en-US.pdf', mimeType: 'application/pdf', byteSize: '7',
+          bytes: new TextEncoder().encode('%PDF en'),
+        },
+      ],
+      posterArtifacts: [
+        { locale: 'zh-CN', filename: 'poster-zh-CN.png', byteSize: String(original.byteLength), bytes: original },
+        { locale: 'en-US', filename: 'poster-en-US.png', byteSize: String(original.byteLength), bytes: original },
+      ],
+    })
+    const posterPath = `/api/v1/content-assets/jobs/${created.body.jobId}/poster/en-US`
+
+    const preview = await request(app.getHttpServer())
+      .get(`${posterPath}?w=960`)
+      .set('x-test-auth', 'yes')
+      .buffer(true)
+      .parse((res, done) => {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => chunks.push(chunk))
+        res.on('end', () => done(null, Buffer.concat(chunks)))
+      })
+      .expect(200)
+      .expect('Content-Type', /image\/webp/iu)
+    const meta = await sharp(preview.body as Buffer).metadata()
+    expect(meta.format).toBe('webp')
+    expect(meta.width).toBeLessThanOrEqual(960)
+    // 实测：这张 800 宽的夹具在 q80 下 1610 KB → 191 KB（8.4 倍，它比 960 窄，只转格式不缩尺寸）；
+    // 真实生成的 1024 宽海报约 3 MB → 213 KB（14 倍）。预览是会被仔细看的画面，质量保持 80，
+    // 不为了凑倍数去降画质——这里守的是「至少缩小 5 倍」这条有意义的下限。
+    expect((preview.body as Buffer).byteLength * 5).toBeLessThan(original.byteLength)
+
+    // 宽度直接决定服务端的缩放开销，不能让请求方任意指定。
+    await request(app.getHttpServer())
+      .get(`${posterPath}?w=4000`)
+      .set('x-test-auth', 'yes')
+      .expect(400)
+
+    // 下载链接不带参数：拿到的必须是原图 PNG，一个字节都不能变。
+    await request(app.getHttpServer())
+      .get(posterPath)
+      .set('x-test-auth', 'yes')
+      .expect('Content-Type', /image\/png/iu)
+      .expect(200)
+      .expect(Buffer.from(original))
   })
 
   it('cancels a running job, is idempotent once terminal, and 404s for another tenant', async () => {

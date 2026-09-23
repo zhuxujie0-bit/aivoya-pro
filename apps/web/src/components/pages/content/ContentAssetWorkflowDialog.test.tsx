@@ -196,10 +196,13 @@ describe('ContentAssetWorkflowDialog', () => {
     await screen.findByText('将自动使用该产品已解析的 1 份资料')
     await user.click(screen.getByRole('button', { name: '开始生成' }))
 
+    // 预览用 960 宽的 WebP（原图 1–2 MB 在弹窗里会一行行慢慢画出来）；下载必须仍是原图 PNG。
     expect(await screen.findByRole('img', { name: '英文海报' })).toHaveProperty(
-      'src', `https://api.test/api/v1/content-assets/jobs/${jobId}/poster/en-US`,
+      'src', `https://api.test/api/v1/content-assets/jobs/${jobId}/poster/en-US?w=960`,
     )
-    expect(screen.getByRole('link', { name: '下载英文 PNG' }).getAttribute('download')).toBe('poster-en-US.png')
+    const downloadLink = screen.getByRole('link', { name: '下载英文 PNG' })
+    expect(downloadLink.getAttribute('download')).toBe('poster-en-US.png')
+    expect(downloadLink.getAttribute('href')).toBe(`https://api.test/api/v1/content-assets/jobs/${jobId}/poster/en-US`)
     expect(screen.queryByRole('img', { name: '中文海报' })).toBeNull()
     expect(screen.queryByRole('link', { name: '下载中文 PNG' })).toBeNull()
     expect(screen.queryByText('HTML 预览')).toBeNull()
@@ -631,8 +634,9 @@ class WorkflowFake implements ContentAssetWorkflowPort {
     return `https://api.test/api/v1/content-assets/artifacts/${encodeURIComponent(artifactId)}/content`
   }
 
-  posterContentUrl(requestJobId: string, locale: 'zh-CN' | 'en-US'): string {
-    return `https://api.test/api/v1/content-assets/jobs/${requestJobId}/poster/${locale}`
+  posterContentUrl(requestJobId: string, locale: 'zh-CN' | 'en-US', previewWidth?: 960): string {
+    const url = `https://api.test/api/v1/content-assets/jobs/${requestJobId}/poster/${locale}`
+    return previewWidth === undefined ? url : `${url}?w=${previewWidth}`
   }
 }
 

@@ -36,12 +36,20 @@ export function assetThumbnailObjectKey(sourceSha256: string): string {
 }
 
 export async function renderAssetThumbnail(source: Uint8Array): Promise<Uint8Array> {
+  return renderWebp(source, ASSET_THUMBNAIL_WIDTH, WEBP_QUALITY)
+}
+
+/**
+ * 把位图缩到指定宽度的 WebP。卡片缩略图与生成弹窗里的海报预览共用。
+ * 调用方负责把 width 限定在白名单内——它直接决定 CPU 开销，不能让请求方任意指定。
+ */
+export async function renderWebp(source: Uint8Array, width: number, quality: number): Promise<Uint8Array> {
   const output = await sharp(source, { failOn: 'none' })
     // 按 EXIF 方向转正：手机拍的产品图不转会横着显示。
     .rotate()
-    // 只缩不放：原图比 480 还窄时保持原尺寸，避免放大糊掉。
-    .resize({ width: ASSET_THUMBNAIL_WIDTH, withoutEnlargement: true })
-    .webp({ quality: WEBP_QUALITY })
+    // 只缩不放：原图比目标宽度还窄时保持原尺寸，避免放大糊掉。
+    .resize({ width, withoutEnlargement: true })
+    .webp({ quality })
     .toBuffer()
   return new Uint8Array(output.buffer, output.byteOffset, output.byteLength)
 }
@@ -74,7 +82,7 @@ export async function loadOrRenderAssetThumbnail(
   return rendered
 }
 
-/** 把对象存储返回的流读成一整块字节。缩略图的源最多几 MB，一次读完比流式处理简单可靠。 */
+/** 把流读成一整块字节。缩略图的源最多几 MB，一次读完比流式处理简单可靠。 */
 async function readAllBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
   const chunks: Uint8Array[] = []
   let total = 0

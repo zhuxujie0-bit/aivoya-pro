@@ -94,7 +94,11 @@ export interface ContentAssetWorkflowPort {
   getJob(jobId: string, signal?: AbortSignal): Promise<ContentAssetJob>
   cancelJob(jobId: string, signal?: AbortSignal): Promise<ContentAssetJob>
   artifactContentUrl(artifactId: string): string
-  posterContentUrl(jobId: string, locale: ContentAssetLocale): string
+  /**
+   * 生成海报的地址。传 previewWidth 拿到该宽度的 WebP 预览（弹窗里展示用，体积小一个数量级）；
+   * 不传则是原图——「下载 PNG」必须用原图。
+   */
+  posterContentUrl(jobId: string, locale: ContentAssetLocale, previewWidth?: 960): string
 }
 
 export class ContentAssetClientError extends Error {
@@ -259,9 +263,10 @@ export function createBrowserContentAssetWorkflowPort(
       return `${baseUrl}/content-assets/artifacts/${encodeURIComponent(artifactId)}/content`
     },
 
-    posterContentUrl(jobId, locale) {
+    posterContentUrl(jobId, locale, previewWidth) {
       const baseUrl = requireApiBaseUrl()
-      return `${baseUrl}/content-assets/jobs/${encodeURIComponent(jobId)}/poster/${encodeURIComponent(locale)}`
+      const url = `${baseUrl}/content-assets/jobs/${encodeURIComponent(jobId)}/poster/${encodeURIComponent(locale)}`
+      return previewWidth === undefined ? url : `${url}?w=${previewWidth}`
     },
   }
 }
