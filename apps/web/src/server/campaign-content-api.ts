@@ -264,6 +264,7 @@ function buildSystemPrompt(channel: CampaignChannel, language: string, variation
     `You MUST write the message entirely in ${languageName}. Do not use any other language for the message text.`,
     subjectHint,
     lengthHint,
+    "Greeting: if a contact name is provided, address the person by their FIRST name only (e.g. 'Hi Susan,' or 'Dear Susan,') — never the full name or title, and never invent a name. If NO contact name is provided, use a light natural greeting like 'Hi there,' rather than a stiff 'Dear [Company] Team,'.",
     "Structure for a first touch:",
     "- Open with ONE concrete, personalized line about THIS company/contact (their business, city, role, market, or website) and why they are relevant. Never open with a generic 'We are a professional manufacturer with N years...'.",
     "- One empathetic line naming a pain or goal that someone in this buyer's role/market actually has.",
