@@ -29,7 +29,7 @@ concurrency:
 jobs:
   build:
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     timeout-minutes: 30
     env:
       PUPPETEER_SKIP_DOWNLOAD: '1'
@@ -70,7 +70,7 @@ jobs:
   deploy-dev:
     if: github.event_name == 'push'
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     timeout-minutes: 20
     # DEV reuses the existing VPS_* secrets (scoped to the VPS_HOST environment
     # in the previous workflow). This box (217.15.164.253) is the dev target.
@@ -96,7 +96,7 @@ jobs:
 
   promote-prod:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: self-hosted
     timeout-minutes: 20
     environment: prod
     steps:
