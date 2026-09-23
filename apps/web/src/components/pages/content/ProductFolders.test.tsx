@@ -140,3 +140,46 @@ describe('ProductFolders', () => {
     expect(within(screen.getByTitle('库中产品 A')).getByRole('img').getAttribute('src')).toBe('https://cdn.test/cover.png')
   })
 })
+
+/**
+ * 不满两行全部显示；满两行后从第 3 行起折叠（2026-09-23 铭哥要求）。
+ * jsdom 没有 matchMedia，列数按桌面宽度 5 列算，两行上限是 10 张（含「全部资产」）。
+ */
+describe('产品文件夹两行折叠', () => {
+  /** n 个产品文件夹（都没有资产），加上「全部资产」一共 n + 1 张卡。 */
+  function names(n: number): Record<string, string> {
+    return Object.fromEntries(Array.from({ length: n }, (_, i) => [`p${String(i).padStart(2, '0')}`, `产品 ${String(i).padStart(2, '0')}`]))
+  }
+
+  it('不满两行时全部显示，不出现展开按钮', () => {
+    render(<ProductFolders assets={[]} product="all" onSelect={() => {}} productNames={names(9)} />)
+
+    expect(screen.getAllByRole('button', { pressed: false }).length + 1).toBe(10)
+    expect(screen.queryByText(/展开全部/u)).toBeNull()
+  })
+
+  it('超过两行时只显示前两行，第 3 行起折叠，按钮写明还有几个', () => {
+    render(<ProductFolders assets={[]} product="all" onSelect={() => {}} productNames={names(14)} />)
+
+    // 15 张卡，显示 10 张，折叠 5 张。
+    expect(screen.getByText('产品 08')).toBeTruthy()
+    expect(screen.queryByText('产品 09')).toBeNull()
+    expect(screen.getByRole('button', { name: '展开全部（还有 5 个）' })).toBeTruthy()
+  })
+
+  it('展开后全部显示，可以再收起', () => {
+    render(<ProductFolders assets={[]} product="all" onSelect={() => {}} productNames={names(14)} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '展开全部（还有 5 个）' }))
+    expect(screen.getByText('产品 13')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '收起' }))
+    expect(screen.queryByText('产品 13')).toBeNull()
+  })
+
+  it('当前选中的文件夹落在折叠区时整体展开——不能把「正在看哪个文件夹」藏起来', () => {
+    render(<ProductFolders assets={[]} product="p13" onSelect={() => {}} productNames={names(14)} />)
+
+    expect(screen.getByText('产品 13')).toBeTruthy()
+  })
+})
