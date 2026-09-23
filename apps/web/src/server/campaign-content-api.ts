@@ -199,7 +199,7 @@ async function runContentGeneration(input: {
   const rawBaseUrl = (stringValue(context.env.OPENAI_BASE_URL) ?? DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, "")
   const baseUrl = rawBaseUrl.endsWith("/v1") ? rawBaseUrl : `${rawBaseUrl}/v1`
 
-  const system = buildSystemPrompt(channel, language)
+  const system = buildSystemPrompt(channel, language, pickVariation())
   const userContent = buildUserContent({ product, lead, channel, role, tone, touch, language })
 
   const first = await callOpenAiJson({ baseUrl, model, apiKey, fetchImpl: context.fetch!, system, userContent })
@@ -223,12 +223,35 @@ async function runContentGeneration(input: {
   return parsed
 }
 
-function buildSystemPrompt(channel: CampaignChannel, language: string): string {
+// Per-message structural variation. Cold-email spam filters cluster a campaign by
+// content fingerprint, so even good copy gets batch-flagged when every message shares
+// the same shape. Picking a different opening + CTA structure per generation breaks
+// that sameness without hurting quality (better than mechanical spintax).
+const OPENING_VARIANTS = [
+  "open with a short, specific observation about the recipient's company, market, or website",
+  "open with a direct, genuine question tied to the recipient's role or current situation",
+  "open by referencing one concrete detail about their business, then say plainly why you are reaching out",
+  "open with the single pain point they most likely face, then introduce yourself in one line",
+]
+const CTA_VARIANTS = [
+  "end with a yes/no question offering to send one useful thing (a catalog, a datasheet, or samples for a single item)",
+  "end by offering to compare price or spec on one item they already source",
+  "end with a low-key ask for a short reply if it is relevant — no meeting pressure",
+  "end by offering a one-item trial or a short product overview, only if they reply",
+]
+
+function pickVariation(): string {
+  const opening = OPENING_VARIANTS[Math.floor(Math.random() * OPENING_VARIANTS.length)]
+  const cta = CTA_VARIANTS[Math.floor(Math.random() * CTA_VARIANTS.length)]
+  return `For THIS message specifically, ${opening}; ${cta}. Do not reuse a fixed template shape.`
+}
+
+function buildSystemPrompt(channel: CampaignChannel, language: string, variation: string): string {
   const languageName = LANGUAGE_NAMES[language] ?? "English"
   const label = CHANNEL_LABELS[channel]
   const lengthHint =
     channel === "email"
-      ? "Keep the first-touch email SHORT: aim for 50-80 words in the body (hard cap ~125). Short, specific emails out-reply long ones; do not list the whole product range."
+      ? "Keep the first-touch email SHORT and human: aim for roughly 60-110 words in the body (never exceed ~150). Short, specific emails out-reply long ones; do not list the whole product range."
       : "The message should be short, approximately 30-60 words."
   const subjectHint =
     channel === "email"
@@ -246,13 +269,21 @@ function buildSystemPrompt(channel: CampaignChannel, language: string): string {
     "- One empathetic line naming a pain or goal that someone in this buyer's role/market actually has.",
     "- One sentence introducing the product with ONE most-relevant, concrete benefit for this buyer.",
     "- End with ONE low-friction soft CTA — a yes/no question or a one-item trial (e.g. 'Would it help if I sent our catalog?' / 'Open to comparing price on one item?'). Never 'please reply to discuss in detail'.",
+    "Sound like a human, NOT AI-generated (spam filters and buyers both score this):",
+    "- Plain text only: no bullet lists, no markdown, no headings, normal sentence case. Do NOT over-format or make it look like a brochure.",
+    "- Vary sentence length — mix short and slightly longer sentences. Do not make every sentence the same smooth, even length; natural, slightly imperfect phrasing reads more human than over-polished copy.",
+    "- BANNED AI/marketing words: delve, robust, seamless, leverage, unlock, circle back, synergy, elevate, streamline, cutting-edge, revolutionize, empower, tailored solution.",
+    "- BANNED opening clichés: 'I hope this email finds you well', 'I came across your...', 'I noticed you are the [title] at [company]', 'We are a professional manufacturer of...', 'Just checking in'.",
+    "- One-sentence test: NO sentence may be one you could send verbatim to 1000 other companies. Replace any generic line with something true only of THIS recipient.",
     "Hard rules:",
     "1) Fill in the ACTUAL company name, contact name/title, and product provided — NEVER leave placeholders like {公司名}/{产品线}/[Company]/[Name]. If a value is missing, write naturally without it.",
     "2) Exactly ONE pain point and ONE value point per message.",
     "3) Stay truthful to the product info given; do NOT fabricate specific numbers, certifications, client names, or claims not implied by the input. Prefer a qualitative benefit over an invented figure.",
     "4) Match the requested tone.",
     "5) Close with a simple professional sign-off (e.g. 'Best regards'). Do NOT invent a sender name and do NOT leave any placeholder token such as '[Your Name]' — the sender's real signature is appended later.",
-    "6) Output MUST be a strict JSON object only (no markdown, no code fences, no extra prose).",
+    "6) A first-touch message must contain NO links, NO images, and NO attachments (they hurt inbox placement) — offer to send materials on reply instead.",
+    "7) Output MUST be a strict JSON object only (no markdown, no code fences, no extra prose).",
+    `Vary the shape of this message so a campaign does not look mass-produced: ${variation}`,
     'JSON shape: {"subject": string|null, "body": string}',
   ].join("\n")
 }
