@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { publicAsset } from '@/lib/public-asset'
 import { Outlet, useNavigate } from 'react-router'
 import { Loader2, LogOut, ShieldCheck } from 'lucide-react'
 import { clearSession, setSession } from '@/lib/team/session'
@@ -71,7 +72,7 @@ export default function AdminConsoleLayout() {
     <div className="min-h-[100dvh] bg-sand-50">
       <header className="flex items-center justify-between border-b border-pine-800 bg-pine-950 px-6 py-3">
         <div className="flex items-center gap-2.5">
-          <img src="./logo-light.svg" alt="Aivoya" className="h-7 w-7" />
+          <img src={publicAsset('logo-light.svg')} alt="Aivoya" className="h-7 w-7" />
           <span className="font-display text-body font-bold text-[#E9F0EA]">{t('admin.brand')}</span>
           <span className="inline-flex items-center gap-1 rounded-full border border-pine-700 px-2 py-0.5 text-micro uppercase text-pine-300">
             <ShieldCheck size={11} />

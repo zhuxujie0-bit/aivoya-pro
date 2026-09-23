@@ -7,6 +7,7 @@ import { defineConfig, loadEnv } from "vite"
 import { inspectAttr } from 'plugin-inspect-react-code'
 import { viteSingleFile } from 'vite-plugin-singlefile'
 import { cloudflareRocketLoaderOptOut } from './cloudflare-rocket-loader-opt-out'
+import { playcaptchaAssetBase } from './playcaptcha-asset-base'
 import { createBuyerIntelligenceRuntime } from "./src/server/buyer-intelligence-runtime"
 import { createCampaignRuntime, isCampaignApiPath } from "./src/server/campaign-runtime"
 import { createCampaignRepository } from "./src/server/campaign-prisma-repository"
@@ -149,7 +150,11 @@ export default defineConfig(({ mode, command }) => {
     // Rocket Loader 改写 type="module"（那会让整个应用不执行、全站白屏）。
     // 它与 viteSingleFile 的先后由**钩子**决定而非数组顺序：singlefile 在 generateBundle
     // 内联 JS，这个插件在更早的 transformIndexHtml 只处理干净 HTML——详见该文件里的说明。
+    // playcaptchaAssetBase 修正 playcaptcha 库里写死的 /playcaptcha.svg（指向站点根=官网，
+    // 「?」面板里的图标破图）；它是 enforce: 'pre'，需在 react 插件改写 JSX 之前看到原始源码。
+    // （数组内不写注释：scripts/verify-web-contract.mjs 按归一化后的原文比对插件顺序。）
     plugins: [
+      playcaptchaAssetBase(),
       inspectAttr(),
       react(),
       viteSingleFile(),

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { publicAsset } from '@/lib/public-asset'
 import { loginFailureKey, loginResponseError } from '@/lib/team/login-errors'
 import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router'
@@ -15,7 +16,9 @@ import '@/i18n/internal-catalog'
 
 // 与客户登录页同源的理由：ClawCaptcha 默认把 assetBase 写死成绝对路径 '/toys/'，
 // 会绕过 vite 的 base，而内部应用同样以相对 base 构建、可能部署在子路径下。
-const CAPTCHA_ASSET_BASE = `${import.meta.env.BASE_URL}toys/`
+// 不用 import.meta.env.BASE_URL：Vite 把相对 base 归一成 ./，内部后台在 /system/internal/ 下
+// 会解析到不存在的目录，玩偶与目标图全部破图。原因详见 lib/public-asset.ts。
+const CAPTCHA_ASSET_BASE = publicAsset('toys/')
 
 const COPYRIGHT_COMPANY = originalText('© 2026 宁波引擎数智人工智能有限公司')
 
@@ -156,7 +159,7 @@ export default function AdminLogin() {
       <div className="relative w-full max-w-[400px] rounded-xl border border-pine-800 bg-pine-900/60 p-8 shadow-2xl backdrop-blur">
         <div className="mb-5 flex justify-end"><LanguageToggle /></div>
         <div className="flex items-center gap-2.5">
-          <img src="./logo-light.svg" alt="Aivoya" className="h-8 w-8" />
+          <img src={publicAsset('logo-light.svg')} alt="Aivoya" className="h-8 w-8" />
           <span className="font-display text-body font-bold text-[#E9F0EA]">{t('admin.brand')}</span>
         </div>
         <h1 className="mt-5 text-h2 text-[#F2F7F4]">{t('admin.internalLogin')}</h1>

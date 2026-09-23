@@ -2,6 +2,8 @@ import path from 'path'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 import { viteSingleFile } from 'vite-plugin-singlefile'
+import { cloudflareRocketLoaderOptOut } from './cloudflare-rocket-loader-opt-out'
+import { playcaptchaAssetBase } from './playcaptcha-asset-base'
 
 /**
  * 内部运营后台的构建配置——与客户应用（vite.config.ts）**分开构建**，但产物落在客户产物的
@@ -23,11 +25,25 @@ import { viteSingleFile } from 'vite-plugin-singlefile'
  *
  * base 用 '../'：产物在 dist/internal/ 下，而 public 资源（logo、ClawCaptcha 的 toys）由
  * 客户构建产出在 dist/ 根，共用同一份而不是复制两遍。
+ *
+ * **但 base 管不到运行时拼出来的地址。** Vite 会把相对 base 归一成 `./` 再写进
+ * `import.meta.env.BASE_URL`，JSX 里写死的 `./logo-light.svg` 更是完全不经过它——
+ * 两者在内部后台里都按 `/system/internal/` 解析，logo 和抓娃娃机的玩偶图全部破图（线上实测）。
+ * 所以另用 define 注入 VITE_PUBLIC_ASSET_BASE，由 src/lib/public-asset.ts 统一取用。
+ *
+ * 插件与客户构建（vite.config.ts）保持对齐：
+ *   - cloudflareRocketLoaderOptOut：此前内部后台漏了它，脚本的 type="module" 一直在被
+ *     Cloudflare 改写（线上实测），能显示只是 Rocket Loader 的加载器恰好又执行了它——
+ *     客户应用就是被同一机制白屏的。
+ *   - playcaptchaAssetBase：修正库里写死的 /playcaptcha.svg。
  */
 export default defineConfig({
   root: __dirname,
   base: '../',
-  plugins: [react(), viteSingleFile()],
+  define: {
+    'import.meta.env.VITE_PUBLIC_ASSET_BASE': JSON.stringify('../'),
+  },
+  plugins: [playcaptchaAssetBase(), react(), viteSingleFile(), cloudflareRocketLoaderOptOut()],
   publicDir: false,
   resolve: {
     alias: { '@': path.resolve(__dirname, './src') },
