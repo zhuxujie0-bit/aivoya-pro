@@ -38,15 +38,35 @@ describe('桌面扣费的 operationKey', () => {
       .toBe('desktop:unlock-email:example.com:2026-01')
   })
 
-  it.each(['', '   ', 'has space', 'has/slash', 'emoji🙂', 'quote"key'])(
-    '拒绝不安全的幂等键 %j——这串会进唯一索引，不能什么都收',
-    (key) => {
-      expect(() => creditSpendOperationKey(key, jan)).toThrow(InvalidIdempotencyKeyError)
-    },
-  )
+  it.each(['', '   '])('空幂等键 %j 拒绝——没有键就没有幂等，重试会重复扣费', (key) => {
+    expect(() => creditSpendOperationKey(key, jan)).toThrow(InvalidIdempotencyKeyError)
+  })
 
-  it('超长幂等键在入口就拒，而不是留给数据库报错', () => {
-    // operation_key 是 VarChar(128)，让它写到一半再炸只会得到一个难读的 DB 错误。
-    expect(() => creditSpendOperationKey('a'.repeat(120), jan)).toThrow(InvalidIdempotencyKeyError)
+  /**
+   * 桌面端海关解锁的键是 `unlock-customs:<domain|company>`，公司名常带空格或中文。
+   * 按字符集拒掉会回 400——既不是额度不足也不是故障，桌面端没有为它设计的分支。
+   */
+  it.each([
+    'unlock-customs:Hayes Pest Control',
+    'unlock-customs:深圳市数元启智科技有限公司',
+    'has/slash',
+    'quote"key',
+  ])('含空格/中文/特殊字符的键 %j 取哈希而不是拒绝', (key) => {
+    const opKey = creditSpendOperationKey(key, jan)
+    expect(opKey).toMatch(/^desktop:h:[0-9a-f]{40}:2026-01$/u)
+    // 幂等不受影响：同一输入永远得到同一个 key。
+    expect(creditSpendOperationKey(key, jan)).toBe(opKey)
+  })
+
+  it('不同的公司名哈希后仍互不相同', () => {
+    const a = creditSpendOperationKey('unlock-customs:Hayes Pest Control', jan)
+    const b = creditSpendOperationKey('unlock-customs:Deep South Pest Control', jan)
+    expect(a).not.toBe(b)
+  })
+
+  it('再长的键也放得进 operation_key 的 VarChar(128)', () => {
+    // 让它写到一半被数据库拒掉，只会得到一个难读的 DB 错误。
+    expect(creditSpendOperationKey('a'.repeat(500), jan).length).toBeLessThanOrEqual(128)
+    expect(creditSpendOperationKey(`unlock-customs:${'公司'.repeat(200)}`, jan).length).toBeLessThanOrEqual(128)
   })
 })

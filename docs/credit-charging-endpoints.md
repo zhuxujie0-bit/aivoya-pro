@@ -3,51 +3,37 @@
 > 整理时间：2026-09-23。来源是代码本身，不是设计文档——每一条都标了出处文件与行号，能自己核。
 > 口径：只列**真正扣减 credit** 的接口。读余额的、充值的单列在最后。
 >
-> **2026-09-23 01:50 更新**：对生产逐个发了真实请求验证端点存在性，修正了一条错误、
-> 补了两条关键短路条件，并新增第九节说明桌面端接入的架构缺口。见下方「实测结果」。
+> **2026-09-23 08:00 状态**：下表全部端点均已对生产实测可达。桌面端专用扣费端点
+> `POST /api/v1/credits/spend` 已上线，契约见第九节。
 
-## 实测结果（2026-09-23 生产，未认证请求）
+## 实测结果（2026-09-23 08:00 生产，未认证请求）
 
-判据：**401 = 端点存在**（在认证层被拒）；**404 = 不存在或对外不可达**。
-
-| 端点 | 实测 | 结论 |
-|---|---|---|
-| `POST /api/v1/search-jobs` | 401 | ✅ 存在 |
-| `POST /api/v1/leads/{id}/verify` | 401 | ✅ |
-| `POST /api/v1/leads/batch-verify` | 401 | ✅ |
-| `POST /api/v1/leads/{id}/contacts/refresh` | 401 | ✅ |
-| `POST /api/v1/leads/{id}/buyer-report` | 401 | ✅ |
-| `POST /api/v1/products/{id}/files/{fid}/parse` | 401 | ✅ |
-| `GET /api/v1/assets/{id}/download` | 401 | ✅ |
-| `POST /api/v1/content-assets/generations` | 401 | ✅ |
-| `POST /api/v1/agent-runs/find-customers` | 401 | ✅ |
-| `POST /api/v1/digital-humans/train` | 401 | ✅ |
-| `GET/POST /api/v1/composer-assets` | 401 | ✅ |
-| **`POST /api/v1/content/generate-text`** | **404** | ❌ **本文档原先列错了，见下** |
-
-### 更正：`/api/v1/content/generate-text` 对外不可达
-
-`ContentGenerationController` 确实存在（`@Controller('content')` + `@Post('generate-text')`），
-模块也确实注册进了 `app.module.ts:64`。但线上实测 **404 且响应体为空**——空 body 说明是
-**nginx 层**的 404，不是 NestJS 返回的（对照：`/api/v1/content-assets/generations` 返回
-`{"code":"AUTH_REQUIRED"}`，那才是应用层的 401）。
-
-**结论：这个端点目前从公网不可达，不要接。** 原因在反向代理的路由表，需要运维侧确认，
-不是应用代码的问题。
-
-### 不存在的端点（有人可能会想当然地去试）
+判据：**401 且带 `x-request-id` = 端点存在并已到达应用**（在认证层被拒）。
 
 | 端点 | 实测 |
 |---|---|
-| `POST /api/v1/credits/spend` | 404 |
-| `POST /api/v1/quota/spend` | 404 |
-| `POST /api/v1/credits/charge` | 404 |
-| `POST /api/v1/entitlements/spend` | 404 |
+| `POST /api/v1/search-jobs` | 401 ✅ |
+| `POST /api/v1/leads/{id}/verify` | 401 ✅ |
+| `POST /api/v1/leads/batch-verify` | 401 ✅ |
+| `POST /api/v1/leads/{id}/contacts/refresh` | 401 ✅ |
+| `POST /api/v1/leads/{id}/buyer-report` | 401 ✅ |
+| `POST /api/v1/products/{id}/files/{fid}/parse` | 401 ✅ |
+| `GET /api/v1/assets/{id}/download` | 401 ✅ |
+| `POST /api/v1/content-assets/generations` | 401 ✅ |
+| `POST /api/v1/content/generate-text` | 401 ✅ |
+| `POST /api/v1/agent-runs/find-customers` | 401 ✅ |
+| `POST /api/v1/digital-humans/train` | 401 ✅ |
+| `GET/POST /api/v1/composer-assets` | 401 ✅ |
+| **`POST /api/v1/credits/spend`**（桌面端专用，见第九节） | 401 ✅ |
 
-**这套架构里没有「通用扣费端点」，本文档也从未列过这类路径。**
-扣费一律**内嵌在业务动作里**（搜一次客户就扣一次搜索额度），而不是先调业务再调一个
-`/credits/spend` 记账。这是设计选择，不是遗漏——好处是扣费与业务成败天然绑定
-（失败自动 release，见第七节），代价是**调用方必须走真实业务端点，不能单独"扣钱"**。
+### 两类扣费入口
+
+- **业务端点（上表前 12 条）**：扣费**内嵌在业务动作里**——搜一次客户扣一次搜索额度，
+  扣费与业务成败绑定，业务失败自动退回（见第七节）。web 端的新功能都应走这种方式。
+- **`/credits/spend`（第 13 条，见第九节）**：只给桌面端用。桌面端的解锁动作发生在服务端之外、
+  线索也还没有 web lead id，没法把扣费嵌进业务，所以单独提供一个直接扣费的入口。
+
+`/api/v1/quota/spend`、`/credits/charge`、`/entitlements/spend` 这些路径不存在。
 
 ## 先读这三条，不然会接错
 
@@ -414,49 +400,65 @@ monthly plan bucket"*，而 `packages/contracts/src/pricing/catalog.ts:13-20` �
 9. **第 12、13 两条接入前先和 Winston 确认口径**（find-customers 的 `development` periodKey、
    数字人扣费但无真实训练）——这两条看起来是未完成状态，不像最终计费设计。
 
-## 九、桌面端接入的架构缺口（坚鹏 2026-09-23 指出，确认属实）
+## 九、桌面端专用扣费：`POST /api/v1/credits/spend`（已上线）
 
-**坚鹏的判断是对的，这里如实记下来。**
+其余扣费端点都绑 web 侧的 lead id，而桌面端解锁的是还没导入 web 的 MCP 线索，
+所以单独提供这个不绑业务实体的入口。内部走的是同一套额度机制（第七节）。
 
-上面第一节的扣费端点**全部绑 web 侧的 lead id**：`/leads/{id}/verify`、
-`/leads/{id}/contacts/refresh`、`/leads/{id}/buyer-report` 都要先有一条 web `Lead` 记录。
+### 契约
 
-而桌面端解锁的是 **MCP 线索**——还没导入 web 库、没有 web lead id。于是：
+```
+POST /api/v1/credits/spend
+Headers: Idempotency-Key: <动作>:<域名或公司名>      必填
+         Cookie: 会话（与其余接口相同）
+Body:    { "key": "lead.enrich" | "lead.verify" | …, "amount": 1, "reason": "desktop:unlock-email" }
+         amount 可省略，默认 1；reason 可省略，写入台账备注
+```
 
-- 拿不到可用的 `{id}` 去调这些端点；
-- 即便凑一个 id 调 `contacts/refresh`，也会因为 7 天新鲜期短路而返回 200 不扣费
-  （坚鹏实测到的正是这个）。
-
-**所以「桌面端点一次解锁邮箱 → 扣 1 个 `lead.enrich`」这件事，用现有端点做不到。**
-这不是接口是假的，而是现有端点都是为 web 工作流设计的，桌面端这条路径当初没有被覆盖。
-
-### 可选方案（需要产品/架构侧定）
-
-| 方案 | 做法 | 代价 |
+| 结果 | 状态码 | 响应体 |
 |---|---|---|
-| **A. 先导入再扣费** | 桌面端解锁前先把 MCP 线索写进 web 线索池拿到 lead id，再走现有端点 | 不改云端契约；但会把未确认的线索灌进客户库，污染数据 |
-| **B. 新增桌面专用扣费端点** | 加一个不绑 lead id 的端点，入参是「动作类型 + 幂等键」，内部走同一套 `reserveCredit` | 契约变更，但语义最干净；坚鹏说的「等云端加这个端点」就是这个 |
-| **C. 桌面端走 MCP 侧自己的计量** | 不接 web 额度体系 | 两套额度各算各的，用户看到的余额会对不上，不推荐 |
+| 扣费成功 | 200 | `{ "ok": true, "remaining": 79, "replayed": false }` |
+| 同一幂等键本月已扣过 | 200 | `{ "ok": true, "remaining": 79, "replayed": true }`（不再扣） |
+| 额度不足 | **409** | `{ "code": "QUOTA_EXCEEDED" }` |
+| 缺 `Idempotency-Key` | 400 | `{ "code": "IDEMPOTENCY_KEY_REQUIRED" }` |
+| `key` 不在可购买清单 / `amount` 非 1–100 的整数 | 400 | `{ "code": "VALIDATION_FAILED" }` |
+| 未登录 | 401 | `{ "code": "AUTH_REQUIRED" }` |
 
-**倾向 B**，因为：扣费机制（第七节）本身是与业务解耦的——`reserveCredit` 只要
-`tenantId + actorId + entitlementKey + amount`，不需要 lead id。缺的只是一个把它暴露出去的入口。
-实现上就是在 web 运行时加一个路由，校验会话、按 `Idempotency-Key` 幂等、调 `reserveCredit`
-然后立即 commit，没有新机制。
+`key` 限定在六个可购买计量器内：`lead.search` / `lead.enrich` / `lead.outreach` /
+`lead.verify` / `phase0.test.jobs` / `digital_human.avatars`。
 
-**桌面端当前的 fail-open 策略（端点 404/网络异常 → 放行不扣）是正确的**，
-和服务端 quota-gate 的立场一致（见 7.6）：宁可漏扣，不能因为计费层把产品卡死。
+### 语义（调用方需要知道的）
+
+1. **幂等按自然月分片。** 服务端把幂等键落成 `desktop:<键>:<YYYY-MM>`：
+   同月内重试、双击、断网重发都只扣一次；**下个月再解锁同一个域名会重新计费**。
+   这与额度按月重置一致。调用方不需要自己在键里加时间。
+2. **幂等键可以带空格和中文。** 公司名这类键（`unlock-customs:Hayes Pest Control`）
+   会被服务端取哈希后使用，不会被拒；同一输入永远对应同一笔扣费。
+3. **扣费即确认，不可撤回。** 这个端点在一次请求内完成预留与确认，没有「业务失败自动退回」——
+   因为解锁动作发生在服务端之外，服务端等不到成败信号。建议调用方**扣费成功后再执行解锁**；
+   万一解锁失败，这 1 个额度需要运营侧手动调回。
+4. **`remaining` = 本计量器当前可用量**（limit − used − reserved，已含当月套餐与加购包）。
+   先扣当月套餐桶，不足再扣加购包，与 web 侧同一口径。
+5. **租户没有开通该计量器时放行、不扣费**，返回 `{ ok: true, remaining: 0, replayed: false }`。
+   此时 `remaining: 0` 不代表余额用尽——只有 409 才表示额度不足，请以状态码为准。
+6. **额度不足回 409，不是 402**。与 canonical API 其余接口一致；
+   web 运行时的业务端点回 402，所以客户端两个都要处理（见文首第 1 条）。
+
+### 实现位置
+
+- `apps/api/src/credits/credits.controller.ts` — 入参校验与错误映射
+- `apps/api/src/credits/credit-spend.service.ts` — 一个事务内 reserve + commit，重放先查台账
+- `apps/api/src/credits/credit-spend-operation-key.ts` — 月份分片与键归一化
+- `packages/contracts/src/billing/credit-spend.ts` — 请求/响应契约
 
 ---
 
-## 我没有验证到的部分（如实说明）
+## 尚未验证的部分
 
-- **端点存在性已实测**（见文首表格），但**扣费效果没有实测**——我没有可用凭据，
-  所有请求都停在 401，没有真正跑通任何一次扣减并观察 `used` 变化。
-  坚鹏用 `ljp@szyqai.com` 实测的那些结果（`/me` 正常返回真实额度、`contacts/refresh`
-  返回 200 但 used 没变）比本文档的代码推断更有分量，已据此更正。
-- 生产库我没有访问权限，哪些 key 真的有桶没实测过。
-- 第 7、8 条（send-now / approve）的扣费是顺着 `sendCampaignEmail → executeSend` 的调用链推出来的，
-  代码路径清楚，但没有实际发信验证。
-- 第五节那条「`content.generate-text` 可能回 500」是顺着
-  「该键没有月度桶 → `QUOTA_BUCKET_NOT_FOUND` → errors.ts 没映射它」推出来的，
-  **没有实际打过这个接口**。接入前应当实测确认。
+- 所有端点的**可达性**已对生产实测（见文首表格）；**扣费效果**尚未用真实账号跑通一次
+  并观察 `used` 变化——未认证请求都停在 401。首次联调时建议在测试租户上：
+  调一次 `/credits/spend` → 读 `/me` 确认 `used` +1 → 同键再调一次确认 `replayed: true` 且 `used` 不变。
+- 生产上各租户实际开通了哪些计量器的桶，未核对。
+- 第 7、8 条（send-now / approve）的扣费按 `sendCampaignEmail → executeSend` 调用链确认，未实际发信验证。
+- 第五节提到的 `content.generate-text`：该键没有月度桶，而 `content-generation.errors.ts`
+  只映射了 `QUOTA_EXCEEDED`，桶不存在时的返回码未实测，接入前建议先确认。
