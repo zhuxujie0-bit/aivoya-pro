@@ -22,6 +22,8 @@ import {
   type ContentAssetWorkflowPort,
 } from '@/lib/content-assets/client'
 import { listProductFiles, listProducts, type ProductFileView, type ProductView } from '@/lib/products/client'
+import { PRODUCTS_LIST_CACHE_KEY } from '@/lib/products/cache-keys'
+import { readResourceCache, writeResourceCache } from '@/lib/cache/resource-cache'
 import { cn } from '@/lib/utils'
 import { useLanguage } from '@/i18n/LanguageProvider'
 import { originalText, type TranslationKey, type TranslationVars } from '@/i18n/types'
@@ -112,6 +114,11 @@ interface ContentAssetWorkflowDialogProps {
   readonly initialGenerationType?: ContentAssetGenerationType
   /** Preselects the canonical product when opened from a product detail page. */
   readonly initialProductId?: string
+  /**
+   * 从产品卡片打开时，卡片手里已经有这个产品的完整数据。传进来让它首帧就出现在下拉里——
+   * 否则要等产品列表请求回来才能显示「已选中哪个产品」，这段时间下拉只剩「选择产品…」。
+   */
+  readonly initialProduct?: ProductView
 }
 
 export function ContentAssetWorkflowDialog({
@@ -121,10 +128,29 @@ export function ContentAssetWorkflowDialog({
   pollIntervalMs = 2_000,
   assetClient,
   initialGenerationType,
-  initialProductId,
+  initialProductId: initialProductIdProp,
+  initialProduct,
 }: ContentAssetWorkflowDialogProps) {
+  const initialProductId = initialProductIdProp ?? initialProduct?.id
   const { t } = useLanguage()
-  const [products, setProducts] = useState<readonly ProductView[]>([])
+  /*
+    产品列表按「已知的先显示、网络的后补齐」来取（业内的 placeholder / initialData 做法）：
+      1. 产品资料库页已经把列表缓存在 PRODUCTS_LIST_CACHE_KEY 下——有就直接用；
+      2. 没有缓存但是从产品卡片打开的，至少把这一个产品放进去，下拉能正确显示已选中项；
+      3. 同时照常请求一次，回来后以它为准并回写缓存。
+    原先这里是空数组起步，请求没回来之前界面显示「暂无产品，请先在产品资料库创建产品」——
+    把「还在加载」说成了「没有数据」。线上每个请求基线约 1.5–3 秒，这段空窗足以让人以为
+    选不了产品（2026-09-23 真机反馈，被当成了「两个产品不能并行生成」）。
+  */
+  const [products, setProducts] = useState<readonly ProductView[]>(() => {
+    const cached = readResourceCache<readonly ProductView[]>(PRODUCTS_LIST_CACHE_KEY)?.value
+    if (cached && cached.length > 0) return cached
+    return initialProduct ? [initialProduct] : []
+  })
+  /** 是否已拿到过一份权威列表（缓存或网络）。只有拿到了、且确实为空，才能说「暂无产品」。 */
+  const [productsLoaded, setProductsLoaded] = useState(
+    () => (readResourceCache<readonly ProductView[]>(PRODUCTS_LIST_CACHE_KEY)?.value.length ?? 0) > 0,
+  )
   const [productId, setProductId] = useState('')
   const [productFiles, setProductFiles] = useState<readonly ProductFileView[]>([])
   const [filesLoading, setFilesLoading] = useState(false)
@@ -202,7 +228,10 @@ export function ContentAssetWorkflowDialog({
     let cancelled = false
     listProducts()
       .then((page) => {
-        if (!cancelled && mountedRef.current) setProducts(page.items)
+        if (cancelled || !mountedRef.current) return
+        setProducts(page.items)
+        setProductsLoaded(true)
+        writeResourceCache(PRODUCTS_LIST_CACHE_KEY, page.items)
       })
       .catch((error: unknown) => {
         if (cancelled || !mountedRef.current) return
@@ -513,7 +542,9 @@ export function ContentAssetWorkflowDialog({
                 ))}
               </select>
               {products.length === 0 && (
-                <p className="mt-1.5 text-caption text-sand-500">{t('content.noProductsUploadFirst')}</p>
+                <p className="mt-1.5 text-caption text-sand-500">
+                  {productsLoaded ? t('content.noProductsUploadFirst') : t('content.loadingEllipsis')}
+                </p>
               )}
             </div>
 

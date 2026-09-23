@@ -16,6 +16,8 @@ import type {
 } from '@/lib/content-assets/client'
 import { listProductFiles, listProducts, type ProductFileView, type ProductView } from '@/lib/products/client'
 import { ContentAssetWorkflowDialog } from './ContentAssetWorkflowDialog'
+import { invalidateResourceCache, writeResourceCache } from '@/lib/cache/resource-cache'
+import { PRODUCTS_LIST_CACHE_KEY } from '@/lib/products/cache-keys'
 
 vi.mock('@/lib/products/client', () => ({
   listProducts: vi.fn(),
@@ -40,6 +42,59 @@ afterEach(() => {
   cleanup()
   localStorage.clear()
   vi.resetAllMocks()
+  // 弹窗拿到产品列表后会回写跨路由缓存（模块级），不清就会串到下一个用例。
+  invalidateResourceCache()
+})
+
+/**
+ * 产品列表的首帧可用性。
+ *
+ * 2026-09-23 真机反馈：在一个产品还在生成时打开另一个产品的「生成内容资产」，下拉里只有
+ * 「选择产品…」、下面写着「暂无产品，请先在产品资料库创建产品」——被理解成两个产品不能并行。
+ * 实际是弹窗从空数组起步，列表请求（线上基线 1.5–3 秒）没回来之前，把「还在加载」说成了「没有数据」。
+ */
+describe('生成内容资产弹窗的产品列表', () => {
+  const never = () => new Promise<never>(() => {})
+  const port = () => createBrowserContentAssetWorkflowPort({ apiBaseUrl: 'https://api.test/api/v1', fetchImpl: vi.fn(never) })
+
+  it('从产品卡片打开时，列表还没回来也已选中该产品，且不说「暂无产品」', async () => {
+    vi.mocked(listProducts).mockImplementation(never)
+    vi.mocked(listProductFiles).mockImplementation(never)
+
+    render(<ContentAssetWorkflowDialog open onOpenChange={() => {}} port={port()} initialProduct={product()} />)
+
+    const select = await screen.findByLabelText('产品') as HTMLSelectElement
+    expect(select.value).toBe(productId)
+    expect(screen.getByRole('option', { name: '智能传感器' })).toBeTruthy()
+    expect(screen.queryByText('暂无产品，请先在产品资料库创建产品并上传资料')).toBeNull()
+  })
+
+  it('产品资料库页已缓存过列表时，首帧就能从全部产品里选', async () => {
+    vi.mocked(listProducts).mockImplementation(never)
+    writeResourceCache(PRODUCTS_LIST_CACHE_KEY, [product(), { ...product(), id: otherProductId, name: '另一个产品' }])
+
+    render(<ContentAssetWorkflowDialog open onOpenChange={() => {}} port={port()} />)
+
+    expect(await screen.findByRole('option', { name: '另一个产品' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: '智能传感器' })).toBeTruthy()
+  })
+
+  it('没有任何已知数据、列表还在加载时显示「加载中」，而不是「暂无产品」', async () => {
+    vi.mocked(listProducts).mockImplementation(never)
+
+    render(<ContentAssetWorkflowDialog open onOpenChange={() => {}} port={port()} />)
+
+    expect(await screen.findByText('加载中…')).toBeTruthy()
+    expect(screen.queryByText('暂无产品，请先在产品资料库创建产品并上传资料')).toBeNull()
+  })
+
+  it('列表确实返回为空时，才说「暂无产品」', async () => {
+    vi.mocked(listProducts).mockResolvedValue({ items: [], nextCursor: null })
+
+    render(<ContentAssetWorkflowDialog open onOpenChange={() => {}} port={port()} />)
+
+    expect(await screen.findByText('暂无产品，请先在产品资料库创建产品并上传资料')).toBeTruthy()
+  })
 })
 
 describe('ContentAssetWorkflowDialog', () => {

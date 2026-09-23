@@ -277,7 +277,7 @@ export function CanonicalProductCard({
       <ContentAssetWorkflowDialog
         open
         onOpenChange={setGenerationOpen}
-        initialProductId={product.id}
+        initialProduct={product}
       />
     )}
     {deleteOpen && (

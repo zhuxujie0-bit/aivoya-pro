@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef } from 'react'
 import { useCachedResource } from '@/lib/cache/use-cached-resource'
 import { invalidateResourceCache } from '@/lib/cache/resource-cache'
 
-const PRODUCTS_CACHE_KEY = 'products:list'
+const PRODUCTS_CACHE_KEY = PRODUCTS_LIST_CACHE_KEY
 import { motion } from 'framer-motion'
 import { Toaster } from 'sonner'
 import { PageHeader } from '@/components/shared'
 import { UploadPanel } from '@/components/pages/products/UploadPanel'
 import { CanonicalProductCard } from '@/components/pages/products/CanonicalProductCard'
 import { listProducts, type ProductView } from '@/lib/products/client'
+import { PRODUCTS_LIST_CACHE_KEY } from '@/lib/products/cache-keys'
 import { useLanguage } from '@/i18n/LanguageProvider'
 
 const container = {
